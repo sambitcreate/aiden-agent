@@ -1,7 +1,7 @@
 /**
  * Shared contract for Aiden hooks: owner-approved shell commands that run at
  * agent lifecycle points. The schema follows Claude Code's hooks format so
- * existing scripts work unchanged. See docs/plans/aiden-hooks-plan.md.
+ * existing scripts work unchanged. See docs/hooks.md.
  *
  * Hooks can only tighten what a chat may do. They block, ask or add context;
  * an `allow` never grants more than a remembered approval scope could.

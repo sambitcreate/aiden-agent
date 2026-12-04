@@ -1,3 +1,4 @@
+import { BOT_CHAT_ENDING_REQUEST_PREFIX, BOT_WORKSPACE_CHATS_TOOL_NAME } from "../../../renderer/shared/bot-workspace-chats.js";
 import { calendarWatchCallAllowed } from "../bot-routine-events/connector-calendar-policy.js";
 import { BOT_MESSAGE_TOOL_NAME, botMessageChainOf, botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { BOT_PLAN_STEP_TOOL_NAME, BOT_PROPOSE_PLAN_TOOL_NAME } from "../../../renderer/shared/bot-plans.js";
@@ -151,7 +152,9 @@ export function botIngressAllowsTool(name: string, requestIds: readonly (string 
   // A routine's notepad belongs to routine runs alone: a person's turn, or a
   // run a person's message joined, never sees it.
   if (name === ROUTINE_NOTES_TOOL) {
-    return requestIds.length > 0 && requestIds.every((requestId) => botTurnOf(requestId).routine && !botTurnOf(requestId).peer);
+    // A turn reporting that started chats ended is no routine's, though it runs like one.
+    return requestIds.length > 0 && requestIds.every((requestId) => botTurnOf(requestId).routine && !botTurnOf(requestId).peer &&
+      !requestId?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX));
   }
   // A wake-up is the Bot's answer to a person: no routine, event, catch-up or
   // wake-up run sets another one, so a Bot cannot keep itself awake.
@@ -210,6 +213,17 @@ function verdict(allowed: boolean, reason: string): BotToolVerdict {
   return allowed ? { allowed: true } : { allowed: false, reason };
 }
 
+function proposesUrlWatch(args: unknown): boolean {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  const record = args as Record<string, unknown>;
+  if (record.action !== "propose" && record.action !== "revise") return false;
+  if (!record.trigger || typeof record.trigger !== "object" || Array.isArray(record.trigger)) return false;
+  const trigger = record.trigger as Record<string, unknown>;
+  if (trigger.kind !== "watch") return false;
+  if (!trigger.source || typeof trigger.source !== "object" || Array.isArray(trigger.source)) return false;
+  return (trigger.source as Record<string, unknown>).type === "url";
+}
+
 /** Whether the Bot may use `name` now. */
 export async function botToolVerdict(
   name: string,
@@ -219,6 +233,14 @@ export async function botToolVerdict(
 ): Promise<BotToolVerdict> {
   const { authority } = facts;
   if (name === BOT_PEER_TOOL) return verdict(!turn.botMessage, "Approved-peer messaging is off for a Bot-message turn."); // The dedicated host service rechecks the exact named pair/source at every call.
+  // Chats in workspaces (docs/bots-start-chats.md): never for a peer's or Telegram's words, and
+  // another Bot's message (or a started chat's ending) may follow chats but not start them.
+  if (name === BOT_WORKSPACE_CHATS_TOOL_NAME) {
+    if (turn.telegram || turn.peer || (!turn.offer && botPeerIngress())) {
+      return { allowed: false, reason: "Chats in workspaces are off on Telegram and peer turns." };
+    }
+    return verdict(!(turn.botMessage && (args as { action?: unknown } | undefined)?.action === "start"), "A Bot-message turn can't start chats.");
+  }
   if ((turn.peer || (!turn.offer && botPeerIngress())) && (UNATTENDED_WITHHELD.has(name) || [BOT_MESSAGE_TOOL_NAME, BOT_REQUEST_ACCESS_TOOL_NAME, BOT_PROPOSE_PLAN_TOOL_NAME, BOT_PLAN_STEP_TOOL_NAME, WAKE_UP_TOOL, ROUTINE_NOTES_TOOL, "bot_memory", SUGGEST_CONNECTION_TOOL_NAME].includes(name))) return { allowed: false, reason: "Peer work cannot request person approval, change routines or person memory, sign in, create wake-ups or spawn subagents." };
   if (name === BOT_PROPOSE_PLAN_TOOL_NAME || name === BOT_PLAN_STEP_TOOL_NAME) return verdict(turn.telegram !== true && turn.routine !== true, "Plans are off for this Bot turn.");
   if (name === BOT_REQUEST_ACCESS_TOOL_NAME) {
@@ -253,10 +275,13 @@ export async function botToolVerdict(
   if (name === "run_command") return verdict(authority.shell.enabled, "The shell is off for this Bot.");
   if (name === SHARE_IMAGE_TOOL_NAME) return verdict(authority.files.botHome, "Sharing images is off for this Bot.");
   if (name === ROUTINE_TOOL) {
-    return verdict(
-      hasCapability(facts, "schedules") && turn.telegram !== true && turn.routine !== true,
-      "Routines are off for this Bot turn.",
-    );
+    if (!hasCapability(facts, "schedules") || turn.telegram === true || turn.routine === true) {
+      return { allowed: false, reason: "Routines are off for this Bot turn." };
+    }
+    if (proposesUrlWatch(args) && !hasCapability(facts, "web") && !hasCapability(facts, "browser")) {
+      return { allowed: false, reason: "Watching a web address needs Web search or the Browser in this Bot's access." };
+    }
+    return { allowed: true };
   }
   if (name === ASK_USER_QUESTION_TOOL_NAME) {
     return verdict(turn.telegram !== true && turn.routine !== true, "Questions are off for this Bot.");

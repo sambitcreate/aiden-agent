@@ -1986,6 +1986,39 @@ test("deleteChat waits for an in-flight quarantine instead of refusing, even whe
   assert.equal(await store.hasChatHistory("chat-quarantined-failed"), false);
 });
 
+test("deleteChat keeps a failed recovery's quarantine until the journal deletion succeeds", async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "aiden-pi-quarantined-delete-fail-"));
+  t.after(async () => {
+    await chmod(path.join(temporary, "sessions"), 0o700).catch(() => undefined);
+    await rm(temporary, { recursive: true, force: true });
+  });
+  const root = path.join(temporary, "sessions");
+  await mkdir(root, { recursive: true });
+  const store = new PiCompactionSessionStore({ root: async () => root });
+  const session = await store.openChat("chat-quarantined-undeletable");
+  await session.appendMessage(user("unrecoverable"));
+  const journal = (await session.getMetadata()).path;
+  store.quarantineChatUntilRecovered(
+    "chat-quarantined-undeletable",
+    Promise.reject(new Error("recovery failed")),
+  );
+  const locked = path.dirname(journal);
+  await chmod(locked, 0o500);
+  await assert.rejects(store.deleteChat("chat-quarantined-undeletable"));
+  await chmod(locked, 0o700);
+  await stat(journal);
+  await assert.rejects(
+    store.openChat("chat-quarantined-undeletable"),
+    /indeterminate write/u,
+    "a failed deletion leaves the indeterminate journal fail-closed",
+  );
+
+  await store.deleteChat("chat-quarantined-undeletable");
+  await assert.rejects(stat(journal), { code: "ENOENT" });
+  assert.equal(await store.hasChatHistory("chat-quarantined-undeletable"), false);
+  assert.ok(await store.openChat("chat-quarantined-undeletable"), "a completed deletion releases the quarantine");
+});
+
 test("private history inspection preserves indexed, current, legacy, and quarantined journals without opening sessions", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-pi-history-"));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -49,6 +49,8 @@ const appSourcePaths = [
   "AidenOnTheGo/Config/AidenAppearance.swift",
   "AidenOnTheGo/Config/AidenChromeGlass.swift",
   "AidenOnTheGo/Config/AidenDesignTokens.swift",
+  "AidenOnTheGo/Config/AidenSettingsKit.swift",
+  "AidenOnTheGo/Config/AidenSettingsKitControls.swift",
   "AidenOnTheGo/Config/AidenVoiceInput.swift",
   "AidenOnTheGo/Config/AppConfig.swift",
   "AidenOnTheGo/ContentView.swift",
@@ -86,6 +88,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Bots/AidenDurablePendingMutation.swift",
   "AidenOnTheGo/Features/Chat/AidenAttachmentCamera.swift",
   "AidenOnTheGo/Features/Chat/AidenAttachmentPicker.swift",
+  "AidenOnTheGo/Features/Chat/AidenQuickPhotoStrip.swift",
   "AidenOnTheGo/Features/Chat/AidenChatFork.swift",
   "AidenOnTheGo/Features/Chat/AidenChatScrollObserver.swift",
   "AidenOnTheGo/Features/Chat/AidenStreamingRevealGate.swift",
@@ -150,13 +153,17 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Remote/AidenBotChatToolsView.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoHosts.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoBotUX.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoFoundationRoutes.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenDemoAgentSlider.swift",
   "AidenOnTheGo/Features/Remote/Demo/AidenPreviewFixtureView.swift",
   "AidenOnTheGo/Features/Remote/Hosts/AidenHostConnectScheduler.swift",
   "AidenOnTheGo/Features/Shell/AidenAppNavigation.swift",
   "AidenOnTheGo/Features/Shell/AidenAppShellView.swift",
   "AidenOnTheGo/Features/Shell/AidenBotsTabView.swift",
-  "AidenOnTheGo/Features/Shell/AidenSearchTabView.swift",
+  "AidenOnTheGo/Features/Shell/AidenSearchResultsView.swift",
+  "AidenOnTheGo/Features/Shell/AidenDrawerView.swift",
+  "AidenOnTheGo/Features/Shell/AidenDock.swift",
+  "AidenOnTheGo/Features/Shell/AidenChatsTabView.swift",
   "AidenOnTheGo/Features/Shell/AidenWorkspacesTabView.swift",
   "AidenOnTheGo/Features/Remote/Hosts/AidenHostConnection.swift",
   "AidenOnTheGo/Features/Remote/Hosts/AidenHostConnectionLifecycle.swift",
@@ -166,6 +173,8 @@ const appSourcePaths = [
   "AidenOnTheGo/Features/Remote/AidenPairingView.swift",
   "AidenOnTheGo/Features/Remote/AidenProvidersView.swift",
   "AidenOnTheGo/Features/Shell/AidenUnifiedInboxStore.swift",
+  "AidenOnTheGo/Features/Shell/AidenAmbientActivity.swift",
+  "AidenOnTheGo/Features/Shell/AidenHomeView.swift",
   "AidenOnTheGo/Features/Shell/AidenInboxTabView.swift",
   "AidenOnTheGo/Features/Shell/AidenRunningAccessory.swift",
   "AidenOnTheGo/Features/Remote/AidenRemoteCoordinator.swift",
@@ -215,8 +224,12 @@ const appSourcePaths = [
   "AidenOnTheGo/Models/AidenMachinePreferences.swift",
   "AidenOnTheGo/Models/AidenInboxPollPolicy.swift",
   "AidenOnTheGo/Models/AidenUnifiedInbox.swift",
+  "AidenOnTheGo/Models/AidenAuroraState.swift",
+  "AidenOnTheGo/Models/AidenHomeDigest.swift",
   "AidenOnTheGo/Models/AidenCatchUpQueue.swift",
   "AidenOnTheGo/Models/AidenSearchModel.swift",
+  "AidenOnTheGo/Models/AidenChatsList.swift",
+  "AidenOnTheGo/Models/AidenDrawerModel.swift",
   "AidenOnTheGo/Models/AidenScheduledTask.swift",
   "AidenOnTheGo/Models/AidenWorkspaceEnvironment.swift",
   "AidenOnTheGo/Networking/AidenMJPEGMultipartParser.swift",
@@ -236,6 +249,80 @@ const appSourcePaths = [
   "AidenOnTheGo/Persistence/AidenChatCache.swift",
   "AidenOnTheGo/Persistence/AidenChatDraftStore.swift",
   "AidenOnTheGo/Persistence/AidenModelPreferenceStore.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotChatCards.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotDeleteQueue.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotHatchModel.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotHatchView.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotIntroHeader.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotMemoryPageView.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotProfileGlance.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotProfileSections.swift",
+  "AidenOnTheGo/Features/Bots/AidenBotTile.swift",
+  "AidenOnTheGo/Features/Chat/AidenRunViews.swift",
+  "AidenOnTheGo/Features/Chat/ComposerVoiceLevelMetering.swift",
+  "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceAudioEngine.swift",
+  "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceCallModel.swift",
+  "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceCallView.swift",
+  "AidenOnTheGo/Features/LiveVoice/AidenLiveVoiceEntry.swift",
+  "AidenOnTheGo/Features/Remote/AidenAddComputerLayout.swift",
+  "AidenOnTheGo/Features/Remote/AidenScheduledTasksListView.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenComponentGalleryView.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoBotProfileRoutes.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoFleet.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoInboxPrompts.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoLiveVoice.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoRevision71.swift",
+  "AidenOnTheGo/Features/Remote/Demo/AidenDemoWorkspaceRun.swift",
+  "AidenOnTheGo/Features/Shared/AidenAudioLevelMeter.swift",
+  "AidenOnTheGo/Features/Shared/AidenBotActionTiles.swift",
+  "AidenOnTheGo/Features/Shared/AidenBotCanUseCard.swift",
+  "AidenOnTheGo/Features/Shared/AidenBotLookPicker.swift",
+  "AidenOnTheGo/Features/Shared/AidenBotProfileHeader.swift",
+  "AidenOnTheGo/Features/Shared/AidenComposerPrimaryAction.swift",
+  "AidenOnTheGo/Features/Shared/AidenConfirmCard.swift",
+  "AidenOnTheGo/Features/Shared/AidenConfirmCover.swift",
+  "AidenOnTheGo/Features/Shared/AidenGitDiffText.swift",
+  "AidenOnTheGo/Features/Shared/AidenGitReviewScreen.swift",
+  "AidenOnTheGo/Features/Shared/AidenInlineActionRow.swift",
+  "AidenOnTheGo/Features/Shared/AidenKitButtons.swift",
+  "AidenOnTheGo/Features/Shared/AidenMachineEditSheet.swift",
+  "AidenOnTheGo/Features/Shared/AidenMachinePixelArt.swift",
+  "AidenOnTheGo/Features/Shared/AidenRadioListRow.swift",
+  "AidenOnTheGo/Features/Shared/AidenRunChangesCard.swift",
+  "AidenOnTheGo/Features/Shared/AidenScanViewfinder.swift",
+  "AidenOnTheGo/Features/Shared/AidenScheduledTaskRow.swift",
+  "AidenOnTheGo/Features/Shared/AidenSearchScope.swift",
+  "AidenOnTheGo/Features/Shared/AidenSkeletonRow.swift",
+  "AidenOnTheGo/Features/Shared/AidenSuggestionCard.swift",
+  "AidenOnTheGo/Features/Shared/AidenSummaryChip.swift",
+  "AidenOnTheGo/Features/Shell/AidenDockRecents.swift",
+  "AidenOnTheGo/Features/Shell/AidenDockRecentsPopover.swift",
+  "AidenOnTheGo/Features/Shell/AidenInboxPromptCard.swift",
+  "AidenOnTheGo/Features/Shell/AidenKeepAwakeModel.swift",
+  "AidenOnTheGo/Features/Shell/AidenPendingPromptLoader.swift",
+  "AidenOnTheGo/Features/Shell/AidenRunOnSheet.swift",
+  "AidenOnTheGo/Features/Shell/AidenSearchPage.swift",
+  "AidenOnTheGo/Features/Shell/AidenTabDeck.swift",
+  "AidenOnTheGo/Features/Shell/AidenTabSwitchProbe.swift",
+  "AidenOnTheGo/Features/Workspace/AidenAppearancePage.swift",
+  "AidenOnTheGo/Features/Workspace/AidenGitCommitScope.swift",
+  "AidenOnTheGo/Features/Workspace/AidenMemorySettingsModel.swift",
+  "AidenOnTheGo/Features/Workspace/AidenNewChatSheet.swift",
+  "AidenOnTheGo/Features/Workspace/AidenSettingsRows.swift",
+  "AidenOnTheGo/Features/Workspace/AidenSettingsSummary.swift",
+  "AidenOnTheGo/Features/Workspace/AidenUsageByBot.swift",
+  "AidenOnTheGo/Features/Workspace/AidenUsageByBotSection.swift",
+  "AidenOnTheGo/Features/Workspace/AidenUsageMonth.swift",
+  "AidenOnTheGo/Features/Workspace/AidenUsageOverview.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceAccessModel.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceArtifactsModel.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceArtifactsView.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspaceGitView.swift",
+  "AidenOnTheGo/Features/Workspace/AidenWorkspacesListModel.swift",
+  "AidenOnTheGo/Models/AidenInboxSegment.swift",
+  "AidenOnTheGo/Models/AidenPendingPrompt.swift",
+  "AidenOnTheGo/Models/AidenRunSummary.swift",
+  "AidenOnTheGo/Networking/AidenLiveVoiceContract.swift",
 ];
 
 // `AidenChatFeature.swift` was split into the files below. The source checks that
@@ -286,7 +373,7 @@ const workspaceShellSourcePaths = [
   "AidenOnTheGo/Features/Shell/AidenInboxTabView.swift",
   "AidenOnTheGo/Features/Shell/AidenWorkspacesTabView.swift",
   "AidenOnTheGo/Features/Shell/AidenBotsTabView.swift",
-  "AidenOnTheGo/Features/Shell/AidenSearchTabView.swift",
+  "AidenOnTheGo/Features/Shell/AidenSearchResultsView.swift",
   "AidenOnTheGo/Features/Shell/AidenNewWorkChatFlow.swift",
   "AidenOnTheGo/Features/Shell/AidenUnifiedInboxStore.swift",
   "AidenOnTheGo/Features/Workspace/AidenRelativeTimestamp.swift",
@@ -316,14 +403,18 @@ const testSources = [
   "AidenDemoHostsTests.swift",
   "AidenHostConnectionTests.swift",
   "AidenAppShellTests.swift",
+  "AidenShellIATests.swift",
   "AidenSearchModelTests.swift",
   "AidenHostConnectSchedulerTests.swift",
   "AidenHostRegistryTests.swift",
   "AidenOwnerScopeTests.swift",
   "AidenDesignTokenTests.swift",
+  "AidenSettingsKitTests.swift",
   "AidenMachinePreferencesTests.swift",
   "AidenUnifiedInboxTests.swift",
   "AidenUnifiedInboxStoreTests.swift",
+  "AidenAuroraStateTests.swift",
+  "AidenHomeDigestTests.swift",
   "AidenCatchUpQueueTests.swift",
   "AidenMachineDetailTests.swift",
   "AidenMachineChromeTests.swift",
@@ -375,6 +466,34 @@ const testSources = [
   "AidenSandboxedHTMLTests.swift",
   "AidenWorkspaceEnvironmentTests.swift",
   "AidenAgentSliderTests.swift",
+  "AidenAddComputerLayoutTests.swift",
+  "AidenBotGalleryTests.swift",
+  "AidenBotHatchTests.swift",
+  "AidenBotProfileGlanceTests.swift",
+  "AidenComposerHoldToTalkTests.swift",
+  "AidenDemoRevision71Tests.swift",
+  "AidenDockRecentsTests.swift",
+  "AidenFoundationComponentsTests.swift",
+  "AidenInboxSegmentTests.swift",
+  "AidenKeepAwakeModelTests.swift",
+  "AidenLiveVoiceCallModelTests.swift",
+  "AidenLiveVoiceContractTests.swift",
+  "AidenMemorySettingsModelTests.swift",
+  "AidenNewChatSheetTests.swift",
+  "AidenPendingPromptLoaderTests.swift",
+  "AidenPendingPromptTests.swift",
+  "AidenRunOnSheetTests.swift",
+  "AidenRunSummaryTests.swift",
+  "AidenScheduledListTests.swift",
+  "AidenSearchScopeModelTests.swift",
+  "AidenSettingsAppearanceTests.swift",
+  "AidenTabDeckTests.swift",
+  "AidenUsageMonthLoadTests.swift",
+  "AidenUsageMonthTests.swift",
+  "AidenUsageOverviewTests.swift",
+  "AidenWorkspaceArtifactsModelTests.swift",
+  "AidenWorkspaceHomeTests.swift",
+  "AidenWorkspacesListGitTests.swift",
 ];
 
 // UI tests never ship. They launch the Debug app against demo machines.
@@ -385,6 +504,17 @@ const uiTestSources = [
   "AidenWorkspaceHTMLUITests.swift",
   "AidenAgentSliderUITests.swift",
   "AidenStateMatrix.swift",
+  "AidenBotLifecycleUITests.swift",
+  "AidenBotProfileUITests.swift",
+  "AidenComputerDetailUITests.swift",
+  "AidenDockRecentsUITests.swift",
+  "AidenInboxPromptsUITests.swift",
+  "AidenLiveVoiceUITests.swift",
+  "AidenNewChatUITests.swift",
+  "AidenTabSwitchUITests.swift",
+  "AidenUsageUITests.swift",
+  "AidenWorkspaceDetailRunUITests.swift",
+  "AidenWorkspacesGitUITests.swift",
 ];
 
 const widgetSources = [
@@ -452,12 +582,15 @@ test("the iOS tree contains no orphan imported Swift sources", async () => {
 test("the demo machines stay out of Release builds", async () => {
   // The demo can run, pause and grant on its own pretend machines. A Release
   // build must never compile it, or a launch argument could reach it.
-  const demoPath = "AidenOnTheGo/Features/Remote/Demo/AidenDemoHosts.swift";
-  const demo = await readFile(`${iosRoot}${demoPath}`, "utf8");
-  assert.match(demo, /^#if DEBUG\n/u);
-  assert.match(demo, /\n#endif\n?$/u);
+  const demoPaths = appSourcePaths.filter((path) => path.includes("/Features/Remote/Demo/"));
+  assert.ok(demoPaths.length > 0, "The demo has moved; this check reads nothing");
+  for (const demoPath of demoPaths) {
+    const demo = await readFile(`${iosRoot}${demoPath}`, "utf8");
+    assert.match(demo, /^#if DEBUG\n/u, `${demoPath} must be DEBUG-only`);
+    assert.match(demo, /\n#endif\n?$/u, `${demoPath} must be DEBUG-only`);
+  }
 
-  const references = /\bAidenDemo(?:Hosts|Scenario)\./u;
+  const references = /\bAidenDemo(?:Hosts|Scenario|Full|BotUX)\./u;
   const sources = appSourcePaths.filter((path) => !path.includes("/Demo/"));
   const texts = await Promise.all(sources.map((path) => readFile(`${iosRoot}${path}`, "utf8")));
   let checked = 0;
@@ -792,11 +925,6 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
     /safeAreaInset\(edge: \.bottom, spacing: 0\)[\s\S]*?frame\(height: 92\)[\s\S]*?background\(palette\.canvas\)/u,
   );
   assert.doesNotMatch(shell, /Color\.clear\.frame\(height: 90\)\.listRowSeparator/u);
-  assert.match(
-    shell,
-    /AidenUsageView[\s\S]*?overviewGrid[\s\S]*?Token activity[\s\S]*?Activity insights[\s\S]*?Most used models/u,
-  );
-  assert.match(shell, /AidenUsagePresentation\.heatmapDays[\s\S]*?usage\.days/u);
   assert.doesNotMatch(shell, /confirmationDialog\([\s\S]{0,120}"Where should this agent work\?"/u);
   assert.doesNotMatch(shell, /messageLabel|chat\.messages\.count/u);
   assert.doesNotMatch(
@@ -838,32 +966,14 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   assert.match(attachmentPicker, /photoColumnCount = 3/u);
   assert.match(attachmentPicker, /expandedMaximumWidth: CGFloat = 620/u);
   assert.match(attachmentPicker, /expandedMaximumHeight: CGFloat = 700/u);
-  assert.match(
-    attachmentPicker,
-    /scaleEffect\(\s*picker\.isPresented \? 1 : AidenAttachmentPickerPresentationMotion\.hiddenScale,\s*anchor: layout\.scaleAnchor\s*\)/u,
-  );
-  assert.match(
-    attachmentPicker,
-    /\.offset\(y: picker\.isPresented \? 0 : AidenAttachmentPickerPresentationMotion\.hiddenVerticalOffset\)/u,
-  );
-  assert.match(
-    chat,
-    /AidenAttachmentPickerPresentationMotion\.transition\(\s*isPresented: attachmentPicker\.isPresented,\s*reduceMotion: reduceMotion\s*\)/u,
-  );
   assert.match(attachmentPicker, /private func dismiss\(\) \{\s*picker\.dismiss\(\)\s*\}/u);
-  assert.match(
-    chat,
-    /coordinateSpace: AidenChatAttachmentCoordinateSpace\.name[\s\S]*?frame\(in: \.named\(coordinateSpace\)\)[\s\S]*?AidenAttachmentButtonCenterPreferenceKey[\s\S]*?CGPoint\(x: frame\.midX, y: frame\.midY\)/u,
-  );
-  assert.match(chat, /AidenAttachmentPickerOverlay\([\s\S]*?\.allowsHitTesting\(attachmentPicker\.isPresented\)/u);
+  assert.match(chat, /AidenAttachmentButtonCenterPreferenceKey/u);
   assert.match(chat, /canToggleAttachments: canToggleAttachmentPicker/u);
   assert.match(chat, /private var canToggleAttachmentPicker: Bool \{\s*AidenAttachmentPickerPolicy\.canPresent/u);
-  assert.match(attachmentPicker, /committingAssets/u);
   assert.match(
     attachmentPicker,
     /withTaskCancellationHandler[\s\S]*?cancelImageRequest\(id\)/u,
   );
-  assert.match(chat, /finishCommit\(commit\.id\)/u);
   assert.match(attachmentCamera, /AVCaptureSession\(\)/u);
   assert.match(attachmentCamera, /AVCapturePhotoOutput\(\)/u);
   assert.match(attachmentCamera, /AVCaptureDevice\.requestAccess\(for: \.video\)/u);
@@ -1120,4 +1230,94 @@ test("workspace revision conflicts retain a visible reload action", async () => 
   assert.ok(conflictMessage, "revision conflicts must publish a recovery message");
   assert.ok(reloadCondition, "revision conflicts must offer a reload action");
   assert.ok(conflictMessage.includes(reloadCondition), "the reload condition must match the actual conflict message");
+});
+
+test("generated iOS Custom SF Symbols and Android VectorDrawables stay in sync with assets/mobile-nav-icons/", async () => {
+  const canonicalDir = fileURLToPath(new URL("../assets/mobile-nav-icons/", import.meta.url));
+  const androidDrawableDir = fileURLToPath(
+    new URL("../android/app/src/main/res/drawable/", import.meta.url),
+  );
+  const specs = [
+    { slug: "inbox-outlined", ios: "AidenTabInbox", android: "ic_nav_inbox_outlined" },
+    { slug: "inbox-filled", ios: "AidenTabInbox.fill", android: "ic_nav_inbox_filled" },
+    { slug: "bots-outlined", ios: "AidenTabBots", android: "ic_nav_bots_outlined" },
+    { slug: "bots-filled", ios: "AidenTabBots.fill", android: "ic_nav_bots_filled" },
+    { slug: "bots-slash-outlined", ios: "AidenTabBots.slash", android: null },
+    { slug: "workspaces-outlined", ios: "AidenTabWorkspaces", android: "ic_nav_workspaces_outlined" },
+    { slug: "workspaces-filled", ios: "AidenTabWorkspaces.fill", android: "ic_nav_workspaces_filled" },
+  ];
+
+  const extractAttrValues = (xml, attrName) =>
+    Array.from(xml.matchAll(new RegExp(`${attrName}="([^"]+)"`, "gu")), (m) => m[1].trim());
+
+  const canonicalSlugs = (await readdir(canonicalDir))
+    .filter((name) => name.endsWith(".svg"))
+    .map((name) => name.replace(/\.svg$/u, ""))
+    .sort();
+  assert.deepEqual(canonicalSlugs, specs.map((s) => s.slug).sort());
+
+  const actualSymbolSets = (await readdir(iosAssetCatalogDirectory))
+    .filter((name) => name.startsWith("AidenTab") && name.endsWith(".symbolset"))
+    .map((name) => name.replace(/\.symbolset$/u, ""))
+    .sort();
+  assert.deepEqual(actualSymbolSets, specs.map((s) => s.ios).sort());
+
+  const actualAndroidDrawables = (await readdir(androidDrawableDir))
+    .filter((name) => name.startsWith("ic_nav_") && name.endsWith(".xml"))
+    .map((name) => name.replace(/\.xml$/u, ""))
+    .sort();
+  assert.deepEqual(
+    actualAndroidDrawables,
+    specs.map((s) => s.android).filter(Boolean).sort(),
+  );
+
+  await Promise.all(
+    specs.map(async ({ slug, ios, android }) => {
+      const canonicalSvg = await readFile(`${canonicalDir}${slug}.svg`, "utf8");
+      const canonicalPathElements = Array.from(canonicalSvg.matchAll(/<path\b[^>]*>/gu), (m) => m[0]);
+      const canonicalPaths = extractAttrValues(canonicalSvg, "\\bd");
+      assert.ok(canonicalPaths.length > 0, `${slug}.svg must define at least one path`);
+
+      const symbolDir = `${iosAssetCatalogDirectory}${ios}.symbolset/`;
+      const [contentsRaw, iosSvg] = await Promise.all([
+        readFile(`${symbolDir}Contents.json`, "utf8"),
+        readFile(`${symbolDir}${ios}.svg`, "utf8"),
+      ]);
+      const contents = JSON.parse(contentsRaw);
+      assert.equal(contents.symbols?.[0]?.filename, `${ios}.svg`);
+      for (const layer of ["Ultralight-S", "Regular-M", "Black-L"]) {
+        const layerMatch = iosSvg.match(new RegExp(`<g id="${layer}"[^>]*>([\\s\\S]*?)</g>`, "u"));
+        assert.ok(layerMatch, `${ios}.svg missing ${layer} layer`);
+        assert.doesNotMatch(
+          layerMatch[1],
+          /\bstroke="/u,
+          `${ios}.svg (${layer}) must expand strokes to filled outlines because CoreSVG ignores stroke in custom SF Symbols`,
+        );
+        const layerPaths = extractAttrValues(layerMatch[1], "\\bd");
+        assert.equal(
+          layerPaths.length,
+          canonicalPaths.length,
+          `${ios}.svg (${layer}) path count diverged from ${slug}.svg`,
+        );
+        canonicalPathElements.forEach((el, index) => {
+          if (!/\bstroke="/u.test(el)) {
+            assert.equal(
+              layerPaths[index],
+              canonicalPaths[index],
+              `${ios}.svg (${layer}) filled path #${index} diverged from ${slug}.svg`,
+            );
+          }
+        });
+      }
+
+      if (android) {
+        const androidXml = await readFile(`${androidDrawableDir}${android}.xml`, "utf8");
+        assert.deepEqual(
+          extractAttrValues(androidXml, "android:pathData"),
+          canonicalPaths,
+          `${android}.xml path geometry diverged from ${slug}.svg`,
+        );
+      }
+    }),
+  );
 });

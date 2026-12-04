@@ -45,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -345,8 +346,11 @@ private fun AidenBotSessionContent(
     // Set by this person's own send, so their message scrolls into view even when they had scrolled up.
     var justSent by remember { mutableStateOf(false) }
 
+    // New rows (including the streaming bubble appearing) animate to the end. Keyed on the
+    // bubble's presence, not its text, so streamed tokens never restart this animation.
+    val hasPartial = !partial.isNullOrEmpty()
     LaunchedEffect(
-        entries.size, partial, ui.isInterrupted, ui.needsModel,
+        entries.size, hasPartial, ui.isInterrupted, ui.needsModel,
         ui.queued.size, outgoing.size, ui.session?.activity?.phase
     ) {
         val layout = listState.layoutInfo
@@ -355,6 +359,21 @@ private fun AidenBotSessionContent(
         // Reading back stays put; only the end of the chat (or one's own send) follows new rows.
         if (count > 0 && aidenBotFollowsTranscriptEnd(last, count, justSent)) listState.animateScrollToItem(count - 1)
         justSent = false
+    }
+    // Streamed tokens grow the bubble in place: one long-lived collector follows the end with an
+    // instant scroll, conflating bursts of updates, and only while the person is already there.
+    val partialLength by rememberUpdatedState(partial?.length ?: 0)
+    LaunchedEffect(listState) {
+        snapshotFlow { partialLength }
+            .distinctUntilChanged()
+            .conflate()
+            .collect { length ->
+                if (length == 0 || listState.isScrollInProgress) return@collect
+                val layout = listState.layoutInfo
+                val count = layout.totalItemsCount
+                val last = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+                if (count > 0 && aidenBotFollowsTranscriptEnd(last, count, justSent = false)) listState.scrollToItem(count - 1)
+            }
     }
 
     if (confirmingDelete) {

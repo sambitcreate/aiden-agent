@@ -158,8 +158,8 @@ function textInputFocusRing(file, text) {
   return hits;
 }
 
-// no-dialog-dom-sniff — plan unit 1: open overlays come from the shared layer stack, not DOM queries
-// for `[data-slot="dialog-content"]` or an open menu/popover (docs/plans/completed/ui-sdk-lessons-plan.md).
+// no-dialog-dom-sniff — open overlays come from the shared layer stack, not DOM queries
+// for `[data-slot="dialog-content"]` or an open menu/popover (see .memory/ui-and-design-gotchas.md).
 const DIALOG_SLOT = /\[data-slot=["']?dialog-content["']?\]/u;
 const OPEN_STATE = /\[data-state=["']?open["']?\]/u;
 const OVERLAY_MARKER = /\[(?:role=["']?(?:menu|dialog|alertdialog|listbox)["']?|data-slot=["']?[\w-]*(?:content|overlay)["']?|data-radix-popper-content-wrapper)\]/u;
@@ -359,6 +359,398 @@ function literalMotion(file, text) {
   return hits;
 }
 
+// default-session-owner — design mode v2 Phase 3a (D6, D8): only default-session-web-request.ts
+// and default-session-permissions.ts touch the default session's webRequest, its permission
+// setters and its will-download / select-*-device events. It sees the default session as
+// `<x>.defaultSession`, `fromPartition("")`, `<x>.webContents.session` and a const bound to one
+// of those in the same file. A session reached dynamically escapes an AST rule; that is what the
+// dispatchers' runtime setter guard (non-packaged builds) is for.
+const DEFAULT_SESSION_OWNER = /^main\/services\/default-session-[\w-]+\.ts$/u;
+const PERMISSION_SETTERS = new Set([
+  "setPermissionCheckHandler",
+  "setPermissionRequestHandler",
+  "setDisplayMediaRequestHandler",
+  "setDevicePermissionHandler",
+]);
+const WEB_REQUEST_METHODS = new Set([
+  "onBeforeRequest",
+  "onBeforeSendHeaders",
+  "onSendHeaders",
+  "onHeadersReceived",
+  "onResponseStarted",
+  "onBeforeRedirect",
+  "onCompleted",
+  "onErrorOccurred",
+]);
+const SESSION_EVENTS = new Set(["will-download", "select-hid-device", "select-serial-port", "select-usb-device"]);
+const LISTEN_METHODS = new Set(["on", "once", "addListener", "prependListener", "prependOnceListener"]);
+function defaultSessionOwner(file, text) {
+  if (!/^main\/.*\.(?:[cm]?ts|tsx)$/u.test(file) || isTest(file) || DEFAULT_SESSION_OWNER.test(file)) return [];
+  if (!/defaultSession|fromPartition|\.session\b/u.test(text)) return [];
+  const sourceFile = parse(file, text);
+  const aliases = new Set();
+  const isDefault = (node) => {
+    while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node)) node = node.expression;
+    if (ts.isIdentifier(node)) return aliases.has(node.text);
+    if (ts.isPropertyAccessExpression(node)) {
+      if (node.name.text === "defaultSession") return true;
+      if (node.name.text === "session") {
+        const owner = node.expression;
+        return (ts.isPropertyAccessExpression(owner) && owner.name.text === "webContents") || (ts.isIdentifier(owner) && owner.text === "webContents");
+      }
+      return false;
+    }
+    if (ts.isCallExpression(node) && calleeName(node) === "fromPartition") {
+      const [arg] = node.arguments;
+      return Boolean(arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && arg.text === "");
+    }
+    return false;
+  };
+  walk(sourceFile, (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isDefault(node.initializer)) aliases.add(node.name.text);
+  });
+  const hits = [];
+  walk(sourceFile, (node) => {
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
+    const method = node.expression.name.text;
+    const receiver = node.expression.expression;
+    let hit = false;
+    if (PERMISSION_SETTERS.has(method)) hit = isDefault(receiver);
+    else if (WEB_REQUEST_METHODS.has(method)) hit = ts.isPropertyAccessExpression(receiver) && receiver.name.text === "webRequest" && isDefault(receiver.expression);
+    else if (LISTEN_METHODS.has(method)) {
+      const [event] = node.arguments;
+      hit = Boolean(event && ts.isStringLiteral(event) && SESSION_EVENTS.has(event.text) && isDefault(receiver));
+    }
+    if (hit) hits.push({ line: lineOf(sourceFile, node), message: `${method} on the default session; register through default-session-web-request.ts or default-session-permissions.ts` });
+  });
+  return hits;
+}
+
+// no-local-structural-guard — import structural record/key guards from main/shared/guards.ts
+// (or main/shared/plain-record.ts for Node-only proxy checks) instead of defining local copies.
+const STRUCTURAL_GUARD_OWNERS = new Set(["main/shared/guards.ts", "main/shared/plain-record.ts"]);
+const STRUCTURAL_GUARD_NAMES = new Set([
+  "isRecord",
+  "ownRecord",
+  "plainRecord",
+  "isPlainRecord",
+  "isPlainObject",
+  "plainObject",
+  "exactKeys",
+  "hasExactKeys",
+  "hasOnlyKeys",
+  "hasExactObjectKeys",
+  "isUnproxiedPlainObject",
+  "snapshotPlainRecord",
+  "snapshotPlainDataRecord",
+  "snapshotExactPlainRecord",
+]);
+const STRUCTURAL_GUARD_PREFILTER =
+  /\b(?:isRecord|ownRecord|plainRecord|isPlainRecord|isPlainObject|plainObject|exactKeys|hasExactKeys|hasOnlyKeys|hasExactObjectKeys|isUnproxiedPlainObject|snapshotPlainRecord|snapshotPlainDataRecord|snapshotExactPlainRecord)\b/u;
+
+function noLocalStructuralGuard(file, text) {
+  if (
+    !/^(?:main|renderer)\/.*\.tsx?$/u.test(file) ||
+    file.endsWith(".d.ts") ||
+    isTest(file) ||
+    STRUCTURAL_GUARD_OWNERS.has(file) ||
+    file.startsWith("main/services/web-search-") ||
+    !STRUCTURAL_GUARD_PREFILTER.test(text)
+  ) {
+    return [];
+  }
+  const sourceFile = parse(file, text);
+  const hits = [];
+  walk(sourceFile, (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name && STRUCTURAL_GUARD_NAMES.has(node.name.text)) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: `declares local structural guard "${node.name.text}"; import from main/shared/guards.ts or main/shared/plain-record.ts`,
+      });
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      STRUCTURAL_GUARD_NAMES.has(node.name.text) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+    ) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: `declares local structural guard "${node.name.text}"; import from main/shared/guards.ts or main/shared/plain-record.ts`,
+      });
+    }
+  });
+  return hits;
+}
+
+// loopback-listen-registered — design mode v2 Phase 3a (D5, S72): live app frames may reach any
+// loopback port except Aiden's own, so every `.listen(` in main/ sits in a module that registers
+// its port with main/services/loopback-ports.ts (`aidenLoopbackPorts.add`, `registerListeningPort`
+// or `registerLoopbackUrlPort`). Test-only listeners, probes that close at once and other launch
+// modes go on the allowlist with a reason.
+const PORT_REGISTRATION = new Set(["registerListeningPort", "registerLoopbackUrlPort"]);
+function loopbackListenRegistered(file, text) {
+  if (!/^main\/.*\.(?:[cm]?ts|tsx)$/u.test(file) || isTest(file) || /fixture/u.test(file)) return [];
+  if (!text.includes(".listen(")) return [];
+  const sourceFile = parse(file, text);
+  const listens = [];
+  let registers = false;
+  walk(sourceFile, (node) => {
+    if (!ts.isCallExpression(node)) return;
+    const callee = node.expression;
+    if (ts.isPropertyAccessExpression(callee)) {
+      const method = callee.name.text;
+      if (method === "listen") listens.push(node);
+      if (method === "add" && ts.isIdentifier(callee.expression) && callee.expression.text === "aidenLoopbackPorts") registers = true;
+    }
+    if (PORT_REGISTRATION.has(calleeName(node))) registers = true;
+  });
+  if (registers) return [];
+  return listens.map((node) => ({
+    line: lineOf(sourceFile, node),
+    message: "listens without registering the port as Aiden's own; call registerListeningPort (main/services/loopback-ports.ts) or allowlist it with a reason",
+  }));
+}
+
+// shared-ipc-contracts — Shared IPC domain modules (`renderer/shared/ipc-*-contracts.ts`) stay
+// renderer-safe (type-only relative `.js` imports, no Electron/Node/package runtime imports), and
+// `renderer/lib/types.ts` re-exports unified IPC types without redeclaring main/services symbols or
+// exposing main-only `StoredProvider`.
+const SHARED_IPC_CONTRACT = /^renderer\/shared\/ipc-[a-z0-9-]+-contracts\.ts$/u;
+const SHARED_IPC_CONTRACT_SPECIFIER = /(?:^|\/)ipc-[a-z0-9-]+-contracts(?:\.js)?$/u;
+const RELATIVE_JS_SPECIFIER = /^\.{1,2}\/.+\.js$/u;
+const UNIFIED_MAIN_IPC_FILES = [
+  "main/services/types.ts",
+  "main/services/codex-provider.ts",
+  "main/services/provider-auth-flow-core.ts",
+  "main/services/git.ts",
+  "main/services/workspace-files.ts",
+  "main/services/hook-blocked-prompt.ts",
+  "main/services/subagents/subagent-model-selection.ts",
+];
+
+function hasExportModifier(node) {
+  return Boolean(node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword));
+}
+
+function topLevelDeclaredNodes(sourceFile) {
+  const entries = [];
+  for (const statement of sourceFile.statements) {
+    if (
+      ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement) ||
+      ts.isEnumDeclaration(statement)
+    ) {
+      entries.push({ name: statement.name.text, node: statement, exported: hasExportModifier(statement) });
+    } else if ((ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement)) && statement.name) {
+      entries.push({ name: statement.name.text, node: statement, exported: hasExportModifier(statement), callableOrClass: true });
+    } else if (ts.isVariableStatement(statement)) {
+      const exported = hasExportModifier(statement);
+      for (const declaration of statement.declarationList.declarations) {
+        if (ts.isIdentifier(declaration.name)) {
+          entries.push({ name: declaration.name.text, node: declaration, exported });
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+function resolveRelativeSourcePath(fromFile, specifier, filesByPath) {
+  if (!specifier.startsWith(".")) return null;
+  const baseDir = path.posix.dirname(fromFile);
+  const exact = path.posix.normalize(path.posix.join(baseDir, specifier));
+  if (filesByPath.has(exact)) return exact;
+  if (specifier.endsWith(".js")) {
+    const tsCandidate = path.posix.normalize(path.posix.join(baseDir, `${specifier.slice(0, -3)}.ts`));
+    if (filesByPath.has(tsCandidate)) return tsCandidate;
+  }
+  return null;
+}
+
+function exposedAndDeclaredIpcNames(file, filesByPath, { exportedDeclarationsOnly = false } = {}, visited = new Set()) {
+  if (visited.has(file)) return new Set();
+  visited.add(file);
+  const text = filesByPath.get(file);
+  if (text === undefined) return new Set();
+
+  const sourceFile = parse(file, text);
+  const names = new Set();
+  for (const { name, exported, callableOrClass } of topLevelDeclaredNodes(sourceFile)) {
+    if ((exportedDeclarationsOnly || callableOrClass) && !exported) continue;
+    names.add(name);
+  }
+
+  const sharedIpcOriginByLocal = new Map();
+  for (const statement of sourceFile.statements) {
+    if (
+      ts.isImportDeclaration(statement) &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      SHARED_IPC_CONTRACT_SPECIFIER.test(statement.moduleSpecifier.text) &&
+      statement.importClause?.namedBindings &&
+      ts.isNamedImports(statement.importClause.namedBindings)
+    ) {
+      for (const element of statement.importClause.namedBindings.elements) {
+        const origin = (element.propertyName ?? element.name).text;
+        if (origin !== "default") sharedIpcOriginByLocal.set(element.name.text, origin);
+      }
+    }
+  }
+
+  for (const statement of sourceFile.statements) {
+    if (!ts.isExportDeclaration(statement)) continue;
+    if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+      const fromSharedContract =
+        Boolean(statement.moduleSpecifier) &&
+        ts.isStringLiteral(statement.moduleSpecifier) &&
+        SHARED_IPC_CONTRACT_SPECIFIER.test(statement.moduleSpecifier.text);
+      for (const element of statement.exportClause.elements) {
+        if (element.name.text !== "default") names.add(element.name.text);
+        if (fromSharedContract) {
+          const origin = (element.propertyName ?? element.name).text;
+          if (origin !== "default") names.add(origin);
+        } else if (!statement.moduleSpecifier) {
+          const localName = (element.propertyName ?? element.name).text;
+          const sharedOrigin = sharedIpcOriginByLocal.get(localName);
+          if (sharedOrigin) names.add(sharedOrigin);
+        }
+      }
+    } else if (!statement.exportClause && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
+      const target = resolveRelativeSourcePath(file, statement.moduleSpecifier.text, filesByPath);
+      if (target) {
+        for (const name of exposedAndDeclaredIpcNames(target, filesByPath, { exportedDeclarationsOnly: true }, visited)) {
+          names.add(name);
+        }
+      }
+    }
+  }
+
+  return names;
+}
+
+function sharedIpcContracts(file, text, filesByPath) {
+  if (SHARED_IPC_CONTRACT.test(file) && !isTest(file)) {
+    const sourceFile = parse(file, text);
+    const hits = [];
+    for (const statement of sourceFile.statements) {
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+        const specifier = statement.moduleSpecifier.text;
+        if (!statement.importClause?.isTypeOnly) {
+          hits.push({
+            line: lineOf(sourceFile, statement),
+            message: `imports "${specifier}" at runtime; shared IPC contract modules must use import type`,
+          });
+        }
+        if (!RELATIVE_JS_SPECIFIER.test(specifier)) {
+          hits.push({
+            line: lineOf(sourceFile, statement.moduleSpecifier),
+            message: `imports "${specifier}"; shared IPC contract modules must use relative .js specifiers (no electron, node:, or package imports)`,
+          });
+        }
+      } else if (
+        ts.isExportDeclaration(statement) &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        const specifier = statement.moduleSpecifier.text;
+        if (!statement.isTypeOnly) {
+          hits.push({
+            line: lineOf(sourceFile, statement),
+            message: `re-exports from "${specifier}" at runtime; shared IPC contract modules must use export type`,
+          });
+        }
+        if (!RELATIVE_JS_SPECIFIER.test(specifier)) {
+          hits.push({
+            line: lineOf(sourceFile, statement.moduleSpecifier),
+            message: `re-exports from "${specifier}"; shared IPC contract modules must use relative .js specifiers (no electron, node:, or package imports)`,
+          });
+        }
+      }
+    }
+    walk(sourceFile, (node) => {
+      if (ts.isCallExpression(node)) {
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          hits.push({
+            line: lineOf(sourceFile, node),
+            message: "uses dynamic import(); shared IPC contract modules must have no runtime imports",
+          });
+        } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
+          hits.push({
+            line: lineOf(sourceFile, node),
+            message: "uses require(); shared IPC contract modules must have no runtime imports",
+          });
+        }
+      }
+    });
+    return hits;
+  }
+
+  if (file !== "renderer/lib/types.ts") return [];
+
+  const sourceFile = parse(file, text);
+  const hits = [];
+
+  for (const statement of sourceFile.statements) {
+    if (!ts.isExportDeclaration(statement)) continue;
+    if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+      for (const element of statement.exportClause.elements) {
+        if (element.name.text === "StoredProvider" || element.propertyName?.text === "StoredProvider") {
+          hits.push({
+            line: lineOf(sourceFile, element),
+            message: "exports StoredProvider; StoredProvider is main-only and must stay unexported from renderer/lib/types.ts",
+          });
+        }
+      }
+    } else if (
+      (!statement.exportClause || ts.isNamespaceExport(statement.exportClause)) &&
+      statement.moduleSpecifier &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      /\/ipc-provider-contracts(?:\.js)?$/u.test(statement.moduleSpecifier.text)
+    ) {
+      hits.push({
+        line: lineOf(sourceFile, statement),
+        message: "wildcard/namespace re-export from ipc-provider-contracts.js would leak main-only StoredProvider; use explicit named exports",
+      });
+    }
+  }
+
+  const mainDeclaredByName = new Map();
+  if (filesByPath) {
+    for (const mainFile of UNIFIED_MAIN_IPC_FILES) {
+      for (const name of exposedAndDeclaredIpcNames(mainFile, filesByPath)) {
+        if (!mainDeclaredByName.has(name)) mainDeclaredByName.set(name, mainFile);
+      }
+    }
+    for (const filePath of filesByPath.keys()) {
+      if (!SHARED_IPC_CONTRACT.test(filePath) || isTest(filePath)) continue;
+      for (const name of exposedAndDeclaredIpcNames(filePath, filesByPath, { exportedDeclarationsOnly: true })) {
+        if (!mainDeclaredByName.has(name)) mainDeclaredByName.set(name, filePath);
+      }
+    }
+  }
+
+  for (const { name, node, exported } of topLevelDeclaredNodes(sourceFile)) {
+    if (name === "StoredProvider") {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: exported
+          ? "exports StoredProvider; StoredProvider is main-only and must stay unexported from renderer/lib/types.ts"
+          : "declares StoredProvider; StoredProvider is main-only and must stay out of renderer/lib/types.ts",
+      });
+      continue;
+    }
+    const owner = mainDeclaredByName.get(name);
+    if (owner) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: `redeclares "${name}" from ${owner}; re-export the shared IPC contract instead`,
+      });
+    }
+  }
+
+  return hits;
+}
+
 export const RULES = {
   "no-brain-icon": noBrainIcon,
   "text-input-focus-ring": textInputFocusRing,
@@ -366,6 +758,10 @@ export const RULES = {
   "network-allowlist": networkAllowlist,
   "no-source-grep-test": noSourceGrepTest,
   "literal-motion": literalMotion,
+  "default-session-owner": defaultSessionOwner,
+  "loopback-listen-registered": loopbackListenRegistered,
+  "no-local-structural-guard": noLocalStructuralGuard,
+  "shared-ipc-contracts": sharedIpcContracts,
 };
 
 // Ends as a line comment, a CSS comment, or a JSX `{/* ... */}` comment.
@@ -384,7 +780,7 @@ function inlineAllowance(lines, hit, rule) {
  * `allowlist` (the parsed JSON array). Returns `problems` as `{ file, line, rule, message }`
  * plus the count of inline allowances honored.
  */
-export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PATH }) {
+export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PATH, contextFiles = [] }) {
   const problems = [];
   const counts = new Map();
   let allowances = 0;
@@ -401,11 +797,15 @@ export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PA
     entries.set(key, { ...entry, at });
   });
 
+  const filesByPath = new Map(contextFiles.map((entry) => [entry.path, entry.text]));
+  for (const entry of files) {
+    filesByPath.set(entry.path, entry.text);
+  }
   const hitsByKey = new Map();
   for (const { path: file, text } of files) {
     const lines = text.split("\n");
     for (const [rule, check] of Object.entries(RULES)) {
-      for (const hit of check(file, text)) {
+      for (const hit of check(file, text, filesByPath)) {
         const allowance = inlineAllowance(lines, hit, rule);
         if (allowance?.reason) {
           allowances += 1;
@@ -446,21 +846,30 @@ export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PA
 }
 
 const RELEVANT_FILE = /\.(?:[cm]?[jt]s|tsx|jsx|css|svg|png|webp)$/u;
+const TEXT_RULE_FILE = /\.(?:[cm]?[jt]s|tsx|jsx|css)$/u;
+
+export function isRelevantAidenRuleFile(file) {
+  return (
+    Boolean(file) &&
+    RELEVANT_FILE.test(file) &&
+    !SKIPPED_DIRS.test(file) &&
+    !SKIPPED_PREFIXES.some((prefix) => file.startsWith(prefix))
+  );
+}
+
 export function listRepoFiles(root) {
   const output = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
-  return [...new Set(output.split("\0"))].filter(
-    (file) => file && RELEVANT_FILE.test(file) && !SKIPPED_DIRS.test(file) && !SKIPPED_PREFIXES.some((prefix) => file.startsWith(prefix)),
-  );
+  return [...new Set(output.split("\0"))].filter(isRelevantAidenRuleFile);
 }
 
 function readRepoFiles(root) {
   const files = [];
   for (const file of listRepoFiles(root)) {
-    if (!/\.(?:[cm]?[jt]s|tsx|jsx|css)$/u.test(file)) {
+    if (!TEXT_RULE_FILE.test(file)) {
       files.push({ path: file, text: "" });
       continue;
     }
@@ -473,14 +882,247 @@ function readRepoFiles(root) {
   return files;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const allowlist = JSON.parse(readFileSync(path.join(root, ALLOWLIST_PATH), "utf8"));
-  const { problems, allowances } = checkAidenRules({ files: readRepoFiles(root), allowlist });
-  for (const problem of problems) console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
-  if (problems.length) {
-    console.log(`\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`);
-    process.exit(1);
+export function parseStagedRawDiff(rawOutput) {
+  const present = new Map();
+  const deleted = new Set();
+  if (!rawOutput) {
+    return { present, deleted };
   }
-  console.log(`Aiden design rules pass (${allowlist.length} allowlist entries, ${allowances} inline allowances).`);
+  const tokens = rawOutput.split("\0");
+  for (let index = 0; index < tokens.length; ) {
+    const meta = tokens[index++];
+    if (!meta) continue;
+    const match = meta.match(/^:(\d+)\s+(\d+)\s+[0-9a-f]+\s+[0-9a-f]+\s+([A-Z]\d*)$/iu);
+    if (!match) continue;
+    const [, , newMode, status] = match;
+    const code = status[0];
+    if (code === "R" || code === "C") {
+      const oldPath = tokens[index++] ?? "";
+      const newPath = tokens[index++] ?? "";
+      if (code === "R" && oldPath) deleted.add(oldPath);
+      if (newPath) {
+        deleted.delete(newPath);
+        present.set(newPath, { status: code, mode: newMode });
+      }
+    } else {
+      const filePath = tokens[index++] ?? "";
+      if (!filePath) continue;
+      if (code === "D") {
+        present.delete(filePath);
+        deleted.add(filePath);
+      } else {
+        deleted.delete(filePath);
+        present.set(filePath, { status: code, mode: newMode });
+      }
+    }
+  }
+  return { present, deleted };
+}
+
+function readIndexBlob(root, file, env = process.env) {
+  return execFileSync("git", ["show", `:${file}`], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+function listIndexFilesWithModes(root, env = process.env) {
+  const output = execFileSync("git", ["ls-files", "--stage", "-z"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const entries = [];
+  for (const record of output.split("\0")) {
+    if (!record) continue;
+    const tabIndex = record.indexOf("\t");
+    if (tabIndex === -1) continue;
+    const mode = record.slice(0, tabIndex).trim().split(/\s+/u)[0] ?? "";
+    const file = record.slice(tabIndex + 1);
+    if (file) entries.push({ file, mode });
+  }
+  return entries;
+}
+
+export function indexHasRegularFile(root, file, env = process.env) {
+  const output = execFileSync("git", ["ls-files", "--stage", "-z", "--", file], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  for (const record of output.split("\0")) {
+    if (!record) continue;
+    const tabIndex = record.indexOf("\t");
+    if (tabIndex === -1) continue;
+    const mode = record.slice(0, tabIndex).trim().split(/\s+/u)[0] ?? "";
+    const entryPath = record.slice(tabIndex + 1);
+    if (entryPath === file && (mode === "100644" || mode === "100755")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectIndexIpcContextFiles(root, env, files, deleted) {
+  const loadedByPath = new Map(files.map((entry) => [entry.path, entry.text]));
+  const regularIndexFiles = new Set();
+  for (const { file, mode } of listIndexFilesWithModes(root, env)) {
+    if ((mode === "100644" || mode === "100755") && !deleted.has(file) && isRelevantAidenRuleFile(file)) {
+      regularIndexFiles.add(file);
+    }
+  }
+
+  const queue = [...UNIFIED_MAIN_IPC_FILES];
+  for (const file of regularIndexFiles) {
+    if (SHARED_IPC_CONTRACT.test(file) && !isTest(file)) {
+      queue.push(file);
+    }
+  }
+  for (const file of loadedByPath.keys()) {
+    if (SHARED_IPC_CONTRACT.test(file) && !isTest(file)) {
+      queue.push(file);
+    }
+  }
+
+  const knownPaths = new Map();
+  for (const file of regularIndexFiles) knownPaths.set(file, true);
+  for (const file of loadedByPath.keys()) {
+    if (!deleted.has(file)) knownPaths.set(file, true);
+  }
+
+  const contextFiles = [];
+  const visited = new Set();
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (!file || visited.has(file) || deleted.has(file)) continue;
+    visited.add(file);
+
+    let text = loadedByPath.get(file);
+    if (text === undefined) {
+      if (!regularIndexFiles.has(file)) continue;
+      text = readIndexBlob(root, file, env);
+      contextFiles.push({ path: file, text });
+    }
+
+    if (!text.includes("export")) continue;
+    const sourceFile = parse(file, text);
+    for (const statement of sourceFile.statements) {
+      if (
+        ts.isExportDeclaration(statement) &&
+        !statement.exportClause &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        const target = resolveRelativeSourcePath(file, statement.moduleSpecifier.text, knownPaths);
+        if (target && !visited.has(target)) {
+          queue.push(target);
+        }
+      }
+    }
+  }
+
+  return { contextFiles, reachablePaths: visited };
+}
+
+export function checkStagedAidenRules(root, { env = process.env } = {}) {
+  const rawDiff = execFileSync("git", ["diff", "--cached", "--raw", "-z"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const { present, deleted } = parseStagedRawDiff(rawDiff);
+  if (present.size === 0 && deleted.size === 0) {
+    return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
+  }
+
+  let allowlist = [];
+  if (indexHasRegularFile(root, ALLOWLIST_PATH, env)) {
+    allowlist = JSON.parse(readIndexBlob(root, ALLOWLIST_PATH, env));
+  }
+
+  const fullIndexScan =
+    present.has(ALLOWLIST_PATH) ||
+    deleted.has(ALLOWLIST_PATH) ||
+    present.has("scripts/check-aiden-rules.mjs") ||
+    deleted.has("scripts/check-aiden-rules.mjs");
+
+  const files = [];
+  if (fullIndexScan) {
+    for (const { file, mode } of listIndexFilesWithModes(root, env)) {
+      if (!isRelevantAidenRuleFile(file)) continue;
+      if (mode !== "100644" && mode !== "100755") continue;
+      files.push({
+        path: file,
+        text: TEXT_RULE_FILE.test(file) ? readIndexBlob(root, file, env) : "",
+      });
+    }
+    const { problems, allowances } = checkAidenRules({ files, allowlist });
+    return { problems, allowances, allowlistCount: allowlist.length, checkedFiles: files.length };
+  }
+
+  for (const [file, { mode }] of present.entries()) {
+    if (!isRelevantAidenRuleFile(file)) continue;
+    if (mode !== "100644" && mode !== "100755") continue;
+    files.push({
+      path: file,
+      text: TEXT_RULE_FILE.test(file) ? readIndexBlob(root, file, env) : "",
+    });
+  }
+
+  const touchedPaths = new Set([...present.keys(), ...deleted]);
+  let contextFiles = [];
+  if (present.has("renderer/lib/types.ts") && !deleted.has("renderer/lib/types.ts")) {
+    ({ contextFiles } = collectIndexIpcContextFiles(root, env, files, deleted));
+  } else if (
+    !deleted.has("renderer/lib/types.ts") &&
+    [...present.keys()].some((file) => !isTest(file) && /\.tsx?$/u.test(file)) &&
+    indexHasRegularFile(root, "renderer/lib/types.ts", env)
+  ) {
+    const ipcGraph = collectIndexIpcContextFiles(root, env, files, deleted);
+    if ([...present.keys()].some((file) => ipcGraph.reachablePaths.has(file))) {
+      files.push({
+        path: "renderer/lib/types.ts",
+        text: readIndexBlob(root, "renderer/lib/types.ts", env),
+      });
+      touchedPaths.add("renderer/lib/types.ts");
+      contextFiles = ipcGraph.contextFiles;
+    }
+  }
+
+  const scopedAllowlist = allowlist.filter((entry) => touchedPaths.has(entry?.file));
+  if (files.length === 0 && scopedAllowlist.length === 0) {
+    return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
+  }
+
+  const { problems, allowances } = checkAidenRules({ files, allowlist: scopedAllowlist, contextFiles });
+  return { problems, allowances, allowlistCount: scopedAllowlist.length, checkedFiles: files.length };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const stagedMode = process.argv.slice(2).includes("--staged");
+  if (stagedMode) {
+    const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+    const { problems, allowances, allowlistCount } = checkStagedAidenRules(root);
+    for (const problem of problems) console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
+    if (problems.length) {
+      console.log(`\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`);
+      process.exit(1);
+    }
+    console.log(`Aiden design rules pass for staged changes (${allowlistCount} allowlist entries, ${allowances} inline allowances).`);
+  } else {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const allowlist = JSON.parse(readFileSync(path.join(root, ALLOWLIST_PATH), "utf8"));
+    const { problems, allowances } = checkAidenRules({ files: readRepoFiles(root), allowlist });
+    for (const problem of problems) console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
+    if (problems.length) {
+      console.log(`\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`);
+      process.exit(1);
+    }
+    console.log(`Aiden design rules pass (${allowlist.length} allowlist entries, ${allowances} inline allowances).`);
+  }
 }

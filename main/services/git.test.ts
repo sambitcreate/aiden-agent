@@ -1175,6 +1175,125 @@ test("GitService never reconciles a timed-out pre-push hook as a completed trans
   );
 });
 
+test("GitService gives pre-push hooks their own timeout budget while keeping Git transport bounded by pushTimeoutMs", async (t) => {
+  const repository = await createRepository(t);
+  const root = path.dirname(repository);
+  const remote = path.join(root, "remote.git");
+  await fs.mkdir(remote);
+  await git(remote, ["init", "--bare", "--initial-branch=main"]);
+  await git(repository, ["remote", "add", "origin", remote]);
+
+  // 1. A slow repository pre-push hook (700ms) succeeds even when pushTimeoutMs is shorter (400ms)
+  // because prePushHookTimeoutMs covers the hook phase.
+  await fs.writeFile(
+    path.join(repository, ".git", "hooks", "pre-push"),
+    "#!/usr/bin/env node\nsetTimeout(() => process.exit(0), 700);\n",
+    { mode: 0o700 },
+  );
+  const hookBudgetService = new GitService({
+    cacheTtlMs: 0,
+    pushTimeoutMs: 400,
+    prePushHookTimeoutMs: 5_000,
+  });
+  const firstCapability = await hookBudgetService.pushCapability(repository);
+  const firstResult = await hookBudgetService.push(repository, {
+    destinationBranch: "main",
+    expectedBranch: firstCapability.branch!,
+    expectedHead: firstCapability.expectedHead!,
+    expectedRemoteIdentity: firstCapability.remoteIdentities.origin!,
+    remote: "origin",
+    setUpstream: false,
+  });
+  assert.equal(firstResult.warning, undefined);
+  assert.equal(
+    await git(remote, ["rev-parse", "refs/heads/main"]),
+    firstCapability.expectedHead,
+  );
+
+  // 2. Once the hook finishes, a stalled transport is cut off strictly by pushTimeoutMs (400ms),
+  // never inheriting the long prePushHookTimeoutMs (10_000ms).
+  await fs.writeFile(path.join(repository, "second.txt"), "second commit\n");
+  await git(repository, ["add", "second.txt"]);
+  await git(repository, ["commit", "-m", "second commit"]);
+  await fs.writeFile(
+    path.join(repository, ".git", "hooks", "pre-push"),
+    "#!/usr/bin/env node\nsetTimeout(() => process.exit(0), 50);\n",
+    { mode: 0o700 },
+  );
+  const stallWrapper = path.join(root, "git-push-transport-stall.mjs");
+  await fs.writeFile(
+    stallWrapper,
+    [
+      "#!/usr/bin/env node",
+      "import { spawnSync } from 'node:child_process';",
+      "const args = process.argv.slice(2);",
+      "const result = spawnSync('git', args, { env: process.env, stdio: 'inherit' });",
+      "if (result.error) throw result.error;",
+      "if (args[0] === 'push' && result.status === 0) setTimeout(() => process.exit(0), 6_000);",
+      "else process.exit(result.status ?? 1);",
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  const transportBoundedService = new GitService({
+    cacheTtlMs: 0,
+    gitBinary: stallWrapper,
+    pushTimeoutMs: 400,
+    prePushHookTimeoutMs: 10_000,
+  });
+  const secondCapability = await transportBoundedService.pushCapability(repository);
+  const transportStartedAt = Date.now();
+  const secondResult = await transportBoundedService.push(repository, {
+    destinationBranch: "main",
+    expectedBranch: secondCapability.branch!,
+    expectedHead: secondCapability.expectedHead!,
+    expectedRemoteIdentity: secondCapability.remoteIdentities.origin!,
+    remote: "origin",
+    setUpstream: false,
+  });
+  const transportElapsedMs = Date.now() - transportStartedAt;
+  assert.match(secondResult.warning ?? "", /stopped responding/i);
+  assert.ok(
+    transportElapsedMs < 4_500,
+    `expected transport deadline (~400ms) instead of hook deadline (10_000ms); took ${transportElapsedMs}ms`,
+  );
+  assert.equal(
+    await git(remote, ["rev-parse", "refs/heads/main"]),
+    secondCapability.expectedHead,
+  );
+
+  // 3. A pre-push hook that stalls past prePushHookTimeoutMs still fails closed with timeout.
+  await fs.writeFile(path.join(repository, "third.txt"), "third commit\n");
+  await git(repository, ["add", "third.txt"]);
+  await git(repository, ["commit", "-m", "third commit"]);
+  await fs.writeFile(
+    path.join(repository, ".git", "hooks", "pre-push"),
+    "#!/usr/bin/env node\nsetTimeout(() => process.exit(0), 3_000);\n",
+    { mode: 0o700 },
+  );
+  const tightHookService = new GitService({
+    cacheTtlMs: 0,
+    pushTimeoutMs: 2_000,
+    prePushHookTimeoutMs: 200,
+  });
+  const thirdCapability = await tightHookService.pushCapability(repository);
+  await assert.rejects(
+    tightHookService.push(repository, {
+      destinationBranch: "main",
+      expectedBranch: thirdCapability.branch!,
+      expectedHead: thirdCapability.expectedHead!,
+      expectedRemoteIdentity: thirdCapability.remoteIdentities.origin!,
+      remote: "origin",
+      setUpstream: false,
+    }),
+    (error) => error instanceof GitServiceError && error.code === "timeout",
+  );
+  assert.equal(
+    await git(remote, ["rev-parse", "refs/heads/main"]),
+    secondCapability.expectedHead,
+  );
+});
+
 test("GitService does not treat a rejected push as success when the remote was already exact", async (t) => {
   const repository = await createRepository(t);
   const root = path.dirname(repository);
@@ -1700,7 +1819,7 @@ test("GitService preserves an unknown push outcome when remote verification fail
       "if (args[0] === 'ls-remote' && existsSync(marker)) process.exit(1);",
       "const result = spawnSync('git', args, { env: process.env, stdio: 'inherit' });",
       "if (result.error) throw result.error;",
-      "if (args[0] === 'push' && result.status === 0) { writeFileSync(marker, 'pushed\\n'); setTimeout(() => process.exit(0), 2000); }",
+      "if (args[0] === 'push' && result.status === 0) { writeFileSync(marker, 'pushed\\n'); setInterval(() => {}, 1000); }",
       "else process.exit(result.status ?? 1);",
       "",
     ].join("\n"),
@@ -1709,28 +1828,43 @@ test("GitService preserves an unknown push outcome when remote verification fail
   const service = new GitService({
     cacheTtlMs: 0,
     gitBinary: wrapper,
-    pushTimeoutMs: 500,
   });
   const capability = await service.pushCapability(repository);
-  await assert.rejects(
-    service.push(repository, {
+  const controller = new AbortController();
+  const operation = service.push(
+    repository,
+    {
       destinationBranch: "main",
       expectedBranch: capability.branch!,
       expectedHead: capability.expectedHead!,
       expectedRemoteIdentity: capability.remoteIdentities.origin!,
       remote: "origin",
       setUpstream: false,
-    }),
-    (error) => {
+    },
+    controller.signal,
+  );
+
+  // Observe rejection immediately; fixture cleanup must not race a live push.
+  void operation.catch(() => {});
+  try {
+    // Wait for the real push to finish and write the marker before interrupting it,
+    // so remote verification always runs after the remote update and always fails.
+    await waitForFile(marker, 15_000);
+    controller.abort();
+    await assert.rejects(operation, (error) => {
       assert.equal(error instanceof GitServiceError, true);
+      assert.equal((error as GitServiceError).code, "aborted");
       assert.match(
         (error as Error).message,
         /could not determine whether the remote branch was updated/i,
       );
       return true;
-    },
-  );
-  assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), capability.expectedHead);
+    });
+    assert.equal(await git(remote, ["rev-parse", "refs/heads/main"]), capability.expectedHead);
+  } finally {
+    controller.abort();
+    await operation.catch(() => {});
+  }
 });
 
 test("GitService compares the current branch from the merge base and freezes per-file diffs", async (t) => {

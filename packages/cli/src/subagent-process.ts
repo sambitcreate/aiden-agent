@@ -10,7 +10,7 @@ import { MAX_SUBAGENT_SUMMARY_CHARS } from "../../../main/services/subagents/con
 import { terminalAssistantActivityAnchors, terminalAssistantText } from "../../../main/services/generation-runtime.js";
 import { safeToolIssueDetails } from "../../../main/services/generation-timeline.js";
 import type { SubagentTranscriptRecorder } from "../../../main/services/subagents/subagent-transcript-recorder.js";
-import { recordUsage } from "./usage-ledger.ts";
+import { recordUsages } from "./usage-ledger.ts";
 
 /** Inference is isolated; exact tools and approvals remain owned by the parent. */
 export async function runCliSubagent(agentDir: string, input: RunSubagentChildInput, tools: AgentTool[], beforeTool: (name: string, id: string, args: unknown, context?: BeforeToolCallContext, signal?: AbortSignal) => Promise<void>, diagnostic?: (error: Error) => void) {
@@ -131,6 +131,6 @@ export async function runCliSubagent(agentDir: string, input: RunSubagentChildIn
   } finally {
     toolAbort.abort(); kill("SIGKILL"); clearTimeout(timer); if (escalation) clearTimeout(escalation); input.signal?.removeEventListener("abort", abort);
     await Promise.allSettled(activeTools);
-    for (const message of messages) await recordUsage(agentDir, "subagent", message).catch(() => {});
+    await recordUsages(agentDir, "subagent", messages).catch(() => {});
   }
 }

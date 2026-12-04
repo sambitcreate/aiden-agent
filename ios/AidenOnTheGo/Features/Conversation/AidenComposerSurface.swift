@@ -9,6 +9,9 @@ struct AidenComposerConfig: Equatable {
     var showsMic: Bool
     var showsAttachments: Bool
     var maxLines: Int
+    /// One round button for Send and Talk: tap Talk for the mic's own action,
+    /// or hold it to dictate into the field, with the level meter beside it.
+    var holdToTalk = false
 
     /// `model` names the chat's model; nil when the chat has no model to show.
     static func chat(model: String?) -> Self {
@@ -31,6 +34,21 @@ struct AidenComposerConfig: Equatable {
             maxLines: 6
         )
     }
+
+    /// Home's composer starts a new chat: no model to show yet and nothing to
+    /// attach to. Tapping Talk starts a voice chat; holding it dictates into
+    /// the field, and the words stay there when it's let go. The mic beside
+    /// it dictates with a tap.
+    static func home() -> Self {
+        Self(
+            placeholder: "Ask anything or hold to talk",
+            showsModelChip: false,
+            showsMic: true,
+            showsAttachments: false,
+            maxLines: 5,
+            holdToTalk: true
+        )
+    }
 }
 
 /// The conversation's current say over the composer's controls.
@@ -44,7 +62,21 @@ struct AidenComposerControls: Equatable {
     /// False while another control takes the mic's place.
     var offersMic = true
     var micIsEnabled = true
+    /// What the mic does when it isn't dictating into the field: Home's
+    /// starts a voice chat instead.
+    var micLabel = String(localized: "Start voice input")
+    var micHint: String? = nil
     var submitsOnReturn = false
+    /// What takes Send's place while there's nothing to send (Home's Live call).
+    var idleAction: AidenComposerIdleAction? = nil
+}
+
+/// A filled action shown in Send's place while the field is empty.
+struct AidenComposerIdleAction: Equatable {
+    var label: String
+    var hint: String
+    var systemImage: String
+    var identifier: String
 }
 
 enum AidenComposerLayout {
@@ -105,6 +137,7 @@ struct AidenComposerSurface<
 >: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @AidenComposerActionSize private var actionSize
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
     @Bindable private var session: AidenComposerSession
@@ -114,6 +147,7 @@ struct AidenComposerSurface<
     private let onSend: () -> Void
     private let onStop: (() -> Void)?
     private let onToggleVoice: (() -> Void)?
+    private let onIdleAction: (() -> Void)?
     private let accessory: Accessory
     private let attachButton: AttachButton
     private let modelChip: ModelChip
@@ -127,6 +161,7 @@ struct AidenComposerSurface<
         onSend: @escaping () -> Void,
         onStop: (() -> Void)?,
         onToggleVoice: (() -> Void)? = nil,
+        onIdleAction: (() -> Void)? = nil,
         @ViewBuilder accessory: () -> Accessory = { EmptyView() },
         @ViewBuilder attachButton: () -> AttachButton = { EmptyView() },
         @ViewBuilder modelChip: () -> ModelChip = { EmptyView() },
@@ -139,6 +174,7 @@ struct AidenComposerSurface<
         self.onSend = onSend
         self.onStop = onStop
         self.onToggleVoice = onToggleVoice
+        self.onIdleAction = onIdleAction
         self.accessory = accessory()
         self.attachButton = attachButton()
         self.modelChip = modelChip()
@@ -181,6 +217,12 @@ struct AidenComposerSurface<
             // interactive, glass, so streamed updates don't recompute it.
             .aidenComposerGlass()
         }
+        // A finger can't let go of a button that's gone, or of a phone that
+        // left the app: either ends the hold, and keeps what was said.
+        .onDisappear(perform: endAbandonedHold)
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { endAbandonedHold() }
+        }
     }
 
     /// One row, where a chip short of room shortens, so at the usual sizes a run
@@ -217,23 +259,33 @@ struct AidenComposerSurface<
     }
 
     /// The run controls take a further line of their own if they need it.
+    /// The primary action never moves between layouts: a layout change would
+    /// make a new button under a finger that's holding it.
     private var chipLineControls: some View {
         VStack(alignment: .leading, spacing: AidenSpacing.xs) {
             chip
-            ViewThatFits(in: .horizontal) {
+            if usesPrimaryAction {
                 HStack(spacing: AidenSpacing.xs) {
                     attachment
                     Spacer(minLength: 0)
-                    actions
+                    holdToTalkActions
                 }
-                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            } else {
+                ViewThatFits(in: .horizontal) {
                     HStack(spacing: AidenSpacing.xs) {
                         attachment
-                        mic
-                    }
-                    HStack(spacing: AidenSpacing.xs) {
                         Spacer(minLength: 0)
-                        runControls
+                        actions
+                    }
+                    VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                        HStack(spacing: AidenSpacing.xs) {
+                            attachment
+                            mic
+                        }
+                        HStack(spacing: AidenSpacing.xs) {
+                            Spacer(minLength: 0)
+                            runControls
+                        }
                     }
                 }
             }
@@ -252,7 +304,7 @@ struct AidenComposerSurface<
 
     private var field: some View {
         let verticalInset = isStacked ? AidenSpacing.s : AidenSpacing.m
-        return TextField(config.placeholder, text: $session.text, axis: .vertical)
+        return TextField(config.placeholder, text: fieldText, axis: .vertical)
             .lineLimit(AidenComposerLayout.lineRange(maxLines: config.maxLines))
             .background(AidenComposerFieldReach(request: session.keyboardRequest))
             .padding(.horizontal, isStacked ? AidenSpacing.m : AidenSpacing.xs)
@@ -268,7 +320,9 @@ struct AidenComposerSurface<
                 )
             )
             .fixedSize(horizontal: false, vertical: true)
-            .disabled(controls.fieldIsDisabled || session.isVoiceBusy)
+            // Hold to talk keeps the field, and so the keyboard, while the mic
+            // works; the words it writes are the only edit until it's done.
+            .disabled(controls.fieldIsDisabled || (session.isVoiceBusy && !usesPrimaryAction))
             .submitLabel(controls.submitsOnReturn ? .send : .return)
             .onSubmit {
                 guard controls.submitsOnReturn, onStop == nil else { return }
@@ -276,10 +330,26 @@ struct AidenComposerSurface<
             }
     }
 
+    /// While dictation writes the field, typing waits for it.
+    private var fieldText: Binding<String> {
+        guard usesPrimaryAction else { return $session.text }
+        return Binding(
+            get: { session.text },
+            set: { newValue in
+                guard !session.isVoiceBusy else { return }
+                session.text = newValue
+            }
+        )
+    }
+
     @ViewBuilder
     private var actions: some View {
-        mic
-        runControls
+        if usesPrimaryAction {
+            holdToTalkActions
+        } else {
+            mic
+            runControls
+        }
     }
 
     @ViewBuilder
@@ -291,16 +361,28 @@ struct AidenComposerSurface<
         }
     }
 
+    /// Send turns into Stop in place while a run goes, so the button never
+    /// moves under the thumb (`AidenComposerPrimaryAction`).
     @ViewBuilder
     private var runControls: some View {
-        if let onStop {
+        if onStop != nil {
             busyControl
-            AidenComposerStopButton(label: controls.stopLabel, isEnabled: controls.canStop, action: onStop)
+        }
+        // The idle action (live voice) stands in for Send only while the
+        // field is empty and nothing runs; otherwise Send and Stop share
+        // one place.
+        if onStop == nil, let idle = controls.idleAction, let onIdleAction,
+           !session.hasContent, !session.isRecording {
+            AidenComposerIdleActionButton(idle: idle, action: onIdleAction)
         } else {
-            AidenComposerSendButton(
-                label: controls.sendLabel,
-                isEnabled: controls.canSend ?? session.hasContent,
-                action: send
+            AidenComposerPrimaryAction(
+                state: onStop == nil
+                    ? .send(isEnabled: controls.canSend ?? session.hasContent)
+                    : .stop(isEnabled: controls.canStop),
+                onSend: send,
+                onStop: { onStop?() },
+                sendLabel: controls.sendLabel,
+                stopLabel: controls.stopLabel
             )
         }
     }
@@ -325,13 +407,103 @@ struct AidenComposerSurface<
             .frame(width: actionSize, height: actionSize)
         }
         .disabled(!session.isRecording && (!controls.micIsEnabled || session.isVoiceBusy))
-        .accessibilityLabel(session.isRecording ? "Stop voice input" : "Start voice input")
+        .accessibilityLabel(session.isRecording ? String(localized: "Stop voice input") : controls.micLabel)
+        .accessibilityHint(session.isRecording ? "" : controls.micHint ?? "")
     }
 
     /// Dictation ends before Send reads the words, so nothing lands after it.
     private func send() {
         session.stopVoice()
         onSend()
+    }
+
+    // MARK: Hold to talk
+
+    /// A run's Stop keeps the usual controls.
+    private var usesPrimaryAction: Bool { config.holdToTalk && onStop == nil }
+
+    @ViewBuilder
+    private var holdToTalkActions: some View {
+        if session.isRecording {
+            AidenAudioLevelMeter(levels: session.audioLevels, maxHeight: 20)
+                .padding(.horizontal, AidenSpacing.xs)
+                // As tall as Talk, so a bottom-aligned row centres it on Stop.
+                .frame(height: actionSize)
+                .transition(reduceMotion ? .identity : .opacity)
+        } else if config.showsMic, controls.offersMic {
+            dictateButton
+        }
+        // Live voice takes Talk's place while the field is empty, as it takes
+        // Send's in a chat; the mic beside it still dictates.
+        if let idle = controls.idleAction, let onIdleAction,
+           !session.hasContent, !session.isRecording {
+            AidenComposerIdleActionButton(idle: idle, action: onIdleAction)
+        } else {
+            holdToTalkPrimaryAction
+        }
+    }
+
+    private var holdToTalkPrimaryAction: some View {
+        AidenComposerPrimaryAction(
+            state: .resolve(
+                hasText: session.hasContent,
+                canSend: controls.canSend ?? session.hasContent,
+                isRunning: false,
+                canStop: false,
+                // Talk stays put while the mic starts, so a hold isn't cut short.
+                voiceAvailable: config.showsMic && controls.offersMic && controls.micIsEnabled,
+                isRecording: session.isRecording
+            ),
+            onSend: send,
+            onTalkTap: talkTapped,
+            onHoldBegan: { Task { await session.beginHoldToTalk() } },
+            onHoldEnded: { Task { await session.endHoldToTalk() } },
+            onDictate: dictate,
+            sendLabel: controls.sendLabel,
+            talkLabel: controls.micLabel,
+            talkHint: controls.micHint
+        )
+    }
+
+    /// The mic beside Talk dictates with a tap, the way a hold does, for
+    /// anyone who'd rather not hold, VoiceOver among them.
+    private var dictateButton: some View {
+        Button(action: dictate) {
+            Image(systemName: "mic")
+                .font(.body.weight(.medium))
+                .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
+                .frame(width: actionSize, height: actionSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .disabled(!controls.micIsEnabled || session.isVoiceBusy)
+        .accessibilityLabel(Text("Dictate"))
+        .accessibilityHint(Text("Turns what you say into text in the field."))
+    }
+
+    private func dictate() {
+        guard !session.isVoiceBusy else { return }
+        Task { await session.toggleVoice() }
+    }
+
+    private func endAbandonedHold() {
+        guard session.isHoldingToTalk else { return }
+        Task { await session.endHoldToTalk() }
+    }
+
+    /// A tap while recording ends it and keeps the words; otherwise it's the
+    /// mic's own action (Home's voice chat), once the mic is free.
+    private func talkTapped() {
+        if session.isRecording {
+            Task { await session.toggleVoice() }
+        } else if session.isVoiceBusy {
+            return
+        } else if let onToggleVoice {
+            onToggleVoice()
+        } else {
+            Task { await session.toggleVoice() }
+        }
     }
 }
 
@@ -352,6 +524,26 @@ struct AidenComposerSendButton: View {
         .buttonStyle(AidenSolidFillButtonStyle(shape: Circle()))
         .disabled(!isEnabled)
         .accessibilityLabel(label)
+    }
+}
+
+/// The idle action in Send's place, in Send's own filled circle.
+struct AidenComposerIdleActionButton: View {
+    @AidenComposerActionSize private var actionSize
+    let idle: AidenComposerIdleAction
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: idle.systemImage)
+                .font(.body.weight(.semibold))
+                .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
+                .frame(width: actionSize, height: actionSize)
+        }
+        .buttonStyle(AidenSolidFillButtonStyle(shape: Circle()))
+        .accessibilityLabel(idle.label)
+        .accessibilityHint(idle.hint)
+        .accessibilityIdentifier(idle.identifier)
     }
 }
 
@@ -378,27 +570,50 @@ struct AidenComposerStopButton: View {
     }
 }
 
-/// The +: Files, Camera and Photos. It reports its center so the picker can
-/// grow out of it, in the conversation's own coordinate space.
+/// Top edge of the composer surface in the conversation's attachment coordinate
+/// space, so floating overlays anchor cleanly above stacked or multi-line drafts.
+struct AidenComposerTopYPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// The +: Files, Camera and Photos on tap; instant quick-photo strip on press
+/// and hold. It reports its center so overlays can grow out of it, in the
+/// conversation's own coordinate space.
 struct AidenComposerAttachButton: View {
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.aidenReduceMotion) private var reduceMotion
     @AidenComposerActionSize private var actionSize
     let isOpen: Bool
     let isBusy: Bool
-    /// False while the upload bar shows progress: it is then the only spinner.
+    /// False while an inline upload card already carries progress.
     let showsSpinner: Bool
     let hint: String
     let coordinateSpace: String
     let action: () -> Void
+    var onLongPress: (() -> Void)? = nil
+
+    @State private var suppressNextTap = false
+    @State private var longPressFeedbackSequence = 0
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            if suppressNextTap {
+                suppressNextTap = false
+                return
+            }
+            action()
+        } label: {
             Image(systemName: "plus")
                 .font(.title3.weight(.medium))
                 .dynamicTypeSize(...AidenComposerLayout.largestGlyphSize)
                 .foregroundStyle(palette.foreground)
                 .frame(width: actionSize, height: actionSize)
                 .rotationEffect(.degrees(isOpen ? 45 : 0))
+                .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.1), value: isOpen)
                 .opacity(isBusy ? 0.48 : 1)
                 .overlay(alignment: .bottomTrailing) {
                     if isBusy, showsSpinner {
@@ -410,19 +625,75 @@ struct AidenComposerAttachButton: View {
                 }
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AidenAttachButtonPressStyle(
+            reduceMotion: reduceMotion,
+            onPressEnded: {
+                guard suppressNextTap else { return }
+                DispatchQueue.main.async { suppressNextTap = false }
+            }
+        ))
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.32, maximumDistance: 18)
+                .onEnded { _ in
+                    guard !isOpen, let onLongPress else { return }
+                    suppressNextTap = true
+                    longPressFeedbackSequence &+= 1
+                    onLongPress()
+                },
+            including: (!isOpen && onLongPress != nil) ? .all : .none
+        )
+        .sensoryFeedback(
+            .impact(flexibility: .soft, intensity: 0.7),
+            trigger: longPressFeedbackSequence
+        )
         .accessibilityLabel("Add attachment")
         .accessibilityValue(isOpen ? "Open" : "Closed")
         .accessibilityHint(hint)
+        .accessibilityActions {
+            if !isOpen, let onLongPress {
+                Button("Quick attach photo", action: onLongPress)
+            }
+        }
+        .onChange(of: isOpen) { _, open in
+            if !open { suppressNextTap = false }
+        }
         .background {
             GeometryReader { proxy in
                 let frame = proxy.frame(in: .named(coordinateSpace))
+                let quantized = CGPoint(
+                    x: (frame.midX * 2).rounded() / 2,
+                    y: (frame.midY * 2).rounded() / 2
+                )
                 Color.clear.preference(
                     key: AidenAttachmentButtonCenterPreferenceKey.self,
-                    value: CGPoint(x: frame.midX, y: frame.midY)
+                    value: quantized
                 )
             }
         }
+    }
+}
+
+/// Local press bloom on the `+` button without turning the outer composer glass
+/// container `.interactive()` (which would recompute Liquid Glass during streaming).
+private struct AidenAttachButtonPressStyle: ButtonStyle {
+    @Environment(\.aidenPalette) private var palette
+    let reduceMotion: Bool
+    let onPressEnded: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                palette.foreground.opacity(configuration.isPressed ? 0.12 : 0),
+                in: Circle()
+            )
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 1.07 : 1)
+            .animation(
+                reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.15),
+                value: configuration.isPressed
+            )
+            .onChange(of: configuration.isPressed) { wasPressed, isPressed in
+                if wasPressed, !isPressed { onPressEnded() }
+            }
     }
 }
 

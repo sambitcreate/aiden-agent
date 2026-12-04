@@ -33,6 +33,7 @@ import { MessageList } from "../components/message-list";
 import { ChatApprovalCard } from "../components/chat-approval-card";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
 import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
+import { persistedChatWorkspaceId } from "../shared/chat-workspace";
 import {
   chatsApi,
   createChatTurnId,
@@ -46,6 +47,7 @@ import {
   type ApprovalPrompt,
   type GenerationHandle,
 } from "../lib/ipc";
+import { animationFrame } from "../lib/hosts/frame-scheduler";
 import { queryKeys } from "../lib/queries";
 import { newChatUuid } from "../shared/chat-identity";
 import { applyChatMetadataUpdate } from "../shared/chat-metadata-update";
@@ -216,6 +218,17 @@ export function FloatingChatApp() {
   const popoverShrinkTimerRef = React.useRef<number | null>(null);
   const streamedTextRef = React.useRef("");
   const streamedReasoningRef = React.useRef("");
+  // Deltas arrive per token; the visible text and reasoning catch up once per frame.
+  const streamFrameRef = React.useRef<{
+    cancel: () => void;
+    text: boolean;
+    reasoning: boolean;
+  } | null>(null);
+  const cancelStreamFrame = React.useCallback(() => {
+    streamFrameRef.current?.cancel();
+    streamFrameRef.current = null;
+  }, []);
+  React.useEffect(() => cancelStreamFrame, [cancelStreamFrame]);
   const queuedMessagesRef = React.useRef<HandoffQueuedMessage[]>([]);
   queuedMessagesRef.current = queuedMessages;
   const chatRef = React.useRef<Chat | null>(null);
@@ -246,6 +259,7 @@ export function FloatingChatApp() {
   );
 
   const clearStreamingState = React.useCallback(() => {
+    cancelStreamFrame();
     generationRef.current = null;
     streamedTextRef.current = "";
     streamedReasoningRef.current = "";
@@ -259,7 +273,7 @@ export function FloatingChatApp() {
     setApprovals([]);
     setQuestionnaire(null);
     setQuestionnaireSubmitting(false);
-  }, []);
+  }, [cancelStreamFrame]);
 
   const resetToStarter = React.useCallback(
     (options: { cancelActive?: boolean } = {}) => {
@@ -487,8 +501,27 @@ export function FloatingChatApp() {
       modelChoice: { providerId: string; model: string; thinkingLevel?: GenerationThinkingLevel },
     ) => {
       const intent = (generationIntentRef.current += 1);
+      cancelStreamFrame();
       streamedTextRef.current = "";
       streamedReasoningRef.current = "";
+      const scheduleStreamFlush = (part: "text" | "reasoning") => {
+        const pending = streamFrameRef.current;
+        if (pending) {
+          pending[part] = true;
+          return;
+        }
+        const next = {
+          text: part === "text",
+          reasoning: part === "reasoning",
+          cancel: animationFrame(() => {
+            if (streamFrameRef.current === next) streamFrameRef.current = null;
+            if (generationIntentRef.current !== intent) return;
+            if (next.text) setStreamingText(streamedTextRef.current);
+            if (next.reasoning) setStreamingReasoning(streamedReasoningRef.current);
+          }),
+        };
+        streamFrameRef.current = next;
+      };
       setError(null);
       setStreamingText("");
       setStreamingReasoning(null);
@@ -513,10 +546,11 @@ export function FloatingChatApp() {
           onDelta: (delta) => {
             if (generationIntentRef.current !== intent) return;
             streamedTextRef.current += delta;
-            setStreamingText(streamedTextRef.current);
+            scheduleStreamFlush("text");
           },
           onReset: () => {
             if (generationIntentRef.current !== intent) return;
+            cancelStreamFrame();
             streamedTextRef.current = "";
             streamedReasoningRef.current = "";
             setStreamingText("");
@@ -525,7 +559,7 @@ export function FloatingChatApp() {
           onReasoningDelta: (delta) => {
             if (generationIntentRef.current !== intent) return;
             streamedReasoningRef.current += delta;
-            setStreamingReasoning(streamedReasoningRef.current);
+            scheduleStreamFlush("reasoning");
           },
           onTimeline: (next) => {
             if (generationIntentRef.current !== intent) return;
@@ -610,7 +644,7 @@ export function FloatingChatApp() {
         }
       });
     },
-    [clearStreamingState],
+    [cancelStreamFrame, clearStreamingState],
   );
 
   // Drain next queued follow-up automatically once idle and without errors.
@@ -1301,6 +1335,10 @@ export function FloatingChatApp() {
           onOpenChange={setAttachDialogOpen}
           chatId={chat.id}
           workspaces={workspaces}
+          {...(() => {
+            const source = workspaces.find((ws) => ws.id === persistedChatWorkspaceId(chat.workspaceId));
+            return source ? { sourceWorkspace: source } : {};
+          })()}
           beforeAttach={() => void quickChatApi.suppressBlur(10_000).catch(() => undefined)}
           onWorkspaceCreated={() => {
             void qc.invalidateQueries({ queryKey: queryKeys.workspaces });

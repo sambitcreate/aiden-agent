@@ -217,6 +217,15 @@ final class AidenChatViewModel {
     @ObservationIgnored private var composerGeneration: UInt64 = 0
     @ObservationIgnored private var didConsumeVoiceLaunch = false
     @ObservationIgnored private var didConsumeCameraLaunch = false
+    /// Home's Send, waiting for this chat to be able to send it.
+    @ObservationIgnored private var launchSendPrompt: String?
+    /// Home handed this chat its words to send. They also sit in the stored
+    /// draft (seeded so a launch that ends early keeps them), so the stored
+    /// draft must never come back into the composer over them.
+    @ObservationIgnored private var hasLaunchSend = false
+    /// Home's send, held so it is owned rather than detached. Never cancelled:
+    /// the send outlives the view that started it.
+    @ObservationIgnored private var launchSendTask: Task<Void, Never>?
     @ObservationIgnored private var uploadTask: Task<Int, Never>?
     @ObservationIgnored var ownedUploadReferences: [String: (AidenAttachmentReference, AidenRemoteRequestContext, AidenRemoteClient)] = [:]
     @ObservationIgnored private var attachmentCleanupTasks: [String: Task<Void, Never>] = [:]
@@ -228,6 +237,9 @@ final class AidenChatViewModel {
 
     private(set) var chat: AidenChat
     private(set) var catalog: AidenModelCatalog?
+    /// A catalog read has finished, landed or failed. Home's Send waits for
+    /// it so the Agent Slider stop the sheet showed is the one that sends.
+    private(set) var hasSettledModelCatalog = false
     private(set) var isLoading = false
     /// The Mac holds visible messages older than the first one on screen.
     private(set) var hasOlderMessages = false
@@ -342,6 +354,15 @@ final class AidenChatViewModel {
             if pendingAttachments != oldValue { composerGeneration &+= 1 }
         }
     }
+    /// Shared staging store keeping in-flight cards and zero-flash preview handoffs.
+    let attachmentStagingStore = AidenAttachmentStagingStore()
+    var stagingAttachments: [AidenStagingAttachment] { attachmentStagingStore.items }
+    @ObservationIgnored private var activeStagingBatchID: UUID?
+    /// Active and unwinding staging workers keyed by batch ID; joined by `onRemovalCleanup`
+    /// and never awaiting `joinDeferredUploadRevocation()`.
+    @ObservationIgnored private var stagingWorkerTasks: [UUID: Task<Void, Never>] = [:]
+    /// Batch IDs whose already-promoted references survive user Stop / chat leave.
+    @ObservationIgnored private var batchesKeepingStagedOnCancel: Set<UUID> = []
     private(set) var isUploadingAttachment = false
     /// How far the attachments being uploaded have got; nil while none are.
     private(set) var uploadProgress: AidenUploadProgress?
@@ -507,8 +528,13 @@ final class AidenChatViewModel {
         let draftInstanceId = owner.instanceId
         let draftChatId = chat.id
         lifetime.onRemovalCleanup = { @MainActor [weak self] in
-            // The worker never initiates purge itself, so joining it cannot
-            // create an upload -> purge -> upload dependency cycle.
+            // Neither worker awaits `joinDeferredUploadRevocation()`, so joining
+            // them cannot create an upload -> purge -> upload deadlock on 401.
+            while let workers = self?.stagingWorkerTasks.values, !workers.isEmpty {
+                let snapshot = Array(workers)
+                for worker in snapshot { worker.cancel() }
+                for worker in snapshot { await worker.value }
+            }
             let uploading = self?.uploadTask
             uploading?.cancel()
             _ = await uploading?.value
@@ -547,6 +573,7 @@ final class AidenChatViewModel {
         terminalReconciliationTask?.cancel()
         draftPersistenceTask?.cancel()
         attachmentPreparationTask?.cancel()
+        stagingWorkerTasks.values.forEach { $0.cancel() }
         runInputReceiptTask?.cancel()
         uploadTask?.cancel()
         skillCatalogTask?.cancel()
@@ -568,8 +595,19 @@ final class AidenChatViewModel {
         draftSession = nil
         draftGeneration &+= 1
         composerGeneration &+= 1
-        cancelAttachmentPreparation()
+        // Cancel all active and unwinding staging workers without removing them
+        // from `stagingWorkerTasks` so `onRemovalCleanup` joins every cleanup.
+        batchesKeepingStagedOnCancel = []
+        attachmentStagingStore.resetAll()
+        attachmentPreparationTask?.cancel()
+        attachmentPreparationTask = nil
+        attachmentPreparationID = nil
+        activeStagingBatchID = nil
+        stagingWorkerTasks.values.forEach { $0.cancel() }
         uploadTask?.cancel()
+        isUploadingAttachment = false
+        uploadProgressID = nil
+        uploadProgress = nil
         pendingAttachments = []
         runInputReceiptTask?.cancel()
         runInputReceipt = nil
@@ -813,7 +851,7 @@ final class AidenChatViewModel {
         guard !isReadOnlyPresentation, !isRemoved, pendingSend == nil, sendRecoveryError == nil else { return false }
         return (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty) &&
         isConnected && coordinator.isLive(owner)
-            && !isStarting && !isRestoringStream && activeStreamID == nil && !isPreparingAttachments && !isUploadingAttachment && !isStreaming && hasTurnModelAuthority
+            && !isStarting && !isRestoringStream && activeStreamID == nil && !isPreparingAttachments && !isUploadingAttachment && stagingAttachments.isEmpty && !isStreaming && hasTurnModelAuthority
     }
 
     var selectedProvider: AidenProvider? {
@@ -1016,7 +1054,11 @@ final class AidenChatViewModel {
             guard !isRemoved, coordinator.isLive(context) else { return }
             draftSession = session
             await pendingSendCoordinator.load(session: session, deviceId: context.deviceId)
-            if draft.isEmpty, pendingAttachments.isEmpty, !isPreparingAttachments, !isUploadingAttachment, !isStarting,
+            if hasLaunchSend {
+                // The launch send owns the composer: the stored copy becomes
+                // whatever the composer holds now (empty once it has sent).
+                _ = try? await draftStore.save(draft, session: session)
+            } else if draft.isEmpty, pendingAttachments.isEmpty, !isPreparingAttachments, !isUploadingAttachment, !isStarting,
                let savedDraft = await draftStore.load(session: session) {
                 guard !isRemoved, coordinator.isLive(context), draftSession == session else { return }
                 // Disk access yields the main actor while the composer remains
@@ -1100,17 +1142,24 @@ final class AidenChatViewModel {
     }
 
     private func refreshModelCatalog(context: AidenRemoteRequestContext) async {
+        // A new read holds Home's queued send until it lands or genuinely fails.
+        // Only this read, still current and not cancelled, may release it: a
+        // superseded load unwinding must not send without the Agent Slider stop.
+        hasSettledModelCatalog = false
         do {
             let remoteCatalog = try await coordinator.remoteClient(for: context).modelCatalog()
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
             catalog = remoteCatalog
             // Resolve against the live selection, never the values captured at load.
             resolveModelSelection()
+            hasSettledModelCatalog = true
         } catch {
             clearProgressStateIfCredentialRevoked(error)
             if await coordinator.handleCredentialRevocation(error, context: context) { return }
+            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else { return }
             // An optional catalog failure must not replace a readable transcript
             // with a load error or discard the last usable model choices.
+            hasSettledModelCatalog = true
         }
     }
 
@@ -1963,6 +2012,7 @@ final class AidenChatViewModel {
                 }
             }
             guard !isRemoved else { return }
+            attachmentStagingStore.prunePendingMetadata(keeping: Set(pendingAttachments.map(\.id)))
             for reference in submittedAttachments { ownedUploadReferences.removeValue(forKey: reference.id) }
             let stream = AidenChatCache.ActiveStream(
                 deviceId: context.deviceId,
@@ -2160,10 +2210,357 @@ final class AidenChatViewModel {
         return task
     }
 
+    /// Synchronously inserts optimistic staging cards and prepares/uploads each
+    /// item sequentially with per-card circular progress and per-item cancel.
+    @discardableResult
+    func stageAndUploadAttachments(_ items: [AidenAttachmentStageItem]) -> Task<Void, Never>? {
+        guard !isReadOnlyPresentation, !isRemoved, !items.isEmpty else { return nil }
+        let capacity = max(0, 10 - pendingAttachments.count - attachmentStagingStore.count)
+        guard capacity > 0,
+              isConnected, !isPreparingAttachments, !isUploadingAttachment, attachmentStagingStore.isEmpty,
+              !isStarting, !isStreaming,
+              let context = liveOwner,
+              let uploadClient = try? coordinator.remoteClient(for: context) else { return nil }
+
+        let accepted = Array(items.prefix(capacity))
+        let overflowFailures = max(0, items.count - capacity)
+        let imageWriteToken = cache.reserveChatWrite()
+        let rawImages = ownerServer?.supportsRawUploads == true
+
+        composerGeneration &+= 1
+        presentedError = nil
+        attachmentStagingStore.beginBatch(accepted)
+
+        let preparationID = UUID()
+        let progressID = UUID()
+        attachmentPreparationID = preparationID
+        activeStagingBatchID = preparationID
+        uploadProgressID = progressID
+
+        // Inner worker: joined by `onRemovalCleanup`; records deferred revocation
+        // without awaiting `joinDeferredUploadRevocation()` to prevent 401 self-deadlock.
+        let worker = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                stagingWorkerTasks.removeValue(forKey: preparationID)
+                batchesKeepingStagedOnCancel.remove(preparationID)
+                if activeStagingBatchID == preparationID {
+                    activeStagingBatchID = nil
+                    isUploadingAttachment = false
+                    attachmentStagingStore.finishBatch()
+                }
+                if uploadProgressID == progressID {
+                    uploadProgressID = nil
+                    uploadProgress = nil
+                }
+            }
+
+            var failedCount = overflowFailures
+            var promotedReferences: [AidenAttachmentReference] = []
+
+            for (index, item) in accepted.enumerated() {
+                if isRemoved || Task.isCancelled || !coordinator.isLive(context) {
+                    await cleanupCancelledStagedBatch(
+                        promoted: promotedReferences,
+                        unpromoted: nil,
+                        batchID: preparationID,
+                        context: context
+                    )
+                    return
+                }
+                if attachmentStagingStore.isCancelled(item.id) {
+                    attachmentStagingStore.removeStagingItem(id: item.id)
+                    continue
+                }
+                attachmentStagingStore.setPhase(.preparing, for: item.id)
+
+                let prepareCancelBox = AidenStageCancelBox()
+                let prepareTask = Task { @MainActor [weak self] in
+                    try await item.prepare(
+                        { progress in
+                            prepareCancelBox.attach(progress: progress)
+                        },
+                        { preview in
+                            self?.attachmentStagingStore.setPreview(preview, for: item.id)
+                        }
+                    )
+                }
+                prepareCancelBox.attach { prepareTask.cancel() }
+                attachmentStagingStore.registerActiveCancel(for: item.id, box: prepareCancelBox)
+
+                let upload: AidenAttachmentUpload
+                do {
+                    upload = try await withTaskCancellationHandler {
+                        try await prepareTask.value
+                    } onCancel: {
+                        prepareCancelBox.cancel()
+                    }
+                } catch let error where aidenIsCancellation(error) {
+                    attachmentStagingStore.clearActiveCancel(for: item.id)
+                    if attachmentStagingStore.isCancelled(item.id) {
+                        attachmentStagingStore.removeStagingItem(id: item.id)
+                        continue
+                    }
+                    await cleanupCancelledStagedBatch(
+                        promoted: promotedReferences,
+                        unpromoted: nil,
+                        batchID: preparationID,
+                        context: context
+                    )
+                    return
+                } catch {
+                    attachmentStagingStore.clearActiveCancel(for: item.id)
+                    attachmentStagingStore.removeStagingItem(id: item.id)
+                    if attachmentStagingStore.isCancelled(item.id) { continue }
+                    if isRemoved || Task.isCancelled || !coordinator.isLive(context) {
+                        await cleanupCancelledStagedBatch(
+                            promoted: promotedReferences,
+                            unpromoted: nil,
+                            batchID: preparationID,
+                            context: context
+                        )
+                        return
+                    }
+                    failedCount += 1
+                    continue
+                }
+                attachmentStagingStore.clearActiveCancel(for: item.id)
+
+                if attachmentStagingStore.isCancelled(item.id) {
+                    attachmentStagingStore.removeStagingItem(id: item.id)
+                    continue
+                }
+                if isRemoved || Task.isCancelled || !coordinator.isLive(context) {
+                    await cleanupCancelledStagedBatch(
+                        promoted: promotedReferences,
+                        unpromoted: nil,
+                        batchID: preparationID,
+                        context: context
+                    )
+                    return
+                }
+
+                if activeStagingBatchID == preparationID {
+                    isUploadingAttachment = true
+                    uploadProgress = AidenUploadProgress(index: index, count: accepted.count, fraction: 0)
+                }
+                attachmentStagingStore.setPhase(.uploading(0), for: item.id)
+                let percentGate = AidenMonotonicPercentGate()
+
+                let uploadCancelBox = AidenStageCancelBox()
+                let itemUploadTask = Task {
+                    try await uploadClient.uploadAttachment(
+                        chatId: chat.id,
+                        upload: upload,
+                        rawImages: rawImages,
+                        progress: { [weak self] fraction in
+                            guard let acceptedFraction = percentGate.accept(fraction) else { return }
+                            Task { @MainActor in
+                                self?.recordUploadProgress(acceptedFraction, index: index, id: progressID)
+                                self?.attachmentStagingStore.setPhase(.uploading(acceptedFraction), for: item.id)
+                            }
+                        }
+                    )
+                }
+                uploadCancelBox.attach { itemUploadTask.cancel() }
+                attachmentStagingStore.registerActiveCancel(for: item.id, box: uploadCancelBox)
+
+                do {
+                    let reference = try await withTaskCancellationHandler {
+                        try await itemUploadTask.value
+                    } onCancel: {
+                        uploadCancelBox.cancel()
+                    }
+                    attachmentStagingStore.clearActiveCancel(for: item.id)
+                    guard reference.isValid() else { throw AidenRemoteClientError.invalidResponse }
+                    ownedUploadReferences[reference.id] = (reference, context, uploadClient)
+
+                    if attachmentStagingStore.isCancelled(item.id) {
+                        attachmentStagingStore.removeStagingItem(id: item.id)
+                        await cleanupOwnedAttachment(reference.id)
+                        continue
+                    }
+                    if isRemoved || Task.isCancelled || !coordinator.isLive(context) {
+                        await cleanupCancelledStagedBatch(
+                            promoted: promotedReferences,
+                            unpromoted: reference,
+                            batchID: preparationID,
+                            context: context
+                        )
+                        return
+                    }
+
+                    var fallbackPreview: UIImage?
+                    if attachmentStagingStore.item(for: item.id)?.previewImage == nil,
+                       case .image(_, _, let data) = upload {
+                        fallbackPreview = await AidenPickedPhotoItemLoader.makeThumbnailAsync(from: data)
+                    }
+                    if attachmentStagingStore.isCancelled(item.id) {
+                        attachmentStagingStore.removeStagingItem(id: item.id)
+                        await cleanupOwnedAttachment(reference.id)
+                        continue
+                    }
+                    if isRemoved || Task.isCancelled || !coordinator.isLive(context) {
+                        await cleanupCancelledStagedBatch(
+                            promoted: promotedReferences,
+                            unpromoted: reference,
+                            batchID: preparationID,
+                            context: context
+                        )
+                        return
+                    }
+
+                    attachmentStagingStore.promote(
+                        stagingID: item.id,
+                        to: reference.id,
+                        fallbackPreview: fallbackPreview
+                    )
+                    pendingAttachments.append(reference)
+                    promotedReferences.append(reference)
+
+                    if case .image(_, let mimeType, let data) = upload {
+                        let attachment = AidenMessageAttachment(
+                            id: reference.id,
+                            name: reference.name,
+                            mimeType: mimeType,
+                            kind: .image,
+                            size: reference.size
+                        )
+                        if isRemoved || Task.isCancelled {
+                            await cleanupCancelledStagedBatch(
+                                promoted: promotedReferences,
+                                unpromoted: nil,
+                                batchID: preparationID,
+                                context: context
+                            )
+                            return
+                        }
+                        _ = try? await cache.saveAttachmentImage(
+                            data,
+                            instanceId: instanceId,
+                            deviceId: context.deviceId,
+                            chatId: chat.id,
+                            attachment: attachment,
+                            writeToken: imageWriteToken
+                        )
+                        if isRemoved || Task.isCancelled {
+                            await cleanupCancelledStagedBatch(
+                                promoted: promotedReferences,
+                                unpromoted: nil,
+                                batchID: preparationID,
+                                context: context
+                            )
+                            return
+                        }
+                    }
+                } catch let error where aidenIsCancellation(error) {
+                    attachmentStagingStore.clearActiveCancel(for: item.id)
+                    if attachmentStagingStore.isCancelled(item.id) {
+                        attachmentStagingStore.removeStagingItem(id: item.id)
+                        continue
+                    }
+                    await cleanupCancelledStagedBatch(
+                        promoted: promotedReferences,
+                        unpromoted: nil,
+                        batchID: preparationID,
+                        context: context
+                    )
+                    return
+                } catch {
+                    attachmentStagingStore.clearActiveCancel(for: item.id)
+                    attachmentStagingStore.removeStagingItem(id: item.id)
+                    if attachmentStagingStore.isCancelled(item.id) { continue }
+                    if deferUploadRevocation(error, context: context) {
+                        return
+                    }
+                    if isRemoved || Task.isCancelled || !coordinator.isLive(context) {
+                        await cleanupCancelledStagedBatch(
+                            promoted: promotedReferences,
+                            unpromoted: nil,
+                            batchID: preparationID,
+                            context: context
+                        )
+                        return
+                    }
+                    failedCount += 1
+                }
+            }
+
+            guard !isRemoved, !Task.isCancelled, coordinator.isLive(context),
+                  activeStagingBatchID == preparationID else { return }
+            if failedCount > 0 {
+                presentedError = failedCount == 1
+                    ? String(localized: "One selected attachment could not be added. Other attachments are still ready to send.")
+                    : String(localized: "\(failedCount) selected attachments could not be added. Other attachments are still ready to send.")
+                coordinator.haptics.play(promotedReferences.isEmpty ? .error : .warning, scope: hapticScope)
+            }
+        }
+        stagingWorkerTasks[preparationID] = worker
+
+        // Outer task: awaits the worker, clears preparation gate, then joins
+        // any deferred 401 revocation outside `onRemovalCleanup`'s awaited task.
+        let task = Task { [weak self] in
+            await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self else { return }
+            if attachmentPreparationID == preparationID {
+                attachmentPreparationID = nil
+                attachmentPreparationTask = nil
+            }
+            await joinDeferredUploadRevocation()
+        }
+        attachmentPreparationTask = task
+        return task
+    }
+
+    private func cleanupCancelledStagedBatch(
+        promoted: [AidenAttachmentReference],
+        unpromoted: AidenAttachmentReference?,
+        batchID: UUID,
+        context: AidenRemoteRequestContext
+    ) async {
+        // An unpromoted upload that raced cancellation is always cleaned up on the Mac.
+        if let unpromoted {
+            await cleanupOwnedAttachment(unpromoted.id)
+        }
+        // User Stop / leaving chat preserves already-promoted items (even if Send
+        // already moved them out of `pendingAttachments`); removal/revocation cleans all.
+        let keepPromoted = !isRemoved
+            && coordinator.isLive(context)
+            && batchesKeepingStagedOnCancel.contains(batchID)
+        guard !keepPromoted else { return }
+        for reference in promoted {
+            await cleanupOwnedAttachment(reference.id)
+        }
+    }
+
+    /// Cancels one in-flight or queued staging card without discarding already-staged attachments.
+    func cancelStagingAttachment(id: UUID) {
+        attachmentStagingStore.cancelItem(id: id)
+    }
+
+    func pendingAttachmentPreviewImage(for attachment: AidenAttachmentReference) -> UIImage? {
+        attachmentStagingStore.previewImage(for: attachment.id)
+    }
+
     func cancelAttachmentPreparation() {
+        if !isRemoved, let batchID = activeStagingBatchID {
+            batchesKeepingStagedOnCancel.insert(batchID)
+        }
+        attachmentStagingStore.cancelAll()
+        activeStagingBatchID = nil
         attachmentPreparationTask?.cancel()
         attachmentPreparationTask = nil
         attachmentPreparationID = nil
+        stagingWorkerTasks.values.forEach { $0.cancel() }
+        if uploadTask == nil {
+            isUploadingAttachment = false
+            uploadProgressID = nil
+            uploadProgress = nil
+        }
     }
 
     @discardableResult
@@ -2329,7 +2726,7 @@ final class AidenChatViewModel {
     /// Stop on the progress bar: the upload in flight is dropped; what already
     /// reached the Mac stays ready to send, as on Android.
     func cancelUploads() {
-        guard isUploadingAttachment else { return }
+        guard isUploadingAttachment || isPreparingAttachments || !stagingAttachments.isEmpty else { return }
         stopKeepsStagedUploads = true
         cancelAttachmentPreparation()
         uploadTask?.cancel()
@@ -2349,6 +2746,7 @@ final class AidenChatViewModel {
         if let cleanup = attachmentCleanupTasks[id] { await cleanup.value; return }
         guard let (reference, context, cleanupClient) = ownedUploadReferences.removeValue(forKey: id) else { return }
         pendingAttachments.removeAll { $0.id == id }
+        attachmentStagingStore.removePendingMetadata(for: id)
         let cleanup = Task { @MainActor [self] in
             await cache.removeAttachmentImage(instanceId: instanceId, deviceId: context.deviceId, chatId: chat.id, attachmentId: reference.id)
             do {
@@ -2467,6 +2865,39 @@ final class AidenChatViewModel {
         guard !isReadOnlyPresentation, !isRemoved, isConnected, !isStreaming, pendingQuestion == nil,
               liveOwner != nil, !Task.isCancelled else { return }
         await start()
+    }
+
+    /// Home's Send: `prompt` goes in the composer now and is sent once the
+    /// chat can send (`sendForLaunch()`), with no second press.
+    func queueLaunchSend(_ launch: AidenLaunchSend) {
+        let prompt = launch.prompt
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        launchSendPrompt = prompt
+        hasLaunchSend = true
+        // Home chose New worktree: the first message makes it, as the chip in
+        // the chat would. Send drops it with a reason if the chat stops
+        // qualifying first.
+        if launch.inNewWorktree { startsInNewWorktree = true }
+        if draft.isEmpty, pendingAttachments.isEmpty { draft = prompt }
+    }
+
+    /// The chat can send and knows its models: a send before the catalog
+    /// lands has no Agent Slider, so it would drop the stop Home showed.
+    var isReadyForLaunchSend: Bool {
+        canSend && (catalog != nil || hasSettledModelCatalog)
+    }
+
+    /// Sends Home's prompt the first time the chat can. Consumed then, so a
+    /// remount never sends it twice, and only sent while the composer still
+    /// holds exactly it: words the person changed in the meantime stay theirs.
+    func sendForLaunch() {
+        guard let prompt = launchSendPrompt, isReadyForLaunchSend else { return }
+        launchSendPrompt = nil
+        guard draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                == prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+              pendingAttachments.isEmpty else { return }
+        // Not the composer's task: the send outlives the view that started it.
+        launchSendTask = Task { await self.send() }
     }
 
     /// One-shot launch admission for opening the in-app camera picker from a

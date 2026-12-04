@@ -1,5 +1,6 @@
 import { localSupervisedBudgetMs, MAX_TIMER_DELAY_MS } from "../shared/local-speech-budget";
 import { voiceSetupMessage } from "../shared/voice-provider";
+import { cloudTranscriptionBudgetMs } from "./cloud-transcription-chunks";
 import { stripIpcErrorPrefix } from "./ipc-error";
 
 /** Invalidates async capture/transcription work when dictation is cancelled. */
@@ -33,7 +34,6 @@ export class DictationOperationGate {
   }
 }
 
-export const CLOUD_TRANSCRIPTION_BUDGET_MS = 45_000;
 export { MAX_TIMER_DELAY_MS };
 
 /**
@@ -42,7 +42,7 @@ export { MAX_TIMER_DELAY_MS };
  * `audioSeconds` is the recording length measured from capture start to stop.
  */
 export function transcriptionBudgetMs(provider: string, audioSeconds?: number): number {
-  if (provider !== "local") return CLOUD_TRANSCRIPTION_BUDGET_MS;
+  if (provider !== "local") return cloudTranscriptionBudgetMs(audioSeconds);
   return localSupervisedBudgetMs(typeof audioSeconds === "number" ? audioSeconds : 0);
 }
 

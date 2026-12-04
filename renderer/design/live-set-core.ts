@@ -1,6 +1,6 @@
 // Which design frames get a real iframe. Live iframes are expensive, so at
-// most six exist at once; every other file or artifact frame shows its last
-// snapshot. Pure, so it is tested without a DOM.
+// most six exist at once; every other file, artifact, app or component frame
+// shows its last snapshot. Pure, so it is tested without a DOM.
 
 import type { DesignFrame } from "../shared/design-canvas/schema";
 
@@ -15,7 +15,8 @@ export const DESIGN_LIVE_MIN_ZOOM = 0.25;
  */
 const KEEP_LIVE_BONUS = 1.5;
 
-const canBeLive = (frame: DesignFrame) => frame.kind === "file" || frame.kind === "artifact";
+const canBeLive = (frame: DesignFrame) =>
+  frame.kind === "file" || frame.kind === "artifact" || frame.kind === "app" || frame.kind === "component";
 
 export function selectLiveFrames(input: {
   frames: DesignFrame[];
@@ -26,10 +27,12 @@ export function selectLiveFrames(input: {
   selected: ReadonlySet<string>;
   entered: string | null;
   previous: ReadonlySet<string>;
+  /** False while the canvas region itself is hidden (e.g. stacked Chat mode). */
+  visible?: boolean;
 }): Set<string> {
   const { viewport, view } = input;
   const live = new Set<string>();
-  if (!(viewport.zoom >= DESIGN_LIVE_MIN_ZOOM)) return live;
+  if (input.visible === false || !(viewport.zoom >= DESIGN_LIVE_MIN_ZOOM)) return live;
   const candidates = input.frames.filter(canBeLive);
   const add = (id: string) => {
     if (live.size < DESIGN_LIVE_LIMIT) live.add(id);

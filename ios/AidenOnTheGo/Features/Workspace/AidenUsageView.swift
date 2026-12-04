@@ -1,514 +1,282 @@
 import SwiftUI
 
-/// Usage before its first read: the dashboard's outline, or an explanation
-/// when the machine can't be reached or the read failed.
-struct AidenUsagePendingView: View {
+/// Usage: one figure for this month (or the last 30 days on older computers),
+/// its days as a heatmap, spend by Bot, and the most used models, for All
+/// computers or one of them. All computers adds up each computer's own usage
+/// on the phone; a computer that can't answer shows its last figures, marked,
+/// and one with none is left out rather than counted as zero.
+struct AidenUsagePage: View {
+    @State private var model: AidenUsageOverviewModel
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    let isOffline: Bool
-    let failed: Bool
-    let retry: () -> Void
-    var unavailableMessage: LocalizedStringKey = "Usage appears once your computer is reachable."
-    var failedMessage: LocalizedStringKey = "Your computer didn't return usage this time."
-    var machinePicker: AidenNewWorkMachinePicker?
-
-    var body: some View {
-        Group {
-            if isOffline {
-                ContentUnavailableView(
-                    "Usage unavailable",
-                    systemImage: "chart.bar.xaxis",
-                    description: Text(unavailableMessage)
-                )
-            } else if failed {
-                ContentUnavailableView {
-                    Label("Usage couldn't load", systemImage: "chart.bar.xaxis")
-                } description: {
-                    Text(failedMessage)
-                } actions: {
-                    Button("Try again", action: retry)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: AidenSpacing.xl) {
-                    HStack(spacing: AidenSpacing.m) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            AidenBotSkeletonBlock(width: nil, height: 72, radius: AidenRadius.card, reduceMotion: reduceMotion)
-                        }
-                    }
-                    AidenBotSkeletonBlock(width: nil, height: 132, radius: AidenRadius.card, reduceMotion: reduceMotion)
-                    ForEach(0..<4, id: \.self) { _ in
-                        AidenBotSkeletonBlock(width: nil, height: 44, radius: AidenRadius.code, reduceMotion: reduceMotion)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(AidenSpacing.xxl)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Loading usage")
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .top) {
-            machinePicker?.padding(.horizontal, AidenSpacing.l)
-        }
-        .background(palette.canvas.ignoresSafeArea())
-        .navigationTitle("Usage")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// What a machine has used. It starts on the default machine and only ever shows
-/// the machine it's on.
-@MainActor
-@Observable
-final class AidenMachineUsageModel {
-    let picker: AidenNewWorkPicker
-    private var loadedUsage: AidenUsageSummary?
-    private var loadedProviders: [AidenProvider] = []
-    private var didFail = false
-    /// The machine those came from. Until a pick has loaded they aren't its numbers.
-    private var shown: AidenNewWorkTarget?
-
-    var usage: AidenUsageSummary? { shown == picker.target ? loadedUsage : nil }
-    var providers: [AidenProvider] { shown == picker.target ? loadedProviders : [] }
-    var loadFailed: Bool { shown == picker.target && didFail }
-
-    @ObservationIgnored private let coordinator: AidenRemoteCoordinator
-
-    init(coordinator: AidenRemoteCoordinator, preferences: AidenMachinePreferencesStore? = nil) {
-        self.coordinator = coordinator
-        picker = AidenNewWorkPicker(coordinator: coordinator, kind: .reading, preferences: preferences)
-    }
-
-    private var connection: AidenHostConnection? {
-        picker.target.flatMap { coordinator.hosts.connection(for: $0.instanceId) }
-    }
-
-    var isConnected: Bool { connection?.connectionState == .connected }
-
-    /// Still connecting isn't unreachable: the page's outline holds its place.
-    var isUnreachable: Bool {
-        switch connection?.connectionState {
-        case .connected, .connecting: false
-        case .offline, .needsPairing, nil: true
-        }
-    }
-
-    /// False for a machine that hasn't granted this phone a read of its usage.
-    var sharesUsage: Bool { AidenHomeLoadPlan(installation: connection?.installation).loadsUsage }
-
-    func load() async {
-        if shown != picker.target {
-            shown = picker.target
-            loadedUsage = nil
-            loadedProviders = []
-            didFail = false
-        }
-        guard let target = picker.target, let connection, isConnected, sharesUsage,
-              let owner = try? coordinator.ownerContext(for: target.instanceId) else { return }
-        let readsCatalog = AidenHomeLoadPlan(installation: connection.installation).loadsModelCatalog
-        do {
-            let client = try coordinator.remoteClient(for: owner)
-            async let loadedUsage = client.usage()
-            async let loadedCatalog = readsCatalog ? try? client.modelCatalog() : nil
-            let values = try await (loadedUsage, loadedCatalog)
-            guard picker.target == target, coordinator.isLive(owner) else { return }
-            self.loadedUsage = values.0
-            loadedProviders = values.1?.providers ?? loadedProviders
-            didFail = false
-        } catch let error where aidenIsCancellation(error) {
-            return
-        } catch {
-            if await coordinator.handleCredentialRevocation(error, context: owner) { return }
-            guard picker.target == target, coordinator.isLive(owner) else { return }
-            didFail = self.loadedUsage == nil
-        }
-    }
-}
-
-/// Usage for one machine at a time.
-struct AidenMachineUsageView: View {
-    private struct LoadID: Equatable {
-        let target: AidenNewWorkTarget?
-        let isConnected: Bool
-    }
-
-    @State private var model: AidenMachineUsageModel
 
     init(coordinator: AidenRemoteCoordinator) {
-        _model = State(initialValue: AidenMachineUsageModel(coordinator: coordinator))
+        _model = State(initialValue: AidenUsageOverviewModel(coordinator: coordinator))
     }
 
+    /// The page's top, where picking a computer from the list goes back to.
+    private static let topID = "usage-top"
+
     var body: some View {
-        Group {
-            if let usage = model.usage {
-                AidenUsageView(
-                    usage: usage,
-                    providers: model.providers,
-                    machinePicker: AidenNewWorkMachinePicker(picker: model.picker)
+        let readings = model.readings
+        let overview = AidenUsageOverview.make(readings, window: model.window)
+        let botSection = model.botSection
+        ScrollViewReader { scroller in
+            page(overview, readings: readings, botSection: botSection, scroller: scroller)
+        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.3), value: overview)
+        .animation(reduceMotion ? nil : .spring(duration: 0.3), value: botSection)
+        .refreshable { await model.load(refresh: true) }
+        .task(id: model.loadKey) { await model.load() }
+    }
+
+    private func page(
+        _ overview: AidenUsageOverview,
+        readings: [AidenUsageHostReading],
+        botSection: AidenUsageBotSection,
+        scroller: ScrollViewProxy
+    ) -> some View {
+        AidenLargeTitlePage("Usage") {
+            if model.showsScopePicker {
+                scopeMenu
+                    .id(Self.topID)
+            }
+            if model.nothingShared {
+                unavailable(
+                    title: "Usage isn’t shared",
+                    message: model.pickedMachine == nil
+                        ? "None of your computers share usage with this phone."
+                        : "This computer doesn’t share usage with this phone."
                 )
+            } else if !overview.hasFigures, !overview.isPlaceholder {
+                emptyState(readings)
             } else {
-                AidenUsagePendingView(
-                    isOffline: model.isUnreachable || !model.sharesUsage,
-                    failed: model.loadFailed,
-                    retry: { Task { await model.load() } },
-                    unavailableMessage: model.sharesUsage
-                        ? "Usage appears once this computer is reachable."
-                        : "This computer doesn’t share usage with this phone.",
-                    failedMessage: "This computer didn't return usage this time.",
-                    machinePicker: AidenNewWorkMachinePicker(picker: model.picker)
-                )
+                heroCard(overview, readings: readings)
+                modelsSection(overview)
+                AidenUsageByBotSection(section: botSection)
+                if model.pickedMachine == nil, readings.count > 1 {
+                    computersSection(readings, scroller: scroller)
+                }
             }
         }
-        .task(id: LoadID(target: model.picker.target, isConnected: model.isConnected)) {
-            await model.load()
+    }
+
+    // MARK: Scope
+
+    private func isSelected(_ scope: AidenMachineFilter) -> Binding<Bool> {
+        Binding(
+            get: { model.scope == scope || (scope == .all && model.pickedMachine == nil) },
+            set: { if $0 { model.select(scope) } }
+        )
+    }
+
+    private var scopeMenu: some View {
+        Menu {
+            Toggle(isOn: isSelected(.all)) {
+                Text("All computers")
+                Image(systemName: "square.stack.3d.up")
+            }
+            Divider()
+            ForEach(model.machines) { machine in
+                Toggle(isOn: isSelected(.machine(machine.id))) {
+                    Text(verbatim: machine.name)
+                    if let detail = machine.detail {
+                        Text(detail)
+                    }
+                    Image(uiImage: machine.label.menuImage)
+                        .renderingMode(.original)
+                }
+            }
+        } label: {
+            HStack(spacing: AidenSpacing.xs) {
+                Group {
+                    if let picked = model.pickedMachine {
+                        Text(verbatim: picked.name)
+                    } else {
+                        Text("All computers")
+                    }
+                }
+                .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.secondary)
+                    .accessibilityHidden(true)
+            }
         }
+        .menuStyle(.button)
+        .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+        .accessibilityLabel("Computer")
+        .accessibilityValue(model.pickedMachine?.name ?? String(localized: "All computers"))
+        .accessibilityHint("Chooses whose usage this shows.")
+    }
+
+    // MARK: Hero
+
+    /// Tokens always lead, as they do on the desktop and the server; this
+    /// month's hosted cost, when there is one, follows as a row.
+    private func heroCard(_ overview: AidenUsageOverview, readings: [AidenUsageHostReading]) -> some View {
+        AidenGroupedCard(footer: heroFooter(readings, overview: overview)) {
+            VStack(alignment: .leading, spacing: AidenSpacing.l) {
+                AidenStatHero(
+                    value: AidenUsagePresentation.compactTokenCount(overview.totalTokens),
+                    caption: "Tokens · \(overview.windowPhrase)",
+                    isPlaceholder: overview.isPlaceholder
+                )
+                .accessibilityLabel(
+                    overview.isPlaceholder
+                        ? Text("Tokens, \(overview.windowPhrase)")
+                        : Text("\(overview.totalTokens.formatted()) tokens, \(overview.windowPhrase)")
+                )
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .accessibilityIdentifier("usage-hero-tokens")
+                AidenHeatmap(
+                    days: overview.isPlaceholder ? Self.placeholderDays : overview.days,
+                    columns: 10,
+                    isPlaceholder: overview.isPlaceholder,
+                    value: { Double($0.tokens) },
+                    accessibilitySummary: overview.isPlaceholder
+                        ? "Loading token activity"
+                        : Self.verbatim(overview.heatmapSummary)
+                )
+            }
+            .padding(.horizontal, AidenSettingsTokens.rowHPadding)
+            .padding(.vertical, AidenSpacing.l)
+            if overview.showsCost {
+                AidenSettingsRow(
+                    title: "Hosted cost",
+                    accessory: .value(Self.verbatim(overview.formattedCost()))
+                )
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .accessibilityIdentifier("usage-cost-row")
+            }
+        }
+    }
+
+    /// Text that is already worded, passed where the kit takes a key.
+    private static func verbatim(_ text: String) -> LocalizedStringKey { "\(text)" }
+
+    private static let placeholderDays = (0..<AidenUsageOverview.dayCount).map {
+        AidenUsageHeatmapDay(date: "placeholder-\($0)", tokens: 0)
+    }
+
+    /// Says when the figure leans on saved figures, or leaves a computer out.
+    private func heroFooter(_ readings: [AidenUsageHostReading], overview: AidenUsageOverview) -> LocalizedStringKey? {
+        let saved = readings.filter(\.showsSavedFigures).map(\.label.name)
+        let left = readings.filter { !$0.isCounted && $0.phase != .loading && $0.phase != .notShared }.map(\.label.name)
+        let savedText = saved.formatted(.list(type: .and))
+        let leftText = left.formatted(.list(type: .and))
+        var lines: [String] = []
+        if !saved.isEmpty { lines.append(String(localized: "Last saved figures from \(savedText).")) }
+        if !left.isEmpty { lines.append(String(localized: "\(leftText) not counted yet.")) }
+        if overview.showsCost, overview.unpricedHostedRequests > 0 {
+            let count = overview.unpricedHostedRequests
+            lines.append(count == 1
+                ? String(localized: "1 hosted run has no listed price and isn’t in the cost.")
+                : String(localized: "\(count.formatted()) hosted runs have no listed price and aren’t in the cost."))
+        }
+        return lines.isEmpty ? nil : Self.verbatim(lines.joined(separator: " "))
+    }
+
+    // MARK: Models
+
+    @ViewBuilder
+    private func modelsSection(_ overview: AidenUsageOverview) -> some View {
+        AidenSettingsSection("Most used models") {
+            if overview.isPlaceholder {
+                ForEach(0..<AidenUsageOverview.topModelCount, id: \.self) { index in
+                    AidenSkeletonRow(showsIcon: false, titleWidth: [0.5, 0.4, 0.3][index], showsSubtitle: false)
+                }
+            } else if overview.models.isEmpty {
+                AidenSettingsRow(title: overview.window == .month ? "No runs this month" : "No runs in the last 30 days")
+            } else {
+                ForEach(overview.models) { row in
+                    AidenSettingsRow(
+                        title: "\(row.label)",
+                        subtitle: row.detail.map(Self.verbatim),
+                        accessory: .value(row.requests == 1 ? "1 run" : "\(row.requests.formatted()) runs")
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: Computers
+
+    /// Each row narrows the page to that computer, as the dropdown does, and
+    /// goes back to the top where the dropdown returns to All computers. It
+    /// opens no page, so it draws no chevron.
+    private func computersSection(_ readings: [AidenUsageHostReading], scroller: ScrollViewProxy) -> some View {
+        AidenSettingsSection("Computers", footer: "Each computer reports only its own usage. This phone adds them up.") {
+            ForEach(readings) { reading in
+                AidenSettingsRow(
+                    title: "\(reading.label.name)",
+                    subtitle: reading.statusText.map(Self.verbatim),
+                    accessory: reading.isCounted
+                        ? .value(Self.verbatim(AidenUsagePresentation.compactTokenCount(reading.summary?.totals.tokens.total ?? 0)))
+                        : .none,
+                    action: {
+                        model.select(.machine(reading.id))
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) {
+                            scroller.scrollTo(Self.topID, anchor: .top)
+                        }
+                    }
+                )
+                .accessibilityHint("Shows only this computer’s usage.")
+            }
+        }
+    }
+
+    // MARK: Empty
+
+    @ViewBuilder
+    private func emptyState(_ readings: [AidenUsageHostReading]) -> some View {
+        if readings.contains(where: { $0.phase == .failed }) {
+            unavailable(
+                title: "Usage couldn’t load",
+                message: model.pickedMachine == nil
+                    ? "Your computers didn’t return usage this time."
+                    : "This computer didn’t return usage this time.",
+                retry: true
+            )
+        } else {
+            unavailable(
+                title: "Usage unavailable",
+                message: model.pickedMachine == nil
+                    ? "Usage appears once one of your computers is reachable."
+                    : "Usage appears once this computer is reachable."
+            )
+        }
+    }
+
+    private func unavailable(title: LocalizedStringKey, message: LocalizedStringKey, retry: Bool = false) -> some View {
+        ContentUnavailableView {
+            Label(title, systemImage: "chart.bar.xaxis")
+        } description: {
+            Text(message)
+        } actions: {
+            if retry {
+                Button("Try again") { model.retry() }
+                    .buttonStyle(AidenCapsuleButtonStyle(kind: .soft))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, AidenSpacing.xxl)
     }
 }
 
-struct AidenUsageView: View {
-    @Environment(\.aidenPalette) private var palette
-    let usage: AidenUsageSummary
-    let providers: [AidenProvider]
-    var machinePicker: AidenNewWorkMachinePicker?
-
-    private var heatmapDays: [AidenUsageHeatmapDay] {
-        AidenUsagePresentation.heatmapDays(for: usage)
-    }
-
-    private var maximumDailyTokens: Int {
-        max(heatmapDays.map(\.tokens).max() ?? 0, 1)
-    }
-
-    private var completionRate: Double {
-        AidenUsagePresentation.ratio(
-            usage.totals.completedRequests,
-            of: usage.totals.requests
-        )
-    }
-
-    private var localRequestShare: Double {
-        AidenUsagePresentation.ratio(
-            usage.totals.localRequests,
-            of: usage.totals.requests
-        )
-    }
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: AidenSpacing.xxl) {
-                machinePicker
-                usageHero
-                overviewGrid
-                tokenActivitySection
-                activityInsightsSection
-                modelSection
-                privacyNote
-            }
-            .padding(.horizontal, AidenSpacing.xl)
-            .padding(.top, AidenSpacing.m)
-            .padding(.bottom, AidenSpacing.xxxl)
+extension AidenUsageHostReading {
+    /// The line under a computer's name in the Computers list.
+    var statusText: String? {
+        switch (phase, summary != nil) {
+        case (.answered, _): nil
+        case (.loading, true): String(localized: "Updating")
+        case (.loading, false): String(localized: "Loading")
+        case (.offline, true): String(localized: "Offline · Last saved figures")
+        case (.offline, false): String(localized: "Offline · Not counted")
+        case (.failed, true): String(localized: "Didn’t answer · Last saved figures")
+        case (.failed, false): String(localized: "Didn’t answer · Not counted")
+        case (.notShared, _): String(localized: "Doesn’t share usage")
         }
-        .scrollContentBackground(.hidden)
-        .background(palette.canvas.ignoresSafeArea())
-        .navigationTitle("Usage")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var usageHero: some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-            Text("Your activity")
-                .font(.title2.weight(.bold))
-                .foregroundStyle(palette.foreground)
-
-            Text(AidenUsagePresentation.dateRangeText(for: usage))
-                .font(.subheadline)
-                .foregroundStyle(palette.secondary)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var overviewGrid: some View {
-        VStack(spacing: AidenSpacing.m) {
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: AidenSpacing.m), GridItem(.flexible(), spacing: AidenSpacing.m)],
-                spacing: AidenSpacing.m
-            ) {
-                metricCard(
-                    value: usage.totals.requests.formatted(),
-                    label: "Requests",
-                    symbol: "bolt.fill"
-                )
-                metricCard(
-                    value: usage.totals.activeDays.formatted(),
-                    label: "Active days",
-                    symbol: "calendar"
-                )
-                metricCard(
-                    value: AidenUsagePresentation.dayCount(usage.totals.currentStreak),
-                    label: "Current streak",
-                    symbol: "flame"
-                )
-                metricCard(
-                    value: AidenUsagePresentation.dayCount(usage.totals.longestStreak),
-                    label: "Longest streak",
-                    symbol: "trophy"
-                )
-            }
-
-            HStack(alignment: .center, spacing: AidenSpacing.m) {
-                Image(systemName: "circle.hexagongrid.fill")
-                    .font(.title2)
-                    .foregroundStyle(palette.accent)
-                    .frame(width: 34, height: 34)
-
-                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                    Text(AidenUsagePresentation.tokenCount(usage.totals.tokens.total))
-                        .font(.title2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(palette.foreground)
-                        .contentTransition(.numericText())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.65)
-                        .allowsTightening(true)
-                        .layoutPriority(1)
-                    Text("Total tokens")
-                        .font(.subheadline)
-                        .foregroundStyle(palette.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(AidenSpacing.l)
-            .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
-            .aidenUsageCard(palette: palette)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(usage.totals.tokens.total.formatted()) total tokens")
-        }
-    }
-
-    private func metricCard(value: String, label: String, symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.m) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(palette.accent)
-                .frame(width: 30, height: 30)
-                .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
-
-            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                Text(value)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(palette.foreground)
-                    .contentTransition(.numericText())
-                Text(label)
-                    .font(.subheadline)
-                    .foregroundStyle(palette.secondary)
-            }
-        }
-        .padding(AidenSpacing.l)
-        .frame(maxWidth: .infinity, minHeight: 118, alignment: .leading)
-        .aidenUsageCard(palette: palette)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var tokenActivitySection: some View {
-        usageSection(title: "Token activity") {
-            VStack(alignment: .leading, spacing: AidenSpacing.l) {
-                HStack {
-                    Text("Daily totals")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.foreground)
-                    Spacer()
-                    Text("Last 30 days")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.secondary)
-                        .padding(.horizontal, AidenSpacing.s)
-                        .padding(.vertical, AidenSpacing.xs)
-                        .background(palette.sidebar, in: Capsule())
-                }
-
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: AidenSpacing.xs), count: 10),
-                    spacing: AidenSpacing.xs
-                ) {
-                    ForEach(heatmapDays) { day in
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(activityColor(tokens: day.tokens))
-                            .aspectRatio(1, contentMode: .fit)
-                            .accessibilityElement()
-                            .accessibilityLabel("\(day.date), \(day.tokens.formatted()) tokens")
-                    }
-                }
-
-                HStack(spacing: AidenSpacing.xs) {
-                    Text("Less")
-                    ForEach(0..<5, id: \.self) { level in
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(activityColor(level: level))
-                            .frame(width: 14, height: 14)
-                    }
-                    Text("More")
-                }
-                .font(.caption2)
-                .foregroundStyle(palette.secondary)
-
-                Divider().overlay(palette.secondary.opacity(0.18))
-
-                tokenBreakdown
-            }
-            .padding(AidenSpacing.l)
-            .aidenUsageCard(palette: palette)
-        }
-    }
-
-    private var tokenBreakdown: some View {
-        VStack(spacing: AidenSpacing.m) {
-            usageValueRow("Input", value: usage.totals.tokens.input.formatted(), color: palette.accent)
-            usageValueRow("Output", value: usage.totals.tokens.output.formatted(), color: palette.success)
-            usageValueRow("Reasoning", value: usage.totals.tokens.reasoning.formatted(), color: palette.warning)
-            usageValueRow("Cache read", value: usage.totals.tokens.cacheRead.formatted(), color: palette.secondary)
-        }
-    }
-
-    private var activityInsightsSection: some View {
-        usageSection(title: "Activity insights") {
-            VStack(spacing: 0) {
-                insightRow("Completed requests", value: completionRate.formatted(.percent.precision(.fractionLength(0))))
-                insightDivider
-                insightRow("Local model share", value: localRequestShare.formatted(.percent.precision(.fractionLength(0))))
-                insightDivider
-                insightRow("Failed requests", value: usage.totals.failedRequests.formatted())
-                insightDivider
-                insightRow(
-                    "Hosted cost",
-                    value: usage.totals.hostedCostSummary
-                )
-            }
-            .padding(.horizontal, AidenSpacing.l)
-            .aidenUsageCard(palette: palette)
-        }
-    }
-
-    @ViewBuilder
-    private var modelSection: some View {
-        if !usage.models.isEmpty {
-            usageSection(title: "Most used models") {
-                VStack(spacing: 0) {
-                    ForEach(Array(usage.models.prefix(5).enumerated()), id: \.element.id) { index, model in
-                        HStack(spacing: AidenSpacing.m) {
-                            AidenProviderIcon(
-                                providerID: model.providerId,
-                                providerLabel: model.providerLabel,
-                                modelID: model.modelId,
-                                artwork: providers.first { $0.id == model.providerId }?.artwork,
-                                size: 20,
-                                color: palette.accent
-                            )
-                                .frame(width: 34, height: 34)
-                                .background(palette.sidebar, in: RoundedRectangle(cornerRadius: AidenRadius.code, style: .continuous))
-
-                            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                                Text(model.modelLabel)
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(palette.foreground)
-                                    .lineLimit(1)
-                                Text(model.local ? "\(model.providerLabel) · Local" : model.providerLabel)
-                                    .font(.caption)
-                                    .foregroundStyle(palette.secondary)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer(minLength: AidenSpacing.s)
-
-                            Text("\(model.requests.formatted()) runs")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.secondary)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.vertical, AidenSpacing.m)
-
-                        if index < min(usage.models.count, 5) - 1 {
-                            insightDivider
-                        }
-                    }
-                }
-                .padding(.horizontal, AidenSpacing.l)
-                .aidenUsageCard(palette: palette)
-            }
-        }
-    }
-
-    private var privacyNote: some View {
-        HStack(alignment: .top, spacing: AidenSpacing.m) {
-            Image(systemName: "lock.shield")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(palette.accent)
-                .frame(width: 28)
-
-            Text("Privacy-safe aggregates are recorded by Aiden Agent on your computer. Prompts, responses, chat IDs, workspace IDs, and file paths are not included.")
-                .font(.footnote)
-                .foregroundStyle(palette.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(AidenSpacing.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous))
-        .accessibilityElement(children: .combine)
-    }
-
-    private func usageSection<Content: View>(
-        title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: AidenSpacing.m) {
-            Text(title)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(palette.secondary)
-                .padding(.leading, AidenSpacing.xs)
-            content()
-        }
-    }
-
-    private func usageValueRow(_ label: String, value: String, color: Color) -> some View {
-        HStack(spacing: AidenSpacing.s) {
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-            Text(label)
-                .foregroundStyle(palette.foreground)
-            Spacer()
-            Text(value)
-                .foregroundStyle(palette.secondary)
-                .monospacedDigit()
-        }
-        .font(.subheadline)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func insightRow(_ label: String, value: String) -> some View {
-        HStack(spacing: AidenSpacing.m) {
-            Text(label)
-                .foregroundStyle(palette.foreground)
-            Spacer(minLength: AidenSpacing.m)
-            Text(value)
-                .foregroundStyle(palette.secondary)
-                .monospacedDigit()
-        }
-        .font(.body)
-        .padding(.vertical, AidenSpacing.l)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var insightDivider: some View {
-        Divider().overlay(palette.secondary.opacity(0.18))
-    }
-
-    private func activityColor(tokens: Int) -> Color {
-        guard tokens > 0 else { return palette.sidebar }
-        let normalized = min(Double(tokens) / Double(maximumDailyTokens), 1)
-        return palette.accent.opacity(0.22 + (0.78 * normalized.squareRoot()))
-    }
-
-    private func activityColor(level: Int) -> Color {
-        guard level > 0 else { return palette.sidebar }
-        return palette.accent.opacity(0.18 + (Double(level) * 0.205))
     }
 }
 
@@ -520,7 +288,7 @@ struct AidenUsageHeatmapDay: Identifiable, Equatable {
 }
 
 enum AidenUsagePresentation {
-    private static let dateFormatter: DateFormatter = {
+    static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -529,40 +297,19 @@ enum AidenUsagePresentation {
         return formatter
     }()
 
-    private static let displayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = .current
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.setLocalizedDateFormatFromTemplate("MMM d")
-        return formatter
-    }()
-
     static func ratio(_ value: Int, of total: Int) -> Double {
         guard total > 0 else { return 0 }
         return min(max(Double(value) / Double(total), 0), 1)
-    }
-
-    static func dayCount(_ value: Int) -> String {
-        value == 1 ? "1 day" : "\(value) days"
     }
 
     static func tokenCount(_ value: Int, locale: Locale = .current) -> String {
         value.formatted(.number.locale(locale).grouping(.automatic))
     }
 
-    static func dateRangeText(for usage: AidenUsageSummary) -> String {
-        guard let start = dateFormatter.date(from: usage.startDate),
-              let end = dateFormatter.date(from: usage.endDate) else {
-            return String(localized: "Last 30 days")
-        }
-        return "\(displayFormatter.string(from: start))–\(displayFormatter.string(from: end))"
-    }
-
     static func heatmapDays(for usage: AidenUsageSummary) -> [AidenUsageHeatmapDay] {
         let totalsByDate = Dictionary(uniqueKeysWithValues: usage.days.map { ($0.date, $0.tokens.total) })
-        guard let start = dateFormatter.date(from: usage.startDate),
-              let end = dateFormatter.date(from: usage.endDate),
+        guard let start = dayFormatter.date(from: usage.startDate),
+              let end = dayFormatter.date(from: usage.endDate),
               start <= end else {
             return usage.days.map { AidenUsageHeatmapDay(date: $0.date, tokens: $0.tokens.total) }
         }
@@ -572,7 +319,7 @@ enum AidenUsagePresentation {
         var date = start
         var result: [AidenUsageHeatmapDay] = []
         while date <= end, result.count < 366 {
-            let key = dateFormatter.string(from: date)
+            let key = dayFormatter.string(from: date)
             result.append(AidenUsageHeatmapDay(date: key, tokens: totalsByDate[key] ?? 0))
             guard let next = calendar.date(byAdding: .day, value: 1, to: date) else { break }
             date = next
@@ -581,11 +328,3 @@ enum AidenUsagePresentation {
     }
 }
 
-private extension View {
-    func aidenUsageCard(palette: AidenPalette) -> some View {
-        background(
-            palette.raised,
-            in: RoundedRectangle(cornerRadius: AidenRadius.card, style: .continuous)
-        )
-    }
-}

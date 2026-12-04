@@ -33,9 +33,9 @@ test("a routine model and its explicit fallback can be saved from the Routines t
   }, { bot, rules: defaultBotRulesView(bot.id), models });
   await page.reload();
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  // Routine models stay on each routine's row in the side panel's Routines tab.
+  // Routine models stay on each routine's row in the side panel's Routines view.
   await page.getByRole("button", { name: "Model Helper settings" }).click();
-  await page.getByRole("tab", { name: "Routines", exact: true }).click();
+  await page.getByRole("button", { name: "Routine models", exact: true }).click();
   await page.getByRole("button", { name: "Model for Morning review", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Model for Morning review" });
   await dialog.getByRole("combobox", { name: "Model choice", exact: true }).click();

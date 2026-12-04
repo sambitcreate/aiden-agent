@@ -1,6 +1,6 @@
 /**
  * Aiden hooks for the surfaces outside desktop workspace chats
- * (docs/plans/aiden-hooks-plan.md §7, phase 3): Bots, routines, subagents,
+ * (see docs/hooks.md): Bots, routines, subagents,
  * managed worktrees and the CLI daemon. Desktop workspace chats use
  * `workspace-chat-hooks.ts`; the wording here matches it, so a hook's
  * block, ask and continuation read the same on every surface.
@@ -11,6 +11,7 @@
  */
 
 import { fenceAsData } from "../../renderer/shared/agent-notices.js";
+import { isRecord } from "../shared/guards.js";
 import { claudeToolInput, claudeToolName } from "./hooks/hook-aliases.js";
 import { hookScopesFor } from "./hooks/hook-config.js";
 import { getHookDispatcher } from "./hooks/index.js";
@@ -163,10 +164,6 @@ export function chatSurfaceHooks(
     dispatcher,
     options,
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**

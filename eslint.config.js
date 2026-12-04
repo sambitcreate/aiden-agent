@@ -3,6 +3,24 @@ import tsParser from "@typescript-eslint/parser";
 import tsPlugin from "@typescript-eslint/eslint-plugin";
 import globals from "globals";
 
+const reactLegacyRefSelectors = (name, { includeRuntime = false } = {}) => {
+  const selectors = [
+    `ImportDeclaration[source.value='react'] ImportSpecifier[imported.name='${name}']`,
+    `ExportNamedDeclaration[source.value='react'] ExportSpecifier[local.name='${name}']`,
+    `TSQualifiedName[left.name='React'][right.name='${name}']`,
+    `TSImportType[source.value='react'][qualifier.name='${name}']`,
+  ];
+  if (includeRuntime) {
+    selectors.push(
+      `MemberExpression[object.name='React'][computed=false][property.name='${name}']`,
+      `MemberExpression[object.name='React'][computed=true][property.value='${name}']`,
+      `VariableDeclarator[init.name='React'] > ObjectPattern > Property[computed=false][key.name='${name}']`,
+      `VariableDeclarator[init.name='React'] > ObjectPattern > Property[computed=true][key.value='${name}']`,
+    );
+  }
+  return selectors.join(", ");
+};
+
 export default [
   {
     ignores: [
@@ -26,13 +44,14 @@ export default [
       "scripts/ios-asc-monitor*.mjs",
       "scripts/ios-live-activity-process-proof*.mjs",
       "scripts/vendor-generative-ui-libs.mjs",
+      "tests/fixtures/**/*.mjs",
     ],
     languageOptions: {
       globals: { ...globals.node },
     },
   },
   {
-    files: ["**/*.{ts,tsx}"],
+    files: ["**/*.{ts,tsx,mts,cts}"],
     languageOptions: {
       parser: tsParser,
       parserOptions: { ecmaVersion: "latest", sourceType: "module", ecmaFeatures: { jsx: true } },
@@ -43,6 +62,26 @@ export default [
       "no-unused-vars": "off",
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
       "no-undef": "off"
+    },
+  },
+  {
+    files: ["renderer/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: reactLegacyRefSelectors("forwardRef", { includeRuntime: true }),
+          message: "Accept `ref` directly as a prop in React 19 instead of wrapping components in `forwardRef`.",
+        },
+        {
+          selector: reactLegacyRefSelectors("ElementRef"),
+          message: "Use `React.ComponentPropsWithRef` or `React.ComponentRef` instead of deprecated `ElementRef`.",
+        },
+        {
+          selector: reactLegacyRefSelectors("MutableRefObject"),
+          message: "Use `React.RefObject` instead of deprecated `MutableRefObject` in React 19.",
+        },
+      ],
     },
   },
   {
@@ -62,6 +101,9 @@ export default [
         patterns: [{
           group: ["@modelcontextprotocol/sdk/client", "@modelcontextprotocol/sdk/client/*"],
           message: "Use Pi's MCP client (@earendil-works/pi-mcp) for MCP client code. The SDK is only for hosting MCP servers.",
+        }, {
+          group: ["posthog-js", "posthog", "@posthog/*"],
+          message: "Do not import an analytics SDK, feature flags, or replay; main/services/analytics owns product analytics.",
         }],
       }],
     },

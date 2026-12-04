@@ -4446,7 +4446,20 @@ class AidenChatTest {
                 coordinator.refreshClient()
                 cache.saveActiveStream(AidenChatCache.ActiveStream("device-ended", "stream-ended", "turn-ended", 0),
                     "instance-ended", initial.id)
-                val vm = AidenChatViewModel(initial.id, coordinator, cache, drafts, initial, recoveryClock = { System.nanoTime() / 1_000_000 })
+                val allowTitleRefresh = CompletableDeferred<Unit>()
+                var titleRefreshAttempts = 0
+                val vm = AidenChatViewModel(
+                    initial.id,
+                    coordinator,
+                    cache,
+                    drafts,
+                    initial,
+                    recoveryClock = { System.nanoTime() / 1_000_000 },
+                    titleRefreshDelay = {
+                        if (titleRefreshAttempts++ == 0) allowTitleRefresh.await()
+                        else awaitCancellation()
+                    }
+                )
                 model = vm
                 owners.put("chat", vm)
                 withTimeout(5_000) { vm.isLoading.first { !it } }
@@ -4455,6 +4468,7 @@ class AidenChatTest {
                 assertEquals("the ended run keeps its card while its transcript is unread", reply, vm.liveText.value)
                 assertEquals(listOf("tool-1"), vm.tools.value.map { it.id })
 
+                allowTitleRefresh.complete(Unit)
                 withTimeout(5_000) { vm.chat.first { it?.revision == "r2" } }
                 assertEquals(final.messages.map { it.id }, vm.chat.value?.messages?.map { it.id })
                 // The screen keeps the card while any live output remains, tool rows included.
@@ -4563,7 +4577,20 @@ class AidenChatTest {
                 withTimeout(5_000) { coordinator.serverInfo.first { it != null } }
                 cache.saveActiveStream(AidenChatCache.ActiveStream("device-gap", "stream-gap", "turn-gap", 0),
                     "instance-gap", initial.id)
-                val vm = AidenChatViewModel(initial.id, coordinator, cache, drafts, initial, recoveryClock = { System.nanoTime() / 1_000_000 })
+                val allowTitleRefresh = CompletableDeferred<Unit>()
+                var titleRefreshAttempts = 0
+                val vm = AidenChatViewModel(
+                    initial.id,
+                    coordinator,
+                    cache,
+                    drafts,
+                    initial,
+                    recoveryClock = { System.nanoTime() / 1_000_000 },
+                    titleRefreshDelay = {
+                        if (titleRefreshAttempts++ == 0) allowTitleRefresh.await()
+                        else awaitCancellation()
+                    }
+                )
                 model = vm
                 owners.put("chat", vm)
                 withTimeout(5_000) { vm.isLoading.first { !it } }
@@ -4575,6 +4602,7 @@ class AidenChatTest {
 
                 // Terminal recovery never gets a page, but the title refresh reads the
                 // reply, so the cancelled run's card goes and the reply shows once.
+                allowTitleRefresh.complete(Unit)
                 withTimeout(10_000) { vm.liveText.first { it.isEmpty() } }
                 val hasLiveOutput = vm.liveText.value.isNotEmpty() || vm.reasoning.value.isNotEmpty() || vm.tools.value.isNotEmpty()
                 assertFalse(AidenChatScroll.showsLiveCard(vm.streamState.value, hasLiveOutput))

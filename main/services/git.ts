@@ -13,7 +13,7 @@ import { createProcessGroupTerminator, decodeCappedUtf8 } from "../shared/proces
 import { redactUrlCredentials } from "../shared/redaction.js";
 import { execFile, spawn, type ChildProcess } from "child_process";
 import { createHash, randomUUID } from "crypto";
-import { constants as fsConstants, type BigIntStats, type Stats } from "fs";
+import { constants as fsConstants, watch as watchFs, type BigIntStats, type FSWatcher } from "fs";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -23,6 +23,23 @@ import {
   type ManagedWorktreeRemovalPhase,
 } from "./managed-worktree-removal-core.js";
 import type { GitBranches, GitInfo, GitWorktree } from "./types.js";
+import type {
+  GitCommitCapability,
+  GitCommitInput,
+  GitCommitMode,
+  GitCommitResult,
+  GitComparison,
+  GitComparisonDiffInput,
+  GitDiffInput,
+  GitFileDiff,
+  GitPushCapability,
+  GitPushInput,
+  GitPushResult,
+  GitReview,
+  GitReviewFile,
+  GitReviewFileStatus,
+  GitReviewSummary,
+} from "../../renderer/shared/ipc-workspace-git-contracts.js";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import { AIDEN_REMOTE_WORKSPACE_GIT_READ_TIMEOUT_MS } from "./aiden-remote-workspace-git-cache.js";
 import { resolveGitExecutable, resolveGitExecutableMemoized } from "./git-executable.js";
@@ -38,6 +55,7 @@ import {
 const DEFAULT_READ_TIMEOUT_MS = 4_000;
 const DEFAULT_MUTATION_TIMEOUT_MS = 20_000;
 const DEFAULT_PUSH_TIMEOUT_MS = 120_000;
+const DEFAULT_PRE_PUSH_HOOK_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_BUFFER_BYTES = 1024 * 1024;
 const DEFAULT_SNAPSHOT_MAX_BYTES = 64 * 1024 * 1024;
 const DEFAULT_CACHE_TTL_MS = 1_000;
@@ -99,6 +117,18 @@ async function hasGitEntryAtOrAbove(folder: string): Promise<boolean> {
   }
 }
 
+/**
+ * Rollback deliberately kept a partially created worktree because it changed
+ * (files, HEAD, ownership or checkout identity) or has no ownership identity.
+ * Retrying cannot remove it. Operational failures use a plain `GitServiceError`.
+ */
+export class GitPreservedWorktreeError extends GitServiceError {
+  constructor(code: GitErrorCode, message: string, cause?: unknown) {
+    super(code, message, cause);
+    this.name = "GitPreservedWorktreeError";
+  }
+}
+
 /** Waits for a queued mutation, but lets a cancelled read leave the queue at once. */
 function waitUnlessAborted(pending: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
   if (!signal) return pending;
@@ -147,6 +177,7 @@ interface GitRunOptions {
   frozenRemoteAlias?: string;
   frozenRemote?: GitPushTransport;
   prePushProxy?: GitPrePushProxy;
+  prePushHookTimeoutMs?: number;
   /** Per-command config entries applied via GIT_CONFIG_* for this invocation only. */
   extraConfig?: ReadonlyArray<readonly [string, string]>;
   /** Point core.hooksPath at the null device so no repository hook can run. */
@@ -200,6 +231,7 @@ export interface GitServiceOptions {
   maxBufferBytes?: number;
   mutationTimeoutMs?: number;
   pushTimeoutMs?: number;
+  prePushHookTimeoutMs?: number;
   readTimeoutMs?: number;
   snapshotMaxBytes?: number;
   reviewStatsMaxBytes?: number;
@@ -279,7 +311,7 @@ interface GitWorktreeRemovalJournal {
   gitDirQuarantine: string;
   ownershipToken: string;
   repositoryPath: string;
-  /** Version 4: "force" still verifies identity but skips recoverability guards. */
+  /** Version 4: "force" still verifies identity but skips dirty/archival-snapshot guards. */
   deletionMode?: "safe" | "force";
   /** Version 4: durable snapshot persisted before quarantine begins. */
   snapshotId?: string | null;
@@ -308,7 +340,7 @@ export interface ManagedWorktreeSnapshotCapture {
 
 /** Caller-supplied lifecycle context for a managed-worktree deletion. */
 export interface ManagedWorktreeDeletionLifecycle {
-  /** Skip recoverability guards only; ownership and identity checks still apply. */
+  /** Skip dirty/archival-snapshot guards only; ownership and identity checks still apply. */
   force?: boolean;
   snapshot?: {
     id: string;
@@ -477,142 +509,27 @@ export interface GitDeleteWorktreeResult {
   branchDeleted: boolean;
 }
 
-export type GitReviewFileStatus =
-  | "added"
-  | "conflicted"
-  | "copied"
-  | "deleted"
-  | "modified"
-  | "renamed"
-  | "untracked";
-
-export interface GitReviewFile {
-  path: string;
-  previousPath?: string;
-  status: GitReviewFileStatus;
-  staged: boolean;
-  unstaged: boolean;
-  additions?: number;
-  deletions?: number;
-  binary?: boolean;
-}
-
-export interface GitReviewSummary {
-  fileCount: number;
-  additions: number;
-  deletions: number;
-  unavailableStats: number;
-  stagedFiles: number;
-  unstagedFiles: number;
-  conflictedFiles: number;
-}
-
-export interface GitCommitCapability {
-  allowed: boolean;
-  reason?: string;
-  snapshot?: string;
-  snapshotComplete: boolean;
-  repositoryRoot: boolean;
-}
-
-export interface GitReview {
-  isRepo: boolean;
-  branch?: string;
-  files: GitReviewFile[];
-  summary: GitReviewSummary;
-  commit: GitCommitCapability;
-}
-
-export interface GitDiffInput {
-  expectedSnapshot: string;
-  path: string;
-}
-
-export type GitCommitMode = "staged" | "all";
-
-export interface GitCommitInput {
-  expectedSnapshot: string;
-  message: string;
-  mode: GitCommitMode;
-}
-
-export interface GitCommitResult {
-  commit: string;
-  branch: string;
-  remainingChanges?: number;
-  subject: string;
-  warning?: string;
-}
-
-export interface GitPushCapability {
-  allowed: boolean;
-  reason?: string;
-  branch?: string;
-  expectedHead?: string;
-  remotes: string[];
-  remoteIdentities: Record<string, string>;
-  suggestedRemote?: string;
-  destinationBranch?: string;
-  upstream?: string;
-  ahead: number;
-  behind: number;
-  repositoryRoot: boolean;
-  remoteState: "local-ref";
-}
-
-export interface GitPushInput {
-  destinationBranch: string;
-  expectedBranch: string;
-  expectedHead: string;
-  expectedRemoteIdentity: string;
-  remote: string;
-  setUpstream: boolean;
-}
-
-export interface GitPushResult {
-  /** Credential-free repository captured from the reviewed push endpoint. */
-  pullRequestRepository?: string;
-  branch: string;
-  commit: string;
-  destinationBranch: string;
-  remote: string;
-  upstreamSet: boolean;
-  warning?: string;
-}
-
-export interface GitComparison {
-  currentBranch?: string;
-  expectedHead: string;
-  expectedTarget: string;
-  targetRef: string;
-  targetLabel: string;
-  mergeBase: string;
-  ahead: number;
-  behind: number;
-  files: GitReviewFile[];
-  summary: GitReviewSummary;
-  snapshot: string;
-  remoteState: "local-ref";
-}
-
-export interface GitComparisonDiffInput {
-  expectedHead: string;
-  expectedTarget: string;
-  mergeBase: string;
-  path: string;
-  targetRef: string;
-}
+export type {
+  GitCommitCapability,
+  GitCommitInput,
+  GitCommitMode,
+  GitCommitResult,
+  GitComparison,
+  GitComparisonDiffInput,
+  GitDiffInput,
+  GitFileDiff,
+  GitPushCapability,
+  GitPushInput,
+  GitPushResult,
+  GitReview,
+  GitReviewFile,
+  GitReviewFileStatus,
+  GitReviewSummary,
+};
 
 type CommitRefReconciliation = "absent" | "advanced" | "exact" | "unknown";
 
 type IndexFinalization = "branch_moved" | "failed" | "finalized" | "head_locked" | "head_moved";
-
-export interface GitFileDiff {
-  path: string;
-  patch: string;
-  binary: boolean;
-  truncated: boolean;
-}
 
 type TerminationReason = "aborted" | "callback_error" | "output_limit" | "timeout";
 
@@ -1231,6 +1148,7 @@ export class GitService {
   private readonly readTimeoutMs: number;
   private readonly mutationTimeoutMs: number;
   private readonly pushTimeoutMs: number;
+  private readonly prePushHookTimeoutMs: number;
   private readonly cacheTtlMs: number;
   private readonly cacheEntries: number;
   private readonly worktreeDirectoryRemover: (
@@ -1294,6 +1212,9 @@ export class GitService {
     this.readTimeoutMs = options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
     this.mutationTimeoutMs = options.mutationTimeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS;
     this.pushTimeoutMs = options.pushTimeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
+    this.prePushHookTimeoutMs =
+      options.prePushHookTimeoutMs ??
+      (options.pushTimeoutMs !== undefined ? options.pushTimeoutMs : DEFAULT_PRE_PUSH_HOOK_TIMEOUT_MS);
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.cacheEntries = options.cacheEntries ?? DEFAULT_CACHE_ENTRIES;
     this.worktreeDirectoryRemover =
@@ -1410,11 +1331,74 @@ export class GitService {
 
       const abort = () => terminate("aborted");
       options.signal?.addEventListener("abort", abort, { once: true });
-      const timeout = setTimeout(() => terminate("timeout"), timeoutMs);
-      timeout.unref();
+
+      let activeTimeoutMs = timeoutMs;
+      let timeout: NodeJS.Timeout | undefined;
+      let hookWatcher: FSWatcher | undefined;
+      let hookPollTimer: NodeJS.Timeout | undefined;
+      let hookPhaseComplete = false;
+
+      const armTimeout = (durationMs: number) => {
+        if (timeout) clearTimeout(timeout);
+        activeTimeoutMs = durationMs;
+        timeout = setTimeout(() => terminate("timeout"), durationMs);
+        timeout.unref();
+      };
+
+      const stopHookMonitor = () => {
+        if (hookWatcher) {
+          try {
+            hookWatcher.close();
+          } catch {
+            // Ignore watcher close errors during teardown.
+          }
+          hookWatcher = undefined;
+        }
+        if (hookPollTimer) {
+          clearInterval(hookPollTimer);
+          hookPollTimer = undefined;
+        }
+      };
+
+      const prePushProxy = options.prePushProxy;
+      const hookTimeoutMs = options.prePushHookTimeoutMs;
+      if (prePushProxy?.originalHookPath && hookTimeoutMs !== undefined) {
+        armTimeout(hookTimeoutMs);
+        const checkHookCompleted = () => {
+          if (hookPhaseComplete || settled || termination) return;
+          void fs.access(prePushProxy.completedPath).then(
+            () => {
+              if (hookPhaseComplete || settled || termination) return;
+              hookPhaseComplete = true;
+              stopHookMonitor();
+              armTimeout(timeoutMs);
+            },
+            () => undefined,
+          );
+        };
+        try {
+          hookWatcher = watchFs(prePushProxy.tempDir, () => checkHookCompleted());
+          hookWatcher.on("error", () => {
+            // Fallback polling continues if fs.watch fails on this filesystem.
+          });
+          hookWatcher.unref();
+        } catch {
+          // Fallback polling handles environments where fs.watch is unavailable.
+        }
+        const pollMs = Math.max(10, Math.min(250, Math.floor(Math.min(hookTimeoutMs, timeoutMs) / 4)));
+        hookPollTimer = setInterval(checkHookCompleted, pollMs);
+        hookPollTimer.unref();
+        checkHookCompleted();
+      } else {
+        armTimeout(timeoutMs);
+      }
 
       const cleanup = () => {
-        clearTimeout(timeout);
+        if (timeout) {
+          clearTimeout(timeout);
+          timeout = undefined;
+        }
+        stopHookMonitor();
         options.signal?.removeEventListener("abort", abort);
       };
       const finishError = (error: GitServiceError) => {
@@ -1455,7 +1439,7 @@ export class GitService {
           reject(
             new GitServiceError(
               "timeout",
-              `Git did not finish within ${Math.ceil(timeoutMs / 1_000)} seconds.`,
+              `Git did not finish within ${Math.ceil(activeTimeoutMs / 1_000)} seconds.`,
             ),
           );
           return;
@@ -4295,6 +4279,9 @@ export class GitService {
               frozenRemote,
               mutation: true,
               prePushProxy,
+              prePushHookTimeoutMs: prePushProxy.originalHookPath
+                ? this.prePushHookTimeoutMs
+                : undefined,
               signal,
               timeoutMs: this.pushTimeoutMs,
             },
@@ -5039,10 +5026,11 @@ export class GitService {
             worktreeInode: checkout.ino,
           },
         );
+        if (rollbackError instanceof GitPreservedWorktreeError) throw rollbackError;
         if (rollbackError) {
           throw new GitServiceError(
             "command_failed",
-            "An interrupted worktree from an earlier attempt could not be rolled back and was preserved.",
+            "An interrupted worktree from an earlier attempt could not be rolled back.",
             rollbackError,
           );
         }
@@ -6221,7 +6209,7 @@ export class GitService {
    * Classify a quarantine-boundary status read against the deletion policy.
    * "strict" keeps legacy behavior: any dirt blocks. A snapshot policy admits
    * snapshotted dirt but still blocks ignored files Aiden never provisioned;
-   * force skips recoverability guards entirely.
+   * force skips dirty/archival-snapshot guards entirely.
    */
   private async managedWorktreeDeletionBlocked(
     policy: ManagedWorktreeDeletionPolicy,
@@ -6832,15 +6820,16 @@ export class GitService {
                 "The managed worktree changed after its deletion scan and was preserved for review.",
               );
             }
-            // The durable snapshot tree is the recoverable-state contract:
+            // The durable snapshot tree is the archival-capture boundary:
             // recompute the captured checkout and require equality so content
             // changed after the snapshot can never be silently discarded.
             if (activePolicy.mode === "safe" && activePolicy.snapshotTree !== null) {
               // The snapshot ref is the durable Git anchor that keeps the
-              // captured commit reachable. If another Git process removed or
-              // moved it after capture, this deletion would still pass the tree
-              // comparison below while leaving nothing to restore from, so
-              // verify the anchor before discarding recoverable state.
+              // captured commit reachable for manual inspection or recovery. If
+              // another Git process removed or moved it after capture, this
+              // deletion would still pass the tree comparison below without an
+              // intact Git anchor, so verify the anchor before removing the
+              // checkout.
               if (
                 activePolicy.snapshotId !== null &&
                 (await this.managedWorktreeSnapshotAnchorTree(
@@ -7000,7 +6989,7 @@ export class GitService {
       return undefined;
     }
     if (!identity) {
-      return new GitServiceError(
+      return new GitPreservedWorktreeError(
         "command_failed",
         "The partially created worktree has no stable ownership identity and was preserved.",
       );
@@ -7024,13 +7013,13 @@ export class GitService {
       registration.branch !== branch ||
       path.resolve(registration.path) !== path.resolve(worktreePath)
     ) {
-      return new GitServiceError(
+      return new GitPreservedWorktreeError(
         "command_failed",
         "The partially created worktree changed ownership before rollback.",
       );
     }
     if (registration.head !== createdFromHead) {
-      return new GitServiceError(
+      return new GitPreservedWorktreeError(
         "command_failed",
         "The partially created worktree changed identity before rollback.",
       );
@@ -7044,7 +7033,7 @@ export class GitService {
         identity.worktreeInode,
       ))
     ) {
-      return new GitServiceError(
+      return new GitPreservedWorktreeError(
         "command_failed",
         "The partially created worktree checkout identity could not be verified.",
       );
@@ -7074,7 +7063,7 @@ export class GitService {
           expanded.some((entry) => !rollbackPolicy.allowedIgnored.has(entry));
       }
       if (status.uncommitted > 0 || unknownIgnored) {
-        return new GitServiceError(
+        return new GitPreservedWorktreeError(
           "dirty_worktree",
           "The partially created worktree contains uncommitted, untracked, or ignored files and was preserved for inspection.",
         );
@@ -7087,7 +7076,7 @@ export class GitService {
           identity.worktreeInode,
         ))
       ) {
-        return new GitServiceError(
+        return new GitPreservedWorktreeError(
           "command_failed",
           "The partially created worktree changed identity at the rollback boundary.",
         );
@@ -7519,9 +7508,10 @@ export class GitService {
               "Remove, commit, stash, or discard every uncommitted, untracked, and ignored file before deleting this worktree.",
             );
           }
-          // A safe deletion promises a restorable snapshot, so prove the durable
-          // Git anchor that keeps the captured commit reachable still describes
-          // the captured tree before anything is quarantined or removed.
+          // A safe deletion requires a durable archival snapshot before
+          // removal, so prove the Git anchor that keeps the captured commit
+          // reachable for manual recovery still describes the captured tree
+          // before anything is quarantined or removed.
           if (
             lifecyclePolicy.mode === "safe" &&
             lifecyclePolicy.snapshotId !== null &&
@@ -8042,113 +8032,6 @@ export class GitService {
     return bytes;
   }
 
-  /**
-   * Adopt a checkout a previous restore attempt created before it could journal
-   * the result. Reads the persisted ownership marker rather than trusting the
-   * caller and fails closed when any identity check does not match.
-   */
-  async resumeManagedWorktreeCheckout(
-    cwd: string,
-    worktreePath: string,
-    branch: string,
-    baseCommit: string,
-    workspaceSubpath: string,
-    signal?: AbortSignal,
-  ): Promise<GitCreatedWorktree> {
-    const repo = this.requireRepository(await this.repository(cwd));
-    await this.validateBranchName(repo, branch);
-    if (!GIT_OBJECT_ID.test(baseCommit)) {
-      throw new GitServiceError("invalid_input", "The managed worktree snapshot base is invalid.");
-    }
-    if (
-      workspaceSubpath !== "" &&
-      normalizedRelativeWorktreePath(workspaceSubpath) !== workspaceSubpath
-    ) {
-      throw new GitServiceError("invalid_input", "The managed worktree workspace path is invalid.");
-    }
-    return this.enqueueMutation(repo.commonDir, async () => {
-      signal?.throwIfAborted();
-      const candidate = path.resolve(worktreePath);
-      const checkoutIdentity = await fs.lstat(candidate).catch(() => undefined);
-      if (
-        checkoutIdentity === undefined ||
-        !checkoutIdentity.isDirectory() ||
-        checkoutIdentity.isSymbolicLink()
-      ) {
-        throw new GitServiceError(
-          "command_failed",
-          "A partially restored managed worktree could not be verified.",
-        );
-      }
-      // Git records canonical paths in the gitdir backlink and `worktree list`;
-      // resolve so symlinked ancestors (e.g. /var on macOS) compare equal.
-      const resolvedTarget = await fs.realpath(candidate);
-      const gitFileContents = (
-        await fs.readFile(path.join(resolvedTarget, ".git"), "utf8")
-      ).trim();
-      const gitdirMatch = /^gitdir:\s+(.+)$/u.exec(gitFileContents);
-      if (gitdirMatch === null) {
-        throw new GitServiceError(
-          "command_failed",
-          "A partially restored managed worktree could not be verified.",
-        );
-      }
-      const worktreeGitDir = this.validatedWorktreeGitDir(
-        repo,
-        await fs.realpath(
-          path.isAbsolute(gitdirMatch[1])
-            ? gitdirMatch[1]
-            : path.resolve(resolvedTarget, gitdirMatch[1]),
-        ),
-      );
-      const ownershipToken = this.validatedWorktreeOwnershipToken(
-        (
-          await fs.readFile(path.join(worktreeGitDir, WORKTREE_OWNER_MARKER), "utf8")
-        ).trim(),
-      );
-      const registeredGitFile = (
-        await fs.readFile(path.join(worktreeGitDir, "gitdir"), "utf8")
-      ).trim();
-      if (
-        path.basename(registeredGitFile) !== ".git" ||
-        path.resolve(
-          path.isAbsolute(registeredGitFile)
-            ? path.dirname(registeredGitFile)
-            : path.dirname(path.resolve(worktreeGitDir, registeredGitFile)),
-        ) !== resolvedTarget
-      ) {
-        throw new GitServiceError(
-          "command_failed",
-          "A partially restored managed worktree could not be verified.",
-        );
-      }
-      const registration = (await this.inspectWorktrees(repo, resolvedTarget)).find(
-        (worktree) => path.resolve(worktree.path) === resolvedTarget,
-      );
-      if (
-        registration === undefined ||
-        registration.branch !== branch ||
-        registration.head !== baseCommit
-      ) {
-        throw new GitServiceError(
-          "command_failed",
-          "A partially restored managed worktree could not be verified.",
-        );
-      }
-      return {
-        ...registration,
-        branch,
-        workspacePath: path.join(resolvedTarget, workspaceSubpath),
-        repositoryPath: repo.topLevel,
-        worktreeGitDir,
-        ownershipToken,
-        worktreeDevice: checkoutIdentity.dev,
-        worktreeInode: checkoutIdentity.ino,
-        createdFromHead: baseCommit,
-      };
-    });
-  }
-
   /** Resolve a branch's commit, or undefined when the branch does not exist. */
   async managedWorktreeBranchHead(cwd: string, branch: string): Promise<string | undefined> {
     const repo = this.requireRepository(await this.repository(cwd));
@@ -8223,7 +8106,8 @@ export class GitService {
 
   /**
    * The captured tree the snapshot ref still anchors, or undefined when the ref
-   * no longer resolves. Used to prove a safe deletion remains restorable.
+   * no longer resolves. Used to prove a safe deletion's archival snapshot ref
+   * is still intact before the checkout is removed.
    */
   private async managedWorktreeSnapshotAnchorTree(
     cwd: string,
@@ -8259,159 +8143,6 @@ export class GitService {
         return true;
       } catch {
         return false;
-      }
-    });
-  }
-
-  /**
-   * Recreate a managed worktree for a restore: attach the recorded branch when
-   * it still points at the snapshot's base commit, otherwise recreate it at the
-   * base commit. Fails closed on any existing destination or branch conflict.
-   */
-  async restoreManagedWorktreeCheckout(
-    cwd: string,
-    root: string,
-    worktreePath: string,
-    branch: string,
-    baseCommit: string,
-    workspaceSubpath: string,
-    signal?: AbortSignal,
-  ): Promise<GitCreatedWorktree> {
-    const repo = this.requireRepository(await this.repository(cwd));
-    await this.validateBranchName(repo, branch);
-    if (!GIT_OBJECT_ID.test(baseCommit)) {
-      throw new GitServiceError("invalid_input", "The managed worktree snapshot base is invalid.");
-    }
-    if (
-      workspaceSubpath !== "" &&
-      normalizedRelativeWorktreePath(workspaceSubpath) !== workspaceSubpath
-    ) {
-      throw new GitServiceError("invalid_input", "The managed worktree workspace path is invalid.");
-    }
-    return this.enqueueMutation(repo.commonDir, async () => {
-      const managedRoot = await fs.realpath(root);
-      // The target does not exist yet, so canonicalize its parent: ancestors
-      // may legitimately traverse platform symlinks (e.g. /var on macOS).
-      const requestedTarget = path.resolve(worktreePath);
-      const parent = path.dirname(requestedTarget);
-      let parentStat: Stats;
-      let canonicalParent: string;
-      try {
-        [parentStat, canonicalParent] = await Promise.all([
-          fs.lstat(parent),
-          fs.realpath(parent),
-        ]);
-      } catch (cause) {
-        throw new GitServiceError(
-          "command_failed",
-          "The managed worktree restore path's parent could not be verified.",
-          cause,
-        );
-      }
-      if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
-        throw new GitServiceError(
-          "command_failed",
-          "The managed worktree restore path's parent could not be verified.",
-        );
-      }
-      const resolvedTarget = path.join(canonicalParent, path.basename(requestedTarget));
-      const relativeTarget = path.relative(managedRoot, resolvedTarget);
-      if (
-        relativeTarget.length === 0 ||
-        relativeTarget.startsWith("..") ||
-        path.isAbsolute(relativeTarget)
-      ) {
-        throw new GitServiceError(
-          "invalid_input",
-          "The managed worktree restore path must stay inside Aiden's worktree root.",
-        );
-      }
-      if (await this.pathExists(resolvedTarget)) {
-        throw new GitServiceError(
-          "command_failed",
-          "A file already exists at the managed worktree restore path.",
-        );
-      }
-      const existingHead = await this.managedWorktreeBranchHead(repo.cwd, branch);
-      let createdByCommand = false;
-      try {
-        if (existingHead !== undefined) {
-          if (existingHead !== baseCommit) {
-            throw new GitServiceError(
-              "invalid_ref",
-              `Branch "${branch}" exists at a different commit and cannot be reused for restore.`,
-            );
-          }
-          await this.run(repo.cwd, ["worktree", "add", "--", resolvedTarget, branch], {
-            hooksDisabled: true,
-            mutation: true,
-            signal,
-            extraConfig: parallelCheckoutConfig(),
-          });
-        } else {
-          await this.run(repo.cwd, ["worktree", "add", "-b", branch, "--", resolvedTarget, baseCommit], {
-            hooksDisabled: true,
-            mutation: true,
-            signal,
-            extraConfig: parallelCheckoutConfig(),
-          });
-        }
-        createdByCommand = true;
-        const registered = (await this.inspectWorktrees(repo, resolvedTarget)).find(
-          (worktree) =>
-            worktree.branch === branch && path.resolve(worktree.path) === resolvedTarget,
-        );
-        if (!registered || registered.head !== baseCommit) {
-          throw new GitServiceError(
-            "command_failed",
-            "The restored managed worktree could not be verified.",
-          );
-        }
-        const gitDirResult = await this.run(registered.path, [
-          "rev-parse",
-          "--path-format=absolute",
-          "--git-dir",
-        ]);
-        const worktreeGitDir = this.validatedWorktreeGitDir(
-          repo,
-          await fs.realpath(gitDirResult.stdout.trim()),
-        );
-        const ownershipToken = randomUUID();
-        await this.persistWorktreeOwnership(worktreeGitDir, ownershipToken);
-        const checkoutIdentity = await fs.lstat(registered.path);
-        if (!checkoutIdentity.isDirectory() || checkoutIdentity.isSymbolicLink()) {
-          throw new GitServiceError(
-            "command_failed",
-            "The restored managed worktree checkout identity could not be verified.",
-          );
-        }
-        return {
-          ...registered,
-          branch,
-          workspacePath: path.join(registered.path, workspaceSubpath),
-          repositoryPath: repo.topLevel,
-          worktreeGitDir,
-          ownershipToken,
-          worktreeDevice: checkoutIdentity.dev,
-          worktreeInode: checkoutIdentity.ino,
-          createdFromHead: baseCommit,
-        };
-      } catch (error) {
-        const rollbackError = await this.rollbackCreatedWorktree(
-          repo,
-          resolvedTarget,
-          branch,
-          baseCommit,
-          createdByCommand,
-        );
-        if (rollbackError) {
-          throw new GitServiceError(
-            "command_failed",
-            "Managed worktree restore failed, and Aiden could not fully roll it back.",
-            { operationError: error, rollbackError },
-          );
-        }
-        throw error;
       }
     });
   }
@@ -8692,33 +8423,6 @@ export class GitService {
       }
     });
   }
-
-  /**
-   * Apply a snapshot commit to a restored worktree: the working tree gains the
-   * snapshot contents while HEAD and index stay at the base commit, so the
-   * delta reports as ordinary unstaged/untracked dirt and the synthetic commit
-   * never enters branch history.
-   */
-  async applyManagedWorktreeSnapshot(
-    cwd: string,
-    worktreePath: string,
-    snapshotCommit: string,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    await this.requireRepository(await this.repository(cwd));
-    if (!GIT_OBJECT_ID.test(snapshotCommit)) {
-      throw new GitServiceError("invalid_input", "The managed worktree snapshot commit is invalid.");
-    }
-    await this.run(
-      worktreePath,
-      ["read-tree", "--reset", "-u", snapshotCommit],
-      { mutation: true, signal, hooksDisabled: true },
-    );
-    const head = (
-      await this.run(worktreePath, ["rev-parse", "--verify", "HEAD"], { signal })
-    ).stdout.trim();
-    await this.run(worktreePath, ["read-tree", head], { mutation: true, signal, hooksDisabled: true });
-  }
 }
 
 const gitService = new GitService();
@@ -8832,31 +8536,11 @@ export const gitCaptureManagedWorktreeSnapshot = (
   snapshotId: string,
   signal?: AbortSignal,
 ) => gitService.captureManagedWorktreeSnapshot(folderPath, worktreePath, snapshotId, signal);
-export const gitManagedWorktreeSnapshotCommit = (folderPath: string, snapshotId: string) =>
-  gitService.managedWorktreeSnapshotCommit(folderPath, snapshotId);
 export const gitDeleteManagedWorktreeSnapshotRef = (
   folderPath: string,
   snapshotId: string,
   expectedCommit: string,
 ) => gitService.deleteManagedWorktreeSnapshotRef(folderPath, snapshotId, expectedCommit);
-export const gitRestoreManagedWorktreeCheckout = (
-  folderPath: string,
-  root: string,
-  worktreePath: string,
-  branch: string,
-  baseCommit: string,
-  workspaceSubpath: string,
-  signal?: AbortSignal,
-) =>
-  gitService.restoreManagedWorktreeCheckout(
-    folderPath,
-    root,
-    worktreePath,
-    branch,
-    baseCommit,
-    workspaceSubpath,
-    signal,
-  );
 export const gitRestoreDeletedManagedWorktreeCheckout = (
   folderPath: string,
   root: string,
@@ -8881,28 +8565,6 @@ export const gitRestoreDeletedManagedWorktreeCheckout = (
   );
 export const gitManagedWorktreeBranchHead = (folderPath: string, branch: string) =>
   gitService.managedWorktreeBranchHead(folderPath, branch);
-export const gitApplyManagedWorktreeSnapshot = (
-  folderPath: string,
-  worktreePath: string,
-  snapshotCommit: string,
-  signal?: AbortSignal,
-) => gitService.applyManagedWorktreeSnapshot(folderPath, worktreePath, snapshotCommit, signal);
-export const gitResumeManagedWorktreeCheckout = (
-  folderPath: string,
-  worktreePath: string,
-  branch: string,
-  baseCommit: string,
-  workspaceSubpath: string,
-  signal?: AbortSignal,
-) =>
-  gitService.resumeManagedWorktreeCheckout(
-    folderPath,
-    worktreePath,
-    branch,
-    baseCommit,
-    workspaceSubpath,
-    signal,
-  );
 export const gitExpandManagedWorktreeIgnored = (
   folderPath: string,
   worktreePath: string,

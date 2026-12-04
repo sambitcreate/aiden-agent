@@ -25,9 +25,50 @@ struct AidenWorkspacesTabChrome {
 struct AidenWorkspacesTabMachines {
     let roster: AidenMachineRoster
     let filter: Binding<AidenMachineFilter>
+    /// Active rows, by machine.
     let sections: [AidenMachineSection<AidenMachineWorkspaceRow>]
     /// Reads every shown machine's list again.
     let refresh: () async -> Void
+    /// Rows archived on this device, by machine, grouped as `sections` are.
+    var archivedSections: [AidenMachineSection<AidenMachineWorkspaceRow>] = []
+    /// Every machine the filter shows, rows or not, so one still connecting
+    /// holds skeletons under All before it has a section.
+    var hosts: [AidenWorkspacesListPlaceholder.HostLoad] = []
+    /// Whether this device has archived anything on a machine the filter shows.
+    var hasArchivedWorkspaces = false
+
+    func sections(for scope: AidenWorkspacesListScope) -> [AidenMachineSection<AidenMachineWorkspaceRow>] {
+        scope == .active ? sections : archivedSections
+    }
+
+    func placeholder(for scope: AidenWorkspacesListScope) -> AidenWorkspacesListPlaceholder {
+        AidenWorkspacesListPlaceholder.resolve(
+            scope: scope,
+            hosts: hosts,
+            rowCount: sections(for: scope).reduce(0) { $0 + $1.rows.count },
+            hasArchivedWorkspaces: hasArchivedWorkspaces
+        )
+    }
+}
+
+extension AidenWorkspacesTabMachines {
+    /// The store's machines under its filter, less what's archived here in
+    /// Active and only that in Archived.
+    @MainActor
+    init(store: AidenUnifiedInboxStore, archive: AidenWorkspaceArchiveStore, refresh: @escaping () async -> Void) {
+        let isArchived = { (instanceId: String, workspaceId: String) in
+            archive.isArchived(workspaceID: workspaceId, instanceID: instanceId)
+        }
+        self.init(
+            roster: store.roster,
+            filter: Binding(get: { store.filter }, set: { store.filter = $0 }),
+            sections: store.workspaceSections(.active, isArchived: isArchived),
+            refresh: refresh,
+            archivedSections: store.workspaceSections(.archived, isArchived: isArchived),
+            hosts: store.workspaceHostLoads(),
+            hasArchivedWorkspaces: store.workspaceMachineIDs.contains { !archive.archivedWorkspaceIDs(for: $0).isEmpty }
+        )
+    }
 }
 
 /// The workspace list as a tab root. With more than one machine it lists every
@@ -54,12 +95,10 @@ struct AidenWorkspacesTabView: View {
 
     private var machines: AidenWorkspacesTabMachines? {
         guard store.roster.showsTabStrip else { return nil }
-        let archive = coordinator.workspaceArchiveStore
         let shown = store.roster.tabMachines.map(\.instanceId)
         return AidenWorkspacesTabMachines(
-            roster: store.roster,
-            filter: Binding(get: { store.filter }, set: { store.filter = $0 }),
-            sections: store.workspaceSections { archive.isArchived(workspaceID: $1, instanceID: $0) },
+            store: store,
+            archive: coordinator.workspaceArchiveStore,
             refresh: { [coordinator] in
                 await coordinator.refreshWorkspaces()
                 for instanceId in shown where instanceId != coordinator.defaultInstanceId {
@@ -161,6 +200,8 @@ enum AidenWorkspaceRoute {
 struct AidenWorkspaceRouteView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     let id: AidenHostObjectID
+    /// The machine's chat summaries, which say which of the workspace's chats run.
+    var chatSummaries: [AidenChatSummary] = []
     let onChatUpdated: @MainActor (AidenChat) -> Void
     let onChatRemoved: @MainActor (String) -> Void
     /// Opens a chat the workspace just made, over the workspace.
@@ -191,11 +232,15 @@ struct AidenWorkspaceRouteView: View {
                 coordinator: coordinator,
                 workspace: workspace,
                 owner: owner,
+                chatRowStates: AidenWorkspaceChatRowStates.states(summaries: chatSummaries, workspaceId: workspace.id),
                 onChatUpdated: onChatUpdated,
                 onChatRemoved: onChatRemoved,
                 onOpenChat: onOpenChat
             )
-            .id(workspace.revision)
+            // Keyed by the workspace, not its revision: saving access or a
+            // setting bumps the revision, and the page keeps its tool, sheet
+            // and chat list across that rather than rebuilding.
+            .id(workspace.id)
         } else if isLoadingWorkspaces {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -203,7 +248,7 @@ struct AidenWorkspaceRouteView: View {
         } else {
             ContentUnavailableView(
                 "Workspace unavailable",
-                systemImage: "folder",
+                image: AidenChromeSymbols.workspaces,
                 description: Text(unavailableMessage)
             )
             .background(palette.canvas.ignoresSafeArea())
@@ -215,6 +260,7 @@ struct AidenWorkspaceRouteView: View {
 struct AidenConnectingHint: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.aidenTabPresence) private var tabPresence
     let installationName: String?
     @State private var dimmed = false
 
@@ -231,9 +277,17 @@ struct AidenConnectingHint: View {
         .foregroundStyle(palette.secondary)
         .frame(maxWidth: .infinity, minHeight: 28)
         .accessibilityElement(children: .combine)
-        .onAppear {
+        // The pulse runs only while its tab shows: a repeating animation in
+        // a tab kept built but hidden would never let the app come to rest.
+        .onChange(of: tabPresence.isShowing, initial: true) { _, isShowing in
             guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
+            if isShowing {
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dimmed = true }
+            } else {
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) { dimmed = false }
+            }
         }
     }
 }

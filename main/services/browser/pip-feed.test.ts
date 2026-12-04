@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PipFeed } from "./pip-feed.js";
+import { PipFeed, PipSchedulingLease } from "./pip-feed.js";
 
 function harness(options: { viewing?: boolean; intervalMs?: number } = {}) {
   let now = 0;
@@ -136,4 +136,177 @@ test("closing the preview acknowledges what it held and ignores later frames", a
   pip.feed.resume();
   assert.deepEqual(pip.painted, []);
   assert.deepEqual(pip.acked, [1, 2]);
+});
+
+test("PipSchedulingLease releases tab throttling and host attachment when minimized/hidden and re-acquires on restore", () => {
+  let viewing = true;
+  let tabActive = 0;
+  let hostActive = 0;
+  let resumes = 0;
+  const windowThrottling: boolean[] = [];
+
+  const lease = new PipSchedulingLease({
+    isViewing: () => viewing,
+    acquireTab: () => {
+      tabActive += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        tabActive -= 1;
+      };
+    },
+    acquireHost: () => {
+      hostActive += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        hostActive -= 1;
+      };
+    },
+    setWindowBackgroundThrottling: (allowed) => windowThrottling.push(allowed),
+    onResume: () => {
+      resumes += 1;
+    },
+  });
+
+  lease.sync();
+  assert.equal(lease.isActive, true);
+  assert.equal(tabActive, 1);
+  assert.equal(hostActive, 1);
+  assert.equal(resumes, 1);
+  assert.deepEqual(windowThrottling, [false]);
+
+  // Duplicate sync while still viewing is a no-op.
+  lease.sync();
+  assert.equal(tabActive, 1);
+  assert.equal(hostActive, 1);
+
+  // Minimizing or hiding releases both leases and throttles the preview window.
+  viewing = false;
+  lease.sync();
+  assert.equal(lease.isActive, false);
+  assert.equal(tabActive, 0);
+  assert.equal(hostActive, 0);
+  assert.deepEqual(windowThrottling, [false, true]);
+
+  // Restoring or showing re-acquires both leases and resumes painting.
+  viewing = true;
+  lease.sync();
+  assert.equal(lease.isActive, true);
+  assert.equal(tabActive, 1);
+  assert.equal(hostActive, 1);
+  assert.equal(resumes, 2);
+  assert.deepEqual(windowThrottling, [false, true, false]);
+
+  // Disposing tears down active leases and ignores later syncs.
+  lease.dispose();
+  assert.equal(lease.isActive, false);
+  assert.equal(tabActive, 0);
+  assert.equal(hostActive, 0);
+  lease.sync();
+  assert.equal(tabActive, 0);
+  assert.equal(hostActive, 0);
+});
+
+test("PipSchedulingLease throttles immediately if initial sync starts hidden/minimized and rolls back partial acquire errors", () => {
+  const windowThrottling: boolean[] = [];
+  let viewing = false;
+  let tabActive = 0;
+  let hostActive = 0;
+  let failHost = true;
+
+  const lease = new PipSchedulingLease({
+    isViewing: () => viewing,
+    acquireTab: () => {
+      tabActive += 1;
+      return () => {
+        tabActive -= 1;
+      };
+    },
+    acquireHost: () => {
+      if (failHost) throw new Error("host attach failed");
+      hostActive += 1;
+      return () => {
+        hostActive -= 1;
+      };
+    },
+    setWindowBackgroundThrottling: (allowed) => windowThrottling.push(allowed),
+  });
+
+  // Starts hidden/minimized before initial sync completes: throttles once, acquires nothing.
+  lease.sync();
+  lease.sync();
+  assert.equal(lease.isActive, false);
+  assert.equal(tabActive, 0);
+  assert.equal(hostActive, 0);
+  assert.deepEqual(windowThrottling, [true]);
+
+  // If acquireHost throws after acquireTab, tab lease is rolled back cleanly.
+  viewing = true;
+  assert.throws(() => lease.sync(), /host attach failed/);
+  assert.equal(lease.isActive, false);
+  assert.equal(tabActive, 0);
+  assert.equal(hostActive, 0);
+
+  // Subsequent sync succeeds once host attach is healthy.
+  failHost = false;
+  lease.sync();
+  assert.equal(lease.isActive, true);
+  assert.equal(tabActive, 1);
+  assert.equal(hostActive, 1);
+  assert.deepEqual(windowThrottling, [true, false]);
+});
+
+test("PipSchedulingLease and concurrent recording share refcounted host attachment and throttling cleanly", () => {
+  let pipViewing = true;
+  let tabRefs = 0;
+  let hostRefs = 0;
+  const acquireRefcountedTab = () => {
+    tabRefs += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      tabRefs -= 1;
+    };
+  };
+  const acquireRefcountedHost = () => {
+    hostRefs += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      hostRefs -= 1;
+    };
+  };
+
+  const pipLease = new PipSchedulingLease({
+    isViewing: () => pipViewing,
+    acquireTab: acquireRefcountedTab,
+    acquireHost: acquireRefcountedHost,
+    setWindowBackgroundThrottling: () => {},
+  });
+
+  // PiP starts visible, then recording starts concurrently.
+  pipLease.sync();
+  const releaseRecTab = acquireRefcountedTab();
+  const releaseRecHost = acquireRefcountedHost();
+  assert.equal(tabRefs, 2);
+  assert.equal(hostRefs, 2);
+
+  // Minimizing PiP releases PiP's leases, leaving recording's tab + host leases intact.
+  pipViewing = false;
+  pipLease.sync();
+  assert.equal(tabRefs, 1);
+  assert.equal(hostRefs, 1);
+
+  // Stopping recording while PiP is still minimized drops both refcounts to 0.
+  releaseRecHost();
+  releaseRecTab();
+  assert.equal(tabRefs, 0);
+  assert.equal(hostRefs, 0);
+
+  pipLease.dispose();
 });

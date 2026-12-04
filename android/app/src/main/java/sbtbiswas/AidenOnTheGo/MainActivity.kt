@@ -375,7 +375,8 @@ class MainActivity : ComponentActivity() {
                                     onNavigateToWorkspaceGit = { wsId -> push(AidenScreen.WorkspaceGit(wsId)) },
                                     onOpenSettings = { push(AidenScreen.Settings()) },
                                     onOpenInstallations = { push(AidenScreen.Installations) },
-                                    onNavigateToBotMemory = { botId -> push(AidenScreen.BotMemory(botId)) }
+                                    onNavigateToBotMemory = { botId -> push(AidenScreen.BotMemory(botId)) },
+                                    onPairDesktop = { push(AidenScreen.PairDesktop) }
                                 )
                             }
                             is AidenScreen.ChatDetail -> {
@@ -391,6 +392,9 @@ class MainActivity : ComponentActivity() {
                                     onNavigateToChat = { chatId -> push(AidenScreen.ChatDetail(chatId)) },
                                     onNavigateToBotProfile = { botId -> push(AidenScreen.BotProfile(botId)) },
                                     botDeleter = AidenRemoteBotDeleter,
+                                    onNavigateToGit = { workspaceId, opensCommit ->
+                                        push(AidenScreen.WorkspaceGit(workspaceId, opensCommit))
+                                    },
                                     onNavigateBack = navigator::back
                                 )
                             }
@@ -490,6 +494,7 @@ class MainActivity : ComponentActivity() {
                             is AidenScreen.WorkspaceGit -> {
                                 AidenGitScreen(
                                     workspaceId = screen.workspaceId,
+                                    opensCommitWhenReady = screen.opensCommit,
                                     coordinator = coordinator,
                                     onNavigateBack = navigator::back
                                 )

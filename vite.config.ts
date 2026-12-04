@@ -11,12 +11,6 @@ export default defineConfig(({ command }) => {
     base: "./",
     assetsInclude: ["**/*.wasm"],
     define: { __APP_DISPLAY_NAME__: JSON.stringify(appDisplayName) },
-    resolve: {
-      alias: {
-        "@renderer": resolve(import.meta.dirname, "renderer"),
-        "@main": resolve(import.meta.dirname, "main"),
-      },
-    },
     build: {
       outDir: "build/renderer",
       emptyOutDir: true,

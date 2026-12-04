@@ -1,7 +1,7 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import { projectChatContextPressure } from "../../main/services/generation-context.js";
 import { formatContextTokenCount, type ChatContextPressureV1 } from "../shared/context-pressure";
@@ -237,6 +237,17 @@ test("the grid lays the window out as 100 tiles: used first, then free, then the
   assert.ok(screen.getByText("Each tile is 10K tokens, 1% of the 1M window"));
 });
 
+test("the panel layout stacks the 20-column full-width tile strip between the headline and category list", () => {
+  render(<ContextBreakdown pressure={pressure()} layout="panel" />);
+  const headline = screen.getByText((_, element) => element?.tagName === "SPAN" && element.textContent === "31% used");
+  const grid = screen.getByRole("img");
+  const legend = screen.getByRole("list", { name: "Context by category" });
+  assert.equal(grid.style.gridTemplateColumns, "repeat(20, minmax(0, 1fr))");
+  assert.equal(grid.querySelectorAll("[data-tile]").length, CONTEXT_TILE_COUNT);
+  assert.ok(headline.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.ok(grid.compareDocumentPosition(legend) & Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
 test("used tiles split by category always add up to the used share", () => {
   const tiles = contextTiles(pressure());
   const perCategory = new Map<string, number>();
@@ -357,4 +368,66 @@ test("day-long caches count down in hours", () => {
 test("no prompt cache window means no countdown", () => {
   render(<ContextBreakdown pressure={pressure()} />);
   assert.equal(screen.queryByRole("group", { name: "Prompt cache" }), null);
+});
+
+test("PromptCacheTimer pauses its 1s interval when inactive or hidden and refreshes on resume", () => {
+  const originalSetInterval = window.setInterval;
+  const originalClearInterval = window.clearInterval;
+  const originalDateNow = Date.now;
+  const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+
+  let visibility: DocumentVisibilityState = "visible";
+  let nowMs = 1_000_000;
+  let nextId = 1;
+  const activeTimers = new Set<number>();
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  Date.now = () => nowMs;
+  window.setInterval = ((_fn: TimerHandler) => {
+    const id = nextId++;
+    activeTimers.add(id);
+    return id;
+  }) as unknown as typeof window.setInterval;
+  window.clearInterval = ((id?: number) => {
+    if (id !== undefined) activeTimers.delete(id);
+  }) as unknown as typeof window.clearInterval;
+
+  try {
+    const promptCache = { ttlMs: 300_000, lastRequestAt: nowMs };
+    const view = render(<ContextBreakdown pressure={pressure({ promptCache })} active={false} />);
+    assert.equal(activeTimers.size, 0, "inactive context view starts no interval");
+    const group = screen.getByRole("group", { name: "Prompt cache" });
+    assert.ok(within(group).getByText("5:00 left"));
+
+    nowMs += 65_000;
+    assert.ok(within(group).getByText("5:00 left"), "paused countdown does not tick while inactive");
+
+    view.rerender(<ContextBreakdown pressure={pressure({ promptCache })} active />);
+    assert.equal(activeTimers.size, 1, "active visible context view starts 1s interval");
+    assert.ok(within(group).getByText("3:55 left"), "resuming refreshes clock immediately");
+
+    visibility = "hidden";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(activeTimers.size, 0, "hiding the document clears the interval");
+
+    nowMs += 15_000;
+    assert.ok(within(group).getByText("3:55 left"), "paused countdown stays frozen while hidden");
+
+    visibility = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(activeTimers.size, 1, "returning to visible restarts the interval");
+    assert.ok(within(group).getByText("3:40 left"), "returning to visible catches up immediately");
+
+    view.unmount();
+    assert.equal(activeTimers.size, 0);
+  } finally {
+    Date.now = originalDateNow;
+    window.setInterval = originalSetInterval;
+    window.clearInterval = originalClearInterval;
+    if (visibilityDescriptor) Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+    else delete (document as { visibilityState?: unknown }).visibilityState;
+  }
 });

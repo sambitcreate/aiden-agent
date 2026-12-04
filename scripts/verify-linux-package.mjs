@@ -7,10 +7,18 @@ import { access, lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { listPackage } from "@electron/asar";
+import { statFile } from "@electron/asar";
 import { verifyAidenFuses } from "./configure-electron-fuses.mjs";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
 import {
+  DESIGN_MD_BUILD_FILE_RULES,
+  PACKAGED_DESIGN_BOARD_RUNNER_ENTRY,
+  assertPackagedMainBundleEntries,
+  verifyPackagedDesignAppTemplate,
+  verifyPackagedDesignBoardRunner,
+  verifyPackagedDesignBoardRunnerResources,
+  verifyPackagedDesignMdLinter,
+  verifyPackagedMainBundle,
   verifyPackagedModelCatalogResources,
   verifyPackagedLocalSpeechWorker,
   verifyPackagedSpeechResources,
@@ -18,11 +26,13 @@ import {
   verifyPackagedSubagentInferenceWorker,
 } from "./verify-macos-package.mjs";
 
+export { assertPackagedMainBundleEntries, verifyPackagedMainBundle };
+
 const modulePath = fileURLToPath(import.meta.url);
 const repositoryRoot = path.resolve(path.dirname(modulePath), "..");
 const execFileAsync = promisify(execFile);
 const MAXIMUM_GLIBC_VERSION = Object.freeze([2, 34]);
-const REQUIRED_HELPERS = Object.freeze([
+export const REQUIRED_HELPERS = Object.freeze([
   "aiden-global-shortcuts-portal",
   "aiden-secret-service-authority",
   "aiden-worktree-remover",
@@ -164,18 +174,39 @@ async function verifyActiveNodePty(resources, architecture) {
 }
 
 /**
- * transcribe.cpp runs Parakeet on Metal and only Apple silicon offers it. Its
- * Linux prebuild is a 64 MB Vulkan library, so Linux packages leave out the
- * engine's and its FFI binding's native prebuilds. Their small JavaScript
- * packages stay, because electron-builder's file list is shared with macOS,
- * and nothing loads them on Linux.
+ * transcribe.cpp runs the GGUF voice models (the streaming ones included). On
+ * Linux its prebuild loads Vulkan's backend (`libggml-vulkan.so`) with dlopen,
+ * and ggml falls back to the CPU libraries beside it when the host has no
+ * Vulkan loader. dlopen cannot read inside app.asar, so the engine's libraries
+ * and its FFI binding's native module must be unpacked regular files.
  */
-export function assertNoMetalSpeechEngine(entries) {
-  const shipped = entries
-    .map((entry) => entry.replaceAll("\\", "/"))
-    .find((entry) => /\/node_modules\/(?:@transcribe-cpp|@koromix)\//u.test(entry));
-  if (shipped) {
-    throw new Error(`Linux packages must not ship the Metal speech engine's native libraries: ${shipped}`);
+export function linuxSpeechEngineEntries(architecture) {
+  const engine = `node_modules/@transcribe-cpp/linux-${architecture}-cpu-vulkan`;
+  return Object.freeze([
+    `${engine}/contract.json`,
+    `${engine}/libtranscribe.so`,
+    `${engine}/libggml.so`,
+    `${engine}/libggml-base.so`,
+    `${engine}/libggml-vulkan.so`,
+    `node_modules/@koromix/koffi-linux-${architecture}/linux_${architecture}/koffi.node`,
+  ]);
+}
+
+export async function verifyLinuxSpeechEngine(appAsar, architecture) {
+  for (const entryPath of linuxSpeechEngineEntries(architecture)) {
+    const entry = statFile(appAsar, entryPath, false);
+    if (!entry || entry.unpacked !== true || "files" in entry || "link" in entry) {
+      throw new Error(`Packaged Linux speech engine file must be ASAR-unpacked: ${entryPath}`);
+    }
+    const info = await assertRegularFile(path.join(`${appAsar}.unpacked`, entryPath));
+    if (info.size === 0) {
+      throw new Error(`Packaged Linux speech engine file is empty: ${entryPath}`);
+    }
+  }
+  const engine = path.join(`${appAsar}.unpacked`, "node_modules", "@transcribe-cpp", `linux-${architecture}-cpu-vulkan`);
+  const cpuBackends = (await readdir(engine)).filter((name) => /^libggml-cpu-.+\.so$/u.test(name));
+  if (cpuBackends.length === 0) {
+    throw new Error(`The Linux speech engine has no CPU backend under ${engine}.`);
   }
 }
 
@@ -199,6 +230,31 @@ export function assertLinuxBuildConfiguration(packageJson) {
   }
   if (typeof packageJson.license !== "string" || !packageJson.license.trim()) {
     throw new Error("Linux package metadata must declare the repository license.");
+  }
+  const files = new Set((build.files ?? []).filter((entry) => typeof entry === "string"));
+  for (const rule of DESIGN_MD_BUILD_FILE_RULES) {
+    if (!files.has(rule)) throw new Error(`build.files must leave out the DESIGN.md CLI files: ${rule} is missing.`);
+  }
+  // Design mode's design app template (3d, S105): shared extraResources, with
+  // its dotfiles named, because a packed template without .npmrc would run
+  // its dependencies' install scripts.
+  const template = (build.extraResources ?? []).find((entry) => entry?.from === "resources/design-app-template");
+  if (!template || template.to !== "design-app-template") {
+    throw new Error("build.extraResources must copy resources/design-app-template to design-app-template.");
+  }
+  for (const dotfile of [".npmrc", ".gitignore"]) {
+    if (!(template.filter ?? []).includes(dotfile)) {
+      throw new Error(`The design app template's extraResources filter must name ${dotfile}.`);
+    }
+  }
+  // Design mode v2 Phase 6b (S421, m3): bundled Next.js board runner resources
+  // must ship with `.npmrc` explicitly listed so install scripts stay off.
+  const boardRunner = (build.extraResources ?? []).find((entry) => entry?.from === "resources/design-board-runner");
+  if (!boardRunner || boardRunner.to !== "design-board-runner") {
+    throw new Error("build.extraResources must copy resources/design-board-runner to design-board-runner.");
+  }
+  if (!(boardRunner.filter ?? []).includes(".npmrc")) {
+    throw new Error("The design board runner's extraResources filter must name .npmrc.");
   }
   if (build.toolsets?.appimage !== "1.0.3") {
     throw new Error(
@@ -235,12 +291,21 @@ export function assertLinuxBuildConfiguration(packageJson) {
   ) {
     throw new Error("Linux extraFiles must not include Apple Foundation Models or Computer Use.");
   }
-  if (
-    !(build.asarUnpack ?? []).some((pattern) =>
-      pattern.includes("sherpa-onnx-linux-"),
-    )
-  ) {
-    throw new Error("Linux sherpa-onnx native packages are not unpacked.");
+  for (const [prefix, label] of [
+    ["sherpa-onnx-linux-", "sherpa-onnx"],
+    ["@transcribe-cpp/linux-", "transcribe.cpp"],
+    ["@koromix/koffi-linux-", "koffi"],
+  ]) {
+    if (!(build.asarUnpack ?? []).some((pattern) => pattern.includes(prefix))) {
+      throw new Error(`Linux ${label} native packages are not unpacked.`);
+    }
+    const excluded = (build.files ?? []).find((pattern) => typeof pattern === "string" && pattern.startsWith("!") && pattern.includes(prefix));
+    if (excluded) {
+      throw new Error(`Linux ${label} native packages are left out of the package: ${excluded}`);
+    }
+  }
+  if (!(build.asarUnpack ?? []).includes(PACKAGED_DESIGN_BOARD_RUNNER_ENTRY)) {
+    throw new Error(`build.asarUnpack must include ${PACKAGED_DESIGN_BOARD_RUNNER_ENTRY}.`);
   }
   if (
     (build.extraResources ?? []).some((entry) =>
@@ -334,19 +399,17 @@ export async function verifyLinuxPackage(appDirectory) {
     }
   }
 
-  const entries = new Set(
-    listPackage(asar, { isPack: false }).map((entry) => entry.replaceAll("\\", "/")),
-  );
   verifyPackagedRendererCsp(asar);
-  if (!entries.has("/build/main/index.js")) {
-    throw new Error("Packaged app.asar is missing /build/main/index.js.");
-  }
-  assertNoMetalSpeechEngine([...entries]);
+  await verifyPackagedMainBundle(asar);
   await verifyPackagedModelCatalogResources(asar);
   await verifyPackagedSlimness(asar);
   await verifyPackagedSubagentInferenceWorker(asar);
   await verifyPackagedLocalSpeechWorker(asar);
+  await verifyPackagedDesignMdLinter(asar);
+  await verifyPackagedDesignBoardRunner(asar);
   await verifyPackagedSpeechResources(resources);
+  await verifyPackagedDesignAppTemplate(resources);
+  await verifyPackagedDesignBoardRunnerResources(resources);
 
   const architecture = process.arch === "arm64" ? "arm64" : "x64";
   const unpackedModules = path.join(resources, "app.asar.unpacked", "node_modules");
@@ -355,6 +418,7 @@ export async function verifyLinuxPackage(appDirectory) {
   if (!(await containsNativeModule(sherpa))) {
     throw new Error(`No sherpa-onnx native module was found under ${sherpa}.`);
   }
+  await verifyLinuxSpeechEngine(asar, architecture);
   await verifyGlibcCompatibility([
     executable,
     ...REQUIRED_HELPERS.map((helper) => path.join(root, "Helpers", helper)),

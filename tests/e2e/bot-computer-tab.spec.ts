@@ -83,7 +83,7 @@ test("a computer that fails to start says why in the status red, not in the empt
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await expect(page.getByPlaceholder("Message Planner")).toBeVisible();
   const panel = page.getByRole("complementary", { name: "Bot panel" });
-  await panel.getByRole("tab", { name: "Computer" }).click();
+  await panel.locator("[data-bot-computer-card]").click();
   const alert = panel.getByRole("alert");
   await expect(alert).toContainText("Not enough free memory");
   await expect(panel.getByRole("button", { name: "Try again" })).toBeVisible();

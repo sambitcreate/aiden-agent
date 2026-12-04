@@ -188,8 +188,10 @@ function UsageSection({
 
 export function ChatContextPanel({
   details,
+  active = true,
 }: {
   details: ChatContextDetails | null;
+  active?: boolean;
 }) {
   if (!details)
     return (
@@ -221,7 +223,7 @@ export function ChatContextPanel({
           </div>
           {pressure ? (
             <>
-              <ContextBreakdown pressure={pressure} compacting={compacting} layout="panel" />
+              <ContextBreakdown pressure={pressure} compacting={compacting} layout="panel" active={active} />
               <p className="mt-3 text-mini text-tertiary">
                 {pressure.source === "provider-anchored"
                   ? "Anchored to provider-reported usage; the breakdown is estimated."

@@ -50,7 +50,7 @@ test("a bubbled Bot's chat shows the bubble card instead of the chat, without op
   assert.ok(await screen.findByText("Planner is in a bubble"));
   assert.ok(screen.getByRole("button", { name: "Planner settings" }), "the header and its menus stay");
   assert.equal(screen.queryByText("Here is your plan."), null);
-  assert.equal(screen.queryByPlaceholderText("Ask Planner"), null, "no composer while the chat lives in its bubble");
+  assert.equal(screen.queryByPlaceholderText("Message Planner"), null, "no composer while the chat lives in its bubble");
   assert.equal(calls.some((call) => call.channel === "bots:live:subscribe"), false);
 });
 
@@ -61,7 +61,10 @@ test("Bring back here and Open bubble ask main to bring the chat back or open it
   });
   fireEvent.click(await screen.findByRole("button", { name: "Open bubble" }));
   await waitFor(() => assert.deepEqual(calls.find((call) => call.channel === "bots:bubbles:open")?.args, [{ botId: "bot-1" }]));
-  fireEvent.click(screen.getByRole("button", { name: "Bring back here" }));
+  // The card's actions stay disabled until main answers the open.
+  const bringBack = screen.getByRole<HTMLButtonElement>("button", { name: "Bring back here" });
+  await waitFor(() => assert.equal(bringBack.disabled, false));
+  fireEvent.click(bringBack);
   await waitFor(() => assert.deepEqual(calls.find((call) => call.channel === "bots:bubbles:bringBack")?.args, [{ botId: "bot-1" }]));
   // Main's answer says the Bot is no longer bubbled: its chat is back here.
   assert.ok(await screen.findByText("Here is your plan."));

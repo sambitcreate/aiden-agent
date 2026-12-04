@@ -2,6 +2,7 @@ package sbtbiswas.AidenOnTheGo.models
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.KeepGeneratedSerializer
@@ -278,15 +279,22 @@ sealed class AidenBotSessionEntry {
         }
     }
 
-    /** Revision 27 (`bot:cards` devices only): the Bot saved something to its memory. */
+    /**
+     * Revision 27 (`bot:cards` devices only): the Bot saved something to its memory. Revision 71
+     * (`bot:memory-text`, with `bot:cards`): [text] is the saved entry, at most 500 characters.
+     */
     @Serializable
     @SerialName("memory_update")
     data class MemoryUpdate(
         override val id: String,
-        @Serializable(with = InstantIso8601Serializer::class) val createdAt: Instant? = null
+        @Serializable(with = InstantIso8601Serializer::class) val createdAt: Instant? = null,
+        @OptIn(ExperimentalSerializationApi::class)
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val text: String? = null
     ) : AidenBotSessionEntry() {
         init {
             AidenBotWire.validateIdentifier(id, "entry.id")
+            text?.let { AidenBotWire.validateString(it, "entry.text", AidenBotMemoryWire.MAX_ENTRY_LENGTH) }
         }
     }
 

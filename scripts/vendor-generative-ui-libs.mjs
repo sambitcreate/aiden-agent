@@ -28,6 +28,36 @@ function mimeForFont(filename) {
   return "font/ttf";
 }
 
+const FONT_FACE_RULE = /@font-face\s*\{([^}]*)\}/gu;
+const FONT_SOURCE_ENTRY = /url\(([^)]*)\)(?:\s*format\(\s*(['"]?)([^)'"]*)\2\s*\))?/gu;
+
+function isWoff2Source(rawUrl, format) {
+  if (format) return format === "woff2";
+  const cleaned = rawUrl.replace(/^['"]|['"]$/gu, "").split("?")[0]?.split("#")[0] ?? "";
+  return cleaned.endsWith(".woff2");
+}
+
+/**
+ * KaTeX lists each font as woff2, woff and ttf. Every surface that loads the
+ * vendored stylesheet (Electron's artifact iframes, the standalone HTML
+ * export, the CLI's headless-Chromium stills and the phone web views) reads
+ * woff2, so inlining the fallbacks would only triple the file. Throws when a
+ * font face has no woff2 source, rather than shipping a face that cannot load.
+ */
+export function keepWoff2FontSources(css) {
+  return css.replace(FONT_FACE_RULE, (rule, body) => {
+    const src = /(^|;)(\s*src\s*:)([^;]*)/u.exec(body);
+    if (!src) throw new Error(`KaTeX @font-face has no src: ${rule}`);
+    const kept = [...src[3].matchAll(FONT_SOURCE_ENTRY)]
+      .filter((entry) => isWoff2Source(entry[1] ?? "", entry[3]))
+      .map((entry) => entry[0]);
+    if (kept.length === 0) throw new Error(`KaTeX @font-face has no woff2 source: ${rule}`);
+    const start = src.index + src[1].length;
+    const nextBody = `${body.slice(0, start)}${src[2]}${kept.join(",")}${body.slice(start + src[2].length + src[3].length)}`;
+    return `${rule.slice(0, rule.length - body.length - 1)}${nextBody}}`;
+  });
+}
+
 export async function inlineKatexFonts(css, fontsDirectory) {
   return css.replace(/url\((['"]?)([^)'"]+)\1\)/gu, (match, _quote, rawUrl) => {
     const cleaned = rawUrl.split("?")[0]?.split("#")[0] ?? "";
@@ -57,6 +87,12 @@ async function replaceFontPlaceholders(css, fontsDirectory) {
   return result;
 }
 
+/** The vendored KaTeX stylesheet: woff2 sources only, each inlined as a data URL. */
+export async function vendorKatexCss(css, fontsDirectory) {
+  const rewritten = await inlineKatexFonts(keepWoff2FontSources(css), fontsDirectory);
+  return replaceFontPlaceholders(rewritten, fontsDirectory);
+}
+
 export async function vendorGenerativeUiLibraries(root = repositoryRoot) {
   const destination = vendorDestinationDirectory(root);
   await mkdir(destination, { recursive: true });
@@ -68,8 +104,7 @@ export async function vendorGenerativeUiLibraries(root = repositoryRoot) {
     let contents = await readFile(source);
     if (filename === "katex.min.css") {
       const fontsDirectory = path.join(root, "node_modules", "katex", "dist", "fonts");
-      const rewritten = await inlineKatexFonts(contents.toString("utf8"), fontsDirectory);
-      contents = Buffer.from(await replaceFontPlaceholders(rewritten, fontsDirectory), "utf8");
+      contents = Buffer.from(await vendorKatexCss(contents.toString("utf8"), fontsDirectory), "utf8");
     }
     await writeFile(path.join(destination, filename), contents, { mode: 0o644 });
   }

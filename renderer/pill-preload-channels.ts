@@ -4,6 +4,7 @@ export const PILL_INVOKE_CHANNELS = new Set([
   "dictation:progress",
   "dictation:ready",
   "dictation:result",
+  "dictation:retry",
   "dictation:stop",
   "settings:get",
   "settings:getAppearance",

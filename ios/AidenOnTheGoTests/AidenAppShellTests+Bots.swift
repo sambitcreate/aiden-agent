@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import XCTest
 @testable import AidenOnTheGo
 
@@ -8,6 +9,45 @@ extension AidenAppShellTests {
     func testTheOverflowSymbolIsPlain() {
         XCTAssertEqual(AidenChromeSymbols.overflowMenu, "ellipsis")
         XCTAssertFalse(AidenChromeSymbols.overflowMenu.contains("circle"))
+    }
+
+    func testCustomTabSymbolsLoadAsRenderableSFSymbols() {
+        let names = AidenChromeSymbols.customTabSymbols
+        XCTAssertEqual(Set(names).count, names.count, "every custom tab symbol name must be unique")
+
+        let config = UIImage.SymbolConfiguration(pointSize: 24, weight: .regular, scale: .medium)
+        for name in names {
+            guard let image = UIImage(named: name, in: Bundle(for: AidenAppShellParts.self), with: config)
+                ?? UIImage(named: name, in: .main, with: config)
+            else {
+                XCTFail("Missing custom SF Symbol asset: \(name)")
+                continue
+            }
+            XCTAssertTrue(image.isSymbolImage, "\(name) must compile as a custom SF Symbol (.symbolset)")
+            XCTAssertGreaterThan(image.size.width, 0, "\(name) width must be non-zero")
+            XCTAssertGreaterThan(image.size.height, 0, "\(name) height must be non-zero")
+
+            let pixelWidth = max(1, Int(ceil(image.size.width * 2)))
+            let pixelHeight = max(1, Int(ceil(image.size.height * 2)))
+            var alphaBytes = [UInt8](repeating: 0, count: pixelWidth * pixelHeight)
+            let rendered = alphaBytes.withUnsafeMutableBytes { raw -> Bool in
+                guard let ctx = CGContext(
+                    data: raw.baseAddress,
+                    width: pixelWidth,
+                    height: pixelHeight,
+                    bitsPerComponent: 8,
+                    bytesPerRow: pixelWidth,
+                    space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+                ) else { return false }
+                UIGraphicsPushContext(ctx)
+                image.draw(in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+                UIGraphicsPopContext()
+                return true
+            }
+            XCTAssertTrue(rendered, "\(name) failed to rasterize")
+            XCTAssertTrue(alphaBytes.contains { $0 > 0 }, "\(name) rendered no visible ink")
+        }
     }
 
     func testBotsHomeUsesSkeletonOnlyForTrueColdLoad() {

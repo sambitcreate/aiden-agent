@@ -6,7 +6,7 @@
   border: 0;
   border-radius: 2px;
   background: var(--color-background);
-  box-shadow: var(--shadow-control);
+  box-shadow: var(--elevation-control);
 }
 
 .studio-canvas .react-flow__resize-control.design-resize-line {
@@ -136,13 +136,15 @@ main:has(.design-presenting) {
    its place (the view is fitted below it) but is not drawn. */
 .design-presenting .react-flow__node-file [data-canvas-chrome-header],
 .design-presenting .react-flow__node-artifact [data-canvas-chrome-header],
-.design-presenting .react-flow__node-image [data-canvas-chrome-header] {
+.design-presenting .react-flow__node-image [data-canvas-chrome-header],
+.design-presenting .react-flow__node-app [data-canvas-chrome-header] {
   visibility: hidden;
 }
 
 .design-presenting .react-flow__node-file [data-canvas-chrome],
 .design-presenting .react-flow__node-artifact [data-canvas-chrome],
-.design-presenting .react-flow__node-image [data-canvas-chrome] {
+.design-presenting .react-flow__node-image [data-canvas-chrome],
+.design-presenting .react-flow__node-app [data-canvas-chrome] {
   background: transparent;
   box-shadow: none;
 }
@@ -160,4 +162,186 @@ main:has(.design-presenting) {
 /* A version's picture is taken without the floating Tweaks panel over the page. */
 [data-capturing] .design-tweaks-float {
   visibility: hidden;
+}
+
+/* Kept measurements (4c, S198): 1 px lines at any zoom, in the accent; a stale one is neutral. */
+.design-kept-measure-line {
+  stroke: var(--color-accent);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+.design-kept-measure-line[data-state="stale"] {
+  stroke: var(--color-tertiary);
+}
+
+/* Their labels: the button and the plain labels look the same. `:root` so the
+   shared button shape and `font: inherit` (styles.css, unlayered) don't win. */
+:root .design-kept-measure-label {
+  border-radius: 4px;
+  corner-shape: round;
+  font-family: var(--font-mono);
+  font-size: var(--text-mini);
+  line-height: var(--text-mini--line-height);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Copy as image (S209): the picture is the board, not the tools over it. */
+html[data-design-capturing] [data-design-chrome],
+html[data-design-capturing] [data-design-comments],
+html[data-design-capturing] .studio-canvas .react-flow__minimap,
+html[data-design-capturing] .studio-canvas .react-flow__resize-control,
+html[data-design-capturing] .studio-canvas .react-flow__nodesselection-rect,
+html[data-design-capturing] .studio-canvas .design-line-halo,
+html[data-design-capturing] .studio-canvas .design-line-end {
+  visibility: hidden;
+}
+
+/* A selected frame is copied in its resting fill. */
+html[data-design-capturing] .studio-canvas [data-canvas-chrome][data-selected="true"] {
+  background-color: var(--color-popover);
+}
+
+html[data-design-capturing] .studio-canvas .react-flow__node-group [data-selected="true"] {
+  background-color: color-mix(in oklab, var(--color-control) 50%, transparent);
+}
+
+/* The live app chip's label cross-fades when it changes; under Reduce Motion the token is 0 ms. */
+.design-app-chip-label {
+  animation: design-app-chip-label-in var(--motion-duration) var(--motion-easing) both;
+}
+
+@keyframes design-app-chip-label-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* The live app's logs drawer, docked to the bottom of the canvas (D4). */
+.design-app-logs {
+  height: 40%;
+  min-height: 160px;
+  max-height: 60%;
+}
+
+.design-app-logs[data-presence="exiting"] {
+  pointer-events: none;
+}
+
+:root[data-reduce-motion="false"] .design-app-logs[data-presence="visible"] {
+  animation: design-app-logs-in var(--motion-large-duration) var(--motion-large-easing) both;
+}
+
+:root[data-reduce-motion="false"] .design-app-logs[data-presence="exiting"] {
+  animation: design-app-logs-out var(--motion-duration) var(--motion-easing) both;
+}
+
+@keyframes design-app-logs-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes design-app-logs-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.design-app-logs-output:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* 3c (S91): a live app frame's size while it is resized, and the page's own
+   width breakpoints along the edge that stays put. Screen space, no motion. */
+.design-viewport-ruler {
+  position: relative;
+  min-height: 22px;
+  pointer-events: none;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.design-viewport-readout {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: var(--radius-menu);
+  background: var(--surface-popover);
+  box-shadow: var(--elevation-popover);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.design-viewport-ruler[data-side="left"] .design-viewport-readout {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
+.design-viewport-ruler[data-side="left"],
+.design-viewport-ruler[data-side="right"] {
+  height: 46px;
+}
+
+.design-viewport-track {
+  position: absolute;
+  top: 26px;
+  left: 0;
+  right: 0;
+  height: 20px;
+}
+
+.design-viewport-tick {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 8px;
+  background: var(--text-tertiary);
+}
+
+.design-viewport-tick-label {
+  position: absolute;
+  top: 10px;
+  left: 0;
+  transform: translateX(-50%);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* 4a (S118): Inspect keeps the pointer on the canvas, which asks the page about points. */
+.design-inspecting .studio-canvas .react-flow__node > * {
+  pointer-events: none;
+}
+
+.design-inspecting .studio-canvas .react-flow__node {
+  cursor: crosshair;
+}
+
+/* Design mode v2 Phase 4b (S155, S182): a save updated this app frame. */
+/* 4b (S164, S182): an app frame showing an error, in the minimap; solid, with no stroke. */
+.react-flow__minimap .design-minimap-error {
+  fill: var(--status-red);
+  stroke: none;
+}
+
+.design-updated-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-accent);
 }

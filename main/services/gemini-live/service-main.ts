@@ -13,12 +13,16 @@ import { aidenLivePreferences } from "../../../renderer/shared/aiden-live-settin
 import { app } from "../../platform.js";
 import { hostPlatformCapabilities } from "../host-platform-capabilities.js";
 import { createGeminiLiveAcceptanceEvidenceRecorder } from "./acceptance-evidence.js";
-import { AidenLiveThreadStore } from "../aiden-live-thread-store.js";
-import * as path from "node:path";
+import {
+  aidenLiveThreadStore,
+  ensureAidenLiveThreadRecovery,
+  initializeAidenLiveService,
+} from "../aiden-live-thread-recovery.js";
 import { randomUUID } from "node:crypto";
 import type { RendererDocumentOwner } from "../renderer-document-owner.js";
 import { Behavior } from "@google/genai";
 import { desktopCapturer, session } from "electron";
+import { defaultSessionPermissions } from "../default-session-permissions.js";
 import { installGeminiLiveDisplayMediaGuards } from "./display-media-contract.js";
 import {
   listLiveDisplaySources,
@@ -28,28 +32,7 @@ import {
 } from "./display-source-picker.js";
 import type { LiveDisplaySources } from "../../../renderer/shared/assistant-live.js";
 
-const aidenLiveThreadStore = new AidenLiveThreadStore(() =>
-  path.join(app.getPath("userData"), "aiden-live"),
-);
-let aidenLiveThreadRecovery: Promise<void> | null = null;
-function ensureAidenLiveThreadRecovery(): Promise<void> {
-  aidenLiveThreadRecovery ??= aidenLiveThreadStore
-    .reconcileActive()
-    .then(() => undefined)
-    .catch((error: unknown) => {
-      aidenLiveThreadRecovery = null;
-      process.stderr.write(
-        `[aiden-live] stage=thread-recovery result=failed type=${error instanceof Error ? error.name : "unknown"}\n`,
-      );
-      throw error;
-    });
-  return aidenLiveThreadRecovery;
-}
-
-/** Run crash reconciliation at application startup before a renderer can start Live. */
-export function initializeAidenLiveService(): Promise<void> {
-  return ensureAidenLiveThreadRecovery();
-}
+export { initializeAidenLiveService };
 const computerUseAuthorizations = new Map<
   string,
   { token: string; dispose: () => void }
@@ -115,7 +98,7 @@ export async function liveDisplaySourcesFor(
 
 /**
  * The voice-only beta resolves only the recorded
- * `gemini-3.8-live-extended-thinking` model; it
+ * `gemini-4-live` model; it
  * never guesses from a normal Gemini chat model or the SDK guide's preview
  * string. Screen capture remains independently acceptance-gated.
  */
@@ -142,7 +125,9 @@ export const geminiLiveService = new GeminiLiveService({
   onDisplayBindingsChanged: (bindings) => {
     if (bindings.length > 0 && !disposeDisplayMediaGuards) {
       disposeDisplayMediaGuards = installGeminiLiveDisplayMediaGuards(
-        session.defaultSession,
+        // The default session's handlers have one owner (default-session-permissions.ts);
+        // Live fills its owner slot. Before the claim (never after ready) the session itself.
+        defaultSessionPermissions()?.ownerSlot("gemini-live") ?? session.defaultSession,
         () => geminiLiveService.displayMediaBindings(),
         // macOS uses its system picker; Linux resolves the person's choice here.
         process.platform === "linux"
@@ -199,11 +184,8 @@ export const geminiLiveService = new GeminiLiveService({
       );
     };
     const bridge = new GeminiLiveComputerUseBridge({
-      sessionId,
-      actionPolicy: "session",
       controller,
       isAuthorized,
-      requestApproval: async () => false,
       onActivity: (active) =>
         owner.send("assistant-live:event", {
           type: "computer_use_state",
@@ -226,10 +208,12 @@ export const geminiLiveService = new GeminiLiveService({
           ],
         },
       ],
-      approve: () => false,
       bindSendResult: (send) => {
         sendToolResult = send;
       },
     };
   },
 });
+
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
+registerLoadedSubsystem("geminiLiveService", geminiLiveService);

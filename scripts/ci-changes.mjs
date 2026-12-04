@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 
 // Areas map to CI jobs:
 // - desktop: static, verify, unit lanes, Electron E2E
-// - apple: the Apple Foundation Models Swift package
+// - apple: the macOS Swift helper packages (Apple Foundation Models and CUA-S1 form-fill)
 // - ios / android: the native mobile clients
 // - cli: the headless CLI container
 // - linux: Linux packaging, Fedora RPM, and the Linux E2E gate (not required)
@@ -100,7 +100,7 @@ const HOST_AREAS = Object.freeze(["desktop", "cli", "linux"]);
 const TEST_REGISTRY_PATH = "scripts/ci-test-registry.json";
 const ROOT_MANIFEST_PATH = "package.json";
 // npm scripts the Apple and iOS jobs run. Android runs none.
-const NATIVE_JOB_NPM_SCRIPTS = Object.freeze(["test:native", "test:ios-release"]);
+const NATIVE_JOB_NPM_SCRIPTS = Object.freeze(["test:native", "test:form-fill:native", "test:ios-release"]);
 
 function selectAreas(selected = []) {
   const areas = {};
@@ -171,6 +171,7 @@ function isInfrastructurePath(path) {
   const baseName = path.slice(path.lastIndexOf("/") + 1);
   return (
     path.startsWith("scripts/") ||
+    path.startsWith(".githooks/") ||
     path.startsWith(".github/workflows/") ||
     path.startsWith("workflows/") ||
     path.startsWith("config/") ||
@@ -253,7 +254,7 @@ function classifyPath(path, { hostOnlyManifest = false } = {}) {
     }
     return scoped("main", selected, path);
   }
-  if (path.startsWith("native/apple-foundation-models/")) {
+  if (path.startsWith("native/apple-foundation-models/") || path.startsWith("native/cua-s1-forms/")) {
     return scoped("native", ["desktop", "apple"], path);
   }
   if (path.startsWith("native/")) {
@@ -291,15 +292,13 @@ function validPathList(paths) {
   return Array.isArray(paths) && paths.length > 0 && paths.every((path) => typeof path === "string" && path.length > 0);
 }
 
-// The models.dev refresh bot pushes commits that change only the bundled
-// catalog. Main pushes otherwise always run full validation.
-function isCatalogOnly(paths) {
-  return validPathList(paths) && paths.every((path) => classifyPath(path).kind === "catalog");
-}
-
+// Forced runs (main pushes and merge groups) are always full, even for a
+// catalog-only models.dev refresh: CI cancels an older main run when a newer
+// push lands, so a narrower run on the newest commit would leave main without
+// a full baseline.
 export function decideChangedAreas(paths, options = {}) {
   if (forceFullRequested(options)) {
-    return isCatalogOnly(paths) ? selectAreas(["catalog"]) : fullAreas();
+    return fullAreas();
   }
   if (!validPathList(paths)) {
     return fullAreas();
@@ -322,9 +321,7 @@ function decision(areas, changedCount, safeDocsOnly, reason) {
 export function analyzeChangedPaths(paths, options = {}) {
   const changedCount = Array.isArray(paths) ? paths.length : 0;
   if (forceFullRequested(options)) {
-    return isCatalogOnly(paths)
-      ? decision(selectAreas(["catalog"]), changedCount, false, "catalog-only")
-      : decision(fullAreas(), changedCount, false, "forced-full");
+    return decision(fullAreas(), changedCount, false, "forced-full");
   }
   if (!validPathList(paths)) {
     return decision(fullAreas(), changedCount, false, "invalid-path-list");
@@ -498,8 +495,9 @@ export function detectChangedAreas(options = {}) {
     (eventName === "push" || eventName === "merge_group") &&
     forceFullEnabled(envValue(environment, options.forceFull, "FORCE_FULL"));
 
-  // Main pushes still read the diff so a catalog-only refresh commit can skip
-  // the full fan-out. Any failure to read it keeps full validation.
+  // Forced pushes still read the diff so the test-selection summary can report
+  // what changed; their areas are always full. Any failure to read it keeps
+  // full validation too.
   if (
     (eventName !== "push" && eventName !== "pull_request" && eventName !== "merge_group") ||
     !validGitRef(baseSha) ||

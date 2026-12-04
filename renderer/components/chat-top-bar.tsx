@@ -1,10 +1,11 @@
 // Chat top bar pieces: the chat title menu, the workspace chip beside it, and
 // the compact workspace tool buttons on the trailing side.
 
-import { openWorkspaceSettings } from "./workspace-settings-dialog";
+import { openWorkspaceSettings } from "../lib/workspace-settings-dialog-state";
 import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowRightLeft,
   ChevronDown,
   Copy,
   Ellipsis,
@@ -45,7 +46,7 @@ import {
 import { WORKSPACE_TOOLS } from "./workspace-tool-launcher";
 import { useCommandHandler, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { useDesignModeControls } from "../lib/design-mode";
-import { useDesignPane, type DesignPane } from "../design/design-layout";
+import { useDesignPane, type DesignPane } from "../design/design-shell";
 import { Segmented } from "./ui-primitives";
 import { ariaKeyShortcut } from "../shared/keybindings";
 
@@ -194,6 +195,7 @@ export function WorkspaceChip({
   git: GitInfo | undefined;
   canOpenTerminal: boolean;
   onOpenTerminal: () => void;
+  /** Attach to workspace… for a No workspace chat, Move to workspace… for any other. */
   onAttachToWorkspace?: () => void;
   attachDisabledReason?: string | null;
 }) {
@@ -275,15 +277,24 @@ export function WorkspaceChip({
           ) : null}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {workspace.noWorkspace === true && onAttachToWorkspace ? (
+        {onAttachToWorkspace ? (
           <>
             <DropdownMenuItem
               disabled={Boolean(attachDisabledReason)}
               title={attachDisabledReason ?? undefined}
               onSelect={onAttachToWorkspace}
             >
-              <FolderPlus aria-hidden="true" className="size-4" />
-              Attach to workspace…
+              {workspace.noWorkspace === true ? (
+                <>
+                  <FolderPlus aria-hidden="true" className="size-4" />
+                  Attach to workspace…
+                </>
+              ) : (
+                <>
+                  <ArrowRightLeft aria-hidden="true" className="size-4" />
+                  Move to workspace…
+                </>
+              )}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
           </>
