@@ -400,6 +400,23 @@ final class AidenNewWorkChatFlow {
         return AidenNewWorktreeAvailability.isOffered(in: workspace, server: connection.server)
     }
 
+    /// Lists registered Git worktrees (including the main checkout) for a
+    /// workspace when the computer offers `git:read`. Returns nil if
+    /// unavailable or on failure so callers fall back to locally known folders.
+    func homeGitWorktrees(for workspaceId: String, on instanceId: String) async -> [AidenGitWorktree]? {
+        guard let connection = coordinator.hosts.connection(for: instanceId),
+              connection.server?.capabilities.contains(.gitRead) == true,
+              let owner = try? coordinator.ownerContext(for: instanceId),
+              let client = try? coordinator.remoteClient(for: owner) else {
+            return nil
+        }
+        guard let result = try? await client.gitWorktrees(workspaceId: workspaceId),
+              case .worktrees(let list)? = result.result else {
+            return nil
+        }
+        return list.worktrees
+    }
+
     /// Home's Send: a chat on `target` that sends `prompt` as soon as it opens,
     /// in the folder `workspaceId` names, or a Just chat when it's nil.
     /// `inNewWorktree` has the first message make a worktree of that folder.
@@ -461,6 +478,67 @@ final class AidenNewWorkChatFlow {
             return .failed(nil)
         } catch {
             // A mutation is never retried after an uncertain result.
+            await coordinator.refreshWorkspaces(on: target)
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    /// Creates a new no-workspace ("Just chat") chat on `target` and prefills
+    /// its composer draft with `draft` without auto-sending. Used by Scheduled
+    /// Tasks' "Ask Aiden" path so the person can describe or adjust their task
+    /// before sending.
+    func startDraftChat(
+        _ draft: String,
+        on target: AidenNewWorkTarget
+    ) async -> AidenHomeSendOutcome {
+        guard await awaitReady(target, showsStatus: false) else {
+            return .failed(unavailableMessage(target))
+        }
+        func chatRefusalMessage(for installation: AidenInstallation) -> String? {
+            guard let refusal = AidenNewWorkKind.chat.refusal(on: installation) else { return nil }
+            return refusal.message(
+                machine: coordinator.machineName(of: target.instanceId) ?? installation.name,
+                canPickAnother: AidenNewWorkPicker(coordinator: coordinator, kind: .chat)
+                    .canPick(otherThan: target.instanceId)
+            )
+        }
+        guard let owner = try? coordinator.ownerContext(for: target.instanceId),
+              let connection = coordinator.hosts.connection(for: target.instanceId) else {
+            return .failed(AidenNewWorkMachine.noLongerPaired)
+        }
+        if let message = chatRefusalMessage(for: connection.installation) {
+            return .failed(message)
+        }
+        func home() -> AidenWorkspace? {
+            AidenNoWorkspace.home(in: coordinator.hosts.connection(for: target.instanceId)?.workspaces ?? [])
+        }
+        if home() == nil {
+            await coordinator.refreshWorkspaces(on: target)
+            guard coordinator.isLive(owner),
+                  let refreshed = coordinator.hosts.connection(for: target.instanceId) else {
+                return .failed(AidenNewWorkMachine.noLongerPaired)
+            }
+            if let message = chatRefusalMessage(for: refreshed.installation) {
+                return .failed(message)
+            }
+        }
+        guard let workspace = home() else { return .needsChoice }
+        do {
+            guard let created = try await coordinator.createChat(on: target, in: workspace) else {
+                return .failed(nil)
+            }
+            latestReceipt = (created.id, created.chat)
+            _ = await seedComposer(draft, for: created.id)
+            guard coordinator.isLive(owner) else { return .failed(AidenNewWorkMachine.noLongerPaired) }
+            coordinator.haptics.play(
+                .success,
+                scope: hapticScope,
+                dedupeKey: "new-draft-chat:\(workspace.id):\(created.chat.id):\(created.chat.revision)"
+            )
+            return .started(created.id)
+        } catch let error where aidenIsCancellation(error) {
+            return .failed(nil)
+        } catch {
             await coordinator.refreshWorkspaces(on: target)
             return .failed(error.localizedDescription)
         }

@@ -1,10 +1,35 @@
 import SwiftUI
 import UIKit
 
+/// Short, single-line sample prompts for Home's empty composer so the field
+/// stays single-line at rest on every compact iPhone width.
+enum AidenHomeComposerPlaceholder {
+    static let prompts: [String] = [
+        String(localized: "Ask anything…"),
+        String(localized: "Let’s build…"),
+        String(localized: "Plan something…"),
+        String(localized: "Start a task…"),
+    ]
+
+    static var defaultPrompt: String { prompts[0] }
+
+    static func prompt(at index: Int) -> String {
+        guard !prompts.isEmpty else { return "" }
+        return prompts[abs(index) % prompts.count]
+    }
+}
+
 /// What a composer offers. Everything that changes with the conversation's
 /// moment-to-moment state is in `AidenComposerControls`.
 struct AidenComposerConfig: Equatable {
     var placeholder: String
+    /// Stable VoiceOver label for the text field when `placeholder` cycles visually.
+    var fieldAccessibilityLabel: String? = nil
+    /// Renders the placeholder as an animatable SwiftUI overlay instead of UIKit's
+    /// static `prompt:`, allowing smooth fade-out / fade-in transitions.
+    var usesAnimatedPlaceholderOverlay = false
+    /// Opacity of the animated placeholder overlay (`0...1`).
+    var placeholderOpacity: Double = 1
     var showsModelChip: Bool
     var showsMic: Bool
     var showsAttachments: Bool
@@ -39,9 +64,15 @@ struct AidenComposerConfig: Equatable {
     /// attach to. Tapping Talk starts a voice chat; holding it dictates into
     /// the field, and the words stay there when it's let go. The mic beside
     /// it dictates with a tap.
-    static func home() -> Self {
+    static func home(
+        placeholder: String = AidenHomeComposerPlaceholder.defaultPrompt,
+        placeholderOpacity: Double = 1
+    ) -> Self {
         Self(
-            placeholder: "Ask anything or hold to talk",
+            placeholder: placeholder,
+            fieldAccessibilityLabel: AidenHomeComposerPlaceholder.defaultPrompt,
+            usesAnimatedPlaceholderOverlay: true,
+            placeholderOpacity: placeholderOpacity,
             showsModelChip: false,
             showsMic: true,
             showsAttachments: false,
@@ -135,6 +166,7 @@ struct AidenComposerSurface<
     BusyControl: View,
     Footer: View
 >: View {
+    @Environment(\.aidenPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.aidenReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -148,6 +180,7 @@ struct AidenComposerSurface<
     private let onStop: (() -> Void)?
     private let onToggleVoice: (() -> Void)?
     private let onIdleAction: (() -> Void)?
+    private let onFocusChange: ((Bool) -> Void)?
     private let accessory: Accessory
     private let attachButton: AttachButton
     private let modelChip: ModelChip
@@ -162,6 +195,7 @@ struct AidenComposerSurface<
         onStop: (() -> Void)?,
         onToggleVoice: (() -> Void)? = nil,
         onIdleAction: (() -> Void)? = nil,
+        onFocusChange: ((Bool) -> Void)? = nil,
         @ViewBuilder accessory: () -> Accessory = { EmptyView() },
         @ViewBuilder attachButton: () -> AttachButton = { EmptyView() },
         @ViewBuilder modelChip: () -> ModelChip = { EmptyView() },
@@ -175,6 +209,7 @@ struct AidenComposerSurface<
         self.onStop = onStop
         self.onToggleVoice = onToggleVoice
         self.onIdleAction = onIdleAction
+        self.onFocusChange = onFocusChange
         self.accessory = accessory()
         self.attachButton = attachButton()
         self.modelChip = modelChip()
@@ -188,9 +223,17 @@ struct AidenComposerSurface<
     var body: some View {
         AidenComposerGlassContainer {
             VStack(alignment: .leading, spacing: AidenSpacing.s) {
-                Group { accessory }
-                    .padding(.horizontal, AidenSpacing.s)
-                    .padding(.top, AidenSpacing.xs)
+                // Apply accessory/footer padding directly to emitted subviews
+                // without an extra VStack wrapper so child transitions and the
+                // outer VStack spacing stay intact while empty builders add
+                // zero phantom height.
+                Group(subviews: accessory) { subviews in
+                    ForEach(subviews) { subview in
+                        subview
+                            .padding(.horizontal, AidenSpacing.s)
+                            .padding(.top, AidenSpacing.xs)
+                    }
+                }
                 if isStacked {
                     field
                     stackedControls
@@ -201,16 +244,13 @@ struct AidenComposerSurface<
                         actions
                     }
                 }
-                Group {
-                    footer
-                    if let error = session.voiceErrorMessage, !session.isRecording {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                Group(subviews: footerContent) { subviews in
+                    ForEach(subviews) { subview in
+                        subview
+                            .padding(.horizontal, AidenSpacing.s)
+                            .padding(.bottom, AidenSpacing.xs)
                     }
                 }
-                .padding(.horizontal, AidenSpacing.s)
-                .padding(.bottom, AidenSpacing.xs)
             }
             .padding(AidenSpacing.xs)
             // The surface is stable around its own controls: plain, not
@@ -222,6 +262,16 @@ struct AidenComposerSurface<
         .onDisappear(perform: endAbandonedHold)
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { endAbandonedHold() }
+        }
+    }
+
+    @ViewBuilder
+    private var footerContent: some View {
+        footer
+        if let error = session.voiceErrorMessage, !session.isRecording {
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(.red)
         }
     }
 
@@ -303,10 +353,27 @@ struct AidenComposerSurface<
     }
 
     private var field: some View {
-        let verticalInset = isStacked ? AidenSpacing.s : AidenSpacing.m
-        return TextField(config.placeholder, text: fieldText, axis: .vertical)
+        let verticalInset = AidenSpacing.s
+        return TextField(
+            config.fieldAccessibilityLabel ?? config.placeholder,
+            text: fieldText,
+            prompt: config.usesAnimatedPlaceholderOverlay
+                ? Text("")
+                : Text(config.placeholder).foregroundStyle(palette.secondary),
+            axis: .vertical
+        )
+            .overlay(alignment: .leading) {
+                if config.usesAnimatedPlaceholderOverlay, session.text.isEmpty {
+                    Text(config.placeholder)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                        .opacity(config.placeholderOpacity)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .lineLimit(AidenComposerLayout.lineRange(maxLines: config.maxLines))
-            .background(AidenComposerFieldReach(request: session.keyboardRequest))
+            .background(AidenComposerFieldReach(request: session.keyboardRequest, onFocusChange: onFocusChange))
             .padding(.horizontal, isStacked ? AidenSpacing.m : AidenSpacing.xs)
             .padding(.leading, !isStacked && !config.showsAttachments ? AidenSpacing.s : 0)
             .padding(.vertical, verticalInset)
@@ -884,10 +951,12 @@ private struct AidenKeepsPlaceOnPrepend: ViewModifier {
 /// coming back after a question card mustn't raise a keyboard nobody asked for.
 struct AidenComposerFieldReach: UIViewRepresentable {
     let request: AidenComposerKeyboardRequest?
+    var onFocusChange: ((Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> ReachView {
         let view = ReachView()
         view.handled = request
+        view.onFocusChange = onFocusChange
         view.isUserInteractionEnabled = false
         view.isAccessibilityElement = false
         view.accessibilityElementsHidden = true
@@ -895,6 +964,7 @@ struct AidenComposerFieldReach: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ReachView, context: Context) {
+        view.onFocusChange = onFocusChange
         guard let request, request != view.handled else { return }
         view.handled = request
         // After this update's layout, so the field is where it will be.
@@ -903,6 +973,80 @@ struct AidenComposerFieldReach: UIViewRepresentable {
 
     final class ReachView: UIView {
         var handled: AidenComposerKeyboardRequest?
+        var onFocusChange: ((Bool) -> Void)? {
+            didSet {
+                if onFocusChange != nil {
+                    startObservingFocusIfNeeded()
+                } else {
+                    stopObservingFocus()
+                }
+            }
+        }
+        private var focusObservers: [NSObjectProtocol] = []
+        private var lastReportedFocus: Bool?
+
+        deinit {
+            for observer in focusObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil {
+                reportFocus(false)
+            } else if onFocusChange != nil {
+                startObservingFocusIfNeeded()
+            }
+        }
+
+        private func startObservingFocusIfNeeded() {
+            guard focusObservers.isEmpty else { return }
+            let center = NotificationCenter.default
+            let beginNames: [Notification.Name] = [
+                UITextView.textDidBeginEditingNotification,
+                UITextField.textDidBeginEditingNotification,
+            ]
+            let endNames: [Notification.Name] = [
+                UITextView.textDidEndEditingNotification,
+                UITextField.textDidEndEditingNotification,
+            ]
+            for name in beginNames {
+                focusObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                    MainActor.assumeIsolated {
+                        self?.handleEditingNotification(note, began: true)
+                    }
+                })
+            }
+            for name in endNames {
+                focusObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                    MainActor.assumeIsolated {
+                        self?.handleEditingNotification(note, began: false)
+                    }
+                })
+            }
+        }
+
+        private func stopObservingFocus() {
+            for observer in focusObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            focusObservers.removeAll()
+            lastReportedFocus = nil
+        }
+
+        private func handleEditingNotification(_ note: Notification, began: Bool) {
+            guard let sender = note.object as? UIView else { return }
+            let matchesOwnField = ownFields().contains { $0.input === sender }
+            guard matchesOwnField else { return }
+            reportFocus(began)
+        }
+
+        private func reportFocus(_ focused: Bool) {
+            guard lastReportedFocus != focused else { return }
+            lastReportedFocus = focused
+            onFocusChange?(focused)
+        }
 
         func carryOut(_ request: AidenComposerKeyboardRequest) {
             let fields = ownFields()

@@ -441,6 +441,59 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertEqual(draft, "Summarise yesterday's PRs")
     }
 
+    func testStartDraftChatCreatesNoWorkspaceChatAndPrefillsWithoutAutoSending() async throws {
+        await connectAll()
+        replyToNewChat(on: "laptop", workspaceId: "default")
+        let drafts = temporaryDraftStore()
+        var launched: [(AidenHostObjectID, String?)] = []
+        let flow = flow(draftStore: drafts, onLaunch: { launched.append(($0, $1)) })
+
+        let outcome = await flow.startDraftChat(
+            AidenScheduledTaskSuggestion.defaultAskAidenPrompt,
+            on: AidenNewWorkTarget(instanceId: "laptop")
+        )
+
+        let id = AidenHostObjectID(
+            instanceId: "laptop",
+            deviceId: try connection("laptop").installation.deviceId,
+            objectId: "chat_new_laptop"
+        )
+        XCTAssertEqual(outcome, .started(id))
+        XCTAssertEqual(posts("/chats", on: "laptop"), 1)
+        XCTAssertTrue(launched.isEmpty, "Ask Aiden must prefill the composer without auto-sending")
+        XCTAssertNotNil(flow.receipt(for: id), "The receipt is cached for instant open")
+
+        let session = await drafts.beginSession(instanceId: "laptop", chatId: "chat_new_laptop")
+        let savedDraft = await drafts.load(session: session)
+        XCTAssertEqual(savedDraft, "Let’s start a scheduled task")
+
+        // One-shot composer focus consumes once.
+        let screen = AidenChatScreen(isOpen: { true })
+        XCTAssertFalse(screen.wantsComposerFocus)
+        XCTAssertFalse(screen.takeComposerFocus())
+        screen.queueComposerFocus()
+        XCTAssertTrue(screen.wantsComposerFocus)
+        XCTAssertTrue(screen.takeComposerFocus())
+        XCTAssertFalse(screen.wantsComposerFocus)
+        XCTAssertFalse(screen.takeComposerFocus())
+    }
+
+    func testStartDraftChatRefusesMissingChatWriteInsteadOfNeedsChoice() async throws {
+        var laptop = AidenDemoHosts.installation(instanceId: "laptop", name: "Laptop")
+        laptop.deviceCapabilities.removeAll { $0 == .chatWrite }
+        coordinator = makeCoordinator([AidenDemoHosts.installation(instanceId: "studio", name: "Studio"), laptop])
+        await connectAll()
+        let flow = flow(draftStore: temporaryDraftStore())
+
+        let outcome = await flow.startDraftChat(
+            AidenScheduledTaskSuggestion.defaultAskAidenPrompt,
+            on: AidenNewWorkTarget(instanceId: "laptop")
+        )
+
+        XCTAssertEqual(outcome, .failed("Laptop can’t start chats from this phone. Pick another computer."))
+        XCTAssertEqual(posts("/chats", on: "laptop"), 0)
+    }
+
     func testTwoHomeSendsEachReachTheirOwnChatAndNeverHoldTheNewChatButton() async throws {
         await connectAll()
         replyToNewChat(on: "laptop", workspaceId: "default")
