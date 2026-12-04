@@ -1,2 +1,5 @@
 # Normalize codebase formatting with oxfmt
 534372ba5b3c16127d40aa6eaf7faede7f40dbe9
+
+# Apply oxfmt after merging main (git hooks and verify:static from #993)
+77c04bd5a9000755ab5b085f50ca6da00b221b78
