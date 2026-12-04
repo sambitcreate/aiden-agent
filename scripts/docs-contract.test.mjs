@@ -115,32 +115,59 @@ function yamlBlockItems(text, key) {
   return items;
 }
 
-function globMatcher(glob) {
-  const escaped = glob.replace(/[.+^${}()|[\]\\]/gu, "\\$&").replace(/\*/gu, "[^\\s`'\"()]*");
-  return new RegExp(escaped, "u");
-}
-
 function fencedVerificationBlocks(text) {
   return [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/gu)]
     .map((match) => match[1])
     .filter((block) => block.includes("gh attestation verify"));
 }
 
-function assertSubjectsDocumented(workflow, doc, subjects, { requireBlock = true } = {}) {
+function globMatcher(glob, { anchored = false } = {}) {
+  const escaped = glob.replace(/[.+^${}()|[\]\\]/gu, "\\$&").replace(/\*/gu, "[^\\s`'\"()]*");
+  return new RegExp(anchored ? `^${escaped}$` : escaped, "u");
+}
+
+// Resolves the `for subject in ...; do` list that feeds `gh attestation verify
+// "$subject"` in each fenced block, substituting the block's `name=value`
+// assignments, and returns the basename of every verified path.
+function verifiedBasenames(block) {
+  const vars = new Map(
+    [...block.matchAll(/^\s*([A-Za-z_]\w*)=(\S+)\s*$/gmu)].map(([, name, value]) => [name, value.replace(/^["']|["']$/gu, "")]),
+  );
+  const loop = block.match(/for\s+subject\s+in\s+([^;\n]+);\s*do/u);
+  if (!loop || !/gh attestation verify\s+"\$subject"/u.test(block)) return [];
+  return loop[1]
+    .trim()
+    .split(/\s+/u)
+    .map((token) => token.replace(/"?\$\{?([A-Za-z_]\w*)\}?"?/gu, (_, name) => vars.get(name) ?? "").replace(/["']/gu, ""))
+    .map((path) => path.split("/").pop())
+    .filter(Boolean);
+}
+
+const isChecksum = (basename) => basename === "SHA256SUMS" || basename.endsWith(".sha256");
+
+// `exampleArtifact` docs verify the checksum file plus one example asset held in
+// a variable and name the remaining assets in prose; every other doc must loop
+// over each attested deliverable explicitly.
+function assertSubjectsDocumented(workflow, doc, subjects, { exampleArtifact = false } = {}) {
   const text = read(doc);
-  assert.ok(text.includes("gh attestation verify"), `${doc} must contain its verification commands`);
-  const blocks = fencedVerificationBlocks(text);
-  if (requireBlock) {
-    assert.ok(blocks.length > 0, `${doc} must keep a fenced gh attestation verify command block`);
-  }
-  // The command block is variable-driven ($checksums/$artifact); the asset
-  // table elsewhere in the doc names each deliverable. Require the block and
-  // the name, so a doc that only mentions the command in prose fails.
-  const haystack = text;
-  for (const subject of subjects) {
+  const verified = fencedVerificationBlocks(text).flatMap(verifiedBasenames);
+  assert.ok(verified.length > 0, `${doc} must keep a fenced "for subject in ...; do gh attestation verify "$subject"" block`);
+  const covered = (basename) => verified.some((item) => globMatcher(basename, { anchored: true }).test(item));
+  const basenames = subjects.map((subject) => {
     const basename = subject.split("/").pop();
     assert.ok(basename && basename !== "*", `${workflow} has an unparseable subject-path: ${subject}`);
-    assert.match(haystack, globMatcher(basename), `${doc} does not mention the attested ${basename}`);
+    return basename;
+  });
+  if (exampleArtifact) {
+    assert.ok(basenames.some((b) => isChecksum(b) && covered(b)), `${doc} must verify the attested checksum file`);
+    assert.ok(basenames.some((b) => !isChecksum(b) && covered(b)), `${doc} must verify at least one attested release asset`);
+    for (const basename of basenames) {
+      assert.ok(covered(basename) || globMatcher(basename).test(text), `${doc} does not name the attested ${basename}`);
+    }
+    return;
+  }
+  for (const basename of basenames) {
+    assert.ok(covered(basename), `${doc} does not verify the attested ${basename} in its gh attestation verify loop`);
   }
 }
 
@@ -155,7 +182,7 @@ test("every attested workflow deliverable has a verification command in the owni
   assert.ok(serverSubjects.length >= 2, "expected the server bundle and its checksums to be attested");
   assert.ok(androidSubjects.length >= 2, "expected the Android APK and its checksum to be attested");
 
-  assertSubjectsDocumented("release.yml", "docs/releasing.md", releaseSubjects);
+  assertSubjectsDocumented("release.yml", "docs/releasing.md", releaseSubjects, { exampleArtifact: true });
   assertSubjectsDocumented("server-bundle.yml", "packages/cli/README.md", serverSubjects);
   assertSubjectsDocumented("ci.yml", "docs/development.md", androidSubjects);
 

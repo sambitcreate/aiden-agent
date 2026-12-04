@@ -25,8 +25,13 @@ test("pi packages are pinned exactly and match the desktop manifest", () => {
 	for (const [name, pin] of [...rootPins, ...cliPins]) {
 		assert.match(pin, /^\d+\.\d+\.\d+$/u, `${name} must be an exact semver pin`);
 	}
+	// The desktop manifest defines one Pi release line; every CLI Pi package,
+	// including CLI-only ones such as pi-coding-agent, must sit on it.
+	const desktopLine = new Set(rootPins.values());
+	assert.equal(desktopLine.size, 1, `desktop Pi packages must share one version, got ${[...desktopLine].join(", ")}`);
+	const [line] = desktopLine;
 	for (const [name, pin] of cliPins) {
-		if (rootPins.has(name)) assert.equal(rootPins.get(name), pin, `${name} must match the desktop pin`);
+		assert.equal(pin, line, `${name} must be on the desktop Pi line ${line}`);
 	}
 });
 
