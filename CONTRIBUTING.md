@@ -30,6 +30,10 @@ For faster scoped runs, you can use `npm run test:ci:core-git`, `npm run test:ci
 - If your change touches shared server contracts or transcript/activity UI, verify the matching `ios/` and `android/` behavior as well.
 - See [AGENTS.md](AGENTS.md) for detailed repository conventions and testing rules, and [docs/ci.md](docs/ci.md) for how CI lanes select jobs.
 
+## Code signing for contributors
+
+Do not edit `ios/Config/Shared.xcconfig` or `ios/AidenOnTheGo.xcodeproj/project.pbxproj` to sign with your own Apple team; those files carry the approved Aiden identity. For a local device build, create the gitignored `ios/Config/Local.xcconfig` with your own `DEVELOPMENT_TEAM` (and, when your team cannot use the approved identifiers, a local bundle/App Group/Keychain service). `Shared.xcconfig` includes it last, so local values win, and no contributor-specific identity is committed.
+
 ## Using AI to contribute
 
 If you use an AI model or coding agent to help write code or draft a PR:
