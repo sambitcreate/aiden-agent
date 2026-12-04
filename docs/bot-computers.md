@@ -144,13 +144,19 @@ interrupted while it was being made is marked for **Reset**.
   to clone a fresh dedicated VM from the base. Switching a Bot onto a VM that
   already has other Bots asks for confirmation first, and switching away from a
   dedicated VM keeps the old VM in **Settings → Computers** until you delete it
-  there. Settings → Computers & VMs → **Computers** lists every Linux VM with
+  there. A switch never deletes files: the Bot's `bots/<botDir>/` folder stays
+  on the computer it left (switching back finds it again) until **Remove** or
+  **Delete Bot** runs while the Bot is on that computer, or that computer is
+  deleted. Settings → Computers & VMs → **Computers** lists every Linux VM with
   its Shared/Dedicated badge, run state, assigned Bots, disk usage, and **New
   computer**, **Rename**, **Reset**, and **Delete** actions (Reset and Delete
   are disabled while a VM is starting or stopping and show when a Bot holds the
   VM). A Bot can also propose switching computers or requesting a new dedicated
   VM via `update_bot`; computer changes are always held on an approval card
   (**Change computer?**) showing the computer name and any Bots already on it.
+  That card and its receipt are answered on the Mac only: Aiden Remote
+  (revision 61) leaves out any settings change that names `computer`, since
+  the phone apps decode the settings fields strictly.
 - **FIFO turn queue & human takeover.** When two Bots share a Linux VM and both
   try to act at once, Aiden serializes their `computer` and `computer_shell`
   calls through a FIFO queue. The Computer view displays the assigned computer

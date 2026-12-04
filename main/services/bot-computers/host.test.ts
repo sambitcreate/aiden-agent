@@ -3070,7 +3070,7 @@ test("assignComputerWithProvenance guards deleteComputer with creationToken and 
   });
 });
 
-test("assignComputer removes departed Bot workspace on stopped and live shared VMs while preserving sole dedicated VMs", async () => {
+test("switching a Bot's computer keeps its files on the old computer; only Remove deletes its folder", async () => {
   await withHost(async (context) => {
     await setUp(context, "shared");
     await context.host.give("ada");
@@ -3079,10 +3079,12 @@ test("assignComputer removes departed Bot workspace on stopped and live shared V
     const benSharedDir = path.join(context.root, "computers", "shared", "Computer", "bots", botComputerWorkspaceDirName("ben"));
     assert.equal(existsSync(adaSharedDir), true);
     assert.equal(existsSync(benSharedDir), true);
+    const adaWork = path.join(adaSharedDir, "report.md");
+    writeFileSync(adaWork, "Days of work");
 
-    // Stopped-host reassignment away from shared deletes only the departed Bot's subfolder.
+    // Moving off the shared computer to a new one deletes nothing Ada made there.
     const dedicated = await context.host.assignComputer("ada", { kind: "new", name: "Ada Solo" });
-    assert.equal(existsSync(adaSharedDir), false, "Ada's shared subfolder removed on stopped host");
+    assert.equal(readFileSync(adaWork, "utf8"), "Days of work", "Ada's shared files stay after the switch");
     assert.equal(existsSync(benSharedDir), true, "Ben's shared subfolder preserved");
 
     const adaDedicatedDir = path.join(
@@ -3098,20 +3100,26 @@ test("assignComputer removes departed Bot workspace on stopped and live shared V
     // Reassigning back to shared leaves the sole dedicated VM (now with 0 assignees) intact.
     await context.host.assignComputer("ada", { kind: "shared" });
     assert.equal(existsSync(adaDedicatedDir), true, "sole dedicated VM files remain intact when unassigned");
-    assert.equal(existsSync(adaSharedDir), true);
+    assert.equal(readFileSync(adaWork, "utf8"), "Days of work", "switching back finds Ada's files where she left them");
 
-    // Live-guest reassignment away from a running shared VM cleans Ada's folder over SSH.
+    // Leaving a running shared VM sends no guest delete either.
     await context.host.ensureRunning("ada", { reason: "tool" });
     const beforeCallCount = context.sshCalls.length;
     await context.host.assignComputer("ada", { kind: "existing", computerId: dedicated.computerId });
     const cleanCalls = context.sshCalls
       .slice(beforeCallCount)
       .map((call) => call.args[call.args.length - 1] ?? "")
-      .filter((cmd) => cmd.includes("rm -rf --") && cmd.includes(botComputerWorkspaceDirName("ada")));
-    assert.equal(cleanCalls.length, 1, "live guest SSH cleanup removed departed Bot's workspace");
+      .filter((cmd) => cmd.includes("rm -rf --"));
+    assert.deepEqual(cleanCalls, [], "no guest delete when Ada leaves the running shared VM");
+    assert.equal(readFileSync(adaWork, "utf8"), "Days of work");
     assert.equal(existsSync(benSharedDir), true, "Ben's shared subfolder still exists");
 
+    // Remove is what deletes a Bot's folder on the computer it is on.
+    await context.host.assignComputer("ada", { kind: "shared" });
     await context.host.stop("ben", { reason: "person" });
+    await context.host.deleteForBot("ada");
+    assert.equal(existsSync(adaSharedDir), false, "Remove deletes Ada's folder on the shared computer");
+    assert.equal(existsSync(benSharedDir), true, "and leaves Ben's");
   });
 });
 

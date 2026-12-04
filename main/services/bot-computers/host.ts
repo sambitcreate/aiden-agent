@@ -1016,34 +1016,6 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     await cleanOnHost();
   }
 
-  /**
-   * After reassigning `botId` away from `oldComputerId`, remove `botId`'s
-   * per-Bot subfolder when the old VM stays live for other Bots (`shared` or
-   * another assignee remains on a dedicated VM). An empty sole dedicated VM keeps
-   * its workspace intact on disk until explicitly deleted.
-   */
-  async function cleanupDepartedWorkspace(
-    oldComputerId: string | undefined,
-    botId: string,
-    parentEpoch: number,
-  ): Promise<void> {
-    if (!oldComputerId || !isPoolWorkspaceId(oldComputerId)) return;
-    await inTurn(
-      vmTurnKey(oldComputerId),
-      async () => {
-        const latest = await readState();
-        const oldVm = hasOwn(latest.vms, oldComputerId) ? latest.vms[oldComputerId] : undefined;
-        if (!oldVm) return;
-        if (assignedComputerId(latest, botId) === oldComputerId) return;
-        const remaining = assignedBotsInState(latest, oldComputerId);
-        if (oldVm.kind === "shared" || remaining.length > 0) {
-          await removeBotWorkspaceSubfolder(oldComputerId, botId);
-        }
-      },
-      parentEpoch,
-    );
-  }
-
   async function ensureSharedDirectory(dir: string): Promise<string> {
     await assertNotSymlinkDir(dir);
     await mkdir(dir, { recursive: true, mode: 0o777 });
@@ -2267,14 +2239,13 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           }
           const { state: next, createdComputer } = await ensureSharedVmAndAssign(botId, epoch);
           if (oldComputerId && oldComputerId !== BOT_COMPUTER_SHARED_ID) {
+            // The Bot's `bots/<botDir>` folder stays on the old computer: a switch never deletes files.
             releaseOrphanedControlScope(oldComputerId, next);
-            await cleanupDepartedWorkspace(oldComputerId, botId, epoch);
           }
           return confirmSurvivingAssignment(BOT_COMPUTER_SHARED_ID, createdComputer);
         }
         if (parsed.kind === "existing") {
           const targetId = parsed.computerId;
-          let departedComputerId: string | undefined;
           await inTurn(
             vmTurnKey(targetId),
             async () => {
@@ -2291,17 +2262,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
               const updated = await updateState((draft) => {
                 draft.assignments[botId] = targetVm.id;
               });
-              if (currentOldId) {
-                releaseOrphanedControlScope(currentOldId, updated);
-                departedComputerId = currentOldId;
-              }
+              if (currentOldId) releaseOrphanedControlScope(currentOldId, updated);
               return updated;
             },
             epoch,
           );
-          if (departedComputerId) {
-            await cleanupDepartedWorkspace(departedComputerId, botId, epoch);
-          }
           return confirmSurvivingAssignment(targetId);
         }
         // parsed.kind === "new"
@@ -2323,10 +2288,7 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         });
         vmCreationTokens.set(id, creationToken);
         stale.delete(id);
-        if (oldComputerId) {
-          releaseOrphanedControlScope(oldComputerId, next);
-          await cleanupDepartedWorkspace(oldComputerId, botId, epoch);
-        }
+        if (oldComputerId) releaseOrphanedControlScope(oldComputerId, next);
         return confirmSurvivingAssignment(id, { computerId: id, creationToken });
       });
     },
