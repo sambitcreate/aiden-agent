@@ -57,6 +57,28 @@ export function electronBuildOptions({ production = false, analytics } = {}) {
     },
     {
       ...common,
+      entryPoints: ["main/services/design-canvas/design-md/lint-worker.ts"],
+      outfile: "build/main/design-md-lint-worker.js",
+      format: "esm",
+      packages: "external",
+    },
+    // Design mode v2 Phase 6a (S395, m-E): self-contained ESM runner executed by
+    // the person's standalone `node` outside app.asar (unpacked via asarUnpack),
+    // so it must NOT set `packages: "external"` and receives no analytics plugin.
+    {
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      logLevel: "info",
+      ...(production
+        ? { sourcemap: "external", minifyWhitespace: true, minifySyntax: true }
+        : { sourcemap: true }),
+      entryPoints: ["main/services/design-canvas/components/board-runner.ts"],
+      outfile: "build/main/design-board-runner.mjs",
+      format: "esm",
+    },
+    {
+      ...common,
       entryPoints: ["main/bootstrap.ts"],
       entryNames: "index",
       chunkNames: "chunk-[hash]",

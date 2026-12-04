@@ -106,7 +106,7 @@ struct AidenSearchResultsView: View {
                                         size: 28
                                     )
                                 } else {
-                                    Image(systemName: AidenChromeSymbols.bots)
+                                    Image(AidenChromeSymbols.botsFill)
                                         .foregroundStyle(palette.secondary)
                                 }
                             }

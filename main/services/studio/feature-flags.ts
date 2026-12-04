@@ -24,6 +24,14 @@ export function designModeEnabled(environment: Environment = process.env): boole
   return !flagOff(environment, DESIGN_MODE_KILL_SWITCH);
 }
 
+/** Live apps, DESIGN.md and v2 canvas tools are on by default with design mode; `AIDEN_DESIGN_LIVE=0` turns them off. */
+export const DESIGN_LIVE_KILL_SWITCH = "AIDEN_DESIGN_LIVE";
+
+/** Read on every check, so a changed environment takes effect at the next turn. */
+export function designLiveEnabled(environment: Environment = process.env): boolean {
+  return designModeEnabled(environment) && !flagOff(environment, DESIGN_LIVE_KILL_SWITCH);
+}
+
 /** The shared studio asset store and `aiden-asset:` protocol exist only while Create Images is on. */
 export function studioAssetsEnabled(environment: Environment = process.env): boolean {
   return createImagesEnabled(environment);
@@ -32,9 +40,12 @@ export function studioAssetsEnabled(environment: Environment = process.env): boo
 export function studioCapabilities(environment: Environment = process.env): {
   createImages: boolean;
   designMode: boolean;
+  /** DESIGN.md and live apps in design mode (on with design mode unless `AIDEN_DESIGN_LIVE=0`). */
+  designLive: boolean;
 } {
   return {
     createImages: createImagesEnabled(environment),
     designMode: designModeEnabled(environment),
+    designLive: designLiveEnabled(environment),
   };
 }

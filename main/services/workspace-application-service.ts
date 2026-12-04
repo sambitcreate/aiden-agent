@@ -64,8 +64,17 @@ export interface WorkspaceApplicationDependencies {
   workspaceArtifacts?: { removeWorkspace(workspaceId: string): Promise<void> };
   /** Drops the workspace's own rules on the rules page once its record is gone. */
   approvalRules?: { forgetWorkspace(workspaceId: string): Promise<void> };
+  /** Drops remembered workspace tool approvals bound to the workspace's folder incarnation. */
+  toolApprovalRules?: { forgetWorkspace(workspaceId: string): Promise<number | void> };
   /** Ends aiden-design grants that serve the removed workspace's folder. */
   designGrants?: { revokeRoot(workspaceRoot: string): void };
+  /** Deletes the workspace's design canvas and its chats' views of it once its record is gone, or drops live-app state when its folder changes. */
+  designCanvas?: {
+    removeWorkspace(workspaceId: string, folderPath?: string): Promise<void>;
+    forgetWorkspaceApps?(workspaceId: string, folderPath?: string): Promise<void>;
+  };
+  /** Tracks workspace removals from admission through settlement so shutdown waits before flushing design views. */
+  trackDesignOperation?<T>(work: () => Promise<T>): Promise<T>;
   workspaceMutationGate: Pick<typeof workspaceMutationGate, "begin">;
   workspaceOperationRegistry: Pick<typeof workspaceOperationRegistry, "cancelAndSettle">;
   createScratchWorkspaceDirectory: typeof createScratchWorkspaceDirectory;
@@ -621,6 +630,16 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
           await memoryMove?.finish(saved !== undefined);
         }
         deps.designGrants?.revokeRoot(previousFolderPath);
+        await deps.designCanvas?.forgetWorkspaceApps?.(id, previousFolderPath).catch((error: unknown) => {
+          deps.logError("design", "Could not stop design-mode apps after replacing a missing folder.", error);
+        });
+        await deps.toolApprovalRules?.forgetWorkspace(id).catch((error: unknown) => {
+          deps.logError(
+            "workspace",
+            "Could not clear remembered tool approval rules after changing a workspace folder.",
+            error,
+          );
+        });
         deps.onChanged?.();
         await deps.afterFolderChanged?.(saved, previousFolderPath).catch((error: unknown) => {
           deps.logError("workspace", "Could not refresh chats after replacing a missing folder.", error);
@@ -659,55 +678,68 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
       workspaceId: string,
       options: WorkspaceApplicationMutationOptions = {},
     ): Promise<void> {
-      const id = nonEmptyString(workspaceId, "id");
-      const finishMutation = deps.workspaceMutationGate.begin(id);
-      const followThroughChange: { finish?: FinishWorkspaceFollowThrough | void; committed: boolean } = { committed: false };
-      try {
-        await deps.workspaceOperationRegistry.cancelAndSettle(id);
-        const existing = await deps.configStore.getWorkspace(id);
-        if (existing) options.assertCurrent?.(existing);
-        deps.terminalService.closeForWorkspace(id);
-        deps.browserService?.closeForWorkspace(id);
-        assertWorkspaceRecordRemovalAllowed(existing);
-        await withWorkspaceScheduleRestoration(
-          {
-            restoreOnExit: existing?.permission !== "none",
-            resume: () => deps.scheduleService.resumeWorkspace(id),
-            onResumeError: (error) => {
-              deps.logError(
-                "schedule",
-                "Could not restore scheduled tasks after workspace removal failed.",
-                error,
-              );
-            },
-          },
-          async ({ keepPaused }) => {
-            await deps.llmClient.cancelWorkspaceAndSettle(id);
-            followThroughChange.finish = await deps.followThrough?.closeForWorkspace(id);
-            await deps.scheduleService.cancelWorkspace(id);
-            await deps.configStore.removeWorkspace(id);
-            followThroughChange.committed = true;
-            if (existing?.folderPath) deps.designGrants?.revokeRoot(existing.folderPath);
-            await deps.workspaceArtifacts?.removeWorkspace(id).catch((error: unknown) => {
-              deps.logError("workspace", "Could not remove the workspace's artifacts.", error);
-            });
-            await deps.approvalRules?.forgetWorkspace(id).catch((error: unknown) => {
-              deps.logError("workspace", "Could not remove the workspace's approval rules.", error);
-            });
-            deps.onChanged?.();
-            keepPaused();
-          },
-        );
-      } finally {
+      const track = deps.trackDesignOperation ?? (<T>(work: () => Promise<T>) => work());
+      return track(async () => {
+        const id = nonEmptyString(workspaceId, "id");
+        const finishMutation = deps.workspaceMutationGate.begin(id);
+        const followThroughChange: { finish?: FinishWorkspaceFollowThrough | void; committed: boolean } = { committed: false };
         try {
-          await followThroughChange.finish?.(followThroughChange.committed);
+          await deps.workspaceOperationRegistry.cancelAndSettle(id);
+          const existing = await deps.configStore.getWorkspace(id);
+          if (existing) options.assertCurrent?.(existing);
+          deps.terminalService.closeForWorkspace(id);
+          deps.browserService?.closeForWorkspace(id);
+          assertWorkspaceRecordRemovalAllowed(existing);
+          await withWorkspaceScheduleRestoration(
+            {
+              restoreOnExit: existing?.permission !== "none",
+              resume: () => deps.scheduleService.resumeWorkspace(id),
+              onResumeError: (error) => {
+                deps.logError(
+                  "schedule",
+                  "Could not restore scheduled tasks after workspace removal failed.",
+                  error,
+                );
+              },
+            },
+            async ({ keepPaused }) => {
+              await deps.llmClient.cancelWorkspaceAndSettle(id);
+              followThroughChange.finish = await deps.followThrough?.closeForWorkspace(id);
+              await deps.scheduleService.cancelWorkspace(id);
+              await deps.configStore.removeWorkspace(id);
+              followThroughChange.committed = true;
+              if (existing?.folderPath) deps.designGrants?.revokeRoot(existing.folderPath);
+              await deps.designCanvas?.removeWorkspace(id, existing?.folderPath).catch((error: unknown) => {
+                deps.logError("workspace", "Could not remove the workspace's design canvas.", error);
+              });
+              await deps.workspaceArtifacts?.removeWorkspace(id).catch((error: unknown) => {
+                deps.logError("workspace", "Could not remove the workspace's artifacts.", error);
+              });
+              await deps.approvalRules?.forgetWorkspace(id).catch((error: unknown) => {
+                deps.logError("workspace", "Could not remove the workspace's approval rules.", error);
+              });
+              await deps.toolApprovalRules?.forgetWorkspace(id).catch((error: unknown) => {
+                deps.logError(
+                  "workspace",
+                  "Could not remove the workspace's remembered tool approval rules.",
+                  error,
+                );
+              });
+              deps.onChanged?.();
+              keepPaused();
+            },
+          );
         } finally {
-          finishMutation();
+          try {
+            await followThroughChange.finish?.(followThroughChange.committed);
+          } finally {
+            finishMutation();
+          }
+          // Every client's removal (this Mac's IPC, a paired device's Remote
+          // request) lands here. Closing after a failed remove is harmless.
+          deps.gitWatcher?.close(id);
         }
-        // Every client's removal (this Mac's IPC, a paired device's Remote
-        // request) lands here. Closing after a failed remove is harmless.
-        deps.gitWatcher?.close(id);
-      }
+      });
     },
   };
   return service;

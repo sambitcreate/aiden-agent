@@ -192,3 +192,20 @@ test("renderer ESLint allows same-named non-React members, functions, imports, a
     assert.deepEqual(messages, [], `${label}: expected no ESLint errors, got ${JSON.stringify(messages)}`);
   }
 });
+
+test("renderer ESLint bans PostHog SDK, feature-flag, and replay imports", async () => {
+  for (const specifier of [
+    "posthog-js",
+    "posthog-js/dist/module.full.no-external",
+    "posthog",
+    "posthog/lib/node",
+    "@posthog/feature-flags",
+    "@posthog/replay/dist/index",
+  ]) {
+    const messages = await lintRenderer(`import "${specifier}";\n`);
+    assert.ok(
+      messages.some((message) => message.ruleId === "no-restricted-imports" && /analytics SDK/u.test(message.message)),
+      `${specifier}: expected the renderer analytics import ban, got ${JSON.stringify(messages)}`,
+    );
+  }
+});

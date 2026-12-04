@@ -4,6 +4,7 @@ import {
   Notification,
   ShareMenu,
   app,
+  autoUpdater,
   clipboard,
   dialog,
   globalShortcut,
@@ -16,6 +17,7 @@ import {
   screen,
   shell,
   systemPreferences,
+  webFrameMain,
   type IpcMain,
   type IpcMainInvokeEvent,
 } from "electron";
@@ -239,6 +241,7 @@ export function registerNativeHandlers(): void {
 
 export {
   app,
+  autoUpdater,
   BaseWindow,
   BrowserWindow,
   Notification,
@@ -247,10 +250,12 @@ export {
   dialog,
   globalShortcut,
   nativeImage,
+  nativeTheme,
   powerMonitor,
   powerSaveBlocker,
   safeStorage,
   screen,
   shell,
   systemPreferences,
+  webFrameMain,
 };

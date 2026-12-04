@@ -23,7 +23,13 @@ import { AidenRemoteWorkspaceService } from "./aiden-remote-workspaces.js";
 import { filterRemoteVisibleWorkspaces } from "./visible-chat-projection.js";
 import { WorkspaceMutationGate } from "./workspace-mutation-gate.js";
 import { WorkspaceOperationRegistry } from "./workspace-operation-registry.js";
+import { createDesignCanvasCarry } from "./design-canvas/carry.js";
+import { createDesignChatCleanup } from "./design-canvas/cleanup.js";
+import { createDesignCanvasLoader } from "./design-canvas/lazy-main.js";
+import { DesignCanvasStore } from "./design-canvas/store.js";
+import { DesignCanvasViews } from "./design-canvas/views.js";
 import type { Workspace } from "./types.js";
+import type { DesignCanvas } from "../../renderer/shared/design-canvas/schema.js";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-attach-ws-"));
@@ -142,6 +148,20 @@ test("copyScratchFilesToWorkspace copies cleanly and uses collision-free subfold
   });
 });
 
+test("a copy names each file's path in the scratch folder and where it landed, so frames can follow their files", async () => {
+  await withTempDir(async (dir) => {
+    const scratch = path.join(dir, "scratch");
+    const project = path.join(dir, "project");
+    await fs.mkdir(path.join(scratch, "design"), { recursive: true });
+    await fs.mkdir(path.join(project, "design"), { recursive: true });
+    await fs.writeFile(path.join(scratch, "design", "a.html"), "<p>a</p>");
+    // The project already has a design/ folder, so the copy goes under aiden-scratch/.
+    const copy = await copyScratchFilesToWorkspaceWithRollback(scratch, project);
+    assert.deepEqual(copy.copied, [{ from: "design/a.html", to: "aiden-scratch/design/a.html" }]);
+    assert.deepEqual(copy.copiedPaths, ["aiden-scratch/design/a.html"]);
+  });
+});
+
 test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attaches in-place to a workspace", async () => {
   await withTempDir(async (dir) => {
     const storeDir = path.join(dir, "chats");
@@ -193,6 +213,7 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
     const resetSessions: string[] = [];
     const deletedMemory: string[] = [];
     const releasedWorkspaces: string[] = [];
+    const carried: unknown[] = [];
     const workspaceOperationRegistry = new WorkspaceOperationRegistry();
 
     const service = createChatApplicationService({
@@ -241,6 +262,13 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
         },
       },
       designGrants: { revokeChat: (id) => revokedDesign.push(id) },
+      designCanvasCarry: {
+        carry: async (input) => {
+          // The hidden workspace (and its canvas) must still be there to read.
+          carried.push({ ...input, hiddenReleased: releasedWorkspaces.includes(input.fromWorkspaceId) });
+          return "carried";
+        },
+      },
       releaseChatContext: (id) => releasedContext.push(id),
       invalidateChatWorkspaceContext: (id) => invalidatedWorkspaceContext.push(id),
       resetChatWorkspaceSession: async (id) => {
@@ -328,6 +356,18 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
     assert.deepEqual(resetSessions, [chatId]);
     assert.deepEqual(deletedMemory, [chatId]);
     assert.deepEqual(releasedWorkspaces, ["nows-1"]);
+    // The chat's canvas follows its copied files before its hidden workspace goes.
+    assert.deepEqual(carried, [
+      {
+        chatId,
+        label: attached.chat.title,
+        fromWorkspaceId: "nows-1",
+        toWorkspaceId: "ws-project",
+        copied: [{ from: "plan.md", to: "plan.md" }],
+        hiddenReleased: false,
+      },
+    ]);
+    assert.equal(attached.canvasCarried, undefined);
 
     // Second ephemeral chat tests promoteEphemeral + sweepOrphanedEphemeralChats.
     const savedId = "33333333-3333-4333-8333-333333333333";
@@ -495,6 +535,8 @@ test("legacy shared No-workspace folder refuses copying sibling chats' files and
     await fs.writeFile(path.join(legacyScratchDir, "other-chat.txt"), "belongs to sibling");
 
     const chatStore = createChatStore(async () => storeDir);
+    const carried: unknown[] = [];
+    const canvases = new DesignCanvasStore({ root: () => path.join(dir, "canvases") });
     const workspaces: Record<string, Workspace> = {
       "nows-legacy": {
         id: "nows-legacy",
@@ -547,6 +589,13 @@ test("legacy shared No-workspace folder refuses copying sibling chats' files and
       },
       piRuntimeEffectStore: { deleteChat: async () => undefined },
       piCompactionSessionStore: { deleteChat: async () => undefined },
+      designCanvasCarry: {
+        carry: async (input) => {
+          carried.push(input);
+          return "carried";
+        },
+      },
+      designCanvasCleanup: createDesignChatCleanup({ store: canvases, views: new DesignCanvasViews() }),
       assertManagedWorktreeAdmission: async () => undefined,
       logError: () => undefined,
     });
@@ -555,6 +604,13 @@ test("legacy shared No-workspace folder refuses copying sibling chats' files and
     const chatB = "66666666-6666-4666-8666-666666666666";
     await chatStore.create({ id: chatA, workspaceId: "nows-legacy" });
     await chatStore.create({ id: chatB, workspaceId: "nows-legacy" });
+    // The shared canvas: chat A's own empty page and its artifact, chat B on Page 1.
+    await canvases.update("nows-legacy", (current): DesignCanvas => ({
+      ...current,
+      pages: [...current.pages, { id: "page-a", name: "A", namedFor: chatA }],
+      chatPages: { [chatA]: "page-a", [chatB]: "page-1" },
+      frames: [{ id: "art-a", kind: "artifact", mediaId: "m", chatId: chatA, title: "art", x: 0, y: 0, w: 100, h: 100, pageId: "page-1", createdBy: "aiden" }],
+    }));
 
     // Must not list sibling chats' files for carry-over or trash.
     const inspected = await service.inspectAttachFiles(chatA);
@@ -576,6 +632,104 @@ test("legacy shared No-workspace folder refuses copying sibling chats' files and
       await fs.readFile(path.join(legacyScratchDir, "other-chat.txt"), "utf8"),
       "belongs to sibling",
     );
+    // A legacy folder shared with other chats keeps its canvas for them, without chat A on it.
+    assert.deepEqual(carried, []);
+    const shared = await canvases.get("nows-legacy");
+    assert.deepEqual(shared.chatPages, { [chatB]: "page-1" });
+    assert.deepEqual(shared.pages.map((page) => page.id), ["page-1"], "chat A's empty page goes");
+    assert.deepEqual(shared.frames, []);
+  });
+});
+
+test("a canvas that cannot come along does not stop the attach, and the result says it stayed behind", async () => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "chats");
+    const projectDir = path.join(dir, "project");
+    await fs.mkdir(projectDir, { recursive: true });
+    const workspaces: Record<string, Workspace> = {
+      "ws-project": { id: "ws-project", name: "Project", folderPath: projectDir, permission: "ask", createdAt: 1, updatedAt: 1 },
+    };
+    for (const hidden of ["nows-large", "nows-broken", "nows-trash"]) {
+      const folderPath = path.join(dir, hidden);
+      await fs.mkdir(folderPath, { recursive: true });
+      await fs.writeFile(path.join(folderPath, `${hidden}.md`), "draft");
+      workspaces[hidden] = { id: hidden, name: "No workspace", folderPath, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 };
+    }
+    const chatStore = createChatStore(async () => {
+      await fs.mkdir(storeDir, { recursive: true });
+      return storeDir;
+    });
+    const logged: string[] = [];
+    const carriedFrom: Array<{ from: string; copied: ReadonlyArray<{ from: string; to: string }> }> = [];
+    const service = createChatApplicationService({
+      chatStore,
+      configStore: { getWorkspace: async (id) => workspaces[id] ?? null },
+      llmClient: {
+        isChatOwnedByInactiveRenderer: () => false,
+        isChatBusy: () => false,
+        waitForChatIdle: async () => true,
+        requiresAppendReconciliation: () => false,
+        markAppendReconciliationRequired: () => undefined,
+        clearAppendReconciliationRequired: () => undefined,
+        beginChatWorkspaceChange: () => () => undefined,
+        beginChatDeletion: () => () => undefined,
+        cancelChat: async () => undefined,
+      },
+      displayImageArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      generativeUiArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      workspaceMutationGate: new WorkspaceMutationGate(),
+      workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+      subagentRunStore: {
+        deleteChat: async () => undefined,
+        completeChatDeletion: async () => undefined,
+        pendingChatDeletions: async () => [],
+      },
+      piRuntimeEffectStore: { deleteChat: async () => undefined },
+      piCompactionSessionStore: { deleteChat: async () => undefined },
+      designCanvasCarry: {
+        carry: async (input) => {
+          carriedFrom.push({ from: input.fromWorkspaceId, copied: input.copied });
+          if (input.fromWorkspaceId === "nows-broken") throw new Error("disk full");
+          if (input.fromWorkspaceId === "nows-trash") return "carried";
+          return "too-large";
+        },
+      },
+      assertManagedWorktreeAdmission: async () => undefined,
+      logError: (_scope, message) => logged.push(message),
+    });
+
+    const large = "77777777-7777-4777-8777-777777777777";
+    const broken = "88888888-8888-4888-8888-888888888888";
+    await chatStore.create({ id: large, workspaceId: "nows-large" });
+    await chatStore.create({ id: broken, workspaceId: "nows-broken" });
+
+    const tooLarge = await service.attachToWorkspace(large, "ws-project", { fileAction: "copy" });
+    assert.equal(tooLarge.chat.workspaceId, "ws-project");
+    assert.equal(tooLarge.canvasCarried, false);
+    assert.deepEqual(logged, []);
+
+    const failed = await service.attachToWorkspace(broken, "ws-project", { fileAction: "copy" });
+    assert.equal(failed.chat.workspaceId, "ws-project");
+    assert.deepEqual(failed.copiedPaths, ["nows-broken.md"], "the copied files stay");
+    assert.equal(failed.canvasCarried, false);
+    assert.equal(logged.length, 1);
+
+    // Files sent to the Trash still bring the canvas: notes, visuals and comments
+    // come along, with no copied files for page frames to follow.
+    const trashed = "99999999-9999-4999-8999-999999999999";
+    await chatStore.create({ id: trashed, workspaceId: "nows-trash" });
+    const viaTrash = await service.attachToWorkspace(trashed, "ws-project", { fileAction: "trash" });
+    assert.equal(viaTrash.chat.workspaceId, "ws-project");
+    assert.deepEqual(carriedFrom[carriedFrom.length - 1], { from: "nows-trash", copied: [] });
+    assert.equal(viaTrash.canvasCarried, undefined);
   });
 });
 
@@ -827,4 +981,233 @@ test("AidenRemoteWorkspaceService hides ephemeral-only hidden workspaces from li
   await assert.rejects(() => remote.update("nows-ephemeral", "rev_1", { name: "X" }), /no longer exists/u);
   await assert.rejects(() => remote.remove("nows-ephemeral", "rev_1"), /no longer exists/u);
   assert.equal((await remote.get("ws-1")).id, "ws-1");
+});
+
+test("shutdown waits for an admitted attach paused before canvas carry and persists its carried view", async () => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "chats");
+    const projectDir = path.join(dir, "project");
+    const scratchDir = path.join(dir, "nows-attach");
+    const canvasesDir = path.join(dir, "canvases");
+    const viewsDir = path.join(dir, "views");
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(scratchDir, { recursive: true });
+    await fs.writeFile(path.join(scratchDir, "draft.md"), "hello");
+
+    const seedStore = new DesignCanvasStore({ root: () => canvasesDir });
+    await seedStore.update("nows-attach", (doc) => ({
+      ...doc,
+      frames: [
+        {
+          id: "f1",
+          kind: "note",
+          title: "Draft note",
+          text: "Keep me",
+          pageId: doc.pages[0]!.id,
+          x: 0,
+          y: 0,
+          w: 240,
+          h: 160,
+          createdBy: "person",
+        },
+      ],
+    }));
+
+    const workspaces: Record<string, Workspace> = {
+      "ws-project": { id: "ws-project", name: "Project", folderPath: projectDir, permission: "ask", createdAt: 1, updatedAt: 1 },
+      "nows-attach": { id: "nows-attach", name: "No workspace", folderPath: scratchDir, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 },
+    };
+
+    let enteredPreDesignStep!: () => void;
+    const reachedPreDesignStep = new Promise<void>((resolve) => {
+      enteredPreDesignStep = resolve;
+    });
+    let releasePreDesignStep!: () => void;
+    const preDesignGate = new Promise<void>((resolve) => {
+      releasePreDesignStep = resolve;
+    });
+
+    let loadCalls = 0;
+    const loader = createDesignCanvasLoader({
+      loadModule: async () => {
+        loadCalls += 1;
+        const store = new DesignCanvasStore({ root: () => canvasesDir });
+        const views = new DesignCanvasViews({ root: () => viewsDir, writeDelayMs: 60_000 });
+        const carry = createDesignCanvasCarry({
+          store,
+          views,
+          newId: (() => {
+            let id = 0;
+            return () => `carried-${++id}`;
+          })(),
+        });
+        return { designCanvasViews: views, designCanvasCarry: carry };
+      },
+    });
+
+    const chatStore = createChatStore(async () => {
+      await fs.mkdir(storeDir, { recursive: true });
+      return storeDir;
+    });
+    const service = createChatApplicationService({
+      chatStore,
+      configStore: { getWorkspace: async (id) => workspaces[id] ?? null },
+      llmClient: {
+        isChatOwnedByInactiveRenderer: () => false,
+        isChatBusy: () => false,
+        waitForChatIdle: async () => true,
+        requiresAppendReconciliation: () => false,
+        markAppendReconciliationRequired: () => undefined,
+        clearAppendReconciliationRequired: () => undefined,
+        beginChatWorkspaceChange: () => () => undefined,
+        beginChatDeletion: () => () => undefined,
+        cancelChat: async () => undefined,
+      },
+      displayImageArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      generativeUiArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      workspaceMutationGate: new WorkspaceMutationGate(),
+      workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+      subagentRunStore: {
+        deleteChat: async () => undefined,
+        completeChatDeletion: async () => undefined,
+        pendingChatDeletions: async () => [],
+      },
+      piRuntimeEffectStore: { deleteChat: async () => undefined },
+      piCompactionSessionStore: { deleteChat: async () => undefined },
+      resetChatWorkspaceSession: async () => {
+        enteredPreDesignStep();
+        await preDesignGate;
+      },
+      trackDesignOperation: (work) => loader.track(work),
+      designCanvasCarry: {
+        carry: (input) => loader.run(({ designCanvasCarry }) => designCanvasCarry.carry(input)),
+      },
+      assertManagedWorktreeAdmission: async () => undefined,
+      logError: () => undefined,
+    });
+
+    const chatId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    await chatStore.create({ id: chatId, workspaceId: "nows-attach" });
+
+    // Start attachToWorkspace and verify tracking begins synchronously on admission (before any await).
+    const attachPromise = service.attachToWorkspace(chatId, "ws-project", { fileAction: "copy" });
+    assert.equal(
+      loader.hasPendingOrLoaded(),
+      true,
+      "attachToWorkspace must start tracking synchronously before its first await",
+    );
+    await reachedPreDesignStep;
+    assert.equal(loadCalls, 0, "design-canvas module has not started loading yet");
+
+    // Shutdown begins while the admitted attach is still ahead of loader.run().
+    assert.equal(loader.beginShutdown(), true, "beginShutdown must observe the admitted service operation");
+    let shutdownDone = false;
+    const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 }).then((flushed) => {
+      shutdownDone = true;
+      return flushed;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(shutdownDone, false, "shutdown must not finish before the admitted attach completes");
+
+    // Releasing the pre-Design step lets attach reach carry -> loader.run(), load views, and persist them.
+    releasePreDesignStep();
+    const attached = await attachPromise;
+    assert.equal(attached.chat.workspaceId, "ws-project");
+    assert.equal(attached.canvasCarried, undefined);
+    assert.equal(await shutdownPromise, true);
+    assert.equal(loadCalls, 1);
+
+    const reloaded = new DesignCanvasViews({ root: () => viewsDir });
+    const kept = await reloaded.kept(chatId, "ws-project");
+    assert.ok(kept, "carried view must be persisted on disk when shutdown finishes");
+    assert.equal(kept.pageId, "carried-1");
+    assert.equal(kept.focusId, 1);
+  });
+});
+
+test("attachToWorkspace registers tracking synchronously so beginShutdown observes it in the same turn", async () => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "chats");
+    const projectDir = path.join(dir, "project");
+    const scratchDir = path.join(dir, "nows-sync");
+    await fs.mkdir(projectDir, { recursive: true });
+    await fs.mkdir(scratchDir, { recursive: true });
+
+    const workspaces: Record<string, Workspace> = {
+      "ws-project": { id: "ws-project", name: "Project", folderPath: projectDir, permission: "ask", createdAt: 1, updatedAt: 1 },
+      "nows-sync": { id: "nows-sync", name: "No workspace", folderPath: scratchDir, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 },
+    };
+
+    let loadCalls = 0;
+    const loader = createDesignCanvasLoader({
+      loadModule: async () => {
+        loadCalls += 1;
+        return { designCanvasViews: new DesignCanvasViews() };
+      },
+    });
+    const chatStore = createChatStore(async () => {
+      await fs.mkdir(storeDir, { recursive: true });
+      return storeDir;
+    });
+    const service = createChatApplicationService({
+      chatStore,
+      configStore: { getWorkspace: async (id) => workspaces[id] ?? null },
+      llmClient: {
+        isChatOwnedByInactiveRenderer: () => false,
+        isChatBusy: () => false,
+        waitForChatIdle: async () => true,
+        requiresAppendReconciliation: () => false,
+        markAppendReconciliationRequired: () => undefined,
+        clearAppendReconciliationRequired: () => undefined,
+        beginChatWorkspaceChange: () => () => undefined,
+        beginChatDeletion: () => () => undefined,
+        cancelChat: async () => undefined,
+      },
+      displayImageArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      generativeUiArtifactStore: {
+        availability: () => ({ available: false, reason: "test" }),
+        hasPending: async () => false,
+        deleteChat: async () => undefined,
+      },
+      workspaceMutationGate: new WorkspaceMutationGate(),
+      workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+      subagentRunStore: {
+        deleteChat: async () => undefined,
+        completeChatDeletion: async () => undefined,
+        pendingChatDeletions: async () => [],
+      },
+      piRuntimeEffectStore: { deleteChat: async () => undefined },
+      piCompactionSessionStore: { deleteChat: async () => undefined },
+      trackDesignOperation: (work) => loader.track(work),
+      assertManagedWorktreeAdmission: async () => undefined,
+      logError: () => undefined,
+    });
+
+    const chatId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    await chatStore.create({ id: chatId, workspaceId: "nows-sync" });
+
+    // Call attachToWorkspace without awaiting it and assert beginShutdown() in the same synchronous turn.
+    const attachPromise = service.attachToWorkspace(chatId, "ws-project", { fileAction: "copy" });
+    assert.equal(
+      loader.beginShutdown(),
+      true,
+      "attachToWorkspace must register tracking synchronously on entry",
+    );
+    await attachPromise;
+    assert.equal(await loader.flushForShutdown({ drainBudgetMs: 1_000 }), false);
+    assert.equal(loadCalls, 0);
+  });
 });

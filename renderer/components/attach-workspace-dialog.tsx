@@ -14,6 +14,7 @@ import type {
 } from "../shared/chat-attach-workspace";
 import { ASSISTANT_WORKSPACE_ID } from "../shared/assistant";
 import { NO_WORKSPACE_LABEL } from "../lib/no-workspace";
+import { hasRefusedDesignCanvas } from "../design/design-refused-store";
 import { Button, Dialog, Input, toast } from "./ui";
 
 function formatBytes(bytes: number): string {
@@ -104,6 +105,9 @@ export function AttachWorkspaceDialog({
       setErrorText(null);
       try {
         beforeAttach?.();
+        if (hasRefusedDesignCanvas(sourceWorkspaceId)) {
+          throw new Error("Resolve or discard the unsaved Design canvas error before moving this chat.");
+        }
         const result = await chatsApi.attachToWorkspace(
           target
             ? { chatId, targetWorkspaceId: target.id, ...(fileAction ? { fileAction } : {}) }
@@ -111,6 +115,7 @@ export function AttachWorkspaceDialog({
         );
         await onAttached(result, target);
         onOpenChange(false);
+        if (result.canvasCarried === false) toast("The canvas was too large to bring along.");
       } catch (error) {
         const message =
           error instanceof Error

@@ -116,7 +116,7 @@ struct AidenWorkspacesDirectoryView: View {
         case .empty(.active):
             ContentUnavailableView(
                 "No Workspaces",
-                systemImage: "folder",
+                image: AidenChromeSymbols.workspaces,
                 description: Text("Create a workspace or add a folder to get started.")
             )
             .listRowBackground(Color.clear)

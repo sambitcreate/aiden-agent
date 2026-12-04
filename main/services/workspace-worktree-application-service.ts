@@ -21,7 +21,7 @@ import type {
   ManagedWorktreeDirtyState,
   ManagedWorktreeSnapshotCapture,
 } from "./git.js";
-import { GitManagedWorktreeDeleteError } from "./git.js";
+import { GitManagedWorktreeDeleteError, GitPreservedWorktreeError } from "./git.js";
 import {
   commitManagedWorktreeCreation,
   ManagedWorktreeCreationError,
@@ -132,6 +132,8 @@ export interface WorkspaceWorktreeApplicationDependencies {
   removeWorkspace(workspaceId: string): Promise<void>;
   /** Ends aiden-design grants that serve a removed worktree's folder. */
   designGrants?: { revokeRoot(workspaceRoot: string): void };
+  /** Tracks managed worktree removals from admission through settlement so shutdown waits before flushing design views. */
+  trackDesignOperation?<T>(work: () => Promise<T>): Promise<T>;
   beginWorkspaceMutation(workspaceId: string): () => void;
   workspaceIsChanging(workspaceId: string): boolean;
   cancelWorkspaceOperations(workspaceId: string, exceptSignal: AbortSignal): Promise<void>;
@@ -535,11 +537,18 @@ export function createWorkspaceWorktreeApplicationService(
     owner: WorkspaceOperationDocumentOwner,
     sourceWorkspaceId: string,
     attempt: Pick<WorktreeFromBaseAttempt, "branch" | "ownershipToken" | "baseCommit">,
-  ): Promise<"absent" | "rolled-back"> => {
+  ): Promise<"absent" | "rolled-back" | "preserved"> => {
     const { rollbackOwnedWorktree } = dependencies;
     if (!rollbackOwnedWorktree) throw new Error("Recovering an interrupted worktree is unavailable.");
-    return dependencies.environment.run(owner, sourceWorkspaceId, async (resolved) =>
-      rollbackOwnedWorktree(resolved.folderPath, attempt.branch, attempt.ownershipToken, attempt.baseCommit));
+    return dependencies.environment.run(owner, sourceWorkspaceId, async (resolved) => {
+      try {
+        return await rollbackOwnedWorktree(resolved.folderPath, attempt.branch, attempt.ownershipToken, attempt.baseCommit);
+      } catch (error) {
+        // A changed or partially provisioned checkout is kept on purpose; a retry cannot remove it.
+        if (error instanceof GitPreservedWorktreeError) return "preserved";
+        throw error;
+      }
+    });
   };
 
   const remove = async (
@@ -547,7 +556,9 @@ export function createWorkspaceWorktreeApplicationService(
     workspaceId: string,
     validateWorkspace: (workspace: Workspace) => void = () => undefined,
     options?: { force?: boolean },
-  ): Promise<GitDeleteWorktreeResult> => dependencies.environment.runRecord(
+  ): Promise<GitDeleteWorktreeResult> => {
+    const track = dependencies.trackDesignOperation ?? (<T>(work: () => Promise<T>) => work());
+    return track(() => dependencies.environment.runRecord(
     owner,
     workspaceId,
     async (workspace, signal) => {
@@ -798,7 +809,8 @@ export function createWorkspaceWorktreeApplicationService(
         dependencies.closeWorkspaceGitWatcher?.(workspaceId);
       }
     },
-  );
+  ));
+  };
 
   /**
    * A managed worktree whose folder was deleted outside Aiden: put its

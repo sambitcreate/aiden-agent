@@ -1,0 +1,12 @@
+{
+  "name": "fixture-next-components",
+  "private": true,
+  "scripts": {
+    "dev": "next dev"
+  },
+  "dependencies": {
+    "next": "15.2.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  }
+}
