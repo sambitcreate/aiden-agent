@@ -760,6 +760,12 @@ export function registerHandlers(
   const capabilities = options?.capabilities ?? hostPlatformCapabilities();
   const createImages = options?.createImages ?? createImagesEnabled();
   const groups: LazyIpcGroup[] = [];
+  /** An IPC owner check: only the main window's current document may call; anything else throws `message`. */
+  const mainWindowOwner = (message: string) => (event: IpcMainInvokeEvent) => {
+    const inactive = () => new Error(message);
+    if (!isMainWindow(event)) throw inactive();
+    return rendererDocumentOwner(event, inactive);
+  };
 
   // Always registered (outside the lazy aiden-remote group) so always-mounted
   // renderer surfaces can skip Remote reads until Remote Access is loaded,
@@ -773,11 +779,7 @@ export function registerHandlers(
 
   registerDiagnosticHandlers();
   registerAnalyticsHandlers<IpcMainInvokeEvent>({
-    owner: (event) => {
-      const inactive = () => new Error("Usage data changes require the active application document.");
-      if (!isMainWindow(event)) throw inactive();
-      return rendererDocumentOwner(event, inactive);
-    },
+    owner: mainWindowOwner("Usage data changes require the active application document."),
     handle: handleIpc,
     analytics: analyticsService(),
   });
@@ -970,9 +972,7 @@ export function registerHandlers(
             ),
           broadcast: (change) => ipcMain.broadcast(HOOKS_CHANGED_CHANNEL, change),
           requireSender: (event) => {
-            const inactive = () => new Error("Hooks settings need the active window.");
-            if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
-            rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+            mainWindowOwner("Hooks settings need the active window.")(event as IpcMainInvokeEvent);
           },
         });
     }),
@@ -1016,11 +1016,7 @@ export function registerHandlers(
       return () =>
         registerDictationHistoryHandlers<IpcMainInvokeEvent>({
           handle: handleIpc,
-          requireMainWindow: (event) => {
-            const inactive = () => new Error("Dictation history needs the active window.");
-            if (!isMainWindow(event)) throw inactive();
-            rendererDocumentOwner(event, inactive);
-          },
+          requireMainWindow: mainWindowOwner("Dictation history needs the active window."),
           store: dictationHistory,
           retry: retryDictationHistoryEntry,
         });
@@ -1077,12 +1073,7 @@ export function registerHandlers(
       ]);
       return () =>
         registerAidenMcpHandlers<IpcMainInvokeEvent>({
-          owner: (event) => {
-            const inactive = () =>
-              new Error("Apps using Aiden can be changed only from the active Aiden window.");
-            if (!isMainWindow(event)) throw inactive();
-            return rendererDocumentOwner(event, inactive);
-          },
+          owner: mainWindowOwner("Apps using Aiden can be changed only from the active Aiden window."),
           handle: handleIpc,
           service: {
             status: aidenMcpServerStatus,
