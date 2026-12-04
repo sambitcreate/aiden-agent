@@ -138,6 +138,7 @@ final class AidenAppShellParts {
         let listScroll: AidenListScrollPlaces
         let offlineNotices: AidenOfflineNoticeDismissals
         let dockScrub: AidenDockScrubCoordinator
+        let workspaceSettings: AidenWorkspaceSettingsSheet
     }
 
     private var made: Built?
@@ -315,7 +316,8 @@ struct AidenAppShellView: View {
                 search: search,
                 listScroll: AidenListScrollPlaces(),
                 offlineNotices: AidenOfflineNoticeDismissals(),
-                dockScrub: AidenDockScrubCoordinator()
+                dockScrub: AidenDockScrubCoordinator(),
+                workspaceSettings: AidenWorkspaceSettingsSheet()
             )
         }
     }
@@ -422,6 +424,7 @@ struct AidenAppShellView: View {
         .environment(\.aidenTabsInSideRail, showsVerticalBar)
         .environment(\.aidenUsesDock, tabChrome == .dock)
         .environment(\.aidenOfflineNotices, built.offlineNotices)
+        .environment(\.aidenWorkspaceSettings, built.workspaceSettings)
         // Only a keyboard docked over the window's bottom takes the dock's
         // place: not a hardware keyboard's shortcut bar, nor a floating
         // keyboard. The notification's frame is in the screen's coordinate
@@ -511,6 +514,14 @@ struct AidenAppShellView: View {
         }
         // While the cover is up the drawer presents the flow; the shell can't.
         .aidenNewWorkPresentation(newWork, coordinator: coordinator, isActive: !drawerCoverIsUp)
+        // Out here, with its edits, so opening or closing the display or a
+        // rename on the computer (which rebuilds the workspace page) keeps it.
+        .aidenWorkspaceSettingsPresentation(
+            built.workspaceSettings,
+            coordinator: coordinator,
+            source: { [coordinator] id in AidenWorkspaceSettingsSource.current(for: id, on: coordinator) },
+            onRemoved: { [navigation] id in navigation.leave(.workspace(id)) }
+        )
         .sheet(item: $activeSheet, onDismiss: {
             guard let route = routeAfterSheet else { return }
             routeAfterSheet = nil
@@ -556,6 +567,13 @@ struct AidenAppShellView: View {
         }
         .modifier(InboxObservers(shell: self))
         .modifier(NavigationSaving(navigation: navigation, store: navigationStore, chatScreens: chatScreens))
+        // Settings stay with their workspace's page: a route that took it
+        // off every tab closes them.
+        .onChange(of: navigation.snapshot) { _, _ in
+            if let open = built.workspaceSettings.draft, !navigation.holdsWorkspace(open.id) {
+                built.workspaceSettings.close()
+            }
+        }
         // Opening or closing an iPhone Duo swaps each list tab's container
         // (`AidenListTab`). The chat screens hear first, so the views the
         // swap takes away don't count as the reader leaving; the containers
@@ -1414,7 +1432,6 @@ struct AidenAppShellView: View {
                 coordinator: coordinator,
                 id: id,
                 chatSummaries: inboxStore.homeModel(for: id.instanceId)?.chats ?? [],
-                onRemoved: { navigation.leave(route) },
                 onChatUpdated: { inboxStore.homeModel(for: id.instanceId)?.accept($0) },
                 onChatRemoved: { inboxStore.homeModel(for: id.instanceId)?.removeChat(id: $0) },
                 onOpenChat: { chatID in navigation.push(.chat(chatID), over: route) }
