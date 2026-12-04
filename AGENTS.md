@@ -14,7 +14,7 @@ Follow `GUI.md`, `docs/design-guide.md`, and `docs/settings-design-system.md`, a
 
 ## Network and privacy
 
-models.dev, image catalogs, agent harness runtimes, Bot computers, and restore images are manual-only: fixed endpoints or pinned URLs, no credentials, and no download/start at launch, listing, or onboarding. The one exception is the pinned pi.dev model overlay, refreshed at launch and hourly. A list price is display-only and never routes models. Usage and crash data go only to the fixed PostHog US host through `main/services/analytics/`; only registry events may be sent, never chats, prompts, files, paths, credentials, or free text, and the key exists only in distribution builds.
+models.dev, image catalogs, agent harness runtimes, Bot computers, and restore images are manual-only: fixed endpoints or pinned URLs, downloads only on explicit user action, and no VM/agent start from listing, startup, or onboarding; image-generation keys stay in their own namespace and never authorize chat. The one exception is the pinned pi.dev model overlay, refreshed at launch and hourly. A list price is display-only and never routes models. A Bot computer may also start for its call, a routine, its Computer tab, or the sign-in card; Set up and Update base start the base computer only. Usage and crash data go only to the fixed PostHog US host through `main/services/analytics/`; only registry events may be sent, never chats, prompts, files, paths, credentials, or free text, and the key exists only in distribution builds.
 
 ## CLI
 

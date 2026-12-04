@@ -50,6 +50,11 @@ test("docs/plans is fully indexed, unarchived, and its status line matches code"
 
   const linked = linkedFiles("docs/plans/README.md", "docs/plans");
   for (const plan of plans) assert.ok(linked.has(plan), `${plan} is not linked from docs/plans/README.md`);
+  for (const target of markdownTargets(read("docs/plans/README.md"))) {
+    if (!target.endsWith(".md")) continue;
+    const absolute = resolve(root, "docs/plans", target);
+    assert.ok(existsSync(absolute), `docs/plans/README.md links missing ${target}`);
+  }
 
   assert.equal(existsSync(join(plansDir, "completed")), false, "docs/plans/completed must not exist");
 
@@ -102,6 +107,8 @@ function yamlBlockItems(text, key) {
       }
       keyIndent = null;
     }
+    const single = line.match(/^(\s*)[A-Za-z-]+:\s+(?!\|\s*$)(\S.*)$/u);
+    if (single && line.trim().startsWith(`${key}:`)) items.push(single[2].trim());
     const match = line.match(/^(\s*)[A-Za-z-]+:\s*\|\s*$/u);
     if (match && line.trim().startsWith(`${key}:`)) keyIndent = match[1].length;
   }
@@ -113,13 +120,27 @@ function globMatcher(glob) {
   return new RegExp(escaped, "u");
 }
 
-function assertSubjectsDocumented(workflow, doc, subjects) {
+function fencedVerificationBlocks(text) {
+  return [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/gu)]
+    .map((match) => match[1])
+    .filter((block) => block.includes("gh attestation verify"));
+}
+
+function assertSubjectsDocumented(workflow, doc, subjects, { requireBlock = true } = {}) {
   const text = read(doc);
   assert.ok(text.includes("gh attestation verify"), `${doc} must contain its verification commands`);
+  const blocks = fencedVerificationBlocks(text);
+  if (requireBlock) {
+    assert.ok(blocks.length > 0, `${doc} must keep a fenced gh attestation verify command block`);
+  }
+  // The command block is variable-driven ($checksums/$artifact); the asset
+  // table elsewhere in the doc names each deliverable. Require the block and
+  // the name, so a doc that only mentions the command in prose fails.
+  const haystack = text;
   for (const subject of subjects) {
     const basename = subject.split("/").pop();
     assert.ok(basename && basename !== "*", `${workflow} has an unparseable subject-path: ${subject}`);
-    assert.match(text, globMatcher(basename), `${doc} does not mention the attested ${basename}`);
+    assert.match(haystack, globMatcher(basename), `${doc} does not mention the attested ${basename}`);
   }
 }
 
@@ -142,5 +163,10 @@ test("every attested workflow deliverable has a verification command in the owni
     (subject) => subject.includes("linux-distribution/") || /(?:^|\/)(?:install\.sh|SHA256SUMS)$/u.test(subject),
   );
   assert.ok(linuxSubjects.length >= 6, "expected Linux release assets");
+  assert.match(
+    read("docs/linux.md"),
+    /\[Release artifact provenance\]\(releasing\.md#linux-package-provenance\)/u,
+    "docs/linux.md must link the release provenance section",
+  );
   assertSubjectsDocumented("release.yml", "docs/linux.md", linuxSubjects);
 });

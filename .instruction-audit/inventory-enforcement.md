@@ -10,7 +10,7 @@ Status legend — **E** = an automated check encodes it, **P** = partly checked,
 Bytes are exact UTF-8 sizes of the cited lines. "Delete" = can the prose go: **now** / **after** /
 **stay**.
 
-> Headline: **15,284 of 30,080 mapped bytes (51%) can be deleted with no new check**, because the
+> Headline: **15,105 of 30,080 mapped bytes (50.2%) can be deleted with no new check**, because the
 > checks already exist; **6,437 bytes** need the checks in Deliverable B first; **8,359 bytes** are
 > genuine judgment/process and should stay (but most can shrink to a pointer).
 
@@ -219,7 +219,7 @@ registered (the registry forbids an unregistered test on disk).
 | 104, 116 | 1004 | `no-source-grep-test` |
 | 106 | 1886 | `cua-space-e2e.test.mjs` |
 | 124 | 971 | onboarding gallery/art tests |
-| **Total** | **15,284** | |
+| **Total** | **15,105** | |
 
 ---
 

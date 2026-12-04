@@ -45,7 +45,7 @@ file set; any difference is a setup failure and the replicate is invalid.
 ### Condition C text — pre-run clarification
 
 The prune produced two roots: the 8,284-byte pruned `AGENTS.md` (the intermediate
-reference) and a 33-line minimal root at `.instruction-audit/minimal-root.md`.
+reference) and a 37-line minimal root (including `Checks`) at `.instruction-audit/minimal-root.md`.
 Condition C uses the minimal root, plus its `Checks` section, and no `.memory`,
 `.agents/skills`, or instruction docs. This is the smallest candidate that still
 carries every irreducible judgment call. No replicate had started when this

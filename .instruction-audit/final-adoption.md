@@ -11,10 +11,9 @@ reverted commit in git history in every condition.
   that the MCP task did not exercise but the inventory lists as judgment or a
   non-obvious runbook: register new tests (`test:ci-policy`), Cua Space E2E on a
   Mac, the two ChatGPT design references, the `graphical-*` skills, and the
-  desktop Pi-pin line. Final `AGENTS.md` is ~4.1 KB, down from 27.8 KB.
+  desktop Pi-pin line. Final `AGENTS.md` is 4,416 B / 37 lines, down from 27,834 B.
 - **On-demand corpus retained:** `.memory/`, `.agents/skills/`, and the instruction
-  docs are not part of the always-on prompt. A never opened any of them (0/43);
-  B read the MCP playbook in 2/3 runs and still tied C. They cost nothing when
+  docs are not part of the always-on prompt. A opened the MCP playbook in 1/3 runs (A-2); B opened it 3/3 and still tied C. They cost nothing when
   irrelevant and the inventory classifies 79% of their bytes as irreducible traps.
   Deleting them wholesale would be an untested change that removes security and
   runbook knowledge, not prompt bloat. The 62.7 KB of enforced/duplicated prose

@@ -4,9 +4,9 @@ Use this guide and the accompanying skills to build with the supplied theme. The
 
 ## Add to a project
 
-Keep `GUI.md` and `gui/` at the project root, and put the three skills in the project’s `.agents/skills/` directory without overwriting existing skills or local edits. For initial adoption use `graphical-convert`: read the [theme reference](gui/themes.md), define its light/dark values as named tokens in the app’s current theme system, and map the relevant parts and states to shared components. Preserve framework, routing, behavior, dependencies, and intentional local customizations; add only missing packages, using the project’s package manager and version policy.
+Keep `GUI.md` and `gui/` at the project root, and put the three skills in the project’s `.agents/skills/` directory without overwriting existing skills or local edits. To adopt the reference theme in a new app, use `graphical-convert`: read the [theme reference](gui/themes.md), define its light/dark values as named tokens in the app’s current theme system, and map the relevant parts and states to shared components. Preserve framework, routing, behavior, dependencies, and intentional local customizations; add only missing packages, using the project’s package manager and version policy.
 
-Fonts are references only. Users license, download, and configure their own files; preserve the named families, weights, and fallback stacks, and report unavailable fonts rather than substituting them silently.
+Fonts are references only. Users license, download, and configure their own files; preserve the app’s configured families, weights, and fallback stacks, and report unavailable fonts rather than substituting them silently.
 
 ## Find the actual theme values
 
@@ -19,5 +19,5 @@ The [theme index](gui/themes.md) links to the included project’s literal typog
 - Keep named references at use sites. Typography includes font role, weight, size, line height, and letter spacing. Literal values belong in token definitions.
 - Reuse shared components and visual roles. Compose new patterns while keeping equivalent controls consistent. Give information a clear home and avoid redundant content.
 - Grid tracks, breakpoints, content widths, aspect ratios, and positioning can be structural choices. Preserve verified aliases, meaningful data encodings, and external widgets in context.
-- Preserve keyboard focus, accessible labels, form values, interaction states, and theme propagation into portals. Render edges with composed box shadows and zero native border width, retaining opacity and theme stroke placement.
+- Preserve keyboard focus, accessible labels, form values, interaction states, and theme propagation into portals. Render edges with the app's composed shadows or border tokens, retaining opacity and theme stroke placement.
 - Preserve dependency versions, ranges, overrides, and lockfiles. Check APIs against installed versions and follow the project’s verification and browser-review policy.

@@ -307,6 +307,21 @@ code-signing verification; `install.sh` and the manual `gh attestation verify`
 command (see [Release artifact provenance](releasing.md#linux-package-provenance))
 remain the way to authenticate the publisher.
 
+```sh
+approved_commit=REPLACE_WITH_APPROVED_40_CHARACTER_COMMIT
+for subject in Aiden-Agent-*.AppImage Aiden-Agent-*.deb Aiden-Agent-*.rpm latest-linux*.yml install.sh SHA256SUMS; do
+  gh attestation verify "$subject" \
+    --hostname github.com \
+    --repo sambitcreate/aiden-agent \
+    --source-ref refs/heads/main \
+    --source-digest "$approved_commit" \
+    --signer-digest "$approved_commit" \
+    --deny-self-hosted-runners \
+    --predicate-type https://slsa.dev/provenance/v1 \
+    --format json
+done
+```
+
 Native subagent file replacement preserves metadata or fails closed. On an
 SELinux host, Aiden preserves a non-default `security.selinux` label when the
 active policy permits the user-owned helper to copy it. If the kernel denies

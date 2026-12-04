@@ -1,7 +1,6 @@
 /* global process */
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { build } from "esbuild";
 import {
@@ -66,29 +65,21 @@ test("the ordinary build options keep the committed keyless module", () => {
 });
 
 test("product analytics ships no renderer SDK, feature flags or replay", () => {
-  const manifest = JSON.parse(readFileSync("package.json", "utf-8"));
-  const dependencies = Object.keys({
-    ...manifest.dependencies,
-    ...manifest.devDependencies,
-    ...manifest.optionalDependencies,
-  });
-  assert.deepEqual(
-    dependencies.filter(
-      (name) => name === "posthog-js" || name.startsWith("@posthog/") || /replay|rrweb/u.test(name),
-    ),
-    [],
-    "only posthog-node may be installed",
-  );
-
-  const rendererDir = join(process.cwd(), "renderer");
-  const sources = readdirSync(rendererDir, { recursive: true })
-    .filter((name) => /\.[cm]?[jt]sx?$/u.test(name))
-    .map((name) => ({ name, text: readFileSync(join(rendererDir, name), "utf-8") }));
-  assert.ok(sources.length > 0);
-  const forbidden = /(?:from\s*|import\s*\(\s*|require\s*\(\s*)["'](?:posthog(?:-js)?(?:\/[^"']*)?|@posthog\/[^"']*)["']/u;
-  assert.deepEqual(
-    sources.filter(({ text }) => forbidden.test(text)).map(({ name }) => name),
-    [],
-    "the renderer must not import a PostHog SDK",
-  );
+  // Import-level enforcement lives in eslint.config.js (no-restricted-imports),
+  // proven by scripts/eslint-config.test.mjs. This test owns the manifests.
+  for (const manifestPath of ["package.json", "packages/cli/package.json"]) {
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+    const dependencies = Object.keys({
+      ...manifest.dependencies,
+      ...manifest.devDependencies,
+      ...manifest.optionalDependencies,
+    });
+    assert.deepEqual(
+      dependencies.filter(
+        (name) => name === "posthog-js" || name.startsWith("@posthog/") || /replay|rrweb/u.test(name),
+      ),
+      [],
+      `${manifestPath} may only carry posthog-node, if anything`,
+    );
+  }
 });

@@ -33,7 +33,7 @@ are 0 after. `AGENTS.md` alone: **27,834 → 8,284 (−19,550, −70.2%)**.
 Post-report correction: `AGENTS.md` gained 159 bytes to keep two invariants accurate
 (a models.dev list price is display-only and never routes; a Bot computer may start
 for a call, routine, Computer tab, or sign-in card, not only an explicit click).
-Final pruned root: **8,443 B / 60 lines**. The total above is before that correction.
+The intermediate pruned root was 8,443 B / 60 lines; the final adopted root after the ablation is **4,416 B / 37 lines** (see `final-adoption.md`). The total above is before the final adoption.
 
 Additions are factual repairs: `docs/ci.md` gained the moved Cua disk-trim note
 and lost two rotting numbers; `docs/linux.md` gained the pi.dev exception;
@@ -210,7 +210,7 @@ pointer to `AGENTS.md`.
 - `packages/cli/src/vendor/electron-stub.ts` legitimately exists; the check bans
   advisor/vendored source copies instead of the directory.
 - The minimal root for condition C is in `.instruction-audit/minimal-root.md`
-  (33 lines).
+  (37 lines including `Checks`).
 
 ## 6. Commits
 
