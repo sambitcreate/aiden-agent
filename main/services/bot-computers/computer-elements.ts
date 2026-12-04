@@ -9,7 +9,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 export interface BotComputerElement {
   role?: string;
   label?: string;
-  /** Affirmative per-instance editability when reported by the driver (or `false` when disabled/selectable). */
+  /** Whether the element takes typed text, derived from what cua-driver 0.38.0 reports (see `deriveElementEditable`). */
   editable?: boolean;
 }
 
@@ -56,15 +56,28 @@ export interface BotComputerElementCapture {
 }
 
 /**
- * Fail closed for ambiguous AT-SPI roles (`entry`, `text`): pinned `cua-driver`
- * 0.38.0 does not serialize `ATK_STATE_EDITABLE` / `ATK_STATE_READ_ONLY`, and
- * `value` or `role` alone does not prove editability. Mark disabled/selectable
- * controls `false`, preserve an explicit `editable` boolean when present, and
- * never infer `editable: true` from `role` or `value`.
+ * Editability from the fields pinned `cua-driver` 0.38.0 actually emits for a
+ * Linux AT-SPI element (`role`, `value`, `enabled`, `selected`; it serializes
+ * no `editable` or state set):
+ * - A disabled or selectable control (a list row) is never a text field.
+ * - An explicit `editable` boolean, from a later driver, wins.
+ * - `entry` (`ROLE_ENTRY`) is AT-SPI's text-entry role, so Backspace and Delete
+ *   there edit text. A read-only entry ignores them, which is just as harmless.
+ * - `text` (`ROLE_TEXT`) also names static text. 0.38.0 fills `value` for a
+ *   text node without a Value interface only from its EditableText content
+ *   (`editable_text_value` in its AT-SPI walker), so a non-empty `value` marks
+ *   a text field with text in it. An empty or static one stays unknown, and
+ *   Backspace or Delete there is a press the rules read as deleting.
+ * `value` itself is never kept on `BotComputerElement`.
  */
-function deriveElementEditable(element: Record<string, unknown>): boolean | undefined {
+function deriveElementEditable(element: Record<string, unknown>, role: string | undefined): boolean | undefined {
   if (element.enabled === false || typeof element.selected === "boolean") return false;
   if (typeof element.editable === "boolean") return element.editable;
+  const normalizedRole = (role ?? "").toLowerCase().replace(/[^a-z]/gu, "");
+  if (normalizedRole === "entry" || normalizedRole === "roleentry") return true;
+  if (normalizedRole === "text" || normalizedRole === "roletext") {
+    return typeof element.value === "string" && element.value.length > 0 ? true : undefined;
+  }
   return undefined;
 }
 
@@ -86,7 +99,7 @@ export function parseBotComputerElementCapture(result: AgentToolResult<unknown>)
     if (typeof index !== "number" || !Number.isInteger(index) || index < 0) continue;
     const role = clean(element?.role, 64);
     const label = clean(element?.label, LABEL_MAX_CHARS);
-    const editable = element ? deriveElementEditable(element) : undefined;
+    const editable = element ? deriveElementEditable(element, role) : undefined;
     elements.set(index, {
       ...(role ? { role } : {}),
       ...(label ? { label } : {}),
