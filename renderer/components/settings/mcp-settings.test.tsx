@@ -1082,6 +1082,29 @@ test("Enable and Manage wait while model access saves, and turning the connector
   assert.equal(savedServers(calls)[1]?.exposure, "direct", "the switch never reverts the access change");
 });
 
+test("leaving and reopening a connector while model access saves keeps its controls waiting", async () => {
+  let server: McpServer = { ...localServer };
+  let release: () => void = () => undefined;
+  const calls = mount({
+    "mcp:list": () => [server],
+    "mcp:save": (value: unknown) =>
+      new Promise((resolve) => {
+        release = () => { server = value as McpServer; resolve(value); };
+      }),
+  });
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("radio", { name: "Always visible" }));
+  await waitFor(() => assert.equal(savedServers(calls).length, 1));
+  fireEvent.click(screen.getByRole("button", { name: "Back to Connectors" }));
+  await openAdvanced("Files");
+  assert.equal((screen.getByRole("switch", { name: "Enable Files" }) as HTMLButtonElement).disabled, true);
+  fireEvent.click(screen.getByRole("radio", { name: "Off for the model" }));
+  assert.equal(savedServers(calls).length, 1, "no second save starts from the stale server");
+
+  await act(async () => release());
+  await waitFor(() => assert.equal((screen.getByRole("switch", { name: "Enable Files" }) as HTMLButtonElement).disabled, false));
+});
+
 test("cancelling a new connector's setup returns focus to its Set Up button", async () => {
   mount();
   const setUp = await screen.findByRole("button", { name: "Set Up Linear" }) as HTMLButtonElement;

@@ -20,6 +20,7 @@ export function McpConnectorDetail({
   status,
   live,
   toggling,
+  saving,
   catalogReady,
   approval,
   onBack,
@@ -34,6 +35,8 @@ export function McpConnectorDetail({
   status: { label: string; color: McpCardStatusColor } | null;
   live: McpLiveStatus | undefined;
   toggling: boolean;
+  /** A model-access or tool save for this connector is in flight; it outlives this page. */
+  saving: boolean;
   /** False while a catalog connector's setup details load. */
   catalogReady: boolean;
   /** A launch review waiting for the person; it replaces the tool list. */
@@ -41,7 +44,7 @@ export function McpConnectorDetail({
   onBack: () => void;
   onToggle: (enabled: boolean) => void;
   /** Saves model-access fields onto the latest stored server; the caller reports errors. */
-  onSave: (patch: McpAccessPatch) => Promise<void>;
+  onSave: (patch: McpAccessPatch) => void;
   onManage: () => void;
   onRemove: () => void;
 }) {
@@ -53,13 +56,11 @@ export function McpConnectorDetail({
   const failure = server.enabled && !approval && live?.state === "failed" ? live.error : undefined;
   const offersTools = mcpServerOffersTools(server);
   // One change at a time on this page (Enable, model access, tools, Manage or Fix), so none
-  // saves over another's result.
-  const [saving, setSaving] = React.useState(false);
+  // saves over another's result. Both locks live with the overview, so leaving and reopening
+  // the page mid-save keeps them.
   const busy = saving || toggling;
   const save = (patch: McpAccessPatch) => {
-    if (busy) return;
-    setSaving(true);
-    void onSave(patch).finally(() => setSaving(false));
+    if (!busy) onSave(patch);
   };
   const manageLabel = server.presetId ? "Manage" : "Edit";
   // A connector that needs sign-in, a key or repair offers its fix beside the status.

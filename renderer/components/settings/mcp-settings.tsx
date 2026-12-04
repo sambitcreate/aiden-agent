@@ -212,6 +212,8 @@ export function McpSettings() {
   /** Focus the page heading once the overview is back, when the control that had focus is gone. */
   const [focusHeading, setFocusHeading] = React.useState(false);
   const [toggling, setToggling] = React.useState<ReadonlySet<string>>(() => new Set());
+  /** Connectors whose model-access or tool save is in flight, kept here so the lock survives leaving their page. */
+  const [savingAccess, setSavingAccess] = React.useState<ReadonlySet<string>>(() => new Set());
   const [removeBusy, setRemoveBusy] = React.useState(false);
   const [removeError, setRemoveError] = React.useState<string | null>(null);
   const [resetting, setResetting] = React.useState(false);
@@ -266,13 +268,19 @@ export function McpSettings() {
   // The patch lands on the latest stored server, never on a copy from an older render.
   const saveAccess = async (serverId: string, patch: McpAccessPatch) => {
     const latest = latestServer(serverId);
-    if (!latest) return;
+    if (!latest || savingAccess.has(serverId)) return;
+    setSavingAccess((current) => new Set(current).add(serverId));
     try {
       await mcpApi.save({ ...latest, ...patch });
     } catch (error) {
       toast.error(`Couldn’t change model access for ${latest.name || "this connector"}: ${errorMessage(error)}`);
     } finally {
       await invalidate().catch(() => undefined);
+      setSavingAccess((current) => {
+        const next = new Set(current);
+        next.delete(serverId);
+        return next;
+      });
     }
   };
 
@@ -427,7 +435,8 @@ export function McpSettings() {
           }
           onBack={closeDetail}
           onToggle={(enabled) => void toggle(detail, enabled)}
-          onSave={(patch) => saveAccess(detail.id, patch)}
+          saving={savingAccess.has(detail.id)}
+          onSave={(patch) => void saveAccess(detail.id, patch)}
           onManage={() => openServer(detail)}
           onRemove={() => {
             setRemoveError(null);
