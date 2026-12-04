@@ -130,3 +130,34 @@ test("a same-count rediscovery with different tools is pushed with a new invento
   registry.inventory("docs", { toolCount: 1, resources: false, tools: [{ name: "new_tool" }] });
   assert.equal(events.length, pushes);
 });
+
+test("the tool list keeps each server's read-only hint so Settings can group tools, and a changed hint is a new revision", () => {
+  const registry = new McpLiveStatusRegistry();
+  const events: McpLiveStatus[] = [];
+  registry.subscribe((status) => events.push(status));
+  registry.inventory("docs", {
+    toolCount: 3,
+    resources: false,
+    tools: [
+      { name: "search", annotations: { readOnlyHint: true } },
+      { name: "write", annotations: { readOnlyHint: false } },
+      { name: "unknown", annotations: { readOnlyHint: "yes" } },
+    ],
+  });
+  assert.deepEqual(registry.tools("docs"), [
+    { name: "search", readOnly: true },
+    { name: "write", readOnly: false },
+    { name: "unknown" },
+  ]);
+  const first = events[events.length - 1]!.toolsRevision;
+  registry.inventory("docs", {
+    toolCount: 3,
+    resources: false,
+    tools: [
+      { name: "search", annotations: { readOnlyHint: true } },
+      { name: "write", annotations: { readOnlyHint: true } },
+      { name: "unknown" },
+    ],
+  });
+  assert.notEqual(events[events.length - 1]!.toolsRevision, first);
+});

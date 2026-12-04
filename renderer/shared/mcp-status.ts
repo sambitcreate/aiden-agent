@@ -40,6 +40,8 @@ export interface McpLiveStatus {
 export interface McpToolSummary {
   name: string;
   title?: string;
+  /** The server's `readOnlyHint`: true for a tool that only looks things up, false for one that makes changes. */
+  readOnly?: boolean;
 }
 
 /** A local (stdio) server not approved to run on this device, with exactly what it would run. */

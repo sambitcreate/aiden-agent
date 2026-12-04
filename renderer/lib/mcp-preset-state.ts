@@ -107,6 +107,33 @@ export function mcpLiveStatusView(
   }
 }
 
+/**
+ * The one status word on a saved connector's tile and its page header. A launch
+ * waiting for approval comes first; a catalog connector then follows its card
+ * status; a custom one follows the live connection.
+ */
+export function mcpServerTileStatus({
+  server,
+  live,
+  liveLoaded,
+  presetState,
+  awaitingApproval,
+}: {
+  server: McpServer;
+  live: McpLiveStatus | undefined;
+  liveLoaded: boolean;
+  presetState?: McpPresetState;
+  awaitingApproval: boolean;
+}): { label: string; color: McpCardStatusColor } | null {
+  if (awaitingApproval) return { label: "Needs approval", color: "warning" };
+  if (presetState?.configured) return mcpPresetCardStatus(presetState, live, liveLoaded);
+  if (!server.enabled) return { label: "Off", color: "gray" };
+  if (!liveLoaded) return null;
+  const view = mcpLiveStatusView(live, true);
+  if (!view) return null;
+  return { label: view.label, color: view.tone === "neutral" ? "gray" : view.tone };
+}
+
 /** One sentence naming what relies on a server, or null when nothing does. */
 export function mcpDependentsSummary(dependents: McpServerDependents | undefined): string | null {
   if (!dependents) return null;

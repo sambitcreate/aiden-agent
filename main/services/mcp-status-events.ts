@@ -11,11 +11,15 @@ export type { McpLiveState, McpLiveStatus, McpToolSummary } from "../../renderer
 /** Bounds of the per-server tool list kept for Settings (never pushed). */
 export const MCP_TOOL_SUMMARY_LIMITS = Object.freeze({ count: 512, nameChars: 256, titleChars: 128 });
 
-function toolSummaries(tools: readonly { name: string; title?: string }[]): McpToolSummary[] {
-  return tools.slice(0, MCP_TOOL_SUMMARY_LIMITS.count).flatMap(({ name, title }) => {
+/** The inventory fields Settings reads: a name, an optional title and the server's read-only hint. */
+type InventoryTool = { name: string; title?: string; annotations?: unknown };
+
+function toolSummaries(tools: readonly InventoryTool[]): McpToolSummary[] {
+  return tools.slice(0, MCP_TOOL_SUMMARY_LIMITS.count).flatMap(({ name, title, annotations }) => {
     if (typeof name !== "string" || !name || name.length > MCP_TOOL_SUMMARY_LIMITS.nameChars) return [];
     const shown = typeof title === "string" ? title.replace(/\s+/gu, " ").trim().slice(0, MCP_TOOL_SUMMARY_LIMITS.titleChars) : "";
-    return [{ name, ...(shown ? { title: shown } : {}) }];
+    const readOnly = annotations && typeof annotations === "object" ? (annotations as { readOnlyHint?: unknown }).readOnlyHint : undefined;
+    return [{ name, ...(shown ? { title: shown } : {}), ...(typeof readOnly === "boolean" ? { readOnly } : {}) }];
   });
 }
 
@@ -96,7 +100,7 @@ export class McpLiveStatusRegistry {
     });
   }
 
-  inventory(serverId: string, inventory: { toolCount: number; resources: boolean; tools?: readonly { name: string; title?: string }[] }): void {
+  inventory(serverId: string, inventory: { toolCount: number; resources: boolean; tools?: readonly InventoryTool[] }): void {
     if (inventory.tools) this.toolLists.set(serverId, toolSummaries(inventory.tools));
     const tools = this.toolLists.get(serverId);
     this.publish({

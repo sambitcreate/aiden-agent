@@ -1,12 +1,14 @@
-// Settings → Connectors: Aiden's connector catalog plus custom MCP servers
-// (a local command or a remote URL) whose tools become available to the
-// assistant. Catalog connectors reuse the preset setup flow.
+// Settings → Connectors: the connectors you have as large tiles, then the
+// catalog of ones you can add. A tile opens the connector's own page
+// (`McpConnectorDetail`). Custom MCP servers (a local command or a remote URL)
+// use the editor below; catalog connectors reuse the preset setup flow.
 
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertDialog,
   Badge,
+  type BadgeColor,
   Button,
   Callout,
   Dialog,
@@ -22,23 +24,21 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Separator,
   Switch,
   Text,
   Textarea,
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { MoreHorizontal, Plus, Search, Trash2 } from "lucide-react";
+import { cn } from "../../lib/ui-utils";
+import { MoreHorizontal, Plus, Search } from "lucide-react";
 import { mcpApi } from "../../lib/ipc";
 import {
   mcpConnectionChanged,
   mcpDependentsSummary,
-  mcpLiveStatusView,
-  mcpPresetCardStatus,
   mcpServerDraftForEditor,
   mcpServerEditorKind,
-  type McpLiveTone,
+  mcpServerTileStatus,
 } from "../../lib/mcp-preset-state";
 import {
   queryKeys,
@@ -49,7 +49,7 @@ import {
   useMcpServers,
   useProviders,
 } from "../../lib/queries";
-import type { McpLiveStatus, McpPendingLaunchApproval, McpPresetState, McpServer, McpServerDependents, McpTransport } from "../../lib/types";
+import type { McpPendingLaunchApproval, McpPresetState, McpServer, McpServerDependents, McpTransport } from "../../lib/types";
 import {
   CONNECTOR_CATALOG,
   CONNECTOR_CATEGORIES,
@@ -63,7 +63,7 @@ import { useAppCapabilities } from "../../lib/app-capabilities";
 import { McpPresetIcon } from "./mcp-preset-icons";
 import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpSignInControls } from "./mcp-sign-in-controls";
-import { McpExposureControls } from "./mcp-exposure-controls";
+import { McpConnectorDetail } from "./mcp-connector-detail";
 import { McpSecretFields, mcpSecretFieldDrafts, mcpSecretFieldRecord } from "./mcp-secret-fields";
 import { McpProviderAuthFields, mcpShareableProviders } from "./mcp-provider-auth-fields";
 import { McpOAuthMetadataField, mcpOAuthMetadataFieldError } from "./mcp-oauth-metadata-field";
@@ -75,6 +75,12 @@ const STORED_SECRET_DESCRIPTION = "Stored encrypted on this device, never in con
 
 /** DOM id of a directory card, so another card can move focus to it. */
 const connectorCardId = (id: string) => `connector-card-${id}`;
+
+/** DOM id of a saved connector's tile, so leaving its page can return focus to it. */
+const connectorTileId = (id: string) => `connector-tile-${id}`;
+
+/** Catalog connectors listed before "Show all", when no search or category narrows the list. */
+const DIRECTORY_SHOWN_FIRST = 6;
 
 function newServer(): McpServer {
   return { id: `mcp-${Date.now().toString(36)}`, name: "", transport: "stdio", enabled: true, args: [] };
@@ -94,29 +100,6 @@ function linesToArgs(text: string): string[] {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-const LIVE_DOT: Record<McpLiveTone, string> = {
-  green: "bg-status-green",
-  red: "bg-status-red",
-  warning: "bg-status-warning",
-  neutral: "bg-tertiary",
-};
-
-/** Row status: a soft semantic dot and label, then the last discovery's inventory. */
-function McpLiveIndicator({ server, status }: { server: McpServer; status: McpLiveStatus | undefined }) {
-  const view = mcpLiveStatusView(status, server.enabled);
-  if (!view) return null;
-  return (
-    <>
-      <span className="flex items-center gap-1.5 text-small text-secondary">
-        <span aria-hidden className={`size-2 shrink-0 rounded-full ${LIVE_DOT[view.tone]}`} />
-        {view.label}
-      </span>
-      {status?.toolCount !== undefined ? <Badge>Tools {status.toolCount}</Badge> : null}
-      {status?.resources ? <Badge>Resources</Badge> : null}
-    </>
-  );
 }
 
 /**
@@ -210,6 +193,10 @@ export function McpSettings() {
   const [search, setSearch] = React.useState("");
   const [category, setCategory] = React.useState<string | "all">("all");
   const [focusCard, setFocusCard] = React.useState<string | null>(null);
+  const [showAllDirectory, setShowAllDirectory] = React.useState(false);
+  /** The saved connector whose page is open, or null for the overview. */
+  const [detailId, setDetailId] = React.useState<string | null>(null);
+  const [focusTile, setFocusTile] = React.useState<string | null>(null);
   const [toggling, setToggling] = React.useState<ReadonlySet<string>>(() => new Set());
   const [removeBusy, setRemoveBusy] = React.useState(false);
   const [removeError, setRemoveError] = React.useState<string | null>(null);
@@ -287,6 +274,7 @@ export function McpSettings() {
     try {
       await mcpApi.remove(removing.id);
       setRemoving(null);
+      if (detailId === removing.id) setDetailId(null);
       await invalidate().catch(() => undefined);
     } catch (error) {
       // The confirmation stays open and shows the reason inline.
@@ -314,12 +302,27 @@ export function McpSettings() {
     setEditing(server);
   };
 
-  /** Clear the filters so a card is shown, then move focus to its action. */
+  /** Open a connector you have; for one you don't, clear the filters so its card is shown and move focus to it. */
   const showCard = (id: string) => {
+    const saved = (servers.data ?? []).find((server) => server.presetId === id);
+    if (saved) {
+      setDetailId(saved.id);
+      return;
+    }
     setSearch("");
     setCategory("all");
+    setShowAllDirectory(true);
     setFocusCard(id);
   };
+  const closeDetail = () => {
+    setFocusTile(detailId);
+    setDetailId(null);
+  };
+  React.useEffect(() => {
+    if (!focusTile) return;
+    document.getElementById(connectorTileId(focusTile))?.focus();
+    setFocusTile(null);
+  }, [focusTile]);
   React.useEffect(() => {
     if (!focusCard) return;
     // The card itself takes focus: its Set Up button may still be disabled while the catalog loads.
@@ -337,209 +340,206 @@ export function McpSettings() {
   ].filter((entry) => entry !== null);
   // Connectors served by a Mac app (iMCP) appear only where Aiden runs on a Mac.
   const offered = CONNECTOR_CATALOG.filter((entry) => isConnectorOffered(entry, capabilities));
-  const results = filterConnectorCatalog(offered, search, category);
+  // Connectors you already have live in "Yours"; the directory lists the rest.
+  const owned = new Set(list.flatMap((server) => (server.presetId ? [server.presetId] : [])));
+  const results = filterConnectorCatalog(offered, search, category).filter(({ entry }) => !owned.has(entry.id));
+  const narrowed = search.trim() !== "" || category !== "all";
+  const shownResults = narrowed || showAllDirectory ? results : results.slice(0, DIRECTORY_SHOWN_FIRST);
+  const presetStateFor = (server: McpServer) =>
+    server.presetId ? presets.data?.find((state) => state.serverId === server.id && state.preset.id === server.presetId) : undefined;
+  const tileStatus = (server: McpServer) =>
+    mcpServerTileStatus({
+      server,
+      live: live.get(server.id),
+      liveLoaded,
+      presetState: catalogReady ? presetStateFor(server) : undefined,
+      awaitingApproval: launchApprovals.has(server.id),
+    });
+  const detail = detailId ? list.find((server) => server.id === detailId) : undefined;
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="settings-page-heading flex items-start justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5">
-            <Text as="h1" variant="heading1">Connectors</Text>
-            <InfoHint topic="connectors">
-              <p>Enabled connectors give the assistant their tools. Tool inputs are sent to that service.</p>
-              <p>Folder access in a workspace is a separate permission.</p>
-            </InfoHint>
-          </span>
-          <Text variant="small" color="secondary" className="mt-0.5 block">
-            Connect apps and tool servers the assistant can use.
-          </Text>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button variant="filled" size="small" onClick={() => setEditing(newServer())}>
-            <Plus className="size-4" />
-            Add custom connector
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="transparent" size="small" iconOnly aria-label="More connector actions">
-                <MoreHorizontal className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem disabled={resetting} onSelect={() => void resetConnections()}>
-                {resetting ? "Resetting…" : "Reset connections"}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-
-      {loadErrors.map(({ label, query }) => (
-        <Callout key={label} color="red" role="alert" className="flex-row items-center justify-between gap-3">
+      {detail ? (
+        <McpConnectorDetail
+          key={detail.id}
+          server={detail}
+          description={
+            (detail.presetId ? getConnectorCatalogEntry(detail.presetId)?.tagline : undefined) ??
+            (detail.transport === "stdio"
+              ? [detail.command, ...(detail.args ?? [])].filter(Boolean).join(" ") || "No command"
+              : detail.url || "No URL")
+          }
+          status={tileStatus(detail)}
+          live={live.get(detail.id)}
+          toggling={toggling.has(detail.id)}
+          catalogReady={catalogReady}
+          approval={
+            launchApprovals.get(detail.id) ? (
+              <McpLaunchApproval server={detail} approval={launchApprovals.get(detail.id)!} onApproved={invalidate} />
+            ) : null
+          }
+          onBack={closeDetail}
+          onToggle={(enabled) => void toggle(detail, enabled)}
+          onSave={saveExposure}
+          onManage={() => openServer(detail)}
+          onRemove={() => {
+            setRemoveError(null);
+            setRemoving(detail);
+          }}
+        />
+      ) : (
+        <>
+        <div className="settings-page-heading flex items-start justify-between gap-4">
           <div className="min-w-0 flex-1">
-            <Text variant="small-strong">Couldn’t load {label}</Text>
-            <Text variant="small" className="mt-0.5 block">
-              {errorMessage(query.error)}
+            <span className="flex items-center gap-1.5">
+              <Text as="h1" variant="heading1">Connectors</Text>
+              <InfoHint topic="connectors">
+                <p>Enabled connectors give the assistant their tools. Tool inputs are sent to that service.</p>
+                <p>Folder access in a workspace is a separate permission.</p>
+              </InfoHint>
+            </span>
+            <Text variant="small" color="secondary" className="mt-0.5 block">
+              Connect apps and tool servers the assistant can use.
             </Text>
           </div>
-          <Button
-            variant="filled"
-            size="small"
-            className="shrink-0"
-            disabled={query.isFetching}
-            aria-label={`Retry loading ${label}`}
-            onClick={() => void query.refetch()}
-          >
-            {query.isFetching ? "Retrying…" : "Retry"}
-          </Button>
-        </Callout>
-      ))}
-
-      {list.length > 0 ? (
-        <FieldSet title={`Your connectors · ${list.length}`} className="mb-0">
-          {list.map((s, i) => (
-            <React.Fragment key={s.id}>
-              {i > 0 ? <Separator className="mx-4 w-auto" /> : null}
-              {/* Top-aligned: the model-access controls below the name can expand. */}
-              <div className="flex items-start gap-3 px-4 py-3">
-                {s.presetId ? (
-                  <div
-                    aria-hidden
-                    className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-control text-strong"
-                  >
-                    <McpPresetIcon presetId={s.presetId} name={s.name} className="size-4" />
-                  </div>
-                ) : null}
-                <div className="min-w-0 flex-1">
-                  <Text variant="strong" truncate className="block">
-                    {s.name || "Untitled connector"}
-                  </Text>
-                  <Text variant="small" color="tertiary" truncate className="mt-0.5 block">
-                    {s.transport === "stdio" ? [s.command, ...(s.args ?? [])].filter(Boolean).join(" ") || "No command" : s.url || "No URL"}
-                  </Text>
-                  <div
-                    className="mt-1 flex flex-wrap items-center gap-2"
-                    aria-label={`${s.name || "Connector"} status`}
-                    aria-live="polite"
-                  >
-                    <McpLiveIndicator server={s} status={live.get(s.id)} />
-                  </div>
-                  {s.enabled && !launchApprovals.has(s.id) && live.get(s.id)?.state === "failed" && live.get(s.id)?.error ? (
-                    <Text variant="small" color="red" className="mt-0.5 block break-words">
-                      {live.get(s.id)!.error}
-                    </Text>
-                  ) : null}
-                  {launchApprovals.get(s.id) ? (
-                    <McpLaunchApproval server={s} approval={launchApprovals.get(s.id)!} onApproved={invalidate} />
-                  ) : (
-                    <McpExposureControls server={s} toolsRevision={live.get(s.id)?.toolsRevision} onSave={saveExposure} />
-                  )}
-                </div>
-                <Button
-                  variant="filled"
-                  size="small"
-                  disabled={Boolean(s.presetId) && !catalogReady}
-                  aria-label={`${s.presetId ? "Manage" : "Edit"} ${s.name || "untitled connector"}`}
-                  onClick={() => openServer(s)}
-                >
-                  {s.presetId ? "Manage" : "Edit"}
-                </Button>
-                <Switch
-                  aria-label={`Enable ${s.name || "connector"}`}
-                  checked={s.enabled}
-                  disabled={toggling.has(s.id)}
-                  aria-busy={toggling.has(s.id) || undefined}
-                  onCheckedChange={(v) => void toggle(s, v)}
-                />
-                <Button
-                  variant="transparent"
-                  size="small"
-                  iconOnly
-                  aria-label={`Remove ${s.name || "untitled connector"}`}
-                  onClick={() => {
-                    setRemoveError(null);
-                    setRemoving(s);
-                  }}
-                >
-                  <Trash2 className="size-4" />
-                </Button>
-              </div>
-            </React.Fragment>
-          ))}
-        </FieldSet>
-      ) : null}
-
-      <section className="settings-group flex flex-col gap-3" aria-labelledby="connector-directory-title">
-        <div className="settings-group-title flex items-center gap-1.5 px-4">
-          <h2 id="connector-directory-title" className="text-large-strong text-primary">Directory</h2>
-          <InfoHint topic="the connector directory">
-            <p>Hosted connectors sign in with your account or use an API key. Aiden stores it encrypted on this device and sends it only to that service.</p>
-            <p>Need something else? Add a custom connector for any MCP server.</p>
-          </InfoHint>
-        </div>
-        <label className="flex h-10 items-center gap-2 rounded-control border border-field bg-input px-3 transition-[background-color,box-shadow] duration-150 ease-out focus-within:bg-popover motion-reduce:transition-none">
-          <Search aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            onKeyDown={(event) => {
-              if (!isEscapeKey(event)) return;
-              event.preventDefault();
-              setSearch("");
-            }}
-            placeholder="Search connectors and apps…"
-            aria-label="Search connectors"
-            className="h-full min-w-0 flex-1 bg-transparent text-regular text-primary outline-none placeholder:text-secondary"
-          />
-        </label>
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter connectors by category">
-          {(["all", ...CONNECTOR_CATEGORIES] as const).map((option) => (
-            <Button
-              key={option}
-              size="small"
-              variant={category === option ? "muted" : "transparent"}
-              aria-pressed={category === option}
-              className={category === option ? "bg-list-selection text-primary" : "text-secondary"}
-              onClick={() => setCategory(option)}
-            >
-              {option === "all" ? "All categories" : option}
+          <div className="flex shrink-0 items-center gap-1">
+            <Button variant="filled" size="small" onClick={() => setEditing(newServer())}>
+              <Plus className="size-4" />
+              Add custom connector
             </Button>
-          ))}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="transparent" size="small" iconOnly aria-label="More connector actions">
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem disabled={resetting} onSelect={() => void resetConnections()}>
+                  {resetting ? "Resetting…" : "Reset connections"}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
-        <Text variant="small" color="tertiary" aria-live="polite">
-          {results.length} connector{results.length === 1 ? "" : "s"}
-        </Text>
-        <div className="settings-plugin-grid">
-          {results.map(({ entry, matchedAlias }) => {
-            const state = presets.data?.find((candidate) => candidate.preset.id === entry.id);
-            return (
-              <ConnectorCard
-                key={entry.id}
-                entry={entry}
-                state={catalogReady ? state : undefined}
-                live={state ? live.get(state.serverId) : undefined}
-                liveLoaded={liveLoaded}
-                matchedAlias={matchedAlias}
-                catalogReady={catalogReady}
-                onSetup={() => {
-                  if (!state) {
-                    toast.error("This connector’s details are unavailable. Reload Settings and try again.");
-                    return;
-                  }
-                  setSetup({
-                    state,
-                    server: list.find(
-                      (s) => s.id === state.serverId && s.presetId === state.preset.id,
-                    ),
-                  });
+
+        {loadErrors.map(({ label, query }) => (
+          <Callout key={label} color="red" role="alert" className="flex-row items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <Text variant="small-strong">Couldn’t load {label}</Text>
+              <Text variant="small" className="mt-0.5 block">
+                {errorMessage(query.error)}
+              </Text>
+            </div>
+            <Button
+              variant="filled"
+              size="small"
+              className="shrink-0"
+              disabled={query.isFetching}
+              aria-label={`Retry loading ${label}`}
+              onClick={() => void query.refetch()}
+            >
+              {query.isFetching ? "Retrying…" : "Retry"}
+            </Button>
+          </Callout>
+        ))}
+
+          {list.length > 0 ? (
+            <section className="settings-group flex flex-col gap-3" aria-labelledby="connector-yours-title">
+              <h2 id="connector-yours-title" className="settings-group-title px-4 text-large-strong text-primary">
+                Yours
+              </h2>
+              <ul className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-3" aria-labelledby="connector-yours-title">
+                {list.map((server) => (
+                  <li key={server.id} className="flex min-w-0">
+                    <ConnectorTile server={server} status={tileStatus(server)} onOpen={() => setDetailId(server.id)} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          <section className="settings-group flex flex-col gap-3" aria-labelledby="connector-directory-title">
+            <div className="settings-group-title flex items-center gap-1.5 px-4">
+              <h2 id="connector-directory-title" className="text-large-strong text-primary">{list.length > 0 ? "Add more" : "Add a connector"}</h2>
+              <InfoHint topic="the connector directory">
+                <p>Hosted connectors sign in with your account or use an API key. Aiden stores it encrypted on this device and sends it only to that service.</p>
+                <p>Need something else? Add a custom connector for any MCP server.</p>
+              </InfoHint>
+            </div>
+            <label className="flex h-10 items-center gap-2 rounded-control border border-field bg-input px-3 transition-[background-color,box-shadow] duration-150 ease-out focus-within:bg-popover motion-reduce:transition-none">
+              <Search aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                onKeyDown={(event) => {
+                  if (!isEscapeKey(event)) return;
+                  event.preventDefault();
+                  setSearch("");
                 }}
-                onShowAlternative={showCard}
+                placeholder="Search connectors and apps…"
+                aria-label="Search connectors"
+                className="h-full min-w-0 flex-1 bg-transparent text-regular text-primary outline-none placeholder:text-secondary"
               />
-            );
-          })}
-        </div>
-      </section>
+            </label>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter connectors by category">
+              {(["all", ...CONNECTOR_CATEGORIES] as const).map((option) => (
+                <Button
+                  key={option}
+                  size="small"
+                  variant={category === option ? "muted" : "transparent"}
+                  aria-pressed={category === option}
+                  className={category === option ? "bg-list-selection text-primary" : "text-secondary"}
+                  onClick={() => setCategory(option)}
+                >
+                  {option === "all" ? "All categories" : option}
+                </Button>
+              ))}
+            </div>
+            <Text variant="small" color="tertiary" aria-live="polite">
+              {narrowed ? `${results.length} connector${results.length === 1 ? "" : "s"}` : null}
+            </Text>
+            <div className="settings-plugin-grid" id="connector-directory-list">
+              {shownResults.map(({ entry, matchedAlias }) => {
+                const state = presets.data?.find((candidate) => candidate.preset.id === entry.id);
+                return (
+                  <ConnectorCard
+                    key={entry.id}
+                    entry={entry}
+                    matchedAlias={matchedAlias}
+                    catalogReady={catalogReady}
+                    onSetup={() => {
+                      if (!state) {
+                        toast.error("This connector’s details are unavailable. Reload Settings and try again.");
+                        return;
+                      }
+                      setSetup({
+                        state,
+                        server: list.find(
+                          (s) => s.id === state.serverId && s.presetId === state.preset.id,
+                        ),
+                      });
+                    }}
+                    onShowAlternative={showCard}
+                  />
+                );
+              })}
+            </div>
+            {!narrowed && results.length > DIRECTORY_SHOWN_FIRST ? (
+              <Button
+                variant="transparent"
+                size="small"
+                className="self-center text-secondary"
+                aria-expanded={showAllDirectory}
+                aria-controls="connector-directory-list"
+                onClick={() => setShowAllDirectory((open) => !open)}
+              >
+                {showAllDirectory ? "Show fewer" : `Show all ${results.length}`}
+              </Button>
+            ) : null}
+          </section>
+        </>
+      )}
 
       {editing ? (
         <McpEditor
@@ -616,27 +616,58 @@ export function McpSettings() {
   );
 }
 
+/** A saved connector on the overview: a large mark, its name and one status word. Opens its page. */
+function ConnectorTile({
+  server,
+  status,
+  onOpen,
+}: {
+  server: McpServer;
+  status: { label: string; color: BadgeColor } | null;
+  onOpen: () => void;
+}) {
+  const name = server.name || "Untitled connector";
+  return (
+    <button
+      type="button"
+      id={connectorTileId(server.id)}
+      onClick={onOpen}
+      className="settings-card flex min-w-0 flex-1 flex-col items-center gap-3 rounded-card px-3 pt-5 pb-4 text-center transition-colors hover:bg-list-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "flex size-16 shrink-0 items-center justify-center rounded-dialog bg-control text-heading1 font-semibold text-primary",
+          !server.enabled && "opacity-50",
+        )}
+      >
+        <McpPresetIcon presetId={server.presetId ?? ""} name={name} className="size-8" />
+      </span>
+      <span className="flex min-w-0 max-w-full flex-col items-center gap-1.5">
+        <Text variant="strong" truncate className="block max-w-full">
+          {name}
+        </Text>
+        {status ? <Badge color={status.color}>{status.label}</Badge> : null}
+      </span>
+    </button>
+  );
+}
+
+/** A catalog connector you don't have yet. */
 function ConnectorCard({
   entry,
-  state,
-  live,
-  liveLoaded,
   matchedAlias,
   catalogReady,
   onSetup,
   onShowAlternative,
 }: {
   entry: ConnectorCatalogEntry;
-  state?: McpPresetState;
-  live?: McpLiveStatus;
-  liveLoaded: boolean;
   /** Set when a search found this card only through one of its aliases. */
   matchedAlias?: string;
   catalogReady: boolean;
   onSetup: () => void;
   onShowAlternative: (id: string) => void;
 }) {
-  const status = state ? mcpPresetCardStatus(state, live, liveLoaded) : null;
   const available = isConnectorAvailable(entry);
   const alternative = entry.availability?.alternativeId
     ? getConnectorCatalogEntry(entry.availability.alternativeId)
@@ -647,56 +678,52 @@ function ConnectorCard({
       tabIndex={-1}
       role="group"
       aria-labelledby={`${connectorCardId(entry.id)}-name`}
-      className="flex flex-col gap-2 settings-card rounded-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+      className="flex items-center gap-4 settings-card rounded-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
     >
       <div
         aria-hidden
-        className="flex size-9 items-center justify-center rounded-lg bg-well text-strong"
+        className="flex size-12 shrink-0 items-center justify-center self-start rounded-card bg-well text-large-strong text-primary"
       >
-        <McpPresetIcon presetId={entry.id} name={entry.name} className="size-5" />
+        <McpPresetIcon presetId={entry.id} name={entry.name} className="size-6" />
       </div>
-      <Text variant="strong" id={`${connectorCardId(entry.id)}-name`}>{entry.name}</Text>
-      <Text variant="small" color="secondary" className="block">
-        {entry.tagline}
-      </Text>
-      {matchedAlias && entry.aliasHint ? (
-        <Text variant="small" className="block text-accent-text">
-          {entry.aliasHint}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <Text variant="strong" id={`${connectorCardId(entry.id)}-name`}>{entry.name}</Text>
+        <Text variant="small" color="secondary" className="block">
+          {entry.tagline}
         </Text>
-      ) : null}
-      {!available ? (
-        <Text as="p" variant="small" color="secondary" role="note" className="block">
-          {entry.availability!.reason}
-        </Text>
-      ) : null}
-      <div className="mt-auto flex items-center justify-between gap-2 pt-1">
-        <Text variant="small" color="tertiary">
-          {entry.vendor}
-        </Text>
-        <div className="flex items-center gap-2">
-          {status ? <Badge color={status.color}>{status.label}</Badge> : null}
-          {available ? (
-            <Button
-              variant="filled"
-              size="small"
-              disabled={!catalogReady}
-              aria-label={`${state?.configured ? "Manage" : "Set Up"} ${entry.name}`}
-              onClick={onSetup}
-            >
-              {state?.configured ? "Manage" : "Set Up"}
-            </Button>
-          ) : alternative ? (
-            <Button
-              variant="filled"
-              size="small"
-              aria-label={`Use ${alternative.name} instead of ${entry.name}`}
-              onClick={() => onShowAlternative(alternative.id)}
-            >
-              Use {alternative.name}
-            </Button>
-          ) : null}
-        </div>
+        {matchedAlias && entry.aliasHint ? (
+          <Text variant="small" className="block text-accent-text">
+            {entry.aliasHint}
+          </Text>
+        ) : null}
+        {!available ? (
+          <Text as="p" variant="small" color="secondary" role="note" className="block">
+            {entry.availability!.reason}
+          </Text>
+        ) : null}
       </div>
+      {available ? (
+        <Button
+          variant="filled"
+          size="small"
+          className="shrink-0"
+          disabled={!catalogReady}
+          aria-label={`Set Up ${entry.name}`}
+          onClick={onSetup}
+        >
+          Set Up
+        </Button>
+      ) : alternative ? (
+        <Button
+          variant="filled"
+          size="small"
+          className="shrink-0"
+          aria-label={`Use ${alternative.name} instead of ${entry.name}`}
+          onClick={() => onShowAlternative(alternative.id)}
+        >
+          Use {alternative.name}
+        </Button>
+      ) : null}
     </div>
   );
 }
