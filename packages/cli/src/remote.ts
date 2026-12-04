@@ -60,6 +60,7 @@ import {
 import {
   createWorkflowWorktreeInspector,
   readGitHeadSha,
+  WorkflowResumeHandoffs,
 } from "../../../main/services/subagents/workflow-resume-service.js";
 import { workflowHasUncompletedMutatingSteps } from "../../../main/services/subagents/workflow-reuse-core.js";
 import { agentNotice } from "../../../renderer/shared/agent-notices.js";
@@ -293,6 +294,28 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
       hostFeed = feed;
       let activeProgress: AidenRemoteChatProgressService | undefined;
       const progressEvents = new ChatProgressEvents();
+      // Resume runs in a chat turn that calls `subagent({ action: "resume_workflow" })`;
+      // the prior record keeps its resumable terminal state (never a phantom "running").
+      const workflowResumeHandoffs = new WorkflowResumeHandoffs({
+        upsertWorkflowRun: (record) => chats.backgroundSubagents.upsertWorkflowRun(record),
+        deliver: async (prepared) => {
+          const reusedCount = prepared.reusedSteps.size;
+          const summary = `Workflow "${prepared.workflow.descriptor.label ?? prepared.workflow.workflowId}" has ${reusedCount} verified reusable step${reusedCount === 1 ? "" : "s"}.`;
+          const outcome = await chats.backgroundSubagents.postWorkflowNotice({
+            chatId: prepared.workflow.chatId,
+            notice: agentNotice({
+              source: "subagent",
+              tone: "info",
+              title: `Workflow resume requested (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`,
+              summary,
+            }),
+            text: `${summary} Continue by calling subagent({ action: "resume_workflow", workflowId: "${prepared.workflow.workflowId}" }).`,
+            wake: true,
+          });
+          progressEvents.changed(prepared.workflow.chatId);
+          return outcome?.kind === "woke" || outcome?.kind === "queued";
+        },
+      });
       const chatProgressService = new AidenRemoteChatProgressService({
         instanceId,
         events: progressEvents,
@@ -435,25 +458,7 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
                     progressEvents.changed(chatId);
                     return true;
                   }
-                  // Keep the prior workflow record in its resumable terminal state (never phantom
-                  // "running") and post a resume notice instructing the chat to invoke
-                  // `subagent({ action: "resume_workflow", workflowId })`.
-                  const reusedCount = prepared.reusedSteps.size;
-                  const summary = `Workflow "${prepared.workflow.descriptor.label ?? prepared.workflow.workflowId}" has ${reusedCount} verified reusable step${reusedCount === 1 ? "" : "s"}.`;
-                  await chats.backgroundSubagents
-                    .postWorkflowNotice({
-                      chatId,
-                      notice: agentNotice({
-                        source: "subagent",
-                        tone: "info",
-                        title: `Workflow resume requested (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`,
-                        summary,
-                      }),
-                      text: `${summary} Continue by calling subagent({ action: "resume_workflow", workflowId: "${prepared.workflow.workflowId}" }).`,
-                      wake: true,
-                    })
-                    .catch(() => undefined);
-                  progressEvents.changed(chatId);
+                  await workflowResumeHandoffs.handOff(prepared, "explicit_resume");
                   return true;
                 } finally {
                   await prepared.releaseClaim().catch(() => undefined);

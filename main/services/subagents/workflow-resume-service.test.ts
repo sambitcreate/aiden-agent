@@ -577,7 +577,7 @@ test("a resume whose notice no chat turn takes is not reported as resumed and st
   // Once that window passes, an explicit resume is handed off again.
   now += WORKFLOW_RESUME_HANDOFF_HOLD_MS;
   await explicit("ui_2");
-  assert.deepEqual(delivered.at(-1), "explicit_resume:wf_handoff");
+  assert.equal(delivered[delivered.length - 1], "explicit_resume:wf_handoff");
 });
 
 test("executeWorkflowLanes skips launching cached steps in reusedSteps, emits onStageReused, and hands off replayed output to downstream stages", async () => {
