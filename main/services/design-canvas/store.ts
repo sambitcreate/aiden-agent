@@ -98,6 +98,7 @@ export function assertDesignCanvasWorkspaceId(workspaceId: unknown): asserts wor
 export class DesignCanvasStore {
   private readonly root: () => string;
   private readonly writeJson: typeof writeJsonAtomic;
+  private readonly writeMarkerJson: typeof writeJsonAtomic;
   private readonly maxDocumentBytes: number;
   private readonly chains = new Map<string, Promise<unknown>>();
   /**
@@ -123,10 +124,12 @@ export class DesignCanvasStore {
   constructor(options: {
     root: () => string;
     writeJson?: typeof writeJsonAtomic;
+    writeMarkerJson?: typeof writeJsonAtomic;
     maxDocumentBytes?: number;
   }) {
     this.root = options.root;
     this.writeJson = options.writeJson ?? writeJsonAtomic;
+    this.writeMarkerJson = options.writeMarkerJson ?? writeJsonAtomic;
     this.maxDocumentBytes = options.maxDocumentBytes ?? MAX_DOCUMENT_BYTES;
   }
 
@@ -357,7 +360,13 @@ export class DesignCanvasStore {
       }
       if (canDeliver && !(await canDeliver())) return null;
       const backupDir = parsed.backupDir;
-      await writeJsonAtomic(marker, { backupDir, noticePending: false }, { mode: 0o600, mkdirMode: 0o700 });
+      await this.writeMarkerJson(marker, { backupDir, noticePending: false }, { mode: 0o600, mkdirMode: 0o700 });
+      // Re-check validity after the awaited write: if the caller became invalid while
+      // the marker write was in flight, restore `noticePending: true` so the notice is never lost.
+      if (canDeliver && !(await canDeliver())) {
+        await this.writeMarkerJson(marker, { backupDir, noticePending: true }, { mode: 0o600, mkdirMode: 0o700 });
+        return null;
+      }
       this.noticeChecked = true;
       return backupDir;
     });

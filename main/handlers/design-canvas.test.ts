@@ -16,6 +16,7 @@ import { AppFrameRegistry } from "../services/design-canvas/app-frames/app-frame
 import { DesignGrantRegistry } from "../services/design-canvas/grants.js";
 import { DesignMdReader } from "../services/design-canvas/design-md/reader.js";
 import { DesignCanvasStore, DesignChatCanvases } from "../services/design-canvas/store.js";
+import { writeJsonAtomic } from "../services/durable-fs.js";
 import { createDesignCanvasLoader } from "../services/design-canvas/lazy-main.js";
 import { DesignCanvasViews } from "../services/design-canvas/views.js";
 import { PageFileLedger, pageDigest, type PageAdoptRecord } from "../services/design-canvas/app-page-ledger.js";
@@ -575,6 +576,57 @@ test("designCanvas:grant preserves v2BackupDir notice if design mode turns off b
   designOn = true;
   const next = (await invoke("designCanvas:grant", "chat-1")) as { grant: string; v2BackupDir?: string };
   assert.equal(next.v2BackupDir, `${canvasesDir}-v2-backup`);
+});
+
+test("designCanvas:grant restores v2BackupDir notice and revokes grant if chat becomes invalid while marker write is in flight", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-grant-race-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const canvasesDir = path.join(root, "design-canvases");
+  await fs.mkdir(canvasesDir, { recursive: true });
+  await fs.writeFile(path.join(canvasesDir, "legacy-chat.json"), JSON.stringify({ version: 2, frames: [] }));
+
+  let designOn = true;
+  let releaseMarkerWrite: (() => void) | undefined;
+  let markerWriteStarted!: () => void;
+  const markerWriteReady = new Promise<void>((resolve) => {
+    markerWriteStarted = resolve;
+  });
+  let intercepted = false;
+  const store = new DesignCanvasStore({
+    root: () => canvasesDir,
+    writeMarkerJson: async (target, value, options) => {
+      if (!intercepted && typeof value === "object" && value !== null && (value as { noticePending?: unknown }).noticePending === false) {
+        intercepted = true;
+        markerWriteStarted();
+        await new Promise<void>((resolve) => {
+          releaseMarkerWrite = resolve;
+        });
+      }
+      await writeJsonAtomic(target, value, options);
+    },
+  });
+  const chatCanvases = new DesignChatCanvases({ store, workspaceIdOf: async () => "workspace-1" });
+  const { invoke, grants } = await fixture(t, {
+    extraDeps: {
+      store: chatCanvases,
+      getChat: async (id) =>
+        id === "chat-1" ? { id: "chat-1", workspaceId: "workspace-1", ...(designOn ? { designMode: true as const } : {}) } : null,
+    },
+  });
+
+  const firstPromise = invoke("designCanvas:grant", "chat-1");
+  await markerWriteReady;
+  // Invalidate design mode AFTER the initial canDeliver() passed, while noticePending: false is writing.
+  designOn = false;
+  releaseMarkerWrite!();
+  assert.deepEqual(await firstPromise, { error: "unavailable" });
+  assert.equal(grants.holds("chat-1", "/work/site"), false, "stale grant is revoked");
+
+  // Re-enabling design mode later must still receive the restored one-time notice.
+  designOn = true;
+  const second = (await invoke("designCanvas:grant", "chat-1")) as { grant: string; v2BackupDir?: string };
+  assert.match(second.grant, /^[a-z2-7]{52}$/u);
+  assert.equal(second.v2BackupDir, `${canvasesDir}-v2-backup`);
 });
 
 test("a chat that cannot frame workspace files gets no grant", async (t) => {

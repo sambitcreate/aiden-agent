@@ -190,6 +190,13 @@ export interface DesignCanvasSyncState {
 export type DesignCanvasSyncEvent =
   | { readonly type: "load_succeeded"; readonly doc: DesignCanvas }
   | { readonly type: "load_failed" }
+  | {
+      readonly type: "restore_refused";
+      readonly server: DesignCanvas;
+      readonly local: DesignCanvas;
+      readonly history: CanvasHistory;
+      readonly announced: number;
+    }
   | { readonly type: "change"; readonly mutate: DesignCanvasMutation; readonly recordHistory: boolean }
   | { readonly type: "undo" }
   | { readonly type: "redo" }
@@ -724,6 +731,22 @@ export function reduceDesignCanvasSync(
       return { state: { ...state, failed: true }, effects: [] };
     }
 
+    case "restore_refused": {
+      if (state.lifecycle !== "open") return { state, effects: [] };
+      return {
+        state: {
+          ...state,
+          server: event.server,
+          local: event.local,
+          history: event.history,
+          announced: Math.max(state.announced, event.announced),
+          failed: true,
+          failedReason: "refused",
+        },
+        effects: [],
+      };
+    }
+
     case "change": {
       if (state.lifecycle !== "open" || !state.local) return { state, effects: [] };
       const before = state.local;
@@ -1160,6 +1183,27 @@ function publishDesignGuard() {
   );
 }
 
+interface ClosedRefusedCanvas {
+  readonly server: DesignCanvas;
+  readonly local: DesignCanvas;
+  readonly history: CanvasHistory;
+  readonly announced: number;
+  release(): void;
+}
+/**
+ * Closed sessions that still hold unpersisted refused edits, keyed by workspace + chat.
+ * Remounting that canvas adopts the refused state and releases the closed session's guard
+ * so recovery (Undo / Discard & reload / Download backup) is always reachable and no
+ * orphaned close guard lingers after recovery.
+ */
+const closedRefusedSessions = new Map<string, ClosedRefusedCanvas>();
+
+/** For tests: release any closed refused sessions left by an unmounted test canvas. */
+export function resetClosedRefusedCanvasesForTests(): void {
+  for (const entry of [...closedRefusedSessions.values()]) entry.release();
+  closedRefusedSessions.clear();
+}
+
 function viewsEqual(a: DesignCanvasSyncView, b: DesignCanvasSyncView): boolean {
   return (
     a.doc === b.doc &&
@@ -1182,6 +1226,7 @@ function createCanvasSync(
   let timerHandle: ReturnType<typeof setTimeout> | null = null;
   let inFlightPromise: Promise<void> | null = null;
   const guardKey = Symbol(chatId);
+  const refusalKey = `${workspaceId}\u0000${chatId}`;
 
   const reportGuard = () => {
     const before = guardStates.get(guardKey);
@@ -1297,11 +1342,41 @@ function createCanvasSync(
     }
   };
 
+  const releaseClosedRefusal = () => {
+    if (closedRefusedSessions.get(refusalKey)?.release === releaseClosedRefusal) {
+      closedRefusedSessions.delete(refusalKey);
+    }
+    clearScheduledTimer();
+    unregisterFlush();
+    guardStates.delete(guardKey);
+    publishDesignGuard();
+    state = { ...state, lifecycle: "disposed" };
+  };
+
   const dispatch = (event: DesignCanvasSyncEvent) => {
     const wasClosing = state.lifecycle === "closing";
     const transition = reduceDesignCanvasSync(state, event);
     state = transition.state;
     reportGuard();
+    if (
+      state.lifecycle === "closing" &&
+      state.server !== null &&
+      state.local !== null &&
+      state.failed &&
+      state.failedReason === "refused" &&
+      state.unsent.length === 0 &&
+      state.savePhase.kind === "idle"
+    ) {
+      const previous = closedRefusedSessions.get(refusalKey);
+      if (previous && previous.release !== releaseClosedRefusal) previous.release();
+      closedRefusedSessions.set(refusalKey, {
+        server: state.server,
+        local: state.local,
+        history: state.history,
+        announced: state.announced,
+        release: releaseClosedRefusal,
+      });
+    }
     // A canvas sealed while closing is no longer on screen to show it.
     if (state.lifecycle !== "disposed" && !(wasClosing && state.lifecycle === "moved")) {
       const nextView = selectDesignCanvasView(state);
@@ -1327,10 +1402,33 @@ function createCanvasSync(
     });
   });
 
-  void designCanvasApi.getDesignCanvas(chatId).then(
-    (loaded) => dispatch({ type: "load_succeeded", doc: loaded }),
-    () => dispatch({ type: "load_failed" }),
-  );
+  const stashedRefusal = closedRefusedSessions.get(refusalKey);
+  if (stashedRefusal) {
+    closedRefusedSessions.delete(refusalKey);
+    stashedRefusal.release();
+    dispatch({
+      type: "restore_refused",
+      server: stashedRefusal.server,
+      local: stashedRefusal.local,
+      history: stashedRefusal.history,
+      announced: stashedRefusal.announced,
+    });
+    // Check in the background whether another writer advanced the stored revision while unmounted,
+    // so Discard & reload fetches the newest server copy without clobbering the refused local edits.
+    void designCanvasApi.getDesignCanvas(chatId).then(
+      (latest) => {
+        if (latest.revision > stashedRefusal.server.revision) {
+          dispatch({ type: "announcement", revision: latest.revision });
+        }
+      },
+      () => undefined,
+    );
+  } else {
+    void designCanvasApi.getDesignCanvas(chatId).then(
+      (loaded) => dispatch({ type: "load_succeeded", doc: loaded }),
+      () => dispatch({ type: "load_failed" }),
+    );
+  }
 
   return {
     change(mutate, recordHistory) {

@@ -16,6 +16,7 @@ import {
   DESIGN_CANVAS_SAVE_DELAY_MS,
   isDesignCanvasFlushComplete,
   reduceDesignCanvasSync,
+  resetClosedRefusedCanvasesForTests,
   selectDesignCanvasGuard,
   selectDesignCanvasView,
   useDesignCanvas,
@@ -90,6 +91,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetClosedRefusedCanvasesForTests();
   mock.timers.reset();
 });
 
@@ -2018,4 +2020,39 @@ test("reducer: save_refused during closing and dispose after save_refused keep t
   assert.equal(disposedAfterRefusal.state.lifecycle, "closing");
   assert.deepEqual(disposedAfterRefusal.effects, [{ type: "unsubscribe" }]);
   assert.deepEqual(selectDesignCanvasGuard(disposedAfterRefusal.state), { dirty: true, saving: false });
+});
+
+test("unmounting a refused canvas keeps the close guard dirty, remounting restores recovery state, and discarding clears the guard", async () => {
+  const dataset = document.documentElement.dataset;
+  const designDirty = () => (dataset.aidenDirtySources ?? "").split(" ").includes("design");
+  saveReplies.push(() => ({ ok: false, reason: "invalid", issues: ["too big"] }));
+  const first = await mount();
+  await act(async () => controller.change(addNote("oversized")));
+  await tick(DESIGN_CANVAS_SAVE_DELAY_MS);
+  assert.equal(controller.status, "error");
+  assert.equal(controller.saveError, "refused");
+  assert.equal(designDirty(), true);
+
+  // Switching away unmounts the canvas while keeping the close guard dirty.
+  first.unmount();
+  await settle();
+  assert.equal(designDirty(), true, "unmounted refused canvas remains guarded");
+
+  // Reopening the same canvas restores the refused edits, undo history, and recovery state.
+  const second = await mount();
+  assert.equal(controller.status, "error");
+  assert.equal(controller.saveError, "refused");
+  assert.equal(controller.canUndo, true);
+  assert.deepEqual(ids(controller.doc), ["a", "oversized"]);
+  assert.equal(designDirty(), true);
+
+  // Discarding restores the stored document and clears the close guard with no orphaned entry.
+  await act(async () => controller.discard());
+  await settle();
+  assert.equal(controller.status, "ready");
+  assert.equal(controller.saveError, null);
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(designDirty(), false, "no orphaned close guard lingers after recovery");
+  assert.equal(dataset.aidenDirty, "0");
+  second.unmount();
 });
