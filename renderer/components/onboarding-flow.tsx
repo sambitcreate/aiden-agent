@@ -14,7 +14,7 @@ import {
   ShieldAlert,
   Sun,
 } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import {
   markOnboardingCheckPending,
@@ -125,6 +125,11 @@ const stepLabels: Readonly<Record<Step, string>> = {
 type ThemePreset = (typeof THEME_PRESETS)[number];
 type ChatReadinessSettings = Pick<AppSettings, "hiddenModelsByProvider" | "geminiUsageScope">;
 const EMPTY_READINESS_SETTINGS: ChatReadinessSettings = {};
+
+/** What Step 3 says new Bots start with: Full access, or the review-first choice made earlier. */
+type BotAccessDisclosure = "full" | "review-first";
+const BOT_REVIEW_FIRST_KEPT =
+  "You chose earlier to review a Bot’s access first, and Start using Aiden keeps that choice. You can give a Bot more access any time in its Settings tab.";
 
 /** The scheme that visually defines each preset on its tile. */
 const TILE_SIGNATURE_SCHEME: Record<ThemePresetId, AppearanceScheme> = {
@@ -790,6 +795,24 @@ export function OnboardingFlow({
   const [usageNoticeEligible, setUsageNoticeEligible] = React.useState(false);
 
   const step: Step = steps[index] ?? "profile";
+  // Step 3 names the Bot access finishing leaves in place, so it reads this
+  // Mac's notice each time it shows (onboarding can be reopened from Settings).
+  // An earlier choice to review a Bot's access first stands: the step says so
+  // and finishing accepts nothing. Until the read answers it names neither.
+  const botAccessNotice = useQuery({
+    queryKey: ["bot-access-notice"],
+    queryFn: () => botsApi.getAccessNotice(),
+    enabled: capabilities.bots && open && stateReady && step === "workspace",
+    staleTime: 0,
+    gcTime: 0,
+  });
+  const botAccessDisclosure: BotAccessDisclosure | null = !capabilities.bots
+    ? null
+    : botAccessNotice.data?.acceptedDecision === "customize_first"
+      ? "review-first"
+      : botAccessNotice.data || botAccessNotice.isError
+        ? "full"
+        : null;
   const profileStepActiveRef = React.useRef(false);
   profileStepActiveRef.current = open && stateReady && step === "profile";
 
@@ -1983,15 +2006,19 @@ export function OnboardingFlow({
       clearLegacyOnboardingCompletion();
       setOpen(false);
       settleOnboardingCheck(false);
-      if (capabilities.bots) {
-        // This press is the go-ahead for the Bot Full access the step names. Every
+      if (botAccessDisclosure === "full") {
+        // This press is the go-ahead for the Bot Full access the step named. Every
         // Bot turn, a phone's included, is admitted under this Mac's notice, and a
-        // paired phone can't accept it. Main keeps an earlier review-first choice.
+        // paired phone can't accept it. A review-first choice the step named, or
+        // one made since it was read (main keeps it), is never widened here.
         void botsApi
           .acceptFirstBotAccess({
             version: BOT_FULL_ACCESS_NOTICE_VERSION,
             decision: "continue_full",
             confirmedForeground: true,
+          })
+          .then((notice) => {
+            if (notice.acceptedDecision === "customize_first") toast.info(BOT_REVIEW_FIRST_KEPT);
           })
           .catch(() =>
             toast.error("Aiden couldn’t save Bot access. You can set it when you make a Bot."),
@@ -2007,8 +2034,8 @@ export function OnboardingFlow({
   }, [
     allProviders,
     baseUrl,
+    botAccessDisclosure,
     canContinue,
-    capabilities.bots,
     chatGptSelection,
     choice,
     completeProviderStep,
@@ -3162,11 +3189,15 @@ export function OnboardingFlow({
                       </div>
                     ) : null}
 
-                    {capabilities.bots ? (
+                    {botAccessDisclosure === "full" ? (
                       <Text as="p" variant="small" color="tertiary" className="leading-5">
                         Bots you make start with Full access: they can use your files, apps and
                         the web as you can. Start using Aiden accepts this; you can narrow a Bot’s
                         access any time in its Settings tab.
+                      </Text>
+                    ) : botAccessDisclosure === "review-first" ? (
+                      <Text as="p" variant="small" color="tertiary" className="leading-5">
+                        {BOT_REVIEW_FIRST_KEPT}
                       </Text>
                     ) : null}
                   </div>

@@ -24,6 +24,7 @@ export interface BotAccessHandlerDependencies<Event> {
   handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
   service: Pick<
     BotApplicationService,
+    | "noticeStatus"
     | "acknowledgeNotice"
     | "createBot"
     | "capabilityCatalog"
@@ -78,6 +79,11 @@ export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependenc
     };
   };
 
+  // Onboarding's last step reads this to say which Bot access finishing keeps.
+  deps.handle("bots:getAccessNotice", async (_event, input: unknown) => {
+    if (input !== undefined) throw new Error("Invalid Bot access notice request.");
+    return service.noticeStatus(desktopAudienceId);
+  });
   deps.handle("bots:acknowledgeAccessNotice", async (event, input: unknown) => {
     const assertCurrent = ownerCheck(event);
     return service.acknowledgeNotice(

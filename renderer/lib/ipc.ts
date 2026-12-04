@@ -2047,6 +2047,8 @@ export const botsApi = {
   startedChats: async (botId: string): Promise<StartedChatView[]> =>
     parseStartedChatViews(await invoke<unknown>("bots:startedChats", botId)),
   stopStartedChat: (botId: string, chatId: string) => invoke<unknown>("bots:stopStartedChat", { botId, chatId }),
+  /** This Mac's Bot Full access notice: unanswered, accepted, or a choice to review access first. */
+  getAccessNotice: () => invoke<BotNoticeStatus>("bots:getAccessNotice"),
   acknowledgeAccessNotice: (acknowledgement: BotNoticeAcknowledgement) =>
     invoke<BotNoticeStatus>("bots:acknowledgeAccessNotice", acknowledgement),
   /** Accepts Full access unless the person chose to review it first, in one step in main. */

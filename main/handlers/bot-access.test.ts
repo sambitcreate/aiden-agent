@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { BOT_FULL_ACCESS_NOTICE_VERSION } from "../../renderer/shared/bot-capabilities.js";
+import {
+  BOT_FULL_ACCESS_NOTICE_VERSION,
+  type BotNoticeStatus,
+} from "../../renderer/shared/bot-capabilities.js";
 import { BOT_PRESETS, BOT_TEMPLATE_STALE_MESSAGE } from "../../renderer/shared/bot-presets.js";
+import { BotCapabilityLeaseRegistry } from "../services/bot-capability-lease.js";
+import { createBotCapabilityStore } from "../services/bot-capability-store.js";
 import { BotCapabilityRevisionConflictError } from "../services/bot-capability-store-core.js";
 import { BotRuntimeInventoryLeaseInvalidError } from "../services/bot-runtime-inventory-lease.js";
 import {
@@ -403,4 +411,64 @@ test("template Bot creation acknowledges Full access for the active desktop docu
     /changed before Bot access was confirmed/u,
   );
   assert.deepEqual(calls.map((call) => call.method), ["acknowledgeNotice"], "a replaced document never starts or introduces the preset Bot");
+});
+
+// Onboarding's Step 3 reads this Mac's notice to say what finishing keeps, and
+// finishing accepts Full access only where no review-first choice stands.
+// Wired to the real notice store, so the keepReviewFirst contract is the store's.
+async function realNoticeHandlers(t: test.TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "aiden-bot-access-notice-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let timestamp = 10_000;
+  const store = createBotCapabilityStore({
+    root: () => root,
+    leases: new BotCapabilityLeaseRegistry(),
+    now: () => ++timestamp,
+    mintRevision: (kind, sequence) => `revision:${kind}:${sequence}`,
+    mintIncarnation: () => Buffer.alloc(32, 1).toString("base64url"),
+  });
+  await store.initialize();
+  const handlers = new Map<string, (event: FakeEvent, ...args: unknown[]) => unknown>();
+  registerBotAccessHandlers<FakeEvent>({
+    handle: (channel, handler) => handlers.set(channel, handler),
+    service: {
+      noticeStatus: (audienceId: string) => store.noticeStatus(audienceId),
+      acknowledgeNotice: (...args: Parameters<typeof store.acknowledgeNotice>) => store.acknowledgeNotice(...args),
+    } as unknown as BotAccessHandlerDependencies<FakeEvent>["service"],
+    desktopAudienceId: DESKTOP,
+    documentOwner: () => ({ isDestroyed: () => false }),
+    starter: () => {
+      throw new Error("no Bot is started here");
+    },
+    warn: () => undefined,
+  });
+  const invoke = async (channel: string, ...args: unknown[]) =>
+    handlers.get(channel)!({ document: { destroyed: false } }, ...args) as Promise<BotNoticeStatus>;
+  return { store, invoke };
+}
+
+test("reopened onboarding reads a review-first choice and finishing keeps it instead of accepting Full access", async (t) => {
+  const { store, invoke } = await realNoticeHandlers(t);
+  await store.acknowledgeNotice(DESKTOP, { ...ACKNOWLEDGEMENT, decision: "customize_first" });
+
+  const read = await invoke("bots:getAccessNotice");
+  assert.equal(read.requiresAcknowledgement, false);
+  assert.equal(read.acceptedDecision, "customize_first");
+
+  const finished = await invoke("bots:acceptFirstBotAccess", ACKNOWLEDGEMENT);
+  assert.equal(finished.acceptedDecision, "customize_first", "the answer says the choice was kept");
+  assert.equal((await store.noticeStatus(DESKTOP)).acceptedDecision, "customize_first");
+  await assert.rejects(invoke("bots:getAccessNotice", "telegram:work:owner:1"), /Invalid Bot access notice request/u);
+});
+
+test("onboarding with no Bot access decision reads an unanswered notice and finishing accepts Full access", async (t) => {
+  const { store, invoke } = await realNoticeHandlers(t);
+
+  const read = await invoke("bots:getAccessNotice");
+  assert.equal(read.requiresAcknowledgement, true);
+  assert.equal(read.acceptedDecision, undefined);
+
+  const finished = await invoke("bots:acceptFirstBotAccess", ACKNOWLEDGEMENT);
+  assert.equal(finished.acceptedDecision, "continue_full");
+  assert.equal((await store.noticeStatus(DESKTOP)).acceptedDecision, "continue_full");
 });

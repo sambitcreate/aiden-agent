@@ -1,7 +1,7 @@
 import "../main/bots/test-dom.js";
 
 import assert from "node:assert/strict";
-import { afterEach, test } from "node:test";
+import { afterEach, mock, test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -34,6 +34,7 @@ import { createDefaultAppearanceConfig } from "../shared/appearance.js";
 import { BOT_AVATAR_COLORS } from "../shared/bots.js";
 import type { OnboardingSnapshot } from "../shared/onboarding.js";
 import { OnboardingFeatureGallery, onboardingFeatures } from "./onboarding-feature-gallery.js";
+import { toast } from "./ui.js";
 import { FEATURE_ART } from "./onboarding-art/feature-art.js";
 import { hostPlatformCapabilities } from "../../main/services/host-platform-capabilities.js";
 
@@ -215,6 +216,7 @@ function renderGate(
     "settings:previewAppearance": () => undefined,
     "settings:set": () => ({}),
     "workspaces:list": () => [],
+    "bots:getAccessNotice": () => ({ version: "bot-full-access-v1", requiresAcknowledgement: true }),
     "bots:acceptFirstBotAccess": () => ({
       requiresAcknowledgement: false,
       acceptedDecision: "continue_full",
@@ -973,19 +975,120 @@ test("Step 3 chooses optional folder, defaults to Auto (Recommended), scopes Nev
   assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
 });
 
+// A fake of this Mac's notice store with its keepReviewFirst contract: Full
+// access is accepted unless the person already chose to review access first.
+function noticeStore(initial: "none" | "continue_full" | "customize_first") {
+  let decision = initial;
+  const status = () =>
+    decision === "none"
+      ? { version: "bot-full-access-v1", requiresAcknowledgement: true }
+      : {
+          version: "bot-full-access-v1",
+          requiresAcknowledgement: false,
+          acceptedAt: "2026-12-01T00:00:00.000Z",
+          acceptedDecision: decision,
+        };
+  return {
+    decision: () => decision,
+    /** Another device or window settles the choice after Step 3 read it. */
+    set: (next: typeof decision) => {
+      decision = next;
+    },
+    handlers: {
+      "bots:getAccessNotice": status,
+      "bots:acceptFirstBotAccess": () => {
+        if (decision !== "customize_first") decision = "continue_full";
+        return status();
+      },
+    } satisfies Record<string, (...args: unknown[]) => unknown>,
+  };
+}
+
+const RESUMED_AT_STEP_3 = {
+  "app:getOnboardingState": () =>
+    makeSnapshot({
+      lastSatisfiedStep: "provider",
+      profileReady: true,
+      providerReady: true,
+      selectedProviderId: "anthropic",
+    }),
+};
+
+// Settings → About → Show onboarding reopens setup without clearing the notice.
+test("reopened setup keeps an earlier review-first Bot choice: Step 3 says so and finishing accepts nothing", async () => {
+  const store = noticeStore("customize_first");
+  const { calls } = renderGate({ ...RESUMED_AT_STEP_3, ...store.handlers });
+  await flush();
+  await flush();
+
+  assert.ok(
+    screen.getByText(
+      "You chose earlier to review a Bot’s access first, and Start using Aiden keeps that choice. You can give a Bot more access any time in its Settings tab.",
+    ),
+  );
+  assert.equal(screen.queryByText(/Bots you make start with Full access/u), null);
+  assert.equal(channelCalls(calls, "bots:getAccessNotice").length, 1);
+
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+
+  assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+  assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), []);
+  assert.equal(store.decision(), "customize_first");
+});
+
+test("a review-first choice made after Step 3 read the notice is kept and said, not reported as Full access", async () => {
+  const store = noticeStore("none");
+  const info = mock.method(toast, "info", () => "toast-id");
+  try {
+    const { calls } = renderGate({ ...RESUMED_AT_STEP_3, ...store.handlers });
+    await flush();
+    await flush();
+    assert.ok(screen.getByText(/Bots you make start with Full access/u));
+
+    store.set("customize_first");
+    fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+    await flush();
+    await flush();
+
+    assert.equal(channelCalls(calls, "bots:acceptFirstBotAccess").length, 1);
+    assert.equal(store.decision(), "customize_first");
+    assert.deepEqual(
+      info.mock.calls.map((call) => call.arguments[0]),
+      [
+        "You chose earlier to review a Bot’s access first, and Start using Aiden keeps that choice. You can give a Bot more access any time in its Settings tab.",
+      ],
+    );
+  } finally {
+    info.mock.restore();
+  }
+});
+
+test("Step 3 names no Bot access until the notice is read, and finishing before then accepts nothing", async () => {
+  const { calls } = renderGate({
+    ...RESUMED_AT_STEP_3,
+    "bots:getAccessNotice": () => new Promise(() => undefined),
+  });
+  await flush();
+  await flush();
+
+  assert.ok(screen.getByRole("button", { name: /Start using Aiden/u }));
+  assert.equal(screen.queryByText(/Bots you make start with Full access/u), null);
+  assert.equal(screen.queryByText(/review a Bot’s access first/u), null);
+
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+  assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+  assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), []);
+});
 // Every Bot turn, a paired phone's included, is admitted under this Mac's Full
 // access notice, and a phone can't accept it: a Bot made from a phone's
 // Templates right after setup could not act unless finishing setup accepted it.
 test("Start using Aiden names and accepts Bot Full access for this Mac", async () => {
-  const { calls } = renderGate({
-    "app:getOnboardingState": () =>
-      makeSnapshot({
-        lastSatisfiedStep: "provider",
-        profileReady: true,
-        providerReady: true,
-        selectedProviderId: "anthropic",
-      }),
-  });
+  const store = noticeStore("none");
+  const { calls } = renderGate({ ...RESUMED_AT_STEP_3, ...store.handlers });
   await flush();
   await flush();
 
@@ -1003,6 +1106,7 @@ test("Start using Aiden names and accepts Bot Full access for this Mac", async (
   assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), [
     [{ version: "bot-full-access-v1", decision: "continue_full", confirmedForeground: true }],
   ]);
+  assert.equal(store.decision(), "continue_full");
   assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
 });
 
