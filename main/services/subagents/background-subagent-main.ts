@@ -33,6 +33,7 @@ import {
   readGitHeadSha,
   runStartupWorkflowAutoResume,
   type PreparedWorkflowResumeV2,
+  WorkflowResumeHandoffs,
 } from "./workflow-resume-service.js";
 import {
   workflowHasUncompletedMutatingSteps,
@@ -370,32 +371,23 @@ async function surfaceWorkflowNeedsAttention(prepared: PreparedWorkflowResumeV2)
     .catch(() => undefined);
 }
 
-async function dispatchPreparedWorkflowResume(
-  prepared: PreparedWorkflowResumeV2,
-  trigger: "auto_resume" | "explicit_resume",
-): Promise<void> {
-  // Keep the prior workflow record in its resumable terminal state (never phantom "running")
-  // so the woken chat turn can invoke `subagent({ action: "resume_workflow", workflowId })`
-  // cleanly and create the next run at `resumeChainDepth = prepared.nextResumeChainDepth`.
-  // For startup auto-resume, clear `autoResumeEligible` so another reopen does not re-fire.
-  if (trigger === "auto_resume" && prepared.workflow.autoResumeEligible) {
-    await subagentRunStore
-      .upsertWorkflowRun({
-        ...prepared.workflow,
-        autoResumeEligible: false,
-      })
-      .catch(() => undefined);
-  }
-  chatProgressEvents.changed(prepared.workflow.chatId);
-  const { noticeDelivery } = await import("../follow-through/notice-delivery-main.js");
-  const reusedCount = prepared.reusedSteps.size;
-  const title =
-    trigger === "auto_resume"
-      ? `Resuming interrupted workflow (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`
-      : `Workflow resume requested (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`;
-  const summary = `Workflow "${prepared.workflow.descriptor.label ?? prepared.workflow.workflowId}" has ${reusedCount} verified reusable step${reusedCount === 1 ? "" : "s"}.`;
-  await noticeDelivery
-    .post({
+/**
+ * Resume runs in a chat turn that calls `subagent({ action: "resume_workflow" })`,
+ * so the prior record keeps its resumable terminal state (never a phantom
+ * "running"). The handoff succeeds only when a turn takes the notice.
+ */
+const workflowResumeHandoffs = new WorkflowResumeHandoffs({
+  upsertWorkflowRun: (record) => subagentRunStore.upsertWorkflowRun(record),
+  deliver: async (prepared, trigger) => {
+    chatProgressEvents.changed(prepared.workflow.chatId);
+    const { noticeDelivery } = await import("../follow-through/notice-delivery-main.js");
+    const reusedCount = prepared.reusedSteps.size;
+    const title =
+      trigger === "auto_resume"
+        ? `Resuming interrupted workflow (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`
+        : `Workflow resume requested (${reusedCount} step${reusedCount === 1 ? "" : "s"} reusable)`;
+    const summary = `Workflow "${prepared.workflow.descriptor.label ?? prepared.workflow.workflowId}" has ${reusedCount} verified reusable step${reusedCount === 1 ? "" : "s"}.`;
+    const outcome = await noticeDelivery.post({
       chatId: prepared.workflow.chatId,
       notice: agentNotice({
         source: "subagent",
@@ -405,9 +397,10 @@ async function dispatchPreparedWorkflowResume(
       }),
       text: `${summary} Continue by calling subagent({ action: "resume_workflow", workflowId: "${prepared.workflow.workflowId}" }).`,
       wake: true,
-    })
-    .catch(() => undefined);
-}
+    });
+    return outcome.kind === "woke" || outcome.kind === "queued";
+  },
+});
 
 /**
  * Interactive attended desktop startup 24h auto-resume (D6).
@@ -431,8 +424,7 @@ export async function runDesktopStartupWorkflowAutoResume(): Promise<void> {
     inspectWorktree: worktreeInspector,
     resolveLiveAuthority: ({ workflow, chatId, workspaceId }) =>
       resolveDesktopLiveWorkflowAuthority({ workflow, chatId, workspaceId }),
-    executeResumedWorkflow: (prepared) =>
-      dispatchPreparedWorkflowResume(prepared, "auto_resume"),
+    executeResumedWorkflow: (prepared) => workflowResumeHandoffs.handOff(prepared, "auto_resume"),
     onNeedsAttention: (prepared) => surfaceWorkflowNeedsAttention(prepared),
   });
   if (
@@ -494,7 +486,7 @@ export function installBackgroundSubagentMainControls(): void {
             : {}),
         };
       }
-      await dispatchPreparedWorkflowResume(prepared, "explicit_resume");
+      await workflowResumeHandoffs.handOff(prepared, "explicit_resume");
       return {
         workflowId: prepared.workflow.workflowId,
         status: "resumed" as const,

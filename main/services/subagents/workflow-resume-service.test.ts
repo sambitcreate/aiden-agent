@@ -41,6 +41,8 @@ import {
   isInteractiveAttendedDesktopLaunch,
   prepareWorkflowResumeV2,
   runStartupWorkflowAutoResume,
+  WORKFLOW_RESUME_HANDOFF_HOLD_MS,
+  WorkflowResumeHandoffs,
 } from "./workflow-resume-service.js";
 
 function createInMemoryStorage(): SubagentRunStoreStorage {
@@ -487,6 +489,95 @@ test("runStartupWorkflowAutoResume suppresses CI/E2E/test/headless and setting-o
   assert.deepEqual(runResult.pausedNeedsAttentionWorkflowIds, ["wf_recent_ask"]);
   assert.deepEqual(executed, ["wf_recent_ready"]);
   assert.deepEqual(paused, ["wf_recent_ask"]);
+});
+
+test("a resume whose notice no chat turn takes is not reported as resumed and stays eligible for the next reopen", async () => {
+  let now = 1_700_200_000_000;
+  const storage = createInMemoryStorage();
+  const store = createSubagentRunStoreV2(async () => "/tmp/wf-resume-handoff-test", {
+    storageFactory: () => storage,
+    now: () => now,
+  });
+  await store.initialize();
+  await store.upsertWorkflowRun(
+    makeWorkflow({ workflowId: "wf_handoff", updatedAt: now - 60_000, finishedAt: now - 60_000 }),
+  );
+  const liveAuthority = async () => ({
+    allowed: true as const,
+    permittedCapabilities: {
+      workspaceRead: true,
+      workspaceWrite: false,
+      shell: false,
+      web: false,
+      delegation: false,
+    },
+  });
+  let chatTakesTurns = false;
+  const delivered: string[] = [];
+  const handoffs = new WorkflowResumeHandoffs({
+    upsertWorkflowRun: (record) => store.upsertWorkflowRun(record),
+    deliver: async (prepared, trigger) => {
+      delivered.push(`${trigger}:${prepared.workflow.workflowId}`);
+      return chatTakesTurns;
+    },
+    now: () => now,
+  });
+  const reopen = (ownerId: string) =>
+    runStartupWorkflowAutoResume({
+      store,
+      autoResumeOnReopen: true,
+      ownerId,
+      env: {},
+      allowAutoResumeInTests: true,
+      now: () => now,
+      resolveLiveAuthority: liveAuthority,
+      executeResumedWorkflow: (prepared) => handoffs.handOff(prepared, "auto_resume"),
+    });
+
+  // No turn took the notice (wake budget spent, no model): not resumed, still armed.
+  const missed = await reopen("startup_missed");
+  assert.deepEqual(missed.resumedWorkflowIds, []);
+  assert.deepEqual(missed.rejected.map((entry) => entry.code), [
+    WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY,
+  ]);
+  assert.equal((await store.getWorkflowRun("wf_handoff"))?.autoResumeEligible, true);
+
+  // The next reopen hands it to a turn and disarms auto-resume.
+  chatTakesTurns = true;
+  const taken = await reopen("startup_taken");
+  assert.deepEqual(taken.resumedWorkflowIds, ["wf_handoff"]);
+  assert.equal((await store.getWorkflowRun("wf_handoff"))?.autoResumeEligible, false);
+
+  // An explicit request while that turn is expected to pick the resume up is refused
+  // instead of queueing a second resume notice.
+  const explicit = async (ownerId: string) => {
+    const prepared = await prepareWorkflowResumeV2({
+      store,
+      workflowId: "wf_handoff",
+      targetChatId: "chat_resume_1",
+      targetWorkspaceId: "ws_resume_1",
+      mode: "explicit_resume",
+      ownerId,
+      env: {},
+      now: () => now,
+      resolveLiveAuthority: liveAuthority,
+    });
+    try {
+      await handoffs.handOff(prepared, "explicit_resume");
+    } finally {
+      await prepared.releaseClaim();
+    }
+  };
+  await assert.rejects(explicit("ui_1"), (error: unknown) =>
+    error instanceof WorkflowResumeError &&
+    error.code === WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY,
+  );
+  assert.deepEqual(delivered, ["auto_resume:wf_handoff", "auto_resume:wf_handoff"]);
+
+  // Once that window passes, an explicit resume is handed off again.
+  now += WORKFLOW_RESUME_HANDOFF_HOLD_MS;
+  await explicit("ui_2");
+  assert.deepEqual(delivered.at(-1), "explicit_resume:wf_handoff");
 });
 
 test("executeWorkflowLanes skips launching cached steps in reusedSteps, emits onStageReused, and hands off replayed output to downstream stages", async () => {

@@ -796,3 +796,78 @@ export async function runStartupWorkflowAutoResume<TAuthority = unknown>(
     rejected,
   };
 }
+
+/** How long a resume handed to its chat blocks another request for the same workflow. */
+export const WORKFLOW_RESUME_HANDOFF_HOLD_MS = 10 * 60 * 1_000;
+
+export interface WorkflowResumeHandoffPorts {
+  /** Saves the workflow record, to disarm or re-arm 24h auto-resume. */
+  upsertWorkflowRun(record: WorkflowRunRecordV2): Promise<unknown>;
+  /**
+   * Posts the resume notice. True only when a chat turn will act on it now: a
+   * turn started for it, or a running turn took it in.
+   */
+  deliver(
+    prepared: PreparedWorkflowResumeV2<unknown>,
+    trigger: "auto_resume" | "explicit_resume",
+  ): Promise<boolean>;
+  now?(): number;
+}
+
+/**
+ * Hands a prepared resume to the chat turn that runs it. Resuming is done by
+ * that turn calling `resume_workflow`, so success means a turn took the notice,
+ * never that a notice was only recorded. A resume that started nowhere throws
+ * and, for auto-resume, stays eligible for the next reopen. A workflow has at
+ * most one handoff in flight, and is not handed off again while its turn is
+ * expected to pick it up.
+ */
+export class WorkflowResumeHandoffs {
+  private readonly inFlight = new Set<string>();
+  private readonly handedOffAt = new Map<string, number>();
+
+  constructor(private readonly ports: WorkflowResumeHandoffPorts) {}
+
+  private now(): number {
+    return this.ports.now?.() ?? Date.now();
+  }
+
+  async handOff(
+    prepared: PreparedWorkflowResumeV2<unknown>,
+    trigger: "auto_resume" | "explicit_resume",
+  ): Promise<void> {
+    const workflowId = prepared.workflow.workflowId;
+    const now = this.now();
+    for (const [id, at] of this.handedOffAt) {
+      if (now - at >= WORKFLOW_RESUME_HANDOFF_HOLD_MS) this.handedOffAt.delete(id);
+    }
+    if (this.inFlight.has(workflowId) || this.handedOffAt.has(workflowId)) {
+      throw new WorkflowResumeError(
+        WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY,
+        `Workflow "${workflowId}" was already handed to its chat to resume.`,
+      );
+    }
+    this.inFlight.add(workflowId);
+    // Disarm auto-resume before a turn can start, so the turn's own writes are
+    // never overwritten; re-arm only when no turn took the resume.
+    const disarm = trigger === "auto_resume" && prepared.workflow.autoResumeEligible === true;
+    try {
+      if (disarm) {
+        await this.ports
+          .upsertWorkflowRun({ ...prepared.workflow, autoResumeEligible: false })
+          .catch(() => undefined);
+      }
+      const started = await this.ports.deliver(prepared, trigger).catch(() => false);
+      if (!started) {
+        if (disarm) await this.ports.upsertWorkflowRun(prepared.workflow).catch(() => undefined);
+        throw new WorkflowResumeError(
+          WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY,
+          `Workflow "${workflowId}" did not start resuming: its chat could not take a turn now.`,
+        );
+      }
+      this.handedOffAt.set(workflowId, this.now());
+    } finally {
+      this.inFlight.delete(workflowId);
+    }
+  }
+}
