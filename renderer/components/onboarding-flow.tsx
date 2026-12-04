@@ -706,9 +706,15 @@ function loadOnboardingModules(): Promise<OnboardingModules> {
 
 export function OnboardingFlow({
   onOpenBotChat: _onOpenBotChat,
+  initiallyOpen = true,
 }: {
   /** Retained for root-view compatibility while post-onboarding surfaces own Bot onboarding. */
   onOpenBotChat?(botId: string): void;
+  /**
+   * False when the gate already found setup finished: the flow starts closed,
+   * so its own recheck never puts the blocking shell back over the workbench.
+   */
+  initiallyOpen?: boolean;
 } = {}) {
   const queryClient = useQueryClient();
   const onboardingLayerRef = React.useRef<Pick<LayerHandle, "isTop"> | null>(null);
@@ -738,8 +744,9 @@ export function OnboardingFlow({
   );
 
   // Main-owned state is authoritative. Block the workbench until it has been
-  // checked so a stale legacy renderer marker cannot expose a bypass window.
-  const [open, setOpen] = React.useState(true);
+  // checked so a stale legacy renderer marker cannot expose a bypass window
+  // (the gate has already checked when it passes initiallyOpen=false).
+  const [open, setOpen] = React.useState(initiallyOpen);
   const [stateReady, setStateReady] = React.useState(false);
   const [onboardingLoadError, setOnboardingLoadError] = React.useState<string | null>(null);
   const [index, setIndex] = React.useState(0);

@@ -15,6 +15,8 @@ import {
   OnboardingOpenAiLogin,
   starterWorkspaceApprovalPatch,
 } from "./onboarding-flow.js";
+import { OnboardingGate } from "./onboarding-gate.js";
+import { hasOpenLayer } from "../lib/layer-stack.js";
 import {
   discoveredDefaultModel,
   fieldsAfterProviderChoiceChange,
@@ -156,6 +158,8 @@ function renderGate(
     platform?: "darwin" | "linux";
     bots?: boolean;
     withWorkspaceProvider?: boolean;
+    /** Render the root-view gate (main check, then the lazy flow) instead of the flow. */
+    gate?: boolean;
     windowChrome?: "mac" | "aiden" | "system";
     onOpenNewChatIn?: (workspaceId: string) => Promise<void>;
     nativeTheme?: {
@@ -238,7 +242,7 @@ function renderGate(
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
 
-  let tree: React.ReactElement = <OnboardingFlow />;
+  let tree: React.ReactElement = options.gate ? <OnboardingGate /> : <OnboardingFlow />;
   if (options.onOpenNewChatIn) {
     const onOpenNewChatIn = options.onOpenNewChatIn;
     tree = (
@@ -1173,6 +1177,57 @@ test("while a second visit's notice reread is pending, Step 3 names no Bot acces
   await flush();
   assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
   assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), []);
+});
+
+// Every launch and reload: the gate checks main behind the blocking shell, as
+// the first-chunk flow did, and a finished setup never puts that shell back
+// while the lazy flow loads and rechecks. A shell held up there kept the
+// workbench modal, dropping shortcut keys pressed right after a reload.
+test("the gate opens the workbench as soon as main says setup is finished, without waiting for the flow", async () => {
+  let reads = 0;
+  renderGate(
+    {
+      "app:getOnboardingState": () => {
+        reads += 1;
+        // The flow's own recheck never answers: nothing may wait on it.
+        if (reads > 1) return new Promise(() => undefined);
+        return makeSnapshot({
+          outcome: "completed",
+          lastSatisfiedStep: "provider",
+          profileReady: true,
+          providerReady: true,
+          selectedProviderId: "anthropic",
+        });
+      },
+    },
+    { gate: true },
+  );
+  assert.ok(document.querySelector("[data-onboarding-active='true'][data-onboarding-checking='true']"));
+  assert.equal(hasOpenLayer(), true);
+
+  await flush();
+  await flush();
+  await flush();
+
+  assert.equal(reads, 2, "the flow mounted and rechecked");
+  assert.equal(document.querySelector("[data-onboarding-active='true']"), null);
+  assert.equal(hasOpenLayer(), false);
+});
+
+test("the gate keeps setup blocking when main says it is unfinished, then shows the flow", async () => {
+  renderGate(
+    {
+      "app:getOnboardingState": () =>
+        makeSnapshot({ lastSatisfiedStep: "profile", profileReady: true }),
+    },
+    { gate: true },
+  );
+  assert.ok(document.querySelector("[data-onboarding-active='true']"));
+  await flush();
+  await flush();
+  await flush();
+  assert.ok(document.querySelector("[data-onboarding-active='true']"));
+  assert.ok(screen.getByRole("heading", { name: "Connect your AI" }));
 });
 
 // Every Bot turn, a paired phone's included, is admitted under this Mac's Full

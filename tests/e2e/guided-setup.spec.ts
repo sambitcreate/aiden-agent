@@ -119,7 +119,12 @@ test("skipping provider setup configures starter approvals, persists Get started
   await neverMode.click();
   await expect(neverMode).toHaveAttribute("aria-checked", "true");
   await expect(
-    onboarding.getByText(/Never ask runs routine actions in this starter workspace without asking each time/u),
+    onboarding.getByText(
+      `In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your ${
+        process.platform === "darwin" ? "Mac" : "computer"
+      }. Your other workspaces and your Bots follow Settings → Approvals.`,
+      { exact: true },
+    ),
   ).toBeVisible();
   await chatOnly.click();
   await expect(chatOnly).toHaveAttribute("aria-checked", "true");

@@ -1,12 +1,53 @@
 // What the workbench needs from onboarding before the onboarding flow's own
-// chunk loads: the blocking dialog shell (also the Suspense fallback while that
-// chunk loads, so the workbench stays fail-closed) and the initial-check state
-// root-view waits on before a navigation handoff.
+// chunk loads: the gate that checks main's onboarding state, the blocking
+// dialog shell (shown while that check runs, and as the Suspense fallback
+// while the flow's chunk loads when setup is still open, so the workbench
+// stays fail-closed), and the initial-check state root-view waits on before a
+// navigation handoff.
 
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { LiveGuard } from "./live-guard";
+import { appApi } from "../lib/ipc";
 import { useLayer, type LayerHandle } from "../lib/layer-stack";
+import { shouldShowOnboarding } from "../lib/onboarding-state";
+import { shouldOpenOnboarding } from "../shared/onboarding";
+
+const LazyOnboardingFlow = React.lazy(() =>
+  import("./onboarding-flow").then((module) => ({ default: module.OnboardingFlow })),
+);
+
+/**
+ * Checks main's onboarding state behind the blocking shell, as the flow did
+ * when it was in the first chunk, then mounts the flow. With setup finished the
+ * flow's chunk loads with nothing over the workbench and the flow starts
+ * closed: a shell held up by the chunk would keep the workbench modal (keys
+ * and focus included) for as long as that load takes, on every launch.
+ */
+export function OnboardingGate({ onOpenBotChat }: { onOpenBotChat?(botId: string): void }) {
+  const [initiallyOpen, setInitiallyOpen] = React.useState<boolean | null>(null);
+  React.useEffect(() => {
+    let cancelled = false;
+    appApi.getOnboardingState(!shouldShowOnboarding()).then(
+      (snapshot) => {
+        if (!cancelled) setInitiallyOpen(shouldOpenOnboarding(snapshot.outcome));
+      },
+      // The flow reports a failed check itself, behind its own shell.
+      () => {
+        if (!cancelled) setInitiallyOpen(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  if (initiallyOpen === null) return <OnboardingDialogShell checking />;
+  return (
+    <React.Suspense fallback={initiallyOpen ? <OnboardingDialogShell checking /> : null}>
+      <LazyOnboardingFlow initiallyOpen={initiallyOpen} onOpenBotChat={onOpenBotChat} />
+    </React.Suspense>
+  );
+}
 
 let onboardingCheckDone = false;
 let onboardingActive = true;
