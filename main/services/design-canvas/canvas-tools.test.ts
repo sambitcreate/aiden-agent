@@ -3202,3 +3202,55 @@ test("6a (S399, m7, m9): canvas_place_frame kind component places grouped cards 
   const refused = await off.call("canvas_place_frame", { kind: "component", title: "Buttons", componentFile: "src/Button.canvas.tsx" });
   assert.equal(refused.status, "error");
 });
+
+test("H7: canvas_update_frame sets and clears readyForDev on eligible frames, refuses notes, and canvas_read reports staleness", async (t) => {
+  const { call, store } = await setup(t, { designLive: true, apps: liveApps() });
+  const placed = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing" });
+  const note = await call("canvas_place_frame", { kind: "note", title: "Scratch", text: "ideas" });
+
+  // Notes cannot be marked ready for dev.
+  const bad = await call("canvas_update_frame", { id: note.frame.id, readyForDev: true });
+  assert.equal(bad.status, "error");
+  assert.match(String(bad.message), /app, component card, or file/u);
+
+  // Mark app frame ready for dev.
+  const marked = await call("canvas_update_frame", { id: placed.frame.id, readyForDev: true });
+  assert.equal(marked.status, "updated");
+  assert.equal(marked.frame.readyForDev.markedBy, "aiden");
+  assert.equal(marked.frame.readyForDev.stale, undefined);
+
+  // Moving/retitling keeps it cleanly ready.
+  await call("canvas_update_frame", { id: placed.frame.id, x: 500, title: "Pricing Final" });
+  const afterMove = await call("canvas_read", {});
+  const movedFrame = afterMove.inView.find((f: { id: string }) => f.id === placed.frame.id);
+  assert.equal(movedFrame.readyForDev.markedBy, "aiden");
+  assert.equal(movedFrame.readyForDev.stale, undefined);
+
+  // Changing colorScheme marks it stale with config-changed; adding an open comment adds open-comments.
+  await call("canvas_update_frame", { id: placed.frame.id, colorScheme: "dark" });
+  await store.update("chat-1", (doc) => ({
+    ...doc,
+    comments: [
+      {
+        id: "cm-1",
+        chatId: "chat-1",
+        pageId: doc.pages[0]!.id,
+        frameId: placed.frame.id,
+        x: 10,
+        y: 10,
+        note: "Check dark contrast",
+        state: "open",
+        anchorState: "anchored",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  }));
+  const staleRead = await call("canvas_read", {});
+  const staleFrame = staleRead.inView.find((f: { id: string }) => f.id === placed.frame.id);
+  assert.equal(staleFrame.readyForDev.stale, true);
+  assert.deepEqual(staleFrame.readyForDev.staleReasons, ["config-changed", "open-comments"]);
+
+  // Clearing readyForDev removes it.
+  const cleared = await call("canvas_update_frame", { id: placed.frame.id, readyForDev: false });
+  assert.equal(cleared.frame.readyForDev, undefined);
+});

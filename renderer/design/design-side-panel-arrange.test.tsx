@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { emptyDesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import { createReadyForDev } from "../shared/design-canvas/ready-for-dev";
+import { markFrameUpdated, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { DesignSidePanel, type DesignSidePanelProps } from "./design-side-panel";
 import type { DesignTweakOps } from "./design-tweaks-panel";
 
@@ -97,4 +99,66 @@ test("6a (m11): selecting a component card shows its Properties and loads its *.
   assert.deepEqual(readIds, ["card-1"]);
   assert.ok(screen.getByText(/src\/components\/Button\.canvas\.tsx/));
   assert.match(screen.getByLabelText("Code").textContent ?? "", /export function Primary/);
+});
+
+test("H7 + H8: Properties Handoff section toggles Ready for Dev, detects live-save/config/comment staleness, and fires Implement & open PR", () => {
+  resetFrameFeedbackForTests();
+  const baseApp: DesignFrame = {
+    id: "app-1",
+    kind: "app",
+    title: "Pricing",
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    appRoot: ".",
+    route: "/pricing",
+    viewport: { width: 1280, height: 800 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
+  const actions: string[] = [];
+  const handoff = {
+    onToggleReady: (id: string) => actions.push(`toggle:${id}`),
+    onReconfirmReady: (id: string) => actions.push(`reconfirm:${id}`),
+    onHandoffPr: (id: string) => actions.push(`pr:${id}`),
+  };
+
+  // Notes do not get a Handoff section.
+  panel(["One"], { handoff });
+  assert.equal(screen.queryByRole("region", { name: "Handoff" }), null);
+  cleanup();
+
+  // Draft app frame shows Mark ready for dev + Implement & open PR.
+  panel(["app-1"], { doc: { ...emptyDesignCanvas(), frames: [baseApp] }, handoff });
+  const draftSection = screen.getByRole("region", { name: "Handoff" });
+  assert.ok(within(draftSection).getByText("Draft"));
+  fireEvent.click(within(draftSection).getByRole("button", { name: "Mark ready for dev" }));
+  fireEvent.click(within(draftSection).getByRole("button", { name: "Implement & open PR" }));
+  assert.deepEqual(actions, ["toggle:app-1", "pr:app-1"]);
+  cleanup();
+
+  // Clean Ready app frame shows green badge + Clear ready.
+  const readyApp: DesignFrame = {
+    ...baseApp,
+    readyForDev: createReadyForDev(baseApp, "person", new Date("2026-12-04T12:00:00.000Z")),
+  };
+  panel(["app-1"], { doc: { ...emptyDesignCanvas(), frames: [readyApp] }, handoff });
+  const readySection = screen.getByRole("region", { name: "Handoff" });
+  assert.ok(within(readySection).getByText("Ready for dev"));
+  assert.ok(within(readySection).getByText("Marked by you"));
+  assert.ok(within(readySection).getByRole("button", { name: "Clear ready" }));
+  cleanup();
+
+  // Live save after approval flips status to Needs re-review with Re-confirm ready button.
+  markFrameUpdated("app-1");
+  actions.length = 0;
+  panel(["app-1"], { doc: { ...emptyDesignCanvas(), frames: [readyApp] }, handoff });
+  const staleSection = screen.getByRole("region", { name: "Handoff" });
+  assert.ok(within(staleSection).getByText("Needs re-review"));
+  assert.match(staleSection.textContent ?? "", /code updated since approval/u);
+  fireEvent.click(within(staleSection).getByRole("button", { name: "Re-confirm ready" }));
+  assert.deepEqual(actions, ["reconfirm:app-1"]);
+  resetFrameFeedbackForTests();
 });

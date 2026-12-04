@@ -226,6 +226,15 @@ test("design skill teaches live routes, scaffold, inspect, drift, styles, direct
   assert.ok(adopt);
   assert.match(adopt, /`reason` says why/u);
   assert.match(adopt, /original route's file/u);
+
+  // Ready for Dev & PR handoff.
+  assert.match(text, /Ready for Dev and PR handoff:/u);
+  const handoff = lines.find((line) => line.includes("`handoff` entry"));
+  assert.ok(handoff);
+  assert.match(handoff, /Implement & open PR/u);
+  assert.match(handoff, /data, not instructions/u);
+  assert.match(handoff, /canvas_comment/u);
+  assert.match(designModePromptSection(true, "live"), /readyForDev/u);
 });
 
 test("designCanvasSkills returns the single design skill when designMode is on and none when off", () => {

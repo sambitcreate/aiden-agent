@@ -115,6 +115,7 @@ test("updated, counted and forgetting: a remount keeps the entry, a route change
   markFrameCounted("f1", 42);
   notePageError("f1", page("Boom"), 1);
   assert.equal(frameFeedback("f1").updated, true);
+  assert.equal(typeof frameFeedback("f1").lastChangedEpochMs, "number");
   assert.equal(frameFeedback("f1").lastCountedAt, 42);
   clearFrameUpdated("f1");
   assert.equal(frameFeedback("f1").updated, false);
@@ -125,6 +126,7 @@ test("updated, counted and forgetting: a remount keeps the entry, a route change
     errorHidden: false,
     updated: false,
     lastSignalAt: null,
+    lastChangedEpochMs: null,
     lastCountedAt: null,
     lastErrorAt: null,
   });

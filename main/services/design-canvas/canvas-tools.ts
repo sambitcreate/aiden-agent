@@ -40,6 +40,7 @@ import {
   replyToComment,
   resolveComment,
 } from "../../../renderer/shared/design-canvas/comments.js";
+import { canMarkReadyForDev, createReadyForDev } from "../../../renderer/shared/design-canvas/ready-for-dev.js";
 import {
   ARRANGE_DEFAULTS,
   defaultArrangeLayout,
@@ -289,7 +290,7 @@ function designModeBaseSection(modeLines: readonly string[]): string {
     "- Call canvas_read before changing the canvas, and again if the person says they moved things. It lists every frame on the page, in view and outside it, with ids and boxes.",
     ...modeLines,
     "- canvas_place_frame on a page already on this canvas page reuses its frame, whoever placed it and whatever group it is in, and the result says placed: \"reused\"; a page shown only in locked frames is refused. Pass duplicate: true to show the same file twice (placed: \"copy\"), and nextTo: {frameId, side} to put a frame beside another. For light/dark, phone/desktop or density variants of a page, use canvas_duplicate with variants: one call lays them out side by side in one labelled group. canvas_duplicate and canvas_page load on demand: call load_tools for one that is not among your tools.",
-    "- You can move, resize, retitle, restyle, regroup, hide, lock or reorder any unlocked frame, the person's too, with canvas_update_frame. A locked frame stays as it is unless the person asks you to unlock it. Remove a frame the person added only when they ask, with force: true.",
+    "- You can move, resize, retitle, restyle, regroup, hide, lock, reorder, or mark Ready for Dev (readyForDev: true/false on app, component, or file frames) any unlocked frame, the person's too, with canvas_update_frame. A locked frame stays as it is unless the person asks you to unlock it. Remove a frame the person added only when they ask, with force: true.",
     "- Use canvas_arrange to lay frames out in a tidy row, column or grid, put them in a group (it fits itself around them) or take them out, in one call. Put each direction in its own group.",
     "- For a flow or diagram, draw it in one canvas_build call: boxes (shapes with their labels in text, text, notes) with refs of your own, and connectors between them by ref or frameId; a connector follows its frames when they move. A build counts as one of the turn's canvas calls.",
     "- The canvas can have several pages. Work on the page the person is looking at, which starts as this chat's own page, unless they name another; canvas_page use makes a page this chat's page. canvas_page adds, renames, duplicates, reorders, shows or deletes pages, and canvas_update_frame with page moves a frame to another.",
@@ -2042,7 +2043,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
         name: "canvas_update_frame",
         label: "Update design canvas frame",
         description:
-          "Change any unlocked frame, the person's too: move, resize, retitle, regroup (groupId \"\" ungroups), move to another page, hide, lock, reorder (layer, or aboveFrameId / belowFrameId of a sibling), or change its words (Markdown as in canvas_place_frame), colours (fill \"none\" clears), size, connector ends, designWidth (the frame resizes unless you pass w and h), dark, tweaks, guide, radius, paper or print mode. A locked frame accepts only locked: false, and only when the person asked. A group or artboard moves with its frames.",
+          "Change any unlocked frame, the person's too: move, resize, retitle, regroup (groupId \"\" ungroups), move to another page, hide, lock, reorder (layer, or aboveFrameId / belowFrameId of a sibling), mark or clear Ready for Dev (readyForDev on app, component, or file frames), or change its words (Markdown as in canvas_place_frame), colours (fill \"none\" clears), size, connector ends, designWidth (the frame resizes unless you pass w and h), dark, tweaks, guide, radius, paper or print mode. A locked frame accepts only locked: false, and only when the person asked. A group or artboard moves with its frames.",
         parameters: Type.Object({
           id: Type.String({ description: FRAME_REF }),
           title: Type.Optional(Type.String({ maxLength: DESIGN_CANVAS_LIMITS.titleChars })),
@@ -2061,6 +2062,9 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
           designWidth: Type.Optional(Type.Union(DESIGN_WIDTHS.map((width) => Type.Literal(width)))),
           hidden: Type.Optional(Type.Boolean()),
           locked: Type.Optional(Type.Boolean()),
+          readyForDev: Type.Optional(
+            Type.Boolean({ description: "Mark an app, component card, or file frame as Ready for Dev (true) or clear it (false)." }),
+          ),
           page: Type.Optional(Type.String({ maxLength: 128, description: "Move it (with its members) to this page." })),
           layer: Type.Optional(
             enumOf(["front", "back", "forward", "backward"] as const),
@@ -2110,6 +2114,7 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
             const size = textSize(p.size);
             const hidden = optionalBoolean(p.hidden, "hidden");
             const locked = optionalBoolean(p.locked, "locked");
+            const readyForDev = optionalBoolean(p.readyForDev, "readyForDev");
             const layer = p.layer;
             if (layer !== undefined && layer !== null && !["front", "back", "forward", "backward"].includes(layer as string)) {
               throw new CanvasToolError('layer must be "front", "back", "forward" or "backward".');
@@ -2126,6 +2131,9 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
             return edit((doc, view) => {
               const frame = frameIn(doc, p.id, view.pageId);
               if (frame.locked && locked !== false) throw new CanvasToolError(LOCKED_MESSAGE);
+              if (readyForDev !== undefined && !canMarkReadyForDev(frame.kind)) {
+                throw new CanvasToolError("Only an app, component card, or file frame can be marked ready for dev.");
+              }
               const worded = frame.kind === "note" || frame.kind === "text" || frame.kind === "shape";
               if (p.text !== undefined && !worded) throw new CanvasToolError("Only a note, a text item or a shape has text.");
               if (width !== undefined && frame.kind !== "file") throw new CanvasToolError("Only a file frame has a design width.");
@@ -2249,6 +2257,12 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
                 const { groupId: _old, ...rest } = next;
                 next = groupId ? { ...rest, groupId } : rest;
               }
+              if (readyForDev === true) {
+                next = { ...next, readyForDev: createReadyForDev(next, "aiden") };
+              } else if (readyForDev === false) {
+                const { readyForDev: _cleared, ...rest } = next;
+                next = rest;
+              }
               // A moved group or artboard takes its frames with it, as dragging it does.
               const dx = isDesignContainer(current.kind) ? next.x - current.x : 0;
               const dy = isDesignContainer(current.kind) ? next.y - current.y : 0;
@@ -2279,7 +2293,9 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
                 else if (layer === "forward" || layer === "backward") updatedDoc = stepLayer(updatedDoc, frame.id, layer);
               }
               const updated = updatedDoc.frames.find((entry) => entry.id === frame.id)!;
-              return { doc: updatedDoc, value: { status: "updated", units: "canvas", frame: summarizeFrame(updated) } };
+              const open = (updatedDoc.comments ?? []).filter((comment) => comment.frameId === updated.id && comment.state === "open").length;
+              const unresolved = (updatedDoc.comments ?? []).filter((comment) => comment.frameId === updated.id && comment.state !== "resolved").length;
+              return { doc: updatedDoc, value: { status: "updated", units: "canvas", frame: summarizeFrame(updated, open, unresolved) } };
             });
           }),
       },

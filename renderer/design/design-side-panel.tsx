@@ -12,6 +12,7 @@ import {
   EyeOff,
   File,
   Frame,
+  GitPullRequest,
   GripVertical,
   Group,
   Image as ImageIcon,
@@ -58,10 +59,13 @@ import {
   type DesignWidth,
 } from "../shared/design-canvas/schema";
 import { DesignTweakDark, DesignTweaksEditor, useDesignTweakControls, type DesignTweakOps } from "./design-tweaks-panel";
+import { useFrameFeedback } from "./app-frame-feedback";
 import { useFrameSource, type DesignReadSource } from "./frame-source";
 import { designLayers, type DesignLayer, type DesignLayerPlace } from "./layers-core";
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./nodes/draw-style";
 import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node-context";
+import { ReadyForDevBadge } from "./nodes/ready-for-dev-badge";
+import { canMarkReadyForDev, readyForDevStaleSummary, readyForDevStatus } from "../shared/design-canvas/ready-for-dev";
 import { isEscapeKey } from "../lib/dismiss-key";
 import { hasOpenLayer, isOverlayLayer } from "../lib/layer-stack";
 import { isEditableTarget } from "../canvas/canvas-keys";
@@ -150,8 +154,19 @@ export type DesignSidePanelProps = {
   tweaks: DesignTweakOps;
   /** The Properties tab's Arrange section (4c, when live apps are enabled). */
   arrange?: DesignArrangeActions;
+  /** H7 + H8: Ready for Dev toggle/re-confirm and one-click Implement & Open PR handoff. */
+  handoff?: DesignHandoffActions;
   /** 5a (S225, S262): the Checks tab's content; left out when AIDEN_DESIGN_LIVE=0, so there is no Checks tab. */
   checks?: React.ReactNode;
+};
+
+/** Ready for Dev & PR handoff controls offered in the Properties tab (H7 + H8). */
+export type DesignHandoffActions = {
+  onToggleReady(frameId: string): void;
+  onReconfirmReady(frameId: string): void;
+  onHandoffPr(frameId: string): void;
+  lastSavedAtMs?(frame: DesignFrame): number | null;
+  unresolvedComments?(frameId: string): number;
 };
 
 /** The canvas's board tools the Properties tab offers (S197). */
@@ -382,6 +397,71 @@ function ArrangeSection({ actions, selected }: { actions: DesignArrangeActions; 
   );
 }
 
+function HandoffSection({
+  frame,
+  doc,
+  handoff,
+  locked,
+}: {
+  frame: DesignFrame;
+  doc: DesignCanvas;
+  handoff: DesignHandoffActions;
+  locked: boolean;
+}) {
+  const feedback = useFrameFeedback(frame.id);
+  const lastSavedAtMs =
+    frame.kind === "file"
+      ? (handoff.lastSavedAtMs?.(frame) ?? null)
+      : (feedback.lastChangedEpochMs ?? handoff.lastSavedAtMs?.(frame) ?? null);
+  const openComments =
+    handoff.unresolvedComments?.(frame.id) ??
+    (doc.comments ?? []).filter((comment) => comment.frameId === frame.id && comment.state !== "resolved").length;
+  const status = readyForDevStatus(frame, { lastSavedAtMs, openComments });
+  const staleSummary = status.state === "stale" ? readyForDevStaleSummary(status.reasons, openComments) : "";
+
+  return (
+    <PanelSection title="Handoff">
+      <div className="flex flex-wrap items-center gap-2">
+        {status.state === "none" ? (
+          <span className="text-small text-secondary">Draft</span>
+        ) : (
+          <>
+            <ReadyForDevBadge frame={frame} lastSavedAtMs={lastSavedAtMs} openComments={openComments} verbose />
+            <span className="text-small text-secondary">{status.markedBy === "aiden" ? "Marked by Aiden" : "Marked by you"}</span>
+          </>
+        )}
+      </div>
+      {status.state === "stale" && staleSummary ? (
+        <p className="text-small text-secondary">{`Changed since approval: ${staleSummary}.`}</p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        {status.state === "none" ? (
+          <Button type="button" size="small" variant="muted" disabled={locked} onClick={() => handoff.onToggleReady(frame.id)}>
+            Mark ready for dev
+          </Button>
+        ) : status.state === "stale" ? (
+          <>
+            <Button type="button" size="small" variant="muted" disabled={locked} onClick={() => handoff.onReconfirmReady(frame.id)}>
+              Re-confirm ready
+            </Button>
+            <Button type="button" size="small" variant="transparent" disabled={locked} onClick={() => handoff.onToggleReady(frame.id)}>
+              Clear
+            </Button>
+          </>
+        ) : (
+          <Button type="button" size="small" variant="muted" disabled={locked} onClick={() => handoff.onToggleReady(frame.id)}>
+            Clear ready
+          </Button>
+        )}
+        <Button type="button" size="small" variant="filled" onClick={() => handoff.onHandoffPr(frame.id)}>
+          <GitPullRequest aria-hidden className="size-3.5" />
+          Implement &amp; open PR
+        </Button>
+      </div>
+    </PanelSection>
+  );
+}
+
 function FrameProperties({
   doc,
   pageId,
@@ -389,6 +469,7 @@ function FrameProperties({
   update,
   moveTo,
   resizeTo,
+  handoff,
 }: DesignSidePanelProps & { selected: DesignFrame[] }) {
   if (selected.length === 0) {
     const page = doc.pages.find((entry) => entry.id === pageId);
@@ -413,6 +494,10 @@ function FrameProperties({
         ) : null}
       </div>
       {locked ? <p className="pb-2 text-small text-secondary">Locked. Unlock it in Layers to change it.</p> : null}
+
+      {handoff && canMarkReadyForDev(frame.kind) ? (
+        <HandoffSection frame={frame} doc={doc} handoff={handoff} locked={locked} />
+      ) : null}
 
       <PanelSection title={frame.kind === "connector" ? "Position" : "Position and size"}>
         <div className="grid grid-cols-2 gap-2">

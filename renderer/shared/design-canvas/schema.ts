@@ -16,6 +16,12 @@ import {
   type DesignTweakVersion,
 } from "./tweaks.js";
 import { clippedUnicode } from "../unicode-prefix.js";
+import {
+  canMarkReadyForDev,
+  parseReadyForDev,
+  type DesignReadyForDev,
+} from "./ready-for-dev.js";
+export { canMarkReadyForDev, type DesignReadyForDev };
 import { canKeepMeasures, DESIGN_MEASURE_LIMITS, parseDesignMeasureList, type DesignMeasure } from "./measures.js";
 import {
   APP_FRAME_LIMITS,
@@ -156,6 +162,8 @@ export type DesignFrame = {
   variantOf?: string;
   /** app, component and file: the measurements the person kept with ⌥S (4c, S195), in CSS px. */
   measures?: DesignMeasure[];
+  /** app, component and file (H7): approval stamp for engineering handoff. */
+  readyForDev?: DesignReadyForDev;
   /** Not drawn on the canvas (it stays in the layer list). */
   hidden?: true;
   /** Cannot be moved, resized or removed until it is unlocked. */
@@ -746,6 +754,10 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
   }
   if (value.hidden === true) frame.hidden = true;
   if (value.locked === true) frame.locked = true;
+  if (canMarkReadyForDev(frame.kind) && value.readyForDev !== undefined) {
+    const readyForDev = parseReadyForDev(value.readyForDev);
+    if (readyForDev) frame.readyForDev = readyForDev;
+  }
   if (isDesignPrintable(frame.kind) && value.dark === true) frame.dark = true;
   if (frame.kind === "file") {
     const tweaks = parseDesignTweakValues(value.tweaks);
