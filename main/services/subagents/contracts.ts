@@ -594,9 +594,11 @@ export function parseSubagentToolRequest(
       resolvedForkMode = "auto";
     }
   }
-  const resolvedExecution: SubagentExecutionMode | undefined = allowExecution
-    ? ((request.execution as SubagentExecutionMode | undefined) ?? options?.defaultExecution)
-    : options?.defaultExecution;
+  const explicitExecution = allowExecution
+    ? (request.execution as SubagentExecutionMode | undefined)
+    : undefined;
+  let resolvedExecution: SubagentExecutionMode | undefined =
+    explicitExecution ?? options?.defaultExecution;
   if (request.tasks.length < 1 || request.tasks.length > MAX_SUBAGENT_TASKS_PER_CALL) {
     throw new Error(`A subagent request must contain 1 to ${MAX_SUBAGENT_TASKS_PER_CALL} tasks.`);
   }
@@ -675,6 +677,16 @@ export function parseSubagentToolRequest(
       agent,
     };
   });
+  // A helper follow-up needs its saved conversation, which only the
+  // foreground path loads and validates. A background default never applies to
+  // it; an explicit background request is refused instead of silently starting
+  // a fresh helper.
+  if (parsedTasks.some((task) => task.previousRunId !== undefined) && resolvedExecution === "background") {
+    if (explicitExecution === "background") {
+      throw new Error('A helper follow-up (previousRunId) runs in the foreground. Omit execution or use "foreground".');
+    }
+    resolvedExecution = "foreground";
+  }
   const inferredCapabilities = suppliedCapabilities
     ? undefined
     : inferRootCapabilities(parsedTasks);

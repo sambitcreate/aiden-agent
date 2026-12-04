@@ -1986,6 +1986,59 @@ test("only a user-renewed single helper can continue after the shared ceiling", 
   assert.deepEqual(launches, ["Original", "Original"]);
 });
 
+test("a helper follow-up in a background-default chat continues the saved conversation in the foreground", async () => {
+  const backgroundLaunches: string[] = [];
+  const children: Array<{ label: string; previousRunId?: string; evidence: string }> = [];
+  const supervisor = new SubagentSupervisor({
+    generationId: "generation-follow-up-background", ...TEST_SUPERVISOR_SCOPE, runtime: runtime(),
+    thinkingLevel: "high", workspaceRoot: "/workspace", permission: "full",
+    inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+    allowExecution: true,
+    defaultExecution: "background",
+    launchBackgroundBatch: async ({ request: batch }) => {
+      backgroundLaunches.push(...batch.tasks.map((task) => task.label));
+      return "Started 1 background helper.";
+    },
+    loadHelperContext: async (id) => ({
+      runId: id, role: "scout", label: "Read the notes",
+      capture: capturePersistedSubagentContext({ id: TEST_SUPERVISOR_SCOPE.chatId, updatedAt: 1,
+        messages: [{ role: "assistant", content: "The notes are fine.", createdAt: 1 }] }),
+    }),
+    runChild: async (child) => {
+      children.push({
+        label: child.request.label,
+        ...(child.request.previousRunId ? { previousRunId: child.request.previousRunId } : {}),
+        evidence: JSON.stringify(child.context.messages),
+      });
+      return { role: "scout", label: child.request.label, status: "completed", summary: "I inspected the earlier notes." };
+    },
+  });
+  const followUp = (extra: Record<string, unknown> = {}, role = "scout") => ({
+    ...extra,
+    tasks: [{ role, label: "Renamed", task: "Which notes did you inspect?", previousRunId: "run-earlier" }],
+  });
+
+  // No execution field: the background default must not start a fresh helper.
+  const result = await supervisor.execute(followUp());
+  assert.match(result, /Status: completed[\s\S]*I inspected the earlier notes/u);
+  assert.deepEqual(backgroundLaunches, []);
+  assert.equal(children.length, 1);
+  assert.equal(children[0]!.previousRunId, "run-earlier");
+  assert.equal(children[0]!.label, "Read the notes");
+  assert.match(children[0]!.evidence, /The notes are fine\./u);
+
+  // An explicit background follow-up is refused rather than losing the conversation.
+  await assert.rejects(supervisor.execute(followUp({ execution: "background" })), /runs in the foreground/u);
+  // The foreground path's validation still applies to the routed follow-up.
+  await assert.rejects(supervisor.execute(followUp({}, "planner")), /same role/u);
+  assert.deepEqual(backgroundLaunches, []);
+  assert.equal(children.length, 1);
+
+  // Ordinary tasks still take the background default.
+  assert.match(await supervisor.execute(request(["Fresh"])), /Started 1 background helper/u);
+  assert.deepEqual(backgroundLaunches, ["Fresh"]);
+});
+
 test("an older helper card resumes only its own linked rounds, including an old run without a transcript", async () => {
   const saved = (runId: string, chatId: string, startedAt: number, summary: string) => ({
     version: 1 as const, groupId: "group", generationId: "generation", childId: runId,
