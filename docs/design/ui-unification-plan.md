@@ -44,7 +44,7 @@ These desktop UI files reached `main` after the 478-file audit (2026-12-02) and 
 | Decorative status borders (`no-decorative-status-border`) | 0 (untracked) | **0** | Automated AST lint |
 | Stacked `focus-visible:ring-*` (`no-stacked-focus-ring`) | 25+ sites | **0** outside design mode (17 in `renderer/design/`, skipped) | Automated AST lint |
 | `focus-visible:outline-accent` on non-text controls | 2 | **0** | Audited clean |
-| Raw Tailwind color utilities (`no-raw-color-literal`) | 5 | **0** un-allowlisted (`1` allowlisted: `code-block.tsx` white SVG paper) | Automated AST lint |
+| Raw Tailwind color utilities (`no-raw-color-literal`) | 5 | **0** un-allowlisted (`1` allowlisted: `code-block.tsx` white SVG paper; `1` inline allowance: the off `Switch` thumb, kept white because `bg-popover` vanished on the Dark track) | Automated AST lint |
 | `literal-motion` allowlist budget (`renderer/styles.css`) | `max: 12` | **`max: 10`** | Ratcheted in `aiden-rules-allowlist.json` |
 | CSS `ease-in` exit animations in `renderer/*.css` | 7 | **0** | Compositor/decelerate exits |
 | Unguarded `animate-spin` / `animate-pulse` in `renderer/` | 80 / 19 | **0 / 0** | Audited clean (`motion-safe:` guarded) |

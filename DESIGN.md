@@ -267,7 +267,7 @@ Aiden ships **10 dual-mode presets** (`renderer/shared/appearance.ts:148-409`), 
 | `monochrome` | `#FFFFFF` / `#F5F5F5` / `#FFFFFF` / `#000000` / `#000000` | `#0A0A0A` / `#141414` / `#1F1F1F` / `#FFFFFF` / `#FFFFFF` |
 
 - **WCAG guarantees:** All 20 preset combinations pass `themeVariantSafetyIssues()` (`>= 4.5:1` foreground and accent against canvas/sidebar/raised). `contrastCorrectColor()` enforces `4.75:1` on base surfaces, `4.5:1` on hovered/selected rows, and `3.0:1` on `--toolbar-icon` and `--focus-ring`.
-- **Monochrome Dark litmus test:** Always verify controls against **Monochrome Dark** (`--fill-accent: #FFFFFF`, `--fill-accent-foreground: #000000`). Never hardcode `bg-white` on thumbs or dots (both `Switch` and `AgentSlider` use semantic `bg-popover` / `bg-fill-accent-foreground` so they keep crisp contrast on white tracks).
+- **Monochrome Dark litmus test:** Always verify controls against **Monochrome Dark** (`--fill-accent: #FFFFFF`, `--fill-accent-foreground: #000000`). A thumb or dot that sits on the accent fill uses `bg-fill-accent-foreground`, never `bg-white`, so it keeps contrast on a white track (`AgentSlider`, and the checked `Switch`). The one exception is the off `Switch` thumb: it stays `bg-white` in every theme, like the system switch, because `bg-popover` all but vanishes on the Dark `bg-control-hover` track (an inline `check-aiden-rules` allowance records why).
 
 ---
 
@@ -451,7 +451,7 @@ Reuse shared primitives from `renderer/components/ui.tsx`, `renderer/components/
 - **Always pair status surface with matching status text** (`bg-status-warning-surface` + `text-status-warning`, never `text-support-warning`). Never draw a colored border or stripe around a badge, alert, or row.
 
 ### 7.4 Selection, Interactive Rows & Data Controls (`ui.tsx` & `ui-primitives.tsx`)
-- **`Switch` (`ui.tsx:2560-2576`):** `h-6 w-10 rounded-pill bg-control-hover shadow-control-pressed` → checked `bg-fill-accent shadow-control`; thumb `size-5 rounded-pill bg-popover shadow-control` → checked `bg-fill-accent-foreground` (Monochrome Dark safe).
+- **`Switch` (`ui.tsx:2560-2576`):** `h-6 w-10 rounded-pill bg-control-hover shadow-control-pressed` → checked `bg-fill-accent shadow-control`; thumb `size-5 rounded-pill bg-white shadow-control` (white in every theme, like the system switch) → checked `bg-fill-accent-foreground` (Monochrome Dark safe).
 - **`Checkbox` (`ui-primitives.tsx:111-143`):** `size-4 rounded-sm bg-control-hover shadow-control-pressed` → checked `bg-fill-accent` + `text-fill-accent-foreground` check. Never use raw `<input type="checkbox">`.
 - **`RadioGroup` / `RadioGroupItem` (`ui.tsx:2578-2628`):** `size-4 rounded-full border-0 bg-tertiary` → checked `bg-fill-accent` with `size-1.5 bg-fill-accent-foreground` dot.
 - **`RadioChoiceCard` (`ui.tsx:2630`):** Canonical borderless radio choice card (`value`, `title`, `description`, `badge`, `trailing`, `disabled`, `radioProps`). Communicates selection via `RadioGroupItem` + `bg-list-selection` (zero borders, zero `focus-visible:ring-2` stacking, zero `cursor-pointer`).
