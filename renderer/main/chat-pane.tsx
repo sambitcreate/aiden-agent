@@ -142,6 +142,11 @@ import { useReadAloud } from "../lib/tts-client";
 import type { ReadAloudActionProps } from "../components/read-aloud-button";
 import { Composer, type ComposerApprovalsPatch } from "../components/composer";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
+import { useDesignAppConsents } from "../design/design-app-consent-store";
+
+const DesignAppConsentCards = React.lazy(() =>
+  import("../design/design-app-consent").then((m) => ({ default: m.DesignAppConsentCards })),
+);
 import { DesignModeConsentCard, useDesignModeConsent } from "../design/design-mode-consent";
 import { useCanvasFocusRequests } from "../design/canvas-focus-requests";
 import { designCanvasViewFor } from "../lib/design-mode";
@@ -181,7 +186,8 @@ import {
 } from "../components/chat-top-bar";
 import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
 import { OpenInEditorPicker } from "../components/open-in-editor-picker";
-import { DesignModeBannerSlot, useDesignChatBodyHidden } from "../design/design-layout";
+import { DesignModeBannerSlot, useDesignChatBodyHidden } from "../design/design-shell";
+import { hasRefusedDesignCanvas, subscribeRefusedDesignCanvas } from "../design/design-refused-store";
 import { useCommandHandler, useCommandSystem, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { useComposerTypeFocus } from "../lib/use-composer-type-focus";
 import {
@@ -234,7 +240,7 @@ import {
   consumePendingChatHandoff,
   subscribePendingChatHandoff,
 } from "../lib/chat-handoff-bridge";
-import { isNoWorkspace, noWorkspaceHome } from "../lib/no-workspace";
+import { isNoWorkspace, NO_WORKSPACE_LABEL, noWorkspaceHome } from "../lib/no-workspace";
 import { continueInWorkspaceChoices } from "../lib/new-chat-workspaces";
 import { noWorkspaceFolderForFirstSend } from "../lib/no-workspace-send";
 import {
@@ -245,6 +251,7 @@ import {
   refreshCodexProviderState,
   upsertCreatedWorkspaceInCache,
   useAllRegularChats,
+  useBots,
   useChat,
   useGitInfo,
   useModelInfo,
@@ -252,7 +259,8 @@ import {
   useSettings,
 } from "../lib/queries";
 import { forkedFromLabel, withForkLineage } from "../lib/chat-copy-view";
-import { fromLeadChatLabel, startedByChatLabel } from "../lib/chat-lineage";
+import { fromLeadLabel, startedByLabel as startedByLeadLabel, type ChatLeadNames } from "../lib/chat-lineage";
+import { botChatPath } from "../lib/bot-routes";
 import {
   chatModelSelection,
   isModelSelectionReadyForNewWork,
@@ -262,7 +270,7 @@ import {
 } from "../lib/use-model-selection";
 import { turnThinkingLevel } from "../lib/turn-thinking-level";
 import { useActiveWorkspace } from "../lib/workspace-context";
-import { useWorkspaceTerminal } from "../components/terminal-drawer";
+import { useWorkspaceTerminal } from "../components/workspace-terminal-provider";
 import {
   EnvironmentPanelToggle,
   QuickViewIcon,
@@ -289,6 +297,7 @@ import {
 } from "../shared/interrupted-reply";
 import type { CompactionEngine } from "../shared/compaction";
 import {
+  livePresentationActivityVisibility,
   resolveAgentActivity,
   resolveVisibleAgentActivity,
   type ToolActivity,
@@ -297,7 +306,6 @@ import { STREAMING_REVEAL_FALLBACK_MS } from "../lib/streaming-reveal";
 import { liveAssistantPresentationRows } from "../lib/assistant-message-presentation";
 import { isLatestRemoteApprovalRefresh, mergeRemoteApproval } from "../lib/remote-approval";
 import {
-  hasActiveThinkingStep,
   hasActiveToolStep,
   isToolStep,
   latestActiveAgentStep,
@@ -498,6 +506,35 @@ export function ChatPane({ chatId }: { chatId: string }) {
         void qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) });
       } finally {
         setRestoringWorktree(false);
+      }
+    },
+    [qc],
+  );
+  // Change folder: point the workspace whose folder is missing at another one,
+  // chosen in the system folder picker. Every chat in the workspace follows.
+  const [changingMissingFolder, setChangingMissingFolder] = React.useState(false);
+  const changeMissingFolder = React.useCallback(
+    async (workspaceId: string) => {
+      setChangingMissingFolder(true);
+      try {
+        const saved = await workspacesApi.changeMissingFolder(workspaceId);
+        if (!saved) return;
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: queryKeys.workspaces }),
+          qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.git(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.gitReview(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.gitBranches(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(workspaceId) }),
+          qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(workspaceId) }),
+        ]);
+        toast.success(`${saved.name} now uses the folder you chose. You can send again.`);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "The folder could not be changed.");
+        void qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) });
+      } finally {
+        setChangingMissingFolder(false);
       }
     },
     [qc],
@@ -963,6 +1000,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const [questionnaireSubmitting, setQuestionnaireSubmitting] = React.useState(false);
   // Aiden's "Open design mode?" card for this chat, while one is waiting.
   const designModeConsent = useDesignModeConsent(capabilities.designMode ? chatId : undefined);
+  const designAppConsents = useDesignAppConsents(capabilities.designMode ? chatId : undefined);
   // Aiden's canvas_focus can arrive before the canvas loads; keep it until it does.
   useCanvasFocusRequests(capabilities.designMode);
   // The prompt whose agent deadline passed while its card was still open.
@@ -1073,13 +1111,18 @@ export function ChatPane({ chatId }: { chatId: string }) {
   React.useEffect(() => {
     if (draft) return;
     let active = true;
-    const refresh = async () => {
+    const refresh = async (pushed: boolean) => {
       const requestId = ++remoteApprovalRefreshRef.current;
       try {
-        const [remote, remoteQuestion] = await Promise.all([
-          aidenRemoteApi.pendingApproval(chatId),
-          aidenRemoteApi.pendingQuestion(chatId),
-        ]);
+        // Remote approvals and questions exist only once Remote Access is loaded
+        // in main; until then skip the reads that would load it. A push proves it.
+        const remoteLoaded = pushed || (await aidenRemoteApi.runtimeLoaded());
+        const [remote, remoteQuestion] = remoteLoaded
+          ? await Promise.all([
+              aidenRemoteApi.pendingApproval(chatId),
+              aidenRemoteApi.pendingQuestion(chatId),
+            ])
+          : [null, null];
         if (
           !active ||
           chatIdRef.current !== chatId ||
@@ -1092,9 +1135,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
         // Remote chat infrastructure is lazy; absence before first pairing is expected.
       }
     };
-    void refresh();
+    void refresh(false);
     const unsubscribe = aidenRemoteApi.onApprovalChanged(({ chatId: changedChatId }) => {
-      if (changedChatId === chatId) void refresh();
+      if (changedChatId === chatId) void refresh(true);
     });
     return () => {
       active = false;
@@ -1576,11 +1619,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const forkLineage = chat.data?.forkedFrom;
   // A chat another chat started (Phase 5, D7). It wins over an outside app's provenance.
   const chatLineage = chat.data?.startedBy;
-  const allChats = useAllRegularChats(Boolean(forkLineage) || Boolean(chatLineage));
-  const leadChat = chatLineage ? allChats.data?.find((candidate) => candidate.id === chatLineage.chatId) : undefined;
-  const leadChatLoading = Boolean(chatLineage) && allChats.isPending;
-  const startedByChat = chatLineage ? (leadChatLoading ? "Started by another chat" : startedByChatLabel(leadChat?.title)) : undefined;
-  const leadChatMessageLabel = chatLineage && !leadChatLoading ? fromLeadChatLabel(leadChat?.title) : undefined;
+  const allChats = useAllRegularChats(Boolean(forkLineage) || chatLineage?.kind === "chat");
+  // A Bot's lead is its own conversation, which isn't a regular chat: it is named by the Bot list (docs/bots-start-chats.md).
+  const leadBots = useBots(false, chatLineage?.kind === "bot");
+  const leadChat = chatLineage?.kind === "chat" ? allChats.data?.find((candidate) => candidate.id === chatLineage.chatId) : undefined;
+  const leadBot = chatLineage?.kind === "bot" ? leadBots.data?.find((bot) => bot.id === chatLineage.botId) : undefined;
+  const leadChatLoading = chatLineage?.kind === "bot" ? leadBots.isPending : Boolean(chatLineage) && allChats.isPending;
+  const leadNames: ChatLeadNames = { chatTitle: () => leadChat?.title, botName: () => leadBot?.name };
+  const startedByChat = chatLineage
+    ? leadChatLoading ? (chatLineage.kind === "bot" ? "Started by a Bot" : "Started by another chat") : startedByLeadLabel(chatLineage, leadNames)
+    : undefined;
+  const leadChatMessageLabel = chatLineage && !leadChatLoading ? fromLeadLabel(chatLineage, leadNames) : undefined;
   const forkSource = forkLineage
     ? allChats.data?.find((candidate) => candidate.id === forkLineage.chatId)
     : undefined;
@@ -3653,26 +3702,43 @@ export function ChatPane({ chatId }: { chatId: string }) {
   }, [chatId]);
   const [attachDialogOpen, setAttachDialogOpen] = React.useState(false);
   const [promotingEphemeral, setPromotingEphemeral] = React.useState(false);
+  const hasRefusedDesignCanvasForWorkspace = React.useSyncExternalStore(
+    subscribeRefusedDesignCanvas,
+    () => hasRefusedDesignCanvas(effectiveWorkspace?.id),
+  );
   const attachWorkspaceBlockedReason = React.useMemo(() => {
     if (documentAppendReconciliationRequired) {
-      return "Reload Aiden before attaching to a workspace.";
+      return "Reload Aiden before moving this chat.";
     }
     if (workspaceChangeBusy) return workspaceChangeBusy;
     if (environmentPanel.editorState.saving) {
-      return "Wait for the open file to finish saving before attaching to a workspace.";
+      return "Wait for the open file to finish saving before moving this chat.";
     }
     if (environmentPanel.editorState.dirty) {
-      return "Save or discard the open file's edits before attaching to a workspace.";
+      return "Save or discard the open file's edits before moving this chat.";
+    }
+    if (hasRefusedDesignCanvasForWorkspace) {
+      return "Resolve or discard the unsaved Design canvas error before moving this chat.";
     }
     return null;
   }, [
     documentAppendReconciliationRequired,
     environmentPanel.editorState.dirty,
     environmentPanel.editorState.saving,
+    hasRefusedDesignCanvasForWorkspace,
     workspaceChangeBusy,
   ]);
+  // A saved, ordinary chat can move with its history: a No workspace or
+  // temporary chat attaches to a project, any other moves to another
+  // workspace or No workspace. Bot, Assistant and feature-owned chats stay put.
   const canAttachChatToWorkspace =
-    !isNewChat && Boolean(chat.data) && effectiveWorkspace?.noWorkspace === true;
+    !isNewChat &&
+    Boolean(chat.data) &&
+    !chat.data?.botId &&
+    chat.data?.owner === undefined &&
+    effectiveWorkspace !== undefined &&
+    effectiveWorkspaceId !== ASSISTANT_WORKSPACE_ID;
+  useCommandHandler("chat.moveToWorkspace", () => setAttachDialogOpen(true), canAttachChatToWorkspace && !attachWorkspaceBlockedReason);
   const promoteEphemeralChat = React.useCallback(async () => {
     if (promotingEphemeral) return;
     setPromotingEphemeral(true);
@@ -4077,19 +4143,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
     displayedGenerationTimeline,
     displayedStreamingReasoning ?? "",
   );
-  const visibleAgentActivity = resolveVisibleAgentActivity(timelineActivity, {
-    reasoningVisible:
-      hasActiveThinkingStep(displayedGenerationTimeline) &&
-      chronologicalLiveRows?.some((row) => row.kind === "reasoning" && row.step.finishedAt === undefined) === true,
-    visualizingVisible:
-      visualizingLive && chronologicalLiveRows?.some((row) => row.kind === "activity" &&
-        row.steps.some((step) => step.kind === "tool" &&
-          (step.toolName === RENDER_ARTIFACT_TOOL_NAME || step.toolName === RENDER_UI_TOOL_NAME))) === true,
-    toolVisible:
-      chronologicalLiveRows?.some((row) => row.kind === "activity" &&
-        row.steps.some((step) => step.kind === "tool" &&
-          (step.status === "pending" || step.status === "running"))) === true,
-  });
+  // A prior reasoning block can remain open in the provider stream long
+  // after prose has pushed it away from the live edge of the transcript,
+  // while parallel tool calls in the final activity row can settle out of order.
+  const visibleAgentActivity = resolveVisibleAgentActivity(
+    timelineActivity,
+    livePresentationActivityVisibility(chronologicalLiveRows),
+  );
 
   React.useEffect(() => {
     if (!pending) return;
@@ -4470,11 +4530,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
               {startedByChat ? (
                 <span className="flex min-w-0 items-center gap-1 text-small font-normal text-secondary">
                   <MessagesSquare aria-hidden="true" className="size-3 shrink-0" />
-                  {leadChat ? (
+                  {leadChat || leadBot ? (
                     <button
                       type="button"
                       className="min-w-0 truncate rounded-control text-left outline-none hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                      onClick={() => void navigate({ to: "/chat/$chatId", params: { chatId: leadChat.id } })}
+                      onClick={() =>
+                        void (leadBot
+                          ? navigate(botChatPath(leadBot.id))
+                          : navigate({ to: "/chat/$chatId", params: { chatId: leadChat!.id } }))
+                      }
                     >
                       {startedByChat}
                     </button>
@@ -4768,6 +4832,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
             {designModeConsent && !questionnaire ? (
               <DesignModeConsentCard key={designModeConsent.requestId} request={designModeConsent} />
             ) : null}
+            {designAppConsents.length > 0 && !questionnaire ? (
+              <React.Suspense fallback={null}>
+                <DesignAppConsentCards requests={designAppConsents} />
+              </React.Suspense>
+            ) : null}
             {missingWorkspaceFolder && !questionnaire ? (
               <WorkspaceFolderMissingNotice
                 workspaceName={missingWorkspaceFolder.name}
@@ -4778,6 +4847,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 continuing={continuingInNewChat}
                 continueChoices={continueChoices}
                 onContinueIn={(workspaceId) => void continueInNewChat(workspaceId)}
+                changingFolder={changingMissingFolder}
+                onChangeFolder={() => void changeMissingFolder(missingWorkspaceFolder.id)}
+                onMoveChat={
+                  canAttachChatToWorkspace && !attachWorkspaceBlockedReason ? () => setAttachDialogOpen(true) : undefined
+                }
                 onCheckAgain={() => void folderPresenceQuery.refetch()}
                 onRestore={() => void restoreDeletedWorktree(missingWorkspaceFolder.id)}
                 onNewChatInMain={newChatActions ? () => {
@@ -5233,6 +5307,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         onOpenChange={setAttachDialogOpen}
         chatId={chatId}
         workspaces={workspaces}
+        {...(effectiveWorkspace ? { sourceWorkspace: effectiveWorkspace } : {})}
         beforeAttach={() => {
           if (attachWorkspaceBlockedReason) throw new Error(attachWorkspaceBlockedReason);
         }}
@@ -5243,26 +5318,34 @@ export function ChatPane({ chatId }: { chatId: string }) {
           });
         }}
         onAttached={async (result, targetWorkspace) => {
-          effectiveWorkspaceIdRef.current = targetWorkspace.id;
+          // A move to No workspace lands in a fresh hidden workspace main just made.
+          const targetWorkspaceId = persistedChatWorkspaceId(result.chat.workspaceId);
+          const moved = effectiveWorkspace !== undefined && effectiveWorkspace.noWorkspace !== true;
+          effectiveWorkspaceIdRef.current = targetWorkspaceId;
+          // The workspace list must hold a new hidden record before the chat
+          // names it. Otherwise the pane briefly finds no workspace for the
+          // chat: it closes the terminal and tool panels, and the selection
+          // bounces through the first workspace (saving it as the last used).
+          await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
           await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
           qc.setQueryData(queryKeys.chat(chatId), result.chat);
-          selectWorkspace(targetWorkspace.id);
+          selectWorkspace(targetWorkspaceId);
           await Promise.all([
             qc.invalidateQueries({ queryKey: queryKeys.chats }),
-            qc.invalidateQueries({ queryKey: queryKeys.workspaces }),
-            qc.invalidateQueries({ queryKey: queryKeys.git(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.gitReview(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.gitBranches(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(targetWorkspace.id) }),
-            qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(targetWorkspace.id) }),
+            qc.invalidateQueries({ queryKey: queryKeys.git(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.gitReview(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.gitBranches(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(targetWorkspaceId) }),
+            qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(targetWorkspaceId) }),
           ]);
           const suffix =
             result.copiedPaths.length > 0
               ? ` (${result.copiedPaths.length} file${result.copiedPaths.length === 1 ? "" : "s"} copied)`
               : "";
-          toast.success(`Attached to ${targetWorkspace.name}${suffix}`);
+          const destination = targetWorkspace?.name ?? NO_WORKSPACE_LABEL;
+          toast.success(`${moved ? "Moved" : "Attached"} to ${destination}${suffix}`);
         }}
       />
     </>

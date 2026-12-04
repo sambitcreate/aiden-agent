@@ -84,6 +84,95 @@ test("index observers see each committed summary change and stop after unsubscri
   assert.equal(observed.length, beforeQuiet);
 });
 
+test("a rename, a replaced title, an auto-title and the first-message seed each tell title listeners once, after the write", async (t) => {
+  const store = await testStore(t);
+  const chat = await store.create({ workspaceId: "workspace" });
+  const seen: Promise<string | undefined>[] = [];
+  store.onTitleChanged((chatId) => {
+    assert.equal(chatId, chat.id);
+    seen.push(store.getMeta(chatId).then((meta) => meta?.title));
+  });
+
+  const seeded = await store.appendMessage(chat.id, { role: "user", content: "Sketch the pricing table" }, { autoTitle: true });
+  assert.equal(seen.length, 1);
+  assert.equal(await seen[0], "Sketch the pricing table");
+
+  await store.replaceAutoTitle(chat.id, seeded.title, "Pricing table");
+  assert.equal(seen.length, 2);
+  assert.equal(await seen[1], "Pricing table");
+
+  await store.replaceTitleIfUnchanged(chat.id, "Pricing table", "Pricing table sketch");
+  assert.equal(seen.length, 3);
+  assert.equal(await seen[2], "Pricing table sketch");
+
+  await store.rename(chat.id, "Plans page");
+  assert.equal(seen.length, 4);
+  assert.equal(await seen[3], "Plans page");
+
+  // A later message seeds nothing, so nobody is told.
+  await store.appendMessage(chat.id, { role: "user", content: "And a footer" }, { autoTitle: true });
+  assert.equal(seen.length, 4);
+});
+
+test("title listeners hear only committed titles, and can write the chat from inside the listener", async (t) => {
+  const store = await testStore(t);
+  const chat = await store.create({ workspaceId: "workspace" });
+  let told = 0;
+  const nested: Promise<unknown>[] = [];
+  store.onTitleChanged((chatId) => {
+    told += 1;
+    // A write that takes the chat's lock: it completes because the listener runs after the lock is released.
+    if (told === 1) nested.push(store.rename(chatId, "Renamed from the listener"));
+  });
+
+  // The renderer document goes away while the seeded title is being written: the write fails.
+  let checks = 0;
+  await assert.rejects(
+    store.appendMessage(chat.id, { role: "user", content: "Sketch the pricing table" }, { autoTitle: true, isCurrent: () => ++checks === 1 }),
+  );
+  assert.equal(told, 0, "a failed write tells no one");
+
+  await store.appendMessage(chat.id, { role: "user", content: "Sketch the pricing table" }, { autoTitle: true });
+  assert.equal(told, 1);
+  await Promise.all(nested);
+  assert.equal((await store.getMeta(chat.id))?.title, "Renamed from the listener");
+  assert.equal(told, 2, "the listener's own rename is heard too");
+});
+
+test("a rename that changes nothing tells no one", async (t) => {
+  const store = await testStore(t);
+  const chat = await store.create({});
+  await store.rename(chat.id, "Same");
+  let told = 0;
+  const unsubscribe = store.onTitleChanged(() => {
+    told += 1;
+  });
+  await store.rename(chat.id, "Same");
+  await store.rename(chat.id, "   ");
+  assert.equal(await store.replaceTitleIfUnchanged(chat.id, "Other", "New"), null);
+  assert.equal(await store.replaceAutoTitle(chat.id, "Other", "New"), null);
+  assert.equal(told, 0);
+
+  unsubscribe();
+  await store.rename(chat.id, "Changed");
+  assert.equal(told, 0);
+});
+
+test("a title listener that throws does not fail the rename", async (t) => {
+  const store = await testStore(t);
+  const chat = await store.create({});
+  let later = 0;
+  store.onTitleChanged(() => {
+    throw new Error("listener failed");
+  });
+  store.onTitleChanged(() => {
+    later += 1;
+  });
+  const renamed = await store.rename(chat.id, "Still renamed");
+  assert.equal(renamed.title, "Still renamed");
+  assert.equal(later, 1);
+});
+
 test("serializes assistant persistence with a background title update", async (t) => {
   const store = await testStore(t);
   const chat = await store.create({});
@@ -2329,12 +2418,18 @@ test("a started chat keeps who started it across a restart, and a damaged record
   const startedBy = { version: 1 as const, kind: "chat" as const, chatId: "lead-1", at: 1_000 };
   const child = await store.create({ workspaceId: "workspace-1", title: "Run the tests", startedBy });
   const plain = await store.create({ workspaceId: "workspace-1" });
+  const byBot = { version: 1 as const, kind: "bot" as const, botId: "bot-cos", chatId: "bot-chat-1", at: 2_000 };
+  const botStarted = await store.create({ workspaceId: "workspace-1", title: "Fix the review job", startedBy: byBot });
   await assert.rejects(store.create({ workspaceId: "workspace-1", startedBy: { ...startedBy, kind: "app" } as never }));
+  // A Bot record must name its Bot; a chat record must not.
+  await assert.rejects(store.create({ workspaceId: "workspace-1", startedBy: { ...startedBy, kind: "bot" } as never }));
+  await assert.rejects(store.create({ workspaceId: "workspace-1", startedBy: { ...startedBy, botId: "bot-cos" } as never }));
 
   const restarted = createChatStore(async () => directory);
   assert.deepEqual((await restarted.get(child.id))?.startedBy, startedBy);
   assert.deepEqual((await restarted.getMeta(child.id))?.startedBy, startedBy);
   assert.equal("startedBy" in (await restarted.get(plain.id))!, false);
+  assert.deepEqual((await restarted.getMeta(botStarted.id))?.startedBy, byBot);
 
   const file = path.join(directory, `${child.id}.json`);
   const payload = JSON.parse(await fs.readFile(file, "utf-8")) as Record<string, unknown>;
@@ -2343,6 +2438,15 @@ test("a started chat keeps who started it across a restart, and a damaged record
   const damaged = await createChatStore(async () => directory).get(child.id);
   assert.equal(damaged?.title, "Run the tests");
   assert.equal("startedBy" in damaged!, false);
+
+  // A Bot record whose Bot id is damaged is dropped too, never read as a chat's.
+  const botFile = path.join(directory, `${botStarted.id}.json`);
+  const botPayload = JSON.parse(await fs.readFile(botFile, "utf-8")) as Record<string, unknown>;
+  botPayload.startedBy = { ...byBot, botId: "../escape" };
+  await fs.writeFile(botFile, JSON.stringify(botPayload), "utf-8");
+  const damagedBot = await createChatStore(async () => directory).get(botStarted.id);
+  assert.equal(damagedBot?.title, "Fix the review job");
+  assert.equal("startedBy" in damagedBot!, false);
 });
 
 test("a turn's thinking level is saved in the same write as its message, survives restart, and only on a regular chat with a model", async (t) => {

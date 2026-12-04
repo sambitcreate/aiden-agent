@@ -10,6 +10,28 @@ final class AidenBotUXUITests: XCTestCase {
     func testCaptureBotUXScreensLight() { walk(.light) }
     func testCaptureBotUXScreensDark() { walk(.dark) }
 
+    /// Several machines under All: the active machine's templates show once,
+    /// after every machine's Bots, under a heading that names that machine.
+    func testTemplatesShowOnceUnderAllOnTheBotsHome() {
+        let app = AidenStateMatrix.launch(scenario: .four, appearance: .light, extraArguments: ["-AidenDemoBotUX"])
+        AidenStateMatrix.openArea("Bots", in: app)
+        XCTAssertTrue(app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15), "No machine strip on the Bots tab")
+        let template = app.descendants(matching: .any).matching(identifier: "bot-template-chief-of-staff")
+        for _ in 0..<6 where !(template.firstMatch.exists && template.firstMatch.isHittable) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(template.firstMatch.waitForExistence(timeout: 10), "No templates under All")
+        XCTAssertEqual(template.count, 1, "The templates show once, not under each machine")
+        let heading = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Start from a template on "))
+        XCTAssertEqual(heading.count, 1, "The heading names the machine the templates come from")
+        AidenStateMatrix.capture("bots-all-templates", in: self)
+        if let folder = ProcessInfo.processInfo.environment["AIDEN_SCREENSHOT_DIR"], !folder.isEmpty {
+            let url = URL(fileURLWithPath: folder).appendingPathComponent("bots-all-templates.png")
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: url)
+        }
+        app.terminate()
+    }
+
     private func walk(_ appearance: AidenStateMatrix.Appearance) {
         func shoot(_ name: String) {
             let full = "phase6b-\(appearance.rawValue)-\(name)"
@@ -65,9 +87,13 @@ final class AidenBotUXUITests: XCTestCase {
         }
         let create = app.buttons["New Bot"].firstMatch
         if create.waitForExistence(timeout: 5) { create.tap() }
-        XCTAssertTrue(app.textFields["Name your Bot"].firstMatch.waitForExistence(timeout: 10), "New Bot is not one field")
+        // Meet your Bot: the look first, then its name on the next card.
+        XCTAssertTrue(app.staticTexts["Meet your Bot"].firstMatch.waitForExistence(timeout: 10), "New Bot does not open on Meet your Bot")
+        shoot("meet-your-bot")
+        app.buttons["Continue"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["Name your Bot"].firstMatch.waitForExistence(timeout: 10), "The name card did not follow the look")
         shoot("new-bot-one-field")
-        app.navigationBars.buttons["Cancel"].firstMatch.tap()
+        app.buttons["Close"].firstMatch.tap()
 
         // Advanced: one messaging switch, Disable a Tool, no per-Bot chat activity page.
         bot.press(forDuration: 1.0)
@@ -94,12 +120,9 @@ final class AidenBotUXUITests: XCTestCase {
         // Settings: Approvals and Show tool activity.
         app = AidenStateMatrix.launch(scenario: .one, appearance: appearance, extraArguments: ["-AidenDemoBotUX"])
         AidenStateMatrix.openArea("Inbox", in: app)
-        let menu = app.navigationBars.buttons["Inbox menu"].firstMatch
-        XCTAssertTrue(menu.waitForExistence(timeout: 10), "No Inbox menu")
-        menu.tap()
-        if !app.buttons["Settings"].firstMatch.waitForExistence(timeout: 2) { menu.tap() }
+        XCTAssertTrue(AidenStateMatrix.openDrawer(in: app), "The drawer did not open")
         app.buttons["Settings"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["App settings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         let approvals = app.buttons["Approvals"].firstMatch
         XCTAssertTrue(approvals.waitForExistence(timeout: 10), "No Approvals in Settings")
         app.swipeUp()
@@ -172,7 +195,7 @@ final class AidenBotUXUITests: XCTestCase {
     }
 
     private func goBack(in app: XCUIApplication) {
-        let named = app.navigationBars.buttons["BackButton"].firstMatch
+        let named = app.buttons["BackButton"].firstMatch
         let back = named.waitForExistence(timeout: 2) ? named : app.navigationBars.buttons.firstMatch
         if back.waitForExistence(timeout: 5) { back.tap() }
     }

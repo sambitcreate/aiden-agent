@@ -1,4 +1,4 @@
-// The rules page (docs/plans/bot-ux-simplification.md §3.5): one list of rules
+// The rules page (docs/bot-rules.md): one list of rules
 // for this Mac, in Settings → Approvals under the mode.
 //
 //   Always allow   a rule allows the action without a card
@@ -11,13 +11,15 @@
 // same specificity. Natural-language rules ("When a Bot wants to …") are
 // matched by the Bot rules classifier, for Bots only.
 //
-// Rules never reach the person's Mac: shell commands, file changes and
-// Computer Use ask on first use in every mode, and only a Mac grant ("Allowed
-// in this workspace / chat") covers them. Purchases, passwords, 2FA codes and
-// money are locked and always come to the person.
+// Rules never reach the person's Mac: in Ask and Auto, shell commands, file
+// changes and Computer Use ask on first use, and only a Mac grant ("Allowed
+// in this workspace / chat") covers them; the chosen Never ask mode runs them
+// without one. Passwords and 2FA codes are locked and always come to the
+// person; purchases and money do too, except in Never ask.
 //
 // Shared by the main process (store, resolver, IPC) and the renderer (page).
 
+import { hasExactKeys } from "../../main/shared/guards.js";
 import { BOT_RULE_TEXT_MAX_CHARS, normalizeBotRuleText } from "./bot-rules.js";
 
 export const APPROVAL_RULE_DECISIONS = ["allow", "ask", "block"] as const;
@@ -486,10 +488,6 @@ export const APPROVAL_RULE_CHANNELS = {
 
 const MAC_GRANTS = new Set(["shell", "files", "computer-use"]);
 
-function exactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(record).every((key) => keys.includes(key));
-}
-
 /** Strict parse of a row reference from the renderer. */
 export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid rule.");
@@ -497,33 +495,33 @@ export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
   switch (record.source) {
     case "rule":
     case "workspace-exact":
-      if (exactKeys(record, ["source", "id"]) && typeof record.id === "string" && RULE_ID.test(record.id)) {
+      if (hasExactKeys(record, [], ["source", "id"]) && typeof record.id === "string" && RULE_ID.test(record.id)) {
         return { source: record.source, id: record.id };
       }
       break;
     case "bot-allow":
     case "bot-folder":
-      if (exactKeys(record, ["source", "botId", "entryId"]) && validId(record.botId) && validId(record.entryId)) {
+      if (hasExactKeys(record, [], ["source", "botId", "entryId"]) && validId(record.botId) && validId(record.entryId)) {
         return { source: record.source, botId: record.botId, entryId: record.entryId };
       }
       break;
     case "bot-rule":
-      if (exactKeys(record, ["source", "botId", "ruleId"]) && validId(record.botId) && validId(record.ruleId)) {
+      if (hasExactKeys(record, [], ["source", "botId", "ruleId"]) && validId(record.botId) && validId(record.ruleId)) {
         return { source: "bot-rule", botId: record.botId, ruleId: record.ruleId };
       }
       break;
     case "workspace-mac":
-      if (exactKeys(record, ["source", "workspaceId", "grant"]) && validId(record.workspaceId) && MAC_GRANTS.has(record.grant as string)) {
+      if (hasExactKeys(record, [], ["source", "workspaceId", "grant"]) && validId(record.workspaceId) && MAC_GRANTS.has(record.grant as string)) {
         return { source: "workspace-mac", workspaceId: record.workspaceId, grant: record.grant as "shell" | "files" | "computer-use" };
       }
       break;
     case "bot-chat-mac":
-      if (exactKeys(record, ["source", "botId", "grantId"]) && validId(record.botId) && typeof record.grantId === "string" && RULE_ID.test(record.grantId)) {
+      if (hasExactKeys(record, [], ["source", "botId", "grantId"]) && validId(record.botId) && typeof record.grantId === "string" && RULE_ID.test(record.grantId)) {
         return { source: "bot-chat-mac", botId: record.botId, grantId: record.grantId };
       }
       break;
     case "computer-use-everywhere":
-      if (exactKeys(record, ["source"])) return { source: "computer-use-everywhere" };
+      if (hasExactKeys(record, [], ["source"])) return { source: "computer-use-everywhere" };
       break;
   }
   throw new Error("Invalid rule.");
@@ -532,7 +530,7 @@ export function parseApprovalRuleRowRef(value: unknown): ApprovalRuleRowRef {
 export function parseApprovalRuleAddInput(value: unknown): ApprovalRuleAddInput {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid rule.");
   const record = value as Record<string, unknown>;
-  if (!exactKeys(record, ["target", "decision", "owner", "handOff", "label"])) throw new Error("Invalid rule.");
+  if (!hasExactKeys(record, [], ["target", "decision", "owner", "handOff", "label"])) throw new Error("Invalid rule.");
   const target = parseApprovalRuleTarget(record.target);
   const decision = parseApprovalRuleDecision(record.decision);
   if (!target) throw new Error(target === undefined && (record.target as { kind?: unknown } | undefined)?.kind === "text"
@@ -557,7 +555,7 @@ export function parseApprovalRuleAddInput(value: unknown): ApprovalRuleAddInput 
 export function parseApprovalRuleChangeInput(value: unknown): ApprovalRuleChangeInput {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid rule.");
   const record = value as Record<string, unknown>;
-  if (!exactKeys(record, ["ref", "decision", "handOff"])) throw new Error("Invalid rule.");
+  if (!hasExactKeys(record, [], ["ref", "decision", "handOff"])) throw new Error("Invalid rule.");
   const ref = parseApprovalRuleRowRef(record.ref);
   const decision = record.decision === undefined ? undefined : parseApprovalRuleDecision(record.decision);
   if (record.decision !== undefined && !decision) throw new Error("Invalid rule.");
@@ -612,9 +610,9 @@ export const APPROVAL_RULE_AIDEN_TOOLS: readonly { tool: string; label: string; 
   { tool: "web_search", label: "Search the web" },
   { tool: "share_image", label: "Share an image" },
   { tool: "generate_image", label: "Create an image" },
-  { tool: "run_command", label: "Run a command", description: "Your Mac still asks on first use" },
-  { tool: "write_file", label: "Create or replace a file", description: "Your Mac still asks on first use" },
-  { tool: "edit_file", label: "Edit a file", description: "Your Mac still asks on first use" },
+  { tool: "run_command", label: "Run a command", description: "Your Mac asks on first use in Ask and Auto" },
+  { tool: "write_file", label: "Create or replace a file", description: "Your Mac asks on first use in Ask and Auto" },
+  { tool: "edit_file", label: "Edit a file", description: "Your Mac asks on first use in Ask and Auto" },
   { tool: "background_job", label: "Start a background job" },
   { tool: "forget_fact", label: "Forget a memory" },
 ];

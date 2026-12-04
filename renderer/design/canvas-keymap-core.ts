@@ -44,7 +44,10 @@ export type DesignCanvasCommand =
   | { type: "rename" }
   | { type: "addNote" }
   | { type: "comment" }
+  | { type: "inspect" }
   | { type: "panel" }
+  | { type: "tidy" }
+  | { type: "copyImage" }
   | { type: "draw"; tool: DesignDrawTool };
 
 export function resolveDesignCanvasKey(
@@ -55,6 +58,8 @@ export function resolveDesignCanvasKey(
   const command = context.platform === "darwin" ? event.metaKey : event.ctrlKey;
   const stray = context.platform === "darwin" ? event.ctrlKey : event.metaKey;
   if (command) {
+    // 4c (S194): Copy as image, with or without ⌥ (Chromium off a Mac may keep Ctrl+Shift+C).
+    if (!stray && event.shiftKey && event.code === "KeyC") return event.repeat ? null : { type: "copyImage" };
     if (stray || event.altKey) return null;
     if (event.code === "KeyZ") return event.shiftKey ? { type: "redo" } : { type: "undo" };
     if (event.code === "KeyD" && !event.shiftKey && !event.repeat) return { type: "duplicate" };
@@ -70,7 +75,10 @@ export function resolveDesignCanvasKey(
     if (!event.shiftKey && event.code === "F2") return { type: "rename" };
     if (!event.shiftKey && event.code === "KeyN") return { type: "addNote" };
     if (!event.shiftKey && event.code === "KeyC") return { type: "comment" };
+    if (!event.shiftKey && event.code === "KeyX") return { type: "inspect" };
     if (!event.shiftKey && event.code === "KeyI") return { type: "panel" };
+    // 4c (S193): Tidy up. Plain T stays the Text tool.
+    if (event.shiftKey && event.code === "KeyT") return { type: "tidy" };
     const draw = DRAW_KEYS[event.code];
     const tool = event.shiftKey ? draw?.shift : draw?.plain;
     if (tool) return { type: "draw", tool };

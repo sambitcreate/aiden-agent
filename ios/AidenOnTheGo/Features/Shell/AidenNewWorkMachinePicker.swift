@@ -82,7 +82,7 @@ struct AidenNewWorkMachine: Identifiable, Equatable {
     let refusal: Refusal?
 
     var name: String { label.name }
-    var symbol: AidenMachineSymbol { label.symbol }
+    var kind: AidenMachineKind { label.kind }
     var canBePicked: Bool { refusal == nil }
 
     /// The second line of the row, when it has anything to say.
@@ -262,13 +262,27 @@ final class AidenNewWorkPicker {
             label: label ?? AidenMachineLabel(
                 instanceId: connection.instanceId,
                 name: connection.installation.name,
-                symbol: .desktop,
-                color: .slate
+                kind: .imac,
+                finish: .silver
             ),
             isDefault: connection.instanceId == coordinator.defaultInstanceId,
             isOffline: connection.isKnownOffline,
             refusal: refusal
         )
+    }
+}
+
+extension AidenNewWorkPicker {
+    /// Turns a recording into words on the picked computer, for a composer
+    /// whose words aren't a chat's yet (Home). Words for a computer that was
+    /// unpaired or picked away from while they were on their way are dropped.
+    func transcribeSpeech(_ pcm16: Data) async throws -> String {
+        guard let instanceId = target?.instanceId else { throw AidenComposerSession.noComputerToTranscribe }
+        let context = try coordinator.ownerContext(for: instanceId)
+        let client = try coordinator.remoteClient(for: context)
+        return try await aidenTranscribeSpeech(pcm16, on: client) {
+            coordinator.isLive(context) && target?.instanceId == instanceId
+        }
     }
 }
 
@@ -303,13 +317,14 @@ struct AidenNewWorkMachinePicker: View {
             VStack(alignment: .leading, spacing: AidenSpacing.xs) {
                 Menu {
                     ForEach(picker.machines) { machine in
-                        // In this order a menu row shows the name, a line under it, and the symbol.
+                        // In this order a menu row shows the name, a line under it, and the chip.
                         Toggle(isOn: isPicked(machine)) {
                             Text(machine.label.name)
                             if let detail = machine.detail {
                                 Text(detail)
                             }
-                            Image(systemName: machine.label.symbol.systemName)
+                            Image(uiImage: machine.label.menuImage)
+                                .renderingMode(.original)
                         }
                         .disabled(!machine.canBePicked)
                     }
@@ -363,47 +378,5 @@ struct AidenNewWorkMachinePicker: View {
     private var accessibilityValue: String {
         guard let picked = picker.pickedMachine else { return "" }
         return [picked.name, picked.detail].compactMap { $0 }.joined(separator: ", ")
-    }
-}
-
-/// The Settings row. It moves the default and nothing else, so what's on screen
-/// stays as it is.
-struct AidenDefaultMachineRow: View {
-    let coordinator: AidenRemoteCoordinator
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.aidenPalette) private var palette
-
-    private var selection: Binding<String> {
-        Binding(
-            get: { coordinator.defaultInstanceId ?? "" },
-            set: { id in
-                if case .busy = coordinator.setDefaultMachine(id) {
-                    coordinator.presentedError = String(localized: "Another change is still running. Try again in a moment.")
-                }
-            }
-        )
-    }
-
-    var body: some View {
-        let machines = AidenNewWorkPicker.defaultMachineChoices(coordinator: coordinator)
-        if machines.count > 1 {
-            Picker("Default computer", selection: selection) {
-                ForEach(machines) { machine in
-                    // At the accessibility sizes the symbol would take half the
-                    // row and cut the name short, so the name stands alone.
-                    if dynamicTypeSize.isAccessibilitySize {
-                        Text(machine.label.name).tag(machine.id)
-                    } else {
-                        Label(machine.label.name, systemImage: machine.label.symbol.systemName).tag(machine.id)
-                    }
-                }
-            }
-            .accessibilityHint("New work starts here. You can pick another computer each time.")
-            // The menu button behind the value keeps the tint it was built
-            // with, so a switch between light and dark left the value in the
-            // old scheme's ink. A new accent builds a new button.
-            .id(palette.accentHex)
-        }
     }
 }

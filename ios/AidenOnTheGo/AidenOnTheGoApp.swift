@@ -155,6 +155,8 @@ struct AidenOnTheGoApp: App {
 #if DEBUG
                     if AidenInboxFixtureView.isRequested {
                         AidenInboxFixtureView()
+                    } else if AidenComponentGalleryView.isRequested {
+                        AidenComponentGalleryView()
                     } else if AidenPreviewFixtureView.isRequested {
                         AidenPreviewFixtureView()
                     } else if AidenSVGFixtureView.isRequested {

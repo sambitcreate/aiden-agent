@@ -15,7 +15,11 @@ import {
   SCHEDULE_TOOL_NAME,
   scheduleToolRequiresApproval,
 } from "../schedule-tool.js";
-import { toolApprovalRuleTarget, type ToolApprovalRuleTarget } from "../tool-approval-rules.js";
+import {
+  toolApprovalRuleTarget,
+  type ToolApprovalRuleTarget,
+  type WorkspaceApprovalIdentity,
+} from "../tool-approval-rules.js";
 import type { ApprovalMode, MacGrantClass } from "../../../renderer/shared/approval-mode.js";
 import { approvalRuleHostOf } from "../../../renderer/shared/approval-rules.js";
 import { ASK_USER_QUESTION_TOOL_NAME } from "../../../renderer/shared/ask-user-question.js";
@@ -57,6 +61,23 @@ export function stricterPageRule(
   return own === undefined || PAGE_RULE_RANK[also] > PAGE_RULE_RANK[own] ? also : own;
 }
 
+/**
+ * Tools whose calls skip the per-call card after a review, each with why. They
+ * still obey a PreToolUse hook's Block or Ask and a Settings → Approvals Block
+ * or Ask, and they are never judged. `design_app` runs only the app's own dev
+ * script, which the run-app card shows the person before the first start
+ * (and again whenever it changes); other commands go through run_command.
+ * Its `scaffold` (3d, S102) writes a design app and installs it only after the
+ * person's Allow on main's own scaffold card, which names the folder, files,
+ * packages and commands.
+ */
+export const REVIEWED_CARDLESS_TOOLS: ReadonlyMap<string, string> = new Map([
+  [
+    "design_app",
+    "design-mode dev-server control and design app scaffolding: per-call approval skipped after workspace consent; main's own card asks before any start or scaffold",
+  ],
+]);
+
 export type WorkspaceGatePermission = "full" | "ask" | "read-only" | "none";
 
 export interface WorkspaceToolApprovalInput {
@@ -75,6 +96,8 @@ export interface WorkspaceToolApprovalInput {
   /** The browser's local-file review said this document needs a card. */
   browserFileRequired?: boolean;
   workspaceId?: string;
+  /** Verified folder incarnation binding any remembered workspace approval rule. */
+  workspaceIdentity?: WorkspaceApprovalIdentity;
   /**
    * A remembered approval for this exact target, read only when
    * `workspaceToolApproval(...).readsRemembered` said so.
@@ -109,7 +132,8 @@ export interface WorkspaceToolApprovalInput {
 
 export type WorkspaceToolApproval =
   | { outcome: "block"; reason: "hook" | "rule" }
-  | { outcome: "allow"; via?: "remembered" | "hook-allow" }
+  /** `reviewed-exception`: a `REVIEWED_CARDLESS_TOOLS` call that no hook or rule stopped. */
+  | { outcome: "allow"; via?: "remembered" | "hook-allow" | "reviewed-exception" }
   /** Memory proposals and removals go to the memory policy, which may show its own card. */
   | { outcome: "memory" }
   | {
@@ -133,7 +157,8 @@ const HOOK_VERDICTS = { block: "deny", ask: "ask", allow: "allow" } as const;
 /**
  * The part of the person's Mac a workspace tool call reaches, if any. Anything
  * that starts a process is shell; anything that writes into the folder is
- * files. These ask on first use in every mode and are never judged.
+ * files. These ask on first use in Ask and Auto until allowed in the
+ * workspace, run without a card in Never ask, and are never judged.
  */
 export function workspaceMacClass(toolName: string, args: unknown): MacGrantClass | undefined {
   if (APPROVAL_TOOL_NAMES.has(toolName)) return MAC_TOOL_CLASSES.get(toolName);
@@ -151,9 +176,11 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
     // Reached only once the chat's Computer Use access was granted.
     return { toolName, mac: true, macClass: "computer-use", consequential: true, granted: true };
   }
+  // In Never ask the gate runs the Mac's parts (commands, file changes)
+  // without a grant. File tools still check the workspace boundary and
+  // protected paths when they resolve each file.
   const macClass = workspaceMacClass(toolName, args);
-  // The legacy Full access already allowed shell and files; a chosen mode
-  // allows them only once "Allowed in this workspace".
+  // Legacy Full access already allowed shell and files.
   const macGranted = macClass !== undefined &&
     (input.approval ? input.approval.macGrants.has(macClass) : input.permission !== "ask");
   const consequential =
@@ -176,7 +203,7 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
   // Only the parent's plain workspace tools can be remembered, and never for
   // Bot-bound turns whose authority is policy-owned.
   const ruleTarget = !input.botBound && APPROVAL_TOOL_NAMES.has(toolName)
-    ? toolApprovalRuleTarget(toolName, args, input.workspaceId)
+    ? toolApprovalRuleTarget(toolName, args, input.workspaceId, input.workspaceIdentity)
     : undefined;
   // A rules file that can't be read may hide a Block on any tool.
   const unreadableAsks = input.pageRule === "unreadable" && toolName !== ASK_USER_QUESTION_TOOL_NAME;
@@ -204,6 +231,7 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
  * (`computer-use/access-gate.ts`).
  */
 export function workspaceToolApproval(input: WorkspaceToolApprovalInput): WorkspaceToolApprovalDecision {
+  if (REVIEWED_CARDLESS_TOOLS.has(input.toolName)) return reviewedCardlessApproval(input);
   const context: GateContext = {
     surface: "workspace",
     access: input.permission,
@@ -214,7 +242,7 @@ export function workspaceToolApproval(input: WorkspaceToolApprovalInput): Worksp
   const action = workspaceGateAction(input);
   const decision = planActionGate(context, action);
   const ruleTarget = action.rememberable
-    ? toolApprovalRuleTarget(input.toolName, input.args, input.workspaceId)
+    ? toolApprovalRuleTarget(input.toolName, input.args, input.workspaceId, input.workspaceIdentity)
     : undefined;
   switch (decision.outcome) {
     case "block":
@@ -247,6 +275,29 @@ export function workspaceToolApproval(input: WorkspaceToolApprovalInput): Worksp
       // Workspace chats have no hand-off rules; refuse rather than run.
       return { decision: { outcome: "block", reason: "hook" } };
   }
+}
+
+/**
+ * A reviewed cardless tool's call: only the hook and rules steps apply, in
+ * the gate's own order, so their Block and Ask hold as for any tool. It is
+ * never judged, never offers a Mac grant or a remembered scope, and otherwise
+ * runs with `via: "reviewed-exception"`.
+ */
+function reviewedCardlessApproval(input: WorkspaceToolApprovalInput): WorkspaceToolApprovalDecision {
+  const context: GateContext = {
+    surface: "workspace",
+    access: input.permission,
+    ...(input.approval ? { mode: input.approval.mode } : {}),
+    ...(input.hook ? { hook: HOOK_VERDICTS[input.hook] } : {}),
+  };
+  const { pageRule } = workspaceGateAction(input);
+  const decision = planActionGate(context, { toolName: input.toolName, ...(pageRule ? { pageRule } : {}) });
+  if (decision.outcome === "block") {
+    return { decision: { outcome: "block", reason: decision.reason === "rule" ? "rule" : "hook" } };
+  }
+  if (decision.outcome === "allow") return { decision: { outcome: "allow", via: "reviewed-exception" } };
+  // An ask (or anything else the gate might add) shows a plain once card.
+  return { decision: { outcome: "ask" } };
 }
 
 /**

@@ -17,6 +17,8 @@ The interactive gallery that the set was chosen from is `docs/aiden-thinking-ani
 - **Still pose.** When a mark is inactive (terminal subagent, idle Live), when Reduced Motion is on (on desktop, Aiden's applied setting, which follows the system only when set to System), or when it is off-screen, freeze it on its pose at `t = 0`. Never hide a mark in place of animating it.
 - **Same names everywhere.** `tri-step`, `quad-shuffle`, `compose`, `scan-grid`, `glance`, `bounce`, `helix-calm`, `helix-twist`, `helix-swell`, `helix-duplex`, `helix-flat`.
 
+During a desktop chat turn, the last transcript row can show current reasoning or tool progress. When prose follows an earlier thinking block and the model pauses, the footer shows Thinking. As soon as a streamed tool call has a name and ID, the activity feed shows its preparation while the model finishes writing the arguments.
+
 ## Coordinate system and timing model
 
 - Every mark is drawn in a **24 × 24 view box** and scaled uniformly to the rendered size (20 pt/dp inline, 16 for compact tool rows, 64 for Live). Lengths below are view-box units.
@@ -127,7 +129,7 @@ The interactive gallery that the set was chosen from is `docs/aiden-thinking-ani
 
 ## Bot avatar states (Hi-bit sprites)
 
-A Bot without a profile photo is drawn as a Hi-bit pixel sprite, and its avatar acts out the Bot's live activity. This is the one documented exception to "show activity with an activity mark": the sprite is the Bot's own face, so it carries the state itself rather than sitting next to a mark. Geometry, tones and the still poses live in [`plans/hibit-sprite-avatars-plan.md`](plans/hibit-sprite-avatars-plan.md) and the `botAvatarSprite` section of `protocol/aiden-remote/v1/fixtures/contract.json`. On desktop the code is `renderer/shared/bot-sprite.ts`, `renderer/components/bot-avatar.tsx` and the `.bot-sprite` rules in `renderer/styles.css`.
+A Bot without a profile photo is drawn as a Hi-bit pixel sprite, and its avatar acts out the Bot's live activity. This is the one documented exception to "show activity with an activity mark": the sprite is the Bot's own face, so it carries the state itself rather than sitting next to a mark. Geometry, tones and the still poses live in the `botAvatarSprite` section of `protocol/aiden-remote/v1/fixtures/contract.json`. On desktop the code is `renderer/shared/bot-sprite.ts`, `renderer/components/bot-avatar.tsx` and the `.bot-sprite` rules in `renderer/styles.css`.
 
 The nine states are idle, thinking, reading, tool, writing, editing, waiting, done and error. The first seven are open-eyed poses; done shows happy `^` eyes and error shows wince `>` `<` eyes.
 
@@ -146,5 +148,5 @@ The nine states are idle, thinking, reading, tool, writing, editing, waiting, do
 
 - **Timing.** A working state appears only after it has lasted 250 ms, so a quick burst of tool calls shows only the phase that lasts. When work that was on screen ends, done or error shows at once and is held for 1.5 s before the avatar rests at idle. Work too short to show ends silently. A failure reported just after the turn ended turns the done moment into error. A card answered while no turn runs settles back to idle quietly. An avatar that mounts with its turn already known shows it without waiting, but the chat header and sidebar rows load their snapshot or summary after they mount, so they start idle and take the 250 ms debounce like any other change. One that mounts on an already failed Bot stays idle.
 - **Reduce Motion.** Every state has a complete still pose drawn by markup and CSS, and the motion (stepped, transform and opacity only) runs only while Aiden's applied Reduce Motion is off, the avatar is live and on screen, and the document is visible. With Reduce Motion on, the avatar still changes state, but it holds each state's still pose.
-- **Where it moves.** The chat header's face is live only while its Bot works or has a done, error or waiting moment; at idle it is a static sprite with no blink. Sidebar rows and the pinned card do the same. The Bot computer tab's face shows the tool pose while the Bot drives its computer, and every other avatar is a static idle sprite.
+- **Where it moves.** The chat header's face is live only while its Bot works or has a done, error or waiting moment; at idle it is a static sprite with no blink. Sidebar rows and the pinned card do the same. The Bot computer view's face shows the tool pose while the Bot drives its computer, and every other avatar is a static idle sprite.
 - **Eyes.** Eyes use the tone's `deep` at every size and in every pose. Full-size open eyes carry a `light` glint square at each eye's top-left (0.42 × the eye's shorter side). At 24 px and below (the small cut) sprites drop their highlight cells and draw larger 6×6 eyes, whose glint is white (`smallGlintHex`, `#FFFFFF`) instead. The glint closes with the blink's shut frame, and the happy and wince marks have none.

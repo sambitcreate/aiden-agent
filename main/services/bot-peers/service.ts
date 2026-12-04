@@ -54,6 +54,40 @@ function boundedText(value: unknown, bytes: number, empty = false): string { if 
 function clipped(value: string, bytes: number): { text: string; truncated: boolean } { let text = "", size = 0; for (const char of value) { const next = Buffer.byteLength(char); if (size + next > bytes) return { text, truncated: true }; text += char; size += next; } return { text, truncated: false }; }
 /** The reserved response slot bounds its serialized payload as well as UTF-8. */
 function clippedResult(value:string):{text:string;truncated:boolean}{let text="",size=0;for(const char of value){const next=Buffer.byteLength(JSON.stringify(char))-2;if(size+next>BOT_PEER_LIMITS.resultBytes)return {text,truncated:true};text+=char;size+=next;}return {text,truncated:false};}
+export interface BotPeerWakeSchedulerOptions {
+  /** One reconcile round; resolves true when no peer work is outstanding. */
+  run(): Promise<boolean>;
+  onError?(error: unknown): void;
+  busyMs?: number;
+  idleMs?: number;
+  timers?: { set(callback: () => void, ms: number): unknown; clear(handle: unknown): void };
+}
+/**
+ * Event-driven reconcile scheduling: an explicit wake runs at once, outstanding work re-checks on
+ * the short busy cadence, and a settled state parks on a slow safety sweep that a wake cancels.
+ */
+export function createBotPeerWakeScheduler(options: BotPeerWakeSchedulerOptions) {
+  const busyMs = options.busyMs ?? 2_000, idleMs = options.idleMs ?? 60_000;
+  const timers = options.timers ?? { set: (callback: () => void, ms: number) => { const handle = setTimeout(callback, ms); handle.unref?.(); return handle; }, clear: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
+  let active = false, running = false, again = false, urgent: unknown, follow: unknown;
+  const cancel = () => { if (urgent !== undefined) timers.clear(urgent); if (follow !== undefined) timers.clear(follow); urgent = follow = undefined; };
+  function round(): void {
+    urgent = undefined; running = true; again = false;
+    void Promise.resolve().then(options.run).then((idle) => idle, (error) => { options.onError?.(error); return false; }).then((idle) => {
+      running = false; if (!active) return;
+      if (again) { wake(); return; }
+      follow = timers.set(() => { follow = undefined; wake(); }, idle ? idleMs : busyMs);
+    });
+  }
+  function wake(): void {
+    if (!active) return;
+    if (running) { again = true; return; }
+    if (urgent !== undefined) return;
+    if (follow !== undefined) { timers.clear(follow); follow = undefined; }
+    urgent = timers.set(round, 0);
+  }
+  return { wake, start(): void { active = true; wake(); }, stop(): void { active = false; again = false; cancel(); }, get active() { return active; } };
+}
 export function createBotPeerService(options: BotPeerServiceOptions) {
   const serial = createKeyedSerial(), loaded = new WeakMap<State, string | null>(), leases = new Map<string, Set<AbortController>>(), leasePairs = new WeakMap<AbortController, Set<string>>(), leaseGenerations = new WeakMap<AbortController, Map<string,number>>(), leaseBots = new WeakMap<AbortController, Set<string>>(), leaseRoots = new WeakMap<AbortController, string>(), leaseBranches = new WeakMap<AbortController, Set<string>>();
   const now = () => { const at = (options.now ?? Date.now)(); if (!Number.isSafeInteger(at) || at < 0) throw new Error("The Bot messaging clock is invalid."); return at; };
@@ -260,9 +294,15 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
     await finalPublication.assertCurrent(); await options.final({ botId: root.source.botId, rootId, title: "Your Bot finished the delegated task", text: root.final.text, status: root.final.status, ...(root.source.quiet ? {quiet:true as const}: {}) }, finalPublication);
     await serial("state", async () => { const state = await load(), current = state.roots.find((root) => root.id === rootId); if (current?.final && !current.final.submitted) { current.final.submitted = true; await save(state, async () => {}); } }); notify([root.source.botId]);
   }
-  let pumping: Promise<void> | undefined;
-  async function reconcile(): Promise<void> {
-    if (pumping) return pumping; if (!options.available()) return;
+  let pumping: Promise<boolean> | undefined;
+  /** True when nothing is owed: no live lease and every exchange and root already settled. */
+  function settled(state: State): boolean {
+    if ([...leases.values()].some((group) => group.size > 0)) return false;
+    return state.roots.every((root) => !root.final || root.final.submitted) && state.exchanges.every((row) => { const root = state.roots.find((root) => root.id === row.rootId); return !!root?.final?.submitted && !pendingStop(row) && (row.kind === "fyi" || row.kind === "status" || !!row.result && row.returning.state === "delivered"); });
+  }
+  /** Runs the delivery pump. Resolves true when the state has no outstanding peer work afterwards. */
+  async function reconcile(): Promise<boolean> {
+    if (pumping) return pumping; if (!options.available()) return true;
     pumping = (async () => {
       for (let round = 0; round < 4 && options.available(); round++) {
         const before = await load();abortStaleLeases(before);
@@ -285,6 +325,7 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
         for (const root of (await load()).roots) { try { await finalize(root.id); } catch { /* A durable final delivery remains owed until the host is available. */ } }
         if ((await load()).revision === before.revision) break;
       }
+      return settled(await load());
     })().finally(() => { pumping = undefined; }); return pumping;
   }
   async function finalPublication(botId:string,rootId:string):Promise<BotPeerPublication|undefined>{const state=await load(),record=state.publications?.find(row=>row.rootId===rootId&&row.botId===botId);if(record)return publication(record,current=>!!current.publications?.some(row=>row.rootId===rootId&&row.botId===botId&&row.incarnation===record.incarnation)&&!current.roots.some(root=>root.id===rootId&&root.retired));const root=state.roots.find(row=>row.id===rootId&&row.source.botId===botId);return root?rootPublication(root):undefined;}

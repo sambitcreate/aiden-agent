@@ -1068,6 +1068,31 @@ export function createScheduleStore(
       });
     },
 
+    /**
+     * A chat moved to another workspace: a task runs in its own workspace, so
+     * every task that posted into the chat, or whose own chat it was, lets go
+     * of it. The next run posts into the task's own chat, made again in the
+     * task's workspace. Returns their ids.
+     */
+    async releaseMovedChat(chatId: string): Promise<string[]> {
+      return tasks.update((draft) => {
+        const released: string[] = [];
+        for (let index = 0; index < draft.length; index += 1) {
+          const existing = normalizeStoredTask(draft[index]);
+          if (!existing || (existing.originChatId !== chatId && existing.chatId !== chatId)) continue;
+          const { originChatId, chatId: ownChatId, ...rest } = existing;
+          draft[index] = {
+            ...rest,
+            ...(originChatId !== undefined && originChatId !== chatId ? { originChatId } : {}),
+            ...(ownChatId !== undefined && ownChatId !== chatId ? { chatId: ownChatId } : {}),
+            updatedAt: nextTaskRevision(now(), existing.updatedAt),
+          };
+          released.push(existing.id);
+        }
+        return released;
+      });
+    },
+
     /** Drop every run recorded under `taskId` (an event routine that is gone). */
     async removeRuns(taskId: string): Promise<void> {
       await runs.update((draft) => {

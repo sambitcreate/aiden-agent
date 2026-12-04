@@ -1,5 +1,5 @@
-// Side calls on the parent's cached prefix (docs/plans/prompt-cache-hit-rate.md,
-// phase 4). The end-to-end cases run a real chat turn through the prompt
+// Side calls on the parent's cached prefix (.memory/pi-runtime-and-prompt-cache.md).
+// The end-to-end cases run a real chat turn through the prompt
 // prefix harness with the ledger on its stream, then send a side question
 // (the real BtwService) or a same-model review (the real advisor tool) and
 // render that request through the same offline adapter: its tools, system

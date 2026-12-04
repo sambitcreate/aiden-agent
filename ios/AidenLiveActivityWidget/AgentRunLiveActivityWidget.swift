@@ -79,10 +79,12 @@ private struct AgentRunLockScreenView: View {
                 Text(presentation.title)
                     .font(.headline)
                     .lineLimit(1)
+                    .privacySensitive()
                 Text(presentation.status)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .privacySensitive()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
@@ -107,6 +109,7 @@ private struct AgentRunTextCard: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .layoutPriority(1)
+                    .privacySensitive()
                 Spacer(minLength: 8)
                 if !isLuminanceReduced {
                     AgentRunTimingText(timing: presentation.timing)
@@ -120,6 +123,7 @@ private struct AgentRunTextCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .privacySensitive()
 
             if let detail = presentation.detail, !isLuminanceReduced {
                 Text(detail)
@@ -127,6 +131,7 @@ private struct AgentRunTextCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .privacySensitive()
             }
 
             if !presentation.actions.isEmpty {

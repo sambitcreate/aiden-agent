@@ -146,6 +146,8 @@
 .device-screenshot-group > .device-screenshot-menu { width: 18px; padding: 0; }
 .device-screenshot-group > .device-screenshot-menu svg { width: 12px; height: 12px; }
 :root[data-reduce-motion="true"] .device-record-indicator[data-recording] .device-record-dot { animation: none; }
+:root[data-document-hidden] .device-record-indicator[data-recording] .device-record-dot,
+.device-record-indicator[data-offscreen] .device-record-dot { animation-play-state: paused !important; }
 :root[data-reduce-motion="true"] .device-event-log-chevron { transition: none; }
 .browser-start-page { width: 100%; overflow-y: auto; padding: 24px; }
 .browser-start-page section + section { margin-top: 28px; }
@@ -211,6 +213,8 @@
 .browser-tab-select:focus-visible, .browser-tab-close:focus-visible, .browser-select:focus-visible, .browser-recent-row > button:focus-visible, .browser-annotation-details summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @keyframes browser-loading { 0% { transform: scaleX(.08); opacity: .45; } 75% { transform: scaleX(.8); opacity: .7; } 100% { transform: scaleX(1); opacity: .2; } }
 :root[data-reduce-motion="true"] .browser-chrome[data-loading="true"]::after { animation: none; opacity: .55; }
+:root[data-document-hidden] .browser-chrome[data-loading="true"]::after,
+.browser-chrome[data-offscreen][data-loading="true"]::after { animation-play-state: paused !important; }
 
 @theme inline {
   --color-primary: var(--text-primary);
@@ -624,6 +628,11 @@ body {
   transform: translateY(8px);
 }
 
+.composer-context-collapse[data-collapsed="true"] .composer-context-content * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 :root[data-reduce-motion="true"] .composer-context-collapse,
 :root[data-reduce-motion="true"] .composer-context-content {
   transition: none;
@@ -832,6 +841,13 @@ textarea {
   corner-shape: squircle;
 }
 
+/* Full-width interactive rows inside rounded Bot panel cards fill edge-to-edge and keep inset focus rings unclipped. */
+:root .bot-panel-row {
+  border-radius: 0;
+  corner-shape: round;
+  --keyboard-focus-offset: -2px;
+}
+
 /* Joined actions share one outer silhouette; their hover fills meet at square seams. */
 :root .squircle-action-group > [data-slot="button"] {
   border-radius: 0;
@@ -889,6 +905,15 @@ textarea {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text-primary), transparent 60%)
     transparent;
+}
+
+/* A strip that scrolls under edge fades shows no bar (the fades say there's
+   more); unlayered, so it beats the rule above. */
+.scrollbar-hidden {
+  scrollbar-width: none;
+}
+.scrollbar-hidden::-webkit-scrollbar {
+  display: none;
 }
 
 /* Keep classic vertical scrollbars from changing any scrolling box's width. */
@@ -1006,6 +1031,11 @@ textarea {
   border-radius: var(--radius-card);
   overflow: hidden;
   transition: height var(--motion-duration) var(--motion-easing);
+}
+
+.aiden-inline-visual-frame[data-offscreen-contain="true"] {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--inline-visual-intrinsic-height, 160px);
 }
 
 /* The iframe never matches :focus-visible itself; the host marks the box
@@ -1813,9 +1843,6 @@ textarea {
 }
 :root[data-reduce-motion="false"] .app-update-banner[data-state="closed"] {
   animation: aiden-app-update-banner-out 120ms ease-in both;
-}
-:root[data-reduce-motion="false"] .assistant-automation-approval[data-state="open"] {
-  animation: aiden-app-update-banner-in 150ms var(--motion-easing) both;
 }
 :root[data-reduce-motion="false"] .scheduled-task-detail[data-state="open"] {
   animation: aiden-app-update-banner-in 150ms var(--motion-easing) both;
@@ -2777,16 +2804,6 @@ textarea {
 .aiden-live-trigger[data-state="error"] .aiden-live-trigger-glyph {
   color: var(--color-support-red);
 }
-.aiden-live-trigger-badge {
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--color-background);
-  border-radius: 9999px;
-  background: var(--color-support-warning);
-}
 .aiden-live-stop-symbol {
   width: 10px;
   height: 10px;
@@ -2883,7 +2900,7 @@ textarea {
 .aiden-mark[data-aiden-mark="bounce"] circle { animation: aiden-mark-bounce 1.2s cubic-bezier(.45, 0, .55, 1) infinite both; }
 @keyframes aiden-mark-bounce { 0%, 55%, 100% { transform: translateY(0); } 27% { transform: translateY(-5px); } }
 
-/* Bot sprites (Hi-bit; docs/plans/hibit-sprite-avatars-plan.md). Still poses live in the
+/* Bot sprites (Hi-bit; see renderer/shared/bot-sprite.ts). Still poses live in the
    markup and these rules, so Reduce Motion, hidden documents and static avatars show a
    complete pose. Motion is stepped, transform and opacity only, and runs only in a live
    avatar with Aiden's Reduce Motion off; off screen it pauses where it is. Pixel art
@@ -3088,7 +3105,7 @@ textarea {
 
 /* Aiden Live's floating ribbon: a dark glass pill above the chat composer.
    Live tokens. Two owner-approved exceptions to the theme palette live here
-   and nowhere else (decisions 5a and 6a in docs/plans/aiden-live-voice-upgrade.md):
+   and nowhere else:
    - --live-glass-*: the pill stays dark glass in light themes too, so it
      carries its own fill, ink and control tokens and re-scopes the shared
      control tokens for the buttons inside it.
@@ -3431,12 +3448,9 @@ textarea {
 /* Live outline: a soft glow around the window edges while Aiden Live moves
    through Aiden. It never takes input; the ribbon carries Take over. Spectrum
    follows the ribbon's default colours, "accent" follows the theme accent.
-   Reduce Motion leaves the complete ring still. */
-@property --live-outline-angle {
-  syntax: "<angle>";
-  inherits: true;
-  initial-value: 0deg;
-}
+   Reduce Motion leaves the complete ring still. Each masked perimeter clips a
+   rotating conic-gradient square so rotation stays on the GPU compositor
+   without per-frame CSS gradient repaint or full-viewport blur passes. */
 .live-outline {
   --live-outline-colors: var(--live-spectrum-1), var(--live-spectrum-2), var(--live-spectrum-3),
     var(--live-spectrum-4), var(--live-spectrum-5), var(--live-spectrum-1);
@@ -3444,42 +3458,52 @@ textarea {
   inset: 0;
   z-index: 2147483000;
   pointer-events: none;
-  animation:
-    live-outline-in var(--motion-duration) var(--motion-easing) both,
-    live-outline-turn 8s linear infinite;
+  overflow: hidden;
+  animation: live-outline-in var(--motion-duration) var(--motion-easing) both;
 }
 .live-outline[data-live-outline="accent"] {
   --live-outline-colors: var(--accent), color-mix(in srgb, var(--accent) 30%, transparent), var(--accent),
     color-mix(in srgb, var(--accent) 30%, transparent), var(--accent);
 }
-.live-outline::before,
-.live-outline-glow::before {
-  content: "";
+.live-outline-ring,
+.live-outline-glow {
   position: absolute;
   inset: 0;
-  background: conic-gradient(from var(--live-outline-angle), var(--live-outline-colors));
+  overflow: hidden;
+}
+.live-outline-ring {
+  padding: 2px;
+  opacity: 0.9;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
 }
-.live-outline::before {
-  padding: 2px;
-  opacity: 0.9;
-}
 .live-outline-glow {
-  position: absolute;
-  inset: 0;
-  filter: blur(14px);
-  opacity: 0.6;
+  opacity: 0.55;
+  -webkit-mask-image:
+    linear-gradient(to right, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.32) 8px, transparent 24px, transparent calc(100% - 24px), rgb(0 0 0 / 0.32) calc(100% - 8px), rgb(0 0 0 / 0.85)),
+    linear-gradient(to bottom, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.32) 8px, transparent 24px, transparent calc(100% - 24px), rgb(0 0 0 / 0.32) calc(100% - 8px), rgb(0 0 0 / 0.85));
+  mask-image:
+    linear-gradient(to right, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.32) 8px, transparent 24px, transparent calc(100% - 24px), rgb(0 0 0 / 0.32) calc(100% - 8px), rgb(0 0 0 / 0.85)),
+    linear-gradient(to bottom, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.32) 8px, transparent 24px, transparent calc(100% - 24px), rgb(0 0 0 / 0.32) calc(100% - 8px), rgb(0 0 0 / 0.85));
 }
+.live-outline-ring::before,
 .live-outline-glow::before {
-  padding: 12px;
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150vmax;
+  height: 150vmax;
+  background: conic-gradient(from 0deg, var(--live-outline-colors));
+  transform: translate(-50%, -50%) rotate(0deg);
+  animation: live-outline-turn 8s linear infinite;
 }
 @keyframes live-outline-turn {
   to {
-    --live-outline-angle: 360deg;
+    transform: translate(-50%, -50%) rotate(360deg);
   }
 }
 @keyframes live-outline-in {
@@ -3487,6 +3511,50 @@ textarea {
     opacity: 0;
   }
 }
-:root[data-reduce-motion="true"] .live-outline {
+:root[data-reduce-motion="true"] .live-outline,
+:root[data-reduce-motion="true"] .live-outline-ring::before,
+:root[data-reduce-motion="true"] .live-outline-glow::before {
   animation: none !important;
+}
+
+:root[data-document-hidden] .live-outline,
+:root[data-document-hidden] .live-outline-ring::before,
+:root[data-document-hidden] .live-outline-glow::before {
+  animation-play-state: paused !important;
+}
+
+:root[data-document-hidden] :is(
+  .animate-spin,
+  .animate-pulse,
+  .motion-safe\:animate-spin,
+  .motion-safe\:animate-pulse,
+  .animate-\[spin_1\.5s_linear_infinite\]
+),
+:is(
+  .animate-spin,
+  .animate-pulse,
+  .motion-safe\:animate-spin,
+  .motion-safe\:animate-pulse,
+  .animate-\[spin_1\.5s_linear_infinite\]
+)[data-offscreen],
+[data-offscreen] :is(
+  .animate-spin,
+  .animate-pulse,
+  .motion-safe\:animate-spin,
+  .motion-safe\:animate-pulse,
+  .animate-\[spin_1\.5s_linear_infinite\]
+) {
+  animation-play-state: paused !important;
+}
+
+/*
+ * Design mode v2 5b (S236): the checker a DESIGN.md colour with alpha is drawn
+ * over in a Styles frame. Built from two existing surface tokens; no new colour:
+ * the opaque card surface, and the pressed-control fill (15-22 % of the text
+ * colour in every preset), so the tiles show in light, dark and every theme.
+ */
+.design-alpha-checker {
+  background-color: var(--surface-popover);
+  background-image: conic-gradient(var(--surface-control-active) 25%, transparent 0 50%, var(--surface-control-active) 0 75%, transparent 0);
+  background-size: 8px 8px;
 }

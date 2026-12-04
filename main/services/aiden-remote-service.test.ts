@@ -32,6 +32,7 @@ import {
   pairingRequestMatchCode,
 } from "./aiden-remote-sealed-envelope.js";
 import { openPeerPairingRequestGrant } from "./peer-pairing.js";
+import { aidenLoopbackPorts } from "./loopback-ports.js";
 
 test("Remote discovery selects the Node Bonjour backend on Linux", () => {
   assert.equal(aidenRemoteBonjourBackend("darwin"), "dns-sd");
@@ -40,36 +41,63 @@ test("Remote discovery selects the Node Bonjour backend on Linux", () => {
 
 async function canBind(
   port: number,
-  host: "::" | "127.0.0.1" = "127.0.0.1",
+  host: "::" | "0.0.0.0" | "127.0.0.1" = "127.0.0.1",
 ): Promise<boolean> {
   const server = createServer();
   return new Promise((resolve) => {
-    server.once("error", () => resolve(false));
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      if (host === "::" && (error.code === "EAFNOSUPPORT" || error.code === "EADDRNOTAVAIL")) {
+        void canBind(port, "0.0.0.0").then(resolve);
+        return;
+      }
+      resolve(false);
+    });
     server.listen(port, host, () => {
       server.close(() => resolve(true));
     });
   });
 }
 
-async function availablePortPair(): Promise<number> {
-  for (let port = 51_000; port < 55_000; port += 2) {
-    if (await canBind(port) && await canBind(port + 1)) return port;
-  }
-  throw new Error("No test port pair was available.");
+async function canBindPortPair(port: number): Promise<boolean> {
+  return (await canBind(port, "127.0.0.1"))
+    && (await canBind(port, "::"))
+    && (await canBind(port + 1, "127.0.0.1"));
 }
+
+// Stay below Linux's default ephemeral range (32768-60999) so concurrent test
+// files using listen(0) cannot claim a port between probing and binding, and
+// advance a cursor so consecutive tests don't collide with TIME_WAIT sockets.
+const PORT_POOL_START = 21_000;
+const PORT_POOL_END = 31_000;
+let nextEvenPort = PORT_POOL_START;
+let nextOddPort = 31_001;
 
 async function availablePortPairs(count: number): Promise<number[]> {
   const ports: number[] = [];
-  for (let port = 51_000; port < 55_000 && ports.length < count; port += 2) {
-    if (await canBind(port) && await canBind(port + 1)) ports.push(port);
+  const totalSlots = (PORT_POOL_END - PORT_POOL_START) / 2;
+  for (let checked = 0; checked < totalSlots && ports.length < count; checked += 1) {
+    const port = nextEvenPort;
+    nextEvenPort = nextEvenPort + 2 < PORT_POOL_END ? nextEvenPort + 2 : PORT_POOL_START;
+    if (await canBindPortPair(port)) ports.push(port);
   }
   if (ports.length !== count) throw new Error(`Only ${ports.length} test port pairs were available.`);
   return ports;
 }
 
+async function availablePortPair(): Promise<number> {
+  const [port] = await availablePortPairs(1);
+  if (port === undefined) throw new Error("No test port pair was available.");
+  return port;
+}
+
 async function availableLegacyOddPort(): Promise<number> {
-  for (let port = 53_001; port < 54_999; port += 2) {
-    if (await canBind(port) && await canBind(port + 1)) return port;
+  const start = 31_001;
+  const end = 32_501;
+  const totalSlots = (end - start) / 2;
+  for (let checked = 0; checked < totalSlots; checked += 1) {
+    const port = nextOddPort;
+    nextOddPort = nextOddPort + 2 < end ? nextOddPort + 2 : start;
+    if (await canBindPortPair(port)) return port;
   }
   throw new Error("No legacy odd test port pair was available.");
 }
@@ -923,7 +951,7 @@ test("a paired profile fails closed with typed remediation instead of moving its
     portCandidates: [pairedPort, alternatePort],
   });
   try {
-    await app.state.issueDevice({ name: "Previous iPhone", type: "iphone", clientVersion: "1" });
+    const issued = await app.state.issueDevice({ name: "Previous iPhone", type: "iphone", clientVersion: "1" });
     await assert.rejects(
       app.service.setEnabled(true),
       (error: unknown) => error instanceof AidenRemotePortInUseError
@@ -938,6 +966,12 @@ test("a paired profile fails closed with typed remediation instead of moving its
     assert.equal(app.persisted().lanPortCommitted, false);
     assert.equal(app.bonjour.starts, 0);
     assert.equal(await canBind(alternatePort), true);
+    // A removed device stays listed but strands nothing, so the profile is fresh again and moves.
+    assert.equal(await app.state.revokeDevice(issued.device.id), true);
+    await app.service.setEnabled(true);
+    assert.equal(app.persisted().lanPort, alternatePort);
+    assert.equal(app.persisted().lanPortCommitted, true);
+    assert.deepEqual(app.bonjour.inputs.map((input) => input.port), [alternatePort]);
   } finally {
     await app.cleanup();
     await closeReservedPort(blocker);
@@ -1318,6 +1352,44 @@ test("renaming the Mac updates authenticated projection and Bonjour without rota
     assert.equal(app.persisted().instanceId, identity);
     assert.equal((await app.state.listDevices())[0]?.id, deviceId);
     assert.equal(app.bonjour.inputs[app.bonjour.inputs.length - 1]?.displayName, "Studio Mac");
+  } finally {
+    await app.cleanup();
+  }
+});
+
+test("a paired device is never granted a capability the host's /server does not offer", async () => {
+  // No workspace API: none of the progress surfaces (tasks, agents, questions,
+  // app controls, skills) is served on this host.
+  const app = await fixture();
+  try {
+    await app.service.setEnabled(true);
+    const { bootstrap } = await app.service.beginPairing("lan");
+    const paired = await insecureJson<{ credential: string; capabilities: string[] }>(
+      app.persisted().lanPort,
+      "/api/aiden/v1/pairing/exchange",
+      {
+        method: "POST",
+        body: {
+          secret: bootstrap.secret,
+          deviceName: "Phone",
+          deviceType: "iphone",
+          clientVersion: "1",
+          acceptsProgressCapabilities: true,
+        },
+      },
+    );
+    assert.equal(paired.status, 200);
+    const server = await insecureJson<{ capabilities: string[]; serverCapabilities: string[] }>(
+      app.persisted().lanPort,
+      "/api/aiden/v1/server",
+      { headers: { authorization: `Bearer ${paired.body.credential}`, "aiden-protocol-version": "1" } },
+    );
+    assert.equal(server.status, 200);
+    assert.deepEqual(
+      paired.body.capabilities.filter((capability) => !server.body.serverCapabilities.includes(capability)),
+      [],
+    );
+    assert.deepEqual([...server.body.capabilities].sort(), [...paired.body.capabilities].sort());
   } finally {
     await app.cleanup();
   }
@@ -2047,6 +2119,26 @@ test("failed pairing removes only the new route when existing access stays enabl
   } finally { await f.cleanup(); }
 });
 
+test("a removed device is kept for Settings but neither counts as paired nor pins the connection method", async () => {
+  const f = await fixture({ tailscaleAssessment: { state: "owned" } });
+  try {
+    await f.service.setEnabled(true);
+    const issued = await f.state.issueDevice({ name: "Old phone", type: "iphone", clientVersion: "1" });
+    assert.equal((await f.service.status()).pairedDeviceCount, 1);
+    // A live phone could be stranded by a method change, so guided setup refuses one.
+    await assert.rejects(f.service.setupPairing("tailscale", await f.state.snapshot()), /saved connection/);
+    assert.equal(await f.state.revokeDevice(issued.device.id), true);
+    assert.equal((await f.service.status()).pairedDeviceCount, 0);
+    const listed = await f.state.listDevices();
+    assert.equal(listed.length, 1, "the removed phone stays listed");
+    assert.notEqual(listed[0]?.revokedAt, undefined);
+    // Nothing is left to strand, so the person may now switch to Tailscale.
+    const pairing = await f.service.setupPairing("tailscale", await f.state.snapshot());
+    assert.ok(pairing.qrPayload);
+    assert.equal((await f.state.snapshot()).connectionMode, "tailscale");
+  } finally { await f.cleanup(); }
+});
+
 test("guided setup never changes the mode of a saved private connection", async () => {
   const f = await fixture({ mode: "tailscale", tailscaleAssessment: { state: "owned" } });
   try {
@@ -2589,4 +2681,47 @@ test("a Remote enable that failed on a torn operations ledger succeeds once the 
   const ledger = await openAidenRemoteOperationLedger(store);
   assert.deepEqual(ledger.snapshot().entries, repaired.entries);
   assert.equal(JSON.parse(await fs.readFile(file, "utf8")).version, 1, "the repaired ledger is written back");
+});
+
+test("both Remote listeners register their ports as Aiden's own while they listen", async () => {
+  const app = await fixture("both");
+  try {
+    await app.service.setEnabled(true);
+    const lanPort = app.persisted().lanPort;
+    assert.equal(aidenLoopbackPorts.has(lanPort), true, "the LAN listener binds beyond loopback and still registers");
+    assert.equal(aidenLoopbackPorts.has(lanPort + 1), true, "the loopback companion registers");
+    await app.service.stopAndSettle();
+    assert.equal(aidenLoopbackPorts.has(lanPort), false);
+    assert.equal(aidenLoopbackPorts.has(lanPort + 1), false);
+  } finally {
+    await app.cleanup();
+  }
+});
+
+test("beginPairing distinguishes disabled Remote Access from an enabled service whose listeners are stopped", async () => {
+  const disabled = await fixture("lan");
+  try {
+    await assert.rejects(
+      disabled.service.beginPairing("lan"),
+      /Enable Aiden Remote before pairing a device\./u,
+    );
+  } finally {
+    await disabled.cleanup();
+  }
+
+  const stopped = await fixture({
+    mode: "both",
+    initial: (state) => {
+      state.enabled = true;
+    },
+  });
+  try {
+    // Listeners were never started (service.initialize() was not run).
+    await assert.rejects(
+      stopped.service.beginPairing("tailscale"),
+      /Aiden Remote is enabled, but its local service is not running\./u,
+    );
+  } finally {
+    await stopped.cleanup();
+  }
 });

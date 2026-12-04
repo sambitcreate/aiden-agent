@@ -15,6 +15,7 @@ function markAttribute(element: Element, name: string, on: boolean): void {
   else element.removeAttribute(name);
 }
 let watchedDocument: Document | null = null;
+let watchedListener: (() => void) | null = null;
 
 function visibilityObserver(): IntersectionObserver | null {
   if (typeof IntersectionObserver === "undefined") return null;
@@ -27,15 +28,39 @@ function visibilityObserver(): IntersectionObserver | null {
 }
 
 /** Keep `data-document-hidden` on the root in step with the window, once per document. */
-function watchDocumentVisibility(): void {
-  if (typeof document === "undefined" || watchedDocument === document) return;
+export function watchDocumentVisibility(): void {
+  if (
+    typeof document === "undefined" ||
+    !document.documentElement ||
+    typeof document.addEventListener !== "function" ||
+    watchedDocument === document
+  ) {
+    return;
+  }
   const current = document;
-  watchedDocument = current;
   const update = () =>
     markAttribute(current.documentElement, "data-document-hidden", current.visibilityState === "hidden");
+  watchedDocument = current;
+  watchedListener = update;
   update();
   current.addEventListener("visibilitychange", update);
 }
+
+/** Clear cached observer and document-visibility state between unit tests. */
+export function resetOffscreenPauseForTests(): void {
+  sharedObserver?.disconnect();
+  sharedObserver = null;
+  if (watchedDocument && watchedListener) {
+    watchedDocument.removeEventListener("visibilitychange", watchedListener);
+  }
+  if (watchedDocument?.documentElement) {
+    watchedDocument.documentElement.removeAttribute("data-document-hidden");
+  }
+  watchedDocument = null;
+  watchedListener = null;
+}
+
+watchDocumentVisibility();
 
 /**
  * Pause an element's animations while it is scrolled out of view

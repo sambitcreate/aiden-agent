@@ -37,7 +37,10 @@ import {
 import type { InlineVisualsMode } from "../../renderer/shared/appearance.js";
 import { createRenderUiTool, type RenderUiToolOptions } from "./aiden-ui-tool.js";
 import { checkGenerativeUiScripts, describeGenerativeUiScriptCheck } from "./generative-ui-script-check.js";
+import { displayedAssistantHtmlUsage } from "./generative-ui-usage.js";
 import { visualRoutingRule } from "./visual-routing.js";
+
+export { displayedAssistantHtmlUsage };
 
 export const GENERATIVE_UI_EXTENSION_ID = "aiden.gui.generative-ui";
 export const VISUALIZE_GUIDE_TOOL_NAME = "visualize_guide" as const;
@@ -75,25 +78,6 @@ export function shouldEnableGenerativeUiExtension(scope: GenerativeUiExtensionSc
     !scope.assistantMode &&
     !scope.excluded
   );
-}
-
-export function displayedAssistantHtmlUsage(
-  messages: readonly {
-    role: string;
-    htmlArtifacts?: readonly { size: number }[];
-  }[],
-): { bytes: number; count: number } {
-  let bytes = 0;
-  let count = 0;
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    for (const artifact of message.htmlArtifacts ?? []) {
-      if (!Number.isSafeInteger(artifact.size) || artifact.size < 1) continue;
-      bytes = Math.min(Number.MAX_SAFE_INTEGER, bytes + artifact.size);
-      count += 1;
-    }
-  }
-  return { bytes, count };
 }
 
 const ON_REQUEST_DRAWING_TOOLS: ReadonlySet<string> = new Set([RENDER_ARTIFACT_TOOL_NAME, RENDER_UI_TOOL_NAME]);
@@ -178,7 +162,7 @@ export interface GenerativeUiExtensionOptions {
   audience?: "remote";
   /**
    * The design canvas is offered this turn: screens and pages to iterate on go
-   * in `design/*.html` files there, so inline visuals stay small in-reply
+   * as live app routes or component cards there, so inline visuals stay small in-reply
    * charts and widgets.
    */
   designCanvas?: boolean;
@@ -368,7 +352,7 @@ export function createGenerativeUiExtensionRuntime(
       description:
         "Render an interactive HTML/CSS/JS visualization inline in the current Aiden chat, inside the reply at the point you call it. " +
         (designCanvas
-          ? "Use this only for small charts, diagrams, or widgets that support the reply; pages, screens, and UI mockups go on the design canvas as design/*.html files instead. "
+          ? "Use this only for small charts, diagrams, or widgets that support the reply; pages, screens, and UI mockups go on the design canvas as live app routes or component cards instead. "
           : designModeOffered
             ? "Use this for charts, diagrams, dashboards, interactive explainers, or a small UI sketch instead of huge Markdown tables; for whole pages, app screens or several design directions, ask to open design mode with design_mode instead. "
             : "Use this for charts, diagrams, dashboards, interactive explainers, or UI mockups instead of huge Markdown tables. ") +

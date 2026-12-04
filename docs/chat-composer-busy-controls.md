@@ -18,11 +18,11 @@ All three clients show the same control while a response runs: one accent pill w
 
 ## Shared admission
 
-Desktop Steer, Telegram `/steer`, and the Remote inputs route all enter Pi through `llmClient.admitChatRunInput`. The guidance is durable in the transcript before Pi accepts it, so a Mac restart cannot lose an accepted receipt; the run itself ends with the app, and a later delivery attempt is rejected as `run_not_active`. Desktop and Telegram do not keep a request-ID ledger: neither surface auto-retries, and Telegram does not resend edited `/steer` commands. This work is tracked by [Hermes-inspired Bot run control](plans/hermes-bot-run-control-plan.md).
+Desktop Steer, Telegram `/steer`, and the Remote inputs route all enter Pi through `llmClient.admitChatRunInput`. The guidance is durable in the transcript before Pi accepts it, so a Mac restart cannot lose an accepted receipt; the run itself ends with the app, and a later delivery attempt is rejected as `run_not_active`. Desktop and Telegram do not keep a request-ID ledger: neither surface auto-retries, and Telegram does not resend edited `/steer` commands.
 
 ## Steer and running subagents
 
-Pi delivers steering only after the current tool call returns, and a `subagent` call can run for many minutes. So an accepted Steer (from any of the three surfaces) also stops that response's subagents that are still running. The response itself keeps going: each stopped subagent comes back as interrupted, with a note that the user sent new guidance, and the model reads the guidance next. A subagent that already finished keeps its result. A `subagent` call made before the guidance is delivered (for example, a second call in the same model message) launches nothing and uses none of the response's subagent budget. Queue never stops subagents. Bot conversations steer through their own runtime and are not covered yet.
+In an ordinary desktop workspace chat with saved helper conversations, Steer lets Aiden answer while its running helpers continue. The combined results arrive when they finish. A pending steer before a helper call starts takes priority and the call launches nothing. Queue waits for the current response. On foreground runs without saved helper follow-ups, an admitted steer stops the running helpers and collects their partial work so the parent can read the guidance. Bots use their own runtime.
 
 ## Stop, failed responses and subagents
 

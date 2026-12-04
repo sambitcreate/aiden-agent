@@ -17,7 +17,7 @@
 
 import * as React from "react";
 import { toast } from "../components/ui";
-import { designCanvasApi } from "../lib/ipc";
+import { designCanvasApi } from "../lib/ipc-design";
 import {
   postToDesignPage,
   type DesignBridgeMessage,
@@ -173,34 +173,59 @@ export function usePageTextEdits({
     [editing, pageWindow],
   );
 
-  /** Writes one file edit back the other way; true when there was one to take. */
+  /** Undo and redo steps queued behind the writes and not yet finished, per direction. */
+  const queuedSteps = React.useRef({ undo: 0, redo: 0 });
+  /** Bumped when the history is forgotten, so a step already queued leaves the new history alone. */
+  const historyGeneration = React.useRef(0);
+
+  /**
+   * Writes one file edit back the other way; true when there was one to take.
+   * Steps run one at a time behind the writes. Each takes the edit on top of
+   * its stack when its turn comes and moves it to the other stack only once the
+   * file has it, so a step that can't save the canvas or reach main leaves the
+   * edit where it was and the next ⌘Z tries the same one. A step pressed before
+   * a canvas change forgot the history still writes the edit it was pressed for.
+   */
   const step = React.useCallback(
     (from: "undo" | "redo"): boolean => {
       const stack = history.current[from];
-      const edit = stack[stack.length - 1];
-      if (!edit) return false;
-      history.current = {
-        ...history.current,
-        [from]: stack.slice(0, -1),
-      };
-      const changes = from === "undo" ? reverseDesignTextChanges(edit.changes) : edit.changes;
+      const pressedFor = stack[stack.length - 1 - queuedSteps.current[from]];
+      if (!pressedFor) return false;
+      const generation = historyGeneration.current;
+      queuedSteps.current[from] += 1;
+      const current = () => historyGeneration.current === generation;
       void inTurn(async () => {
-        if (!(await flush().catch(() => false))) {
-          // Nothing was written, so the step stays where it was for another try.
-          history.current = { ...history.current, [from]: [...history.current[from], edit] };
-          toast.error("The canvas couldn't be saved, so the file wasn't changed. Try again in a moment.");
-          return;
-        }
-        const result = await designCanvasApi.editDesignText(chatId, edit.frameId, changes, edit.stamp).catch(() => null);
-        if (!result) {
-          toast.error("The page's file couldn't be changed.");
-        } else if (result.ok) {
-          const other = from === "undo" ? "redo" : "undo";
-          history.current = { ...history.current, [other]: [...history.current[other], edit] };
-          showWritten(edit.frameId, false);
-          toast(from === "undo" ? `Put back the words in ${fileName(edit.frameId)}.` : `Saved the words to ${fileName(edit.frameId)} again.`);
-        } else {
-          toast.error("The file changed since, so those words can't be put back.");
+        try {
+          const latest = history.current[from];
+          const edit = current() ? latest[latest.length - 1] : pressedFor;
+          if (!edit) return;
+          if (!(await flush().catch(() => false))) {
+            toast.error("The canvas couldn't be saved, so the file wasn't changed. Try again in a moment.");
+            return;
+          }
+          const changes = from === "undo" ? reverseDesignTextChanges(edit.changes) : edit.changes;
+          const result = await designCanvasApi.editDesignText(chatId, edit.frameId, changes, edit.stamp).catch(() => null);
+          if (!result) {
+            toast.error("The page's file couldn't be changed.");
+            return;
+          }
+          const now = history.current[from];
+          if (current() && now[now.length - 1] === edit) {
+            const other = from === "undo" ? "redo" : "undo";
+            history.current = {
+              ...history.current,
+              [from]: history.current[from].slice(0, -1),
+              ...(result.ok ? { [other]: [...history.current[other], edit] } : {}),
+            };
+          }
+          if (result.ok) {
+            showWritten(edit.frameId, false);
+            toast(from === "undo" ? `Put back the words in ${fileName(edit.frameId)}.` : `Saved the words to ${fileName(edit.frameId)} again.`);
+          } else {
+            toast.error("The file changed since, so those words can't be put back.");
+          }
+        } finally {
+          queuedSteps.current[from] -= 1;
         }
       });
       return true;
@@ -210,7 +235,10 @@ export function usePageTextEdits({
 
   /** A change on the canvas comes after the file edits, so ⌘Z goes to it first. */
   const forget = React.useCallback(() => {
-    if (history.current.undo.length > 0 || history.current.redo.length > 0) history.current = { undo: [], redo: [] };
+    if (history.current.undo.length > 0 || history.current.redo.length > 0) {
+      history.current = { undo: [], redo: [] };
+      historyGeneration.current += 1;
+    }
   }, []);
 
   return {

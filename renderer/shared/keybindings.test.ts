@@ -3,6 +3,7 @@ import test, { afterEach } from "node:test";
 import {
   acceleratorFromKeyboardEvent,
   applyKeybindingMutation,
+  detectedKeyboardPlatform,
   effectiveBinding,
   effectiveBindings,
   electronAcceleratorForPlatform,
@@ -11,6 +12,7 @@ import {
   migrateLegacyKeybindings,
   normalizeAccelerator,
   normalizeKeybindingOverrides,
+  prettyAccelerator,
   prettyAcceleratorForPlatform,
   repairKeybindingOverrides,
   setUnavailableCommandCapabilities,
@@ -139,6 +141,92 @@ test("Linux uses Control as the portable primary modifier", () => {
     ),
     "Command+K",
   );
+});
+
+function withNavigator(stub: unknown, run: () => void): void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  if (stub === undefined) {
+    Reflect.deleteProperty(globalThis, "navigator");
+  } else {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      writable: true,
+      value: stub,
+    });
+  }
+  try {
+    run();
+  } finally {
+    if (previous) {
+      Object.defineProperty(globalThis, "navigator", previous);
+    } else {
+      Reflect.deleteProperty(globalThis, "navigator");
+    }
+  }
+}
+
+test("detectedKeyboardPlatform reads navigator.userAgentData.platform, falls back to userAgent, and defaults to darwin without navigator", () => {
+  withNavigator(
+    {
+      userAgentData: { platform: "macOS" },
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64)",
+    },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "darwin");
+      assert.equal(prettyAccelerator("Command+K"), "⌘K");
+    },
+  );
+
+  withNavigator({ userAgentData: { platform: "iOS" }, userAgent: "" }, () => {
+    assert.equal(detectedKeyboardPlatform(), "darwin");
+  });
+
+  withNavigator(
+    {
+      userAgentData: { platform: "Linux" },
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "linux");
+      assert.equal(prettyAccelerator("Command+K"), "Ctrl+K");
+    },
+  );
+
+  withNavigator({ userAgentData: { platform: "Windows" }, userAgent: "" }, () => {
+    assert.equal(detectedKeyboardPlatform(), "other");
+  });
+
+  withNavigator(
+    { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36" },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "darwin");
+    },
+  );
+
+  withNavigator(
+    {
+      userAgentData: { platform: "" },
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+    },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "darwin");
+    },
+  );
+
+  withNavigator(
+    {
+      userAgentData: { platform: "" },
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+    },
+    () => {
+      assert.equal(detectedKeyboardPlatform(), "linux");
+    },
+  );
+
+  withNavigator(undefined, () => {
+    assert.equal(detectedKeyboardPlatform(), "darwin");
+    assert.equal(prettyAccelerator("Command+K"), "⌘K");
+  });
 });
 
 test("legacy global settings remain effective until overridden", () => {
@@ -664,4 +752,49 @@ test("quickChat.toggle defaults to Command+Shift+Space but yields to legacy glob
   });
   assert.equal(effectiveBinding("chat.search", repairedV1), "Command+Shift+Space");
   assert.equal(effectiveBinding("quickChat.toggle", repairedV1), null);
+});
+
+test("4c: designCanvas.find and chat.find share Command+F without a conflict", () => {
+  const bindings = effectiveBindings(undefined);
+  assert.doesNotThrow(() => validateEffectiveBindings(bindings));
+  assert.equal(bindings["designCanvas.find"], "Command+F");
+  assert.equal(bindings["chat.find"], "Command+F");
+});
+
+test("4c: designCanvas.find conflicts with every other chat and app command", () => {
+  for (const binding of ["Command+.", "Command+U", "Command+Shift+,"]) {
+    assert.throws(
+      () => applyKeybindingMutation(undefined, { commandId: "designCanvas.find", binding }),
+      (error) => error instanceof KeybindingValidationError && error.code === "conflict",
+      binding,
+    );
+  }
+});
+
+test("4c: with designLive unavailable designCanvas.find claims no shortcut", () => {
+  setUnavailableCommandCapabilities(["designLive"]);
+  assert.equal(effectiveBinding("designCanvas.find", undefined), null);
+  let overrides = applyKeybindingMutation(undefined, { commandId: "chat.find", binding: "Command+G" });
+  overrides = applyKeybindingMutation(overrides, { commandId: "chat.stop", binding: "Command+F" });
+  assert.equal(effectiveBinding("chat.stop", overrides), "Command+F");
+  assert.equal(overrides.commands["designCanvas.find"], undefined, "nothing saved for it");
+});
+
+test("4c: a saved chat command on Command+F keeps it, and designCanvas.find is saved disabled", () => {
+  const saved = {
+    version: 1,
+    commands: { "chat.find": { binding: "Command+G" }, "chat.stop": { binding: "Command+F" } },
+  };
+  const repaired = repairKeybindingOverrides(saved);
+  assert.equal(effectiveBinding("chat.stop", repaired), "Command+F");
+  assert.deepEqual(repaired.commands["designCanvas.find"], { disabled: true });
+  assert.equal(effectiveBinding("designCanvas.find", repaired), null);
+});
+
+test("4c: rebinding Find a frame onto ⌘. is refused as Stop reply's", () => {
+  const current = normalizeKeybindingOverrides(undefined);
+  assert.throws(
+    () => applyKeybindingMutation(current, { commandId: "designCanvas.find", binding: "Command+." }),
+    (error) => error instanceof KeybindingValidationError && error.code === "conflict" && /already used by Stop reply/u.test(error.message),
+  );
 });

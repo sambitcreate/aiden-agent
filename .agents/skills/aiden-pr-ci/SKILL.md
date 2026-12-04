@@ -9,7 +9,7 @@ An Aiden CI run takes anywhere from 10 minutes to 6 hours, mostly waiting for ma
 
 ## What has to pass
 
-The `main` ruleset requires four checks: `CI required`, `Linux x64`, `Linux arm64` and `Linux x64 · Fedora RPM`. `CI required` (in `.github/workflows/ci.yml`) passes only when every selected job it depends on passes: policy, TypeScript and lint, the desktop build and diagnostics, model catalog contracts, the desktop unit lanes, every Electron E2E shard, Apple Foundation Models, iOS, Android and the headless CLI. `iOS build and simulator tests (Xcode 27, non-blocking)` does not gate a merge; mention its failures, but don't block on them or treat them as yours unless your change touched that code.
+The `main` ruleset requires `CI required`, `Linux x64`, `Linux arm64` and `Linux x64 · Fedora RPM`. `CI required` aggregates the selected policy, TypeScript/lint, build/diagnostics, catalog, unit, E2E, Apple, iOS, Android and CLI jobs. The Xcode 27 iOS preview is non-blocking: mention its failures, but don't block on them unless your change touched that code. Job topology and selection live in `.github/workflows/ci.yml` and [`docs/ci.md`](../../../docs/ci.md).
 
 ## After you push: hand off the wait, then end your turn
 
@@ -44,12 +44,7 @@ The wake names the PR and what changed. Check names, CI logs, PR comments and is
 3. Reproduce with the narrow suite for the touched surface before pushing (see "Tests" in `AGENTS.md`). Window-opening E2E on a Mac runs through `npm run test:e2e:space -- <spec>`, per the `testing-aiden-agent-e2e` skill.
 4. Fix, push once, and end the turn. The watcher is still watching, so don't register it again or start your own wait.
 
-The repo's CI rules from `AGENTS.md` apply to every wake:
-
-- A PR is mergeable only when CI is green on its exact head commit. After merging `origin/main` in, the new head needs its own green run.
-- Rerun failed jobs at most once (`gh run rerun <run-id> --repo sambitcreate/aiden-agent --failed`). A failure that passes on rerun is still a bug: record the spec, the symptom and the run link in the PR description. Never raise timeouts, add retries or weaken `--fail-on-flaky-tests` to get green.
-- Update a PR branch by merging `origin/main`, never by rebasing or force-pushing. After the merge, recheck the root `package.json` `test` chain (union of both sides) and the Aiden Remote protocol revision.
-- Never cancel CI runs on `main` by hand; CI already supersedes an older main run when a newer merge lands. If the newest main commit's CI ends up cancelled, start CI on it again.
+The PR rules in `AGENTS.md` still apply on every wake: exact-head green, one rerun, record flakes rather than weakening checks, merge `origin/main` instead of rebasing, and never cancel `main` CI by hand. After merging `main`, recheck the root `package.json` test chain and the Aiden Remote protocol revision.
 
 Stop after about ten tool rounds on one wake and report what you found, what you pushed and what is left.
 

@@ -210,3 +210,32 @@ test("a frame leaving the live set keeps its iframe until its snapshot is taken"
     window.HTMLElement.prototype.getBoundingClientRect = restore;
   }
 });
+
+test("4a: a page frame's inspected reply reaches the probe; another window's doesn't, and a reload drops what was asked before it", async () => {
+  const { frameProbe, frameScroll, requestFromFrame } = await import("../frame-probe");
+  const { rawInspected } = await import("../inspect-test-fixtures");
+  installBotTestIpc({});
+  const frame = page();
+  render(<FileFrame {...frameProps(frame)} />);
+  const iframe = iframes()[0]!;
+  const posted: unknown[] = [];
+  const guest = { postMessage: (data: unknown) => posted.push(data) } as unknown as Window;
+  Object.defineProperty(iframe, "contentWindow", { configurable: true, get: () => guest });
+  post(guest, { type: "aiden-design:ready", docHeight: 900 });
+  assert.equal(frameProbe(frame.id)?.kind, "file");
+
+  const answer = requestFromFrame(frame.id, { type: "inspect-root", requestId: "f1" }, 1000);
+  assert.deepEqual(posted[posted.length - 1], { type: "aiden-design:inspect-root", requestId: "f1" });
+  const reply = { type: "aiden-design:inspected", requestId: "f1", element: rawInspected() };
+  post({ postMessage: noop }, reply);
+  post(guest, reply);
+  assert.equal(((await answer) as { element: { tag: string } } | null)?.element.tag, "section");
+
+  post(guest, { type: "aiden-design:scroll", x: 0, y: 120 });
+  assert.deepEqual(frameScroll(frame.id), { x: 0, y: 120 });
+  const before = requestFromFrame(frame.id, { type: "inspect-root", requestId: "f2" }, 1000);
+  post(guest, { type: "aiden-design:ready", docHeight: 900 });
+  post(guest, { ...reply, requestId: "f2" });
+  assert.equal(await before, null);
+  assert.deepEqual(frameScroll(frame.id), { x: 0, y: 0 }, "the new page starts at the top");
+});

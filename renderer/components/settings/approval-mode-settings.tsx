@@ -135,7 +135,7 @@ export function ApprovalModeSettings({ children }: { /** The rules page, under t
         title="When Aiden asks"
         hint={
           <InfoHint topic="approval modes">
-            Every Bot and workspace follows this, unless a workspace has its own in Workspace settings. Purchases, passwords and money always come to you.
+            Every Bot and workspace follows this, unless a workspace has its own in Workspace settings. Passwords and codes always come to you. Purchases and money do too, except in Never ask.
           </InfoHint>
         }
       >
@@ -212,7 +212,7 @@ export function ApprovalModeSettings({ children }: { /** The rules page, under t
         </Field>
         <Field
           label="Bot messaging"
-          description="Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Advanced tab."
+          description="Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab."
         >
           <div ref={messagingRow} className="flex">
             <Switch

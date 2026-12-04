@@ -84,6 +84,37 @@ test("a routine run has its own limit and also counts toward its Bot's month", (
   assert.match(spendingBlockMessage(ledger.block(run2, settings, NOW)!, "Ada"), /^Ada reached its \$10\.00 spending limit for this month\./u);
 });
 
+test("spend by Bot lists every Bot that spent this month, limit or not, most spent first", () => {
+  const ledger = new SpendingLedger();
+  const settings = { monthStartDay: 15 };
+  // Last month's spend and a chat's spend are not a Bot's month.
+  ledger.record({ kind: "bot", id: "ada" }, 30, settings, Date.UTC(2026, 9, 14, 23));
+  ledger.record(CHAT, 7, settings, NOW);
+  ledger.record({ kind: "bot", id: "ada" }, 1.5, settings, NOW);
+  ledger.record({ kind: "bot", id: "ada", run: "routine:t1:100" }, 0.5, settings, NOW);
+  ledger.record({ kind: "bot", id: "grace" }, 4, settings, NOW);
+  ledger.setBotLimit("grace", 25);
+  ledger.record({ kind: "bot", id: "idle" }, 0, settings, NOW);
+
+  const month = ledger.botMonthSpends(settings, NOW);
+  assert.deepEqual([month.periodStart, month.periodEnd], [Date.UTC(2026, 9, 15), Date.UTC(2026, 10, 15)]);
+  assert.deepEqual(
+    month.bots.map(({ botId, spentUsd, limitUsd }) => ({ botId, spentUsd: Math.round(spentUsd * 100) / 100, limitUsd })),
+    [
+      { botId: "grace", spentUsd: 4, limitUsd: 25 },
+      // A routine run counts toward its Bot's month; with no limit set, none applies.
+      { botId: "ada", spentUsd: 2, limitUsd: null },
+    ],
+  );
+  // The default limit applies to a Bot without its own.
+  assert.deepEqual(
+    ledger.botMonthSpends({ ...settings, botMonthUsd: 10 }, NOW).bots.map(({ botId, limitUsd }) => [botId, limitUsd]),
+    [["grace", 25], ["ada", 10]],
+  );
+  // A new month starts with nobody listed.
+  assert.deepEqual(ledger.botMonthSpends(settings, Date.UTC(2026, 10, 16)).bots, []);
+});
+
 test("the saved document survives a reload and drops anything malformed", () => {
   const ledger = new SpendingLedger();
   ledger.record(CHAT, 2, {}, NOW);
