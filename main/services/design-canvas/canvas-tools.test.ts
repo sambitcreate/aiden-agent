@@ -3254,3 +3254,34 @@ test("H7: canvas_update_frame sets and clears readyForDev on eligible frames, re
   const cleared = await call("canvas_update_frame", { id: placed.frame.id, readyForDev: false });
   assert.equal(cleared.frame.readyForDev, undefined);
 });
+
+test("H7: canvas_duplicate with variants strips readyForDev from variants while preserving it on the original", async (t) => {
+  const { call, store, workspace } = await setup(t);
+  await fs.mkdir(path.join(workspace, "design"), { recursive: true });
+  await fs.writeFile(path.join(workspace, "design", "hero.html"), "<h1>Hero</h1>");
+  const placed = await call("canvas_place_frame", { kind: "file", title: "Hero", path: "design/hero.html" });
+  const marked = await call("canvas_update_frame", { id: placed.frame.id, dark: true, readyForDev: true });
+  assert.equal(marked.frame.readyForDev.markedBy, "aiden");
+
+  const duped = await call("canvas_duplicate", {
+    id: placed.frame.id,
+    variants: [
+      { label: "Dark copy", dark: true },
+      { label: "Mobile", designWidth: 390 },
+    ],
+  });
+  assert.equal(duped.status, "duplicated");
+  const doc = await store.get("chat-1");
+  const variants = doc.frames.filter((entry) => entry.kind === "file" && entry.id !== placed.frame.id);
+  assert.equal(variants.length, 2);
+  for (const variant of variants) {
+    assert.equal(variant.readyForDev, undefined, "variant must not inherit readyForDev");
+  }
+  const read = await call("canvas_read", {});
+  const original = read.inView.find((entry: { id: string }) => entry.id === placed.frame.id);
+  assert.equal(original?.readyForDev?.markedBy, "aiden");
+  for (const variant of variants) {
+    const summary = [...read.inView, ...read.outsideFrames].find((entry: { id: string }) => entry.id === variant.id);
+    assert.equal(summary?.readyForDev, undefined);
+  }
+});
