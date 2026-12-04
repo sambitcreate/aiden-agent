@@ -832,3 +832,163 @@ test("F4: abort during capturePage rejects with AbortError and destroys window; 
   assert.equal(destroyed(), true);
   assert.equal(appInspectQueuedWorkspaces(), 0);
 });
+
+test("F4: execution order runs dark -> setContentSize -> settle -> probe -> capturePage, and setContentSize runs on text-only loads too", async () => {
+  const order: string[] = [];
+  const { window } = fakeWindow({
+    load: async () => void order.push("load"),
+    answer: (script) => {
+      if (script.includes('setAttribute("data-theme", "dark")')) order.push("dark");
+      else if (script.includes("requestAnimationFrame")) order.push("settle");
+      else if (script.startsWith("(async (window, target")) {
+        order.push("probe");
+        return probeAnswer;
+      }
+      return undefined;
+    },
+  });
+  window.setContentSize = () => void order.push("setContentSize");
+  window.webContents.capturePage = async () => {
+    order.push("capturePage");
+    return fakeSnapshotImage(1280, 800);
+  };
+  await runDesignInspect(
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: appFrame({ colorScheme: "dark" }),
+      target: { selector: "main > section" },
+      limit: 1,
+      picture: true,
+    },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.deepEqual(order, ["load", "dark", "setContentSize", "settle", "probe", "capturePage"]);
+
+  // Text-only inspect also calls setContentSize for Linux/X11 parity.
+  const textOrder: string[] = [];
+  const textWin = fakeWindow({
+    answer: (script) => (script.startsWith("(async (window, target") ? probeAnswer : undefined),
+  });
+  textWin.window.setContentSize = (w, h) => void textOrder.push(`resize:${w}x${h}`);
+  await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "main > section" }, limit: 1 },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => textWin.window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.deepEqual(textOrder, ["resize:1280x800"]);
+});
+
+test("F4: component card picture checks mount readiness and invalid-selector skips capturePage", async () => {
+  const BOARD_ORIGIN = "http://127.0.0.1:5174";
+  const componentFrame: DesignFrame = {
+    id: "card-1",
+    kind: "component",
+    title: "Primary",
+    x: 0,
+    y: 0,
+    w: 160,
+    h: 126,
+    appRoot: "web",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: "Primary",
+    viewport: { width: 320, height: 180 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
+  const liveWithBoard = {
+    ...servers("stopped"),
+    boards: {
+      snapshot: async () => ({
+        workspaceId: "ws-1",
+        boards: [
+          {
+            workspaceId: "ws-1",
+            appRoot: "web",
+            frameworkLabel: "Vite",
+            phase: "running" as const,
+            since: 1,
+            revision: 1,
+            runtime: "app-vite" as const,
+            origin: BOARD_ORIGIN,
+            port: 5174,
+          },
+        ],
+      }),
+      boardForOrigin: (origin: string) => (origin === BOARD_ORIGIN ? { workspaceId: "ws-1", appRoot: "web", server: "board" as const } : undefined),
+    },
+  };
+
+  // Mounted component card returns 1× screenshot.
+  const mountedWin = fakeWindow({
+    answer: (script) => (script.includes("#aiden-card-root") ? true : undefined),
+  });
+  mountedWin.window.webContents.capturePage = async () => fakeSnapshotImage(640, 360);
+  const mounted = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: componentFrame, limit: 1, picture: true },
+    {
+      servers: liveWithBoard,
+      registry,
+      inspectWindow: { createWindow: () => mountedWin.window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.ok("elements" in mounted && mounted.picture);
+  assert.equal(mounted.picture.width, 320);
+  assert.equal(mounted.picture.height, 180);
+
+  // Unmounted card skips capturePage and reports pictureError: "not-mounted".
+  let captured = 0;
+  const unmountedWin = fakeWindow({
+    answer: (script) => {
+      if (script.startsWith("(async (window, target")) return probeAnswer;
+      if (script.includes("#aiden-card-root")) return false;
+      return undefined;
+    },
+  });
+  unmountedWin.window.webContents.capturePage = async () => {
+    captured += 1;
+    return fakeSnapshotImage(320, 180);
+  };
+  const unmountedWithTarget = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: componentFrame, target: { selector: "button" }, limit: 1, picture: true },
+    {
+      servers: liveWithBoard,
+      registry,
+      inspectWindow: { createWindow: () => unmountedWin.window, zoomGate: openGate, quietMs: 1 },
+      resolveSource: async () => null,
+    },
+  );
+  assert.equal(captured, 0);
+  assert.ok("elements" in unmountedWithTarget);
+  assert.equal(unmountedWithTarget.pictureError, "not-mounted");
+
+  // Invalid selector skips capturePage completely.
+  const invalidWin = fakeWindow({
+    answer: (script) => (script.startsWith("(async (window, target") ? JSON.stringify({ error: "invalid-selector" }) : undefined),
+  });
+  let invalidCaptures = 0;
+  invalidWin.window.webContents.capturePage = async () => {
+    invalidCaptures += 1;
+    return fakeSnapshotImage(1280, 800);
+  };
+  const invalidRes = await runDesignInspect(
+    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "[[" }, limit: 1, picture: true },
+    {
+      servers: servers(),
+      registry,
+      inspectWindow: { createWindow: () => invalidWin.window, zoomGate: openGate, quietMs: 1 },
+    },
+  );
+  assert.deepEqual(invalidRes, { error: "invalid-selector" });
+  assert.equal(invalidCaptures, 0);
+});

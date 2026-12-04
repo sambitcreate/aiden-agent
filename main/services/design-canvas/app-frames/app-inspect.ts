@@ -24,6 +24,7 @@ import {
   APP_EXPORT_SETTLE_SCRIPT,
   AppExportTimeout,
   COMPONENT_SNAPSHOT_MAX_BYTES,
+  COMPONENT_SNAPSHOT_READY_SCRIPT,
   abortableSleep,
   appExportWindowOptions,
   encodeBoundedSnapshotPng,
@@ -241,7 +242,13 @@ async function captureInspectPicture(
  */
 async function loadAppRouteAndInspect(
   request: AppLoadRequest,
-  options: { script?: string; picture?: boolean },
+  options: {
+    script?: string;
+    picture?: boolean;
+    componentCard?: boolean;
+    /** When false for the probe text, skip capturing a picture that would be discarded. */
+    shouldCapturePicture?: (text: string) => boolean;
+  },
   registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null,
   signal: AbortSignal | undefined,
   deps: AppInspectWindowDeps,
@@ -272,10 +279,11 @@ async function loadAppRouteAndInspect(
             await window.loadURL(request.url);
             guard.markLoaded();
             if (inner.aborted) throw abortError();
+            // `prefers-color-scheme` follows `nativeTheme` here (matching the values probe);
+            // the frame's own dark toggle applies the three DOM scheme flags via APP_EXPORT_DARK_SCRIPT.
             if (request.colorScheme === "dark") await contents.executeJavaScript(APP_EXPORT_DARK_SCRIPT);
-            if (options.picture && !window.isDestroyed()) {
-              window.setContentSize?.(request.width, request.height);
-            }
+            // Post-load setContentSize bypasses Linux/X11's screen-bound creation clamp on every load.
+            if (!window.isDestroyed()) window.setContentSize?.(request.width, request.height);
             await waitForQuietNetwork({
               lastRequestAt: () => live?.lastExportRequest(contents.id),
               now: Date.now,
@@ -293,6 +301,15 @@ async function loadAppRouteAndInspect(
               text = typeof raw === "string" ? raw : "";
             }
             if (!options.picture) return { text };
+            if (options.shouldCapturePicture && !options.shouldCapturePicture(text)) {
+              return { text };
+            }
+            if (options.componentCard) {
+              if (inner.aborted) throw abortError();
+              const mounted = Boolean(await contents.executeJavaScript(COMPONENT_SNAPSHOT_READY_SCRIPT, false));
+              if (inner.aborted) throw abortError();
+              if (!mounted) return { text, pictureError: "not-mounted" };
+            }
             const captured = await captureInspectPicture(contents, { width: request.width, height: request.height }, inner, deps);
             return {
               text,
@@ -423,8 +440,14 @@ export async function runDesignInspect(
           ...(frame.colorScheme ? { colorScheme: frame.colorScheme } : {}),
         },
         {
-          ...(input.target ? { script: appInspectProbeScript(input.target, input.limit) } : {}),
+          ...(input.target
+            ? {
+                script: appInspectProbeScript(input.target, input.limit),
+                shouldCapturePicture: (text: string) => !("error" in parseAppInspectProbe(text)),
+              }
+            : {}),
           ...(input.picture ? { picture: true } : {}),
+          ...(isComponent ? { componentCard: true } : {}),
         },
         deps.registry,
         signal,

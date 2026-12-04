@@ -67,7 +67,7 @@ export type AppInspectPicture = {
   height: number;
 };
 
-export type AppInspectPictureError = "empty" | "too-large" | "failed";
+export type AppInspectPictureError = "empty" | "too-large" | "not-mounted" | "failed";
 
 export type AppInspectResult = {
   matched: number;
@@ -313,13 +313,30 @@ function frameLocation(frame: DesignFrame): string {
   return frame.route ?? "/";
 }
 
-function pictureStatusLine(result: AppInspectResult, pictureNote?: string): string | undefined {
+function pictureStatusLine(
+  result: AppInspectResult,
+  viewport: { width: number; height: number },
+  pictureNote?: string,
+): string | undefined {
   if (result.picture) {
-    return `Fresh 1× screenshot attached (${result.picture.width}×${result.picture.height} PNG).`;
+    const { width, height } = result.picture;
+    if (width === viewport.width && height === viewport.height) {
+      return `Fresh 1× screenshot attached (${width}×${height} PNG).`;
+    }
+    const scaleX = viewport.width / Math.max(1, width);
+    const scaleY = viewport.height / Math.max(1, height);
+    if (Math.abs(scaleX - scaleY) < 0.02) {
+      const pct = Math.max(1, Math.round((width / Math.max(1, viewport.width)) * 100));
+      return `Fresh screenshot attached (${width}×${height} PNG, scaled to ${pct}% of the ${viewport.width}×${viewport.height} viewport; multiply image coordinates by ${scaleX.toFixed(2)} for CSS pixels).`;
+    }
+    return `Fresh screenshot attached (${width}×${height} PNG for the ${viewport.width}×${viewport.height} viewport; multiply image x by ${scaleX.toFixed(2)} and y by ${scaleY.toFixed(2)} for CSS pixels).`;
   }
   if (pictureNote) return pictureNote;
   if (result.pictureError === "too-large") {
     return "No picture: the screenshot exceeded the 512 KiB size limit.";
+  }
+  if (result.pictureError === "not-mounted") {
+    return "No picture: the component card had not mounted.";
   }
   if (result.pictureError) {
     return "No picture: the frame could not be captured.";
@@ -343,7 +360,7 @@ export function formatDesignInspectAnswer(input: {
   const location = frameLocation(frame);
   const viewport = frame.viewport ?? APP_DEFAULT_VIEWPORT;
   const look = frame.colorScheme ?? "light";
-  const pictureLine = pictureStatusLine(result, pictureNote);
+  const pictureLine = pictureStatusLine(result, viewport, pictureNote);
   if (!target) {
     const lines = [`Frame ${frame.id}, ${location} at ${viewport.width}×${viewport.height} (${look}), a fresh load.`];
     if (pictureLine) lines.push(pictureLine);
@@ -389,6 +406,7 @@ export function formatDesignInspectAnswer(input: {
     `Frame ${frame.id}, ${location} at ${viewport.width}×${viewport.height} (${look}), a fresh load.`,
     fenceAsData("Page-reported element values", JSON.stringify(body, null, 2)),
     ...(pictureLine ? [pictureLine] : []),
+    ...(result.picture ? [PICTURE_DATA_LINE] : []),
     DESIGN_INSPECT_PAGE_DATA_LINE,
   ].join("\n");
 }
