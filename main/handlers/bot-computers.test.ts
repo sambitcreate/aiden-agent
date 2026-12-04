@@ -19,6 +19,7 @@ import {
 import { createBotComputerControl } from "../services/bot-computers/control.js";
 import { BotComputerTakenOverError, type BotComputerPointer } from "../services/bot-computers/types.js";
 import { registerBotComputerHandlers, type BotComputerHandlerDependencies } from "./bot-computers.js";
+import { BOT_COMPUTER_CHANNELS as LAZY_BOT_COMPUTER_CHANNELS } from "./bot-lazy-groups.js";
 
 const BOT = "bot:ada";
 
@@ -240,6 +241,13 @@ test("every channel is registered under the botComputers: prefix", () => {
   const { handlers } = setup();
   assert.deepEqual([...handlers.keys()].sort(), Object.values(BOT_COMPUTER_CHANNELS).sort());
   for (const channel of handlers.keys()) assert.ok(channel.startsWith("botComputers:"));
+});
+
+test("the lazy IPC group routes exactly the channels the registrar handles", () => {
+  // A channel the lazy group does not list never loads the registrar, so the
+  // renderer's call would fail before Bot computers start.
+  const { handlers } = setup();
+  assert.deepEqual([...LAZY_BOT_COMPUTER_CHANNELS].sort(), [...handlers.keys()].sort());
 });
 
 test("Set up returns at once and its progress arrives as coalesced status broadcasts", async () => {

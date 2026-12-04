@@ -130,6 +130,23 @@ test("Computer card joins Activity while the Bot has a computer, and a saved Com
   await waitFor(() => assert.equal(computerCard() === null, true, "the computer was removed"));
 });
 
+test("on the shared computer the Activity card names that computer and says when the Bot is waiting its turn", async () => {
+  openPanelOn("activity");
+  const shared = computer({ computerId: "shared", computerName: "Shared computer", shared: true, state: "running" });
+  await mountBotChat({ computers: [shared] });
+  await waitFor(() => assert.ok(computerCard()));
+  assert.equal(computerCard()!.getAttribute("aria-label"), "Shared computer", "other Bots use it too, so it is not named for this Bot");
+
+  act(() =>
+    emitBotTestNotification(
+      BOT_COMPUTERS_CHANGED_CHANNEL,
+      status([{ ...shared, activeBotId: "bot-2", queuePosition: 1, activity: "Ben is using Chromium" }]),
+    ),
+  );
+  await waitFor(() => assert.match(computerCard()!.textContent ?? "", /Waiting its turn \(#1\)/u));
+  assert.doesNotMatch(computerCard()!.textContent ?? "", /Ben is using Chromium/u, "another Bot's activity is not this Bot's");
+});
+
 test("a Computer view restored at launch never starts the computer; the person opening it from Activity does", async () => {
   openPanelOn("computer");
   const state = { computers: [computer()] };

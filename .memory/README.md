@@ -8,7 +8,7 @@ Subsystem-scoped operational playbooks and non-obvious engineering gotchas. Code
 
 | Playbook | Covers |
 | --- | --- |
-| [`bots.md`](bots.md) | Durable Bot runtime locks/deadlocks, capability fingerprints, APFS roots, pause/rules/plans/allow-list, Bot memory, messaging, routines, Telegram ingress, Bot browser credential boundary, Bot computers (Lume), Bot bubbles |
+| [`bots.md`](bots.md) | Durable Bot runtime locks/deadlocks, capability fingerprints, APFS roots, pause/rules/plans/allow-list, Bot memory, messaging, routines, Telegram ingress, Bot browser credential boundary, Linux Bot computers (Lume, shared FIFO lease, SSH screen tunnel), Bot bubbles |
 | [`pi-runtime-and-prompt-cache.md`](pi-runtime-and-prompt-cache.md) | Pi 1.6.0 pin/overrides, prompt-cache byte-stability, breakpoints, Codex transport, compaction continuations, tool loading, protected agent configs, foreground file bounds, timeline cap, usage/spending limits |
 | [`subagents-and-proactivity.md`](subagents-and-proactivity.md) | Subagent time limits & helper transcripts, `child_chats` lineage/taint/schema DoS bounds, `/goal` & `/until` window rounds, follow-through notices, keep-awake, PR follow, scheduled triggers, ask-user recaps |
 | [`desktop-lifecycle-and-teardown.md`](desktop-lifecycle-and-teardown.md) | Quit deadline budgets, hung-renderer unload guard, child-process/PTY teardown, Git display reads & worktree creation, missing workspace folders, atomic stores, split Remote stream journal, Settings → Storage |
