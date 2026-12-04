@@ -1050,7 +1050,7 @@ test("the Aiden home, onboarding, composer, schedules, and activity retain the r
   // The composer's own field carries out a keyboard ask, never the whole app.
   assert.match(
     chat,
-    /\.background\(AidenComposerFieldReach\(request: session\.keyboardRequest\)\)[\s\S]*?struct AidenComposerFieldReach: UIViewRepresentable/u,
+    /\.background\(AidenComposerFieldReach\(\s*request: session\.keyboardRequest(?:,\s*onFocusChange: onFocusChange)?\s*\)\)[\s\S]*?struct AidenComposerFieldReach: UIViewRepresentable/u,
   );
   assert.doesNotMatch(chat, /sendAction\(#selector\(UIResponder\.resignFirstResponder\)/u);
   assert.match(
