@@ -20,6 +20,7 @@ import type { configStore } from "./config-store.js";
 import type { displayImageArtifactStore } from "./display-image-artifact-store.js";
 import type { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import type { DesignCanvasCarry } from "./design-canvas/carry.js";
+import { REFUSED_DESIGN_MOVE_ERROR, type DesignRefusedWorkspaces } from "./design-canvas/refused-workspaces.js";
 import type { DesignChatCleanup } from "./design-canvas/cleanup.js";
 import type { ToolOutputStore } from "./tool-output-store.js";
 import {
@@ -142,8 +143,8 @@ export interface ChatApplicationDependencies {
   designStylesWatch?: { clearChat(chatId: string): void };
   /** Forgets the person's "Not now" on Aiden's design mode card once they open design mode themselves. */
   designModeConsent?: { forgetDecline(chatId: string): void };
-  /** True while an active window holds unpersisted refused Design canvas edits for `workspaceId`. */
-  hasRefusedDesignCanvas?: (workspaceId: string) => boolean;
+  /** Authoritative cross-window tracker of workspaces with refused Design canvas edits. */
+  designRefusedWorkspaces?: Pick<DesignRefusedWorkspaces, "has" | "beginMoveCommit">;
   /**
    * Tracks chat mutations that may reach Design canvas cleanup, carry, or entry
    * placement from admission through settlement so shutdown waits before
@@ -681,8 +682,8 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             }
           };
 
-          if (deps.hasRefusedDesignCanvas?.(oldWorkspaceId)) {
-            throw new Error("Resolve or discard the unsaved Design canvas error before moving this chat.");
+          if (deps.designRefusedWorkspaces?.has(oldWorkspaceId)) {
+            throw new Error(REFUSED_DESIGN_MOVE_ERROR);
           }
 
           // Only a chat's own hidden folder has scratch files to carry; a project
@@ -723,25 +724,33 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           }
 
           let wasEphemeral = false;
-          const updated = await deps.chatStore.attachChatToWorkspace(
-            chatId,
-            targetWorkspaceId,
-            async (chat) => {
-              assertAdmitted();
-              const liveSurface = chatSurface(chat);
-              if (liveSurface !== "regular" && liveSurface !== "ephemeral") {
-                throw new Error("Only regular or temporary chats can move to another workspace.");
-              }
-              if (persistedChatWorkspaceId(chat.workspaceId) !== oldWorkspaceId) {
-                throw new Error("This chat's workspace changed before it could move.");
-              }
-              if (deps.hasRefusedDesignCanvas?.(oldWorkspaceId)) {
-                throw new Error("Resolve or discard the unsaved Design canvas error before moving this chat.");
-              }
-              wasEphemeral = chat.ephemeral === true;
-              await options.assertCurrent?.(chat);
-            },
-          );
+          let releaseMoveCommit: (() => void) | undefined;
+          let updated: Chat;
+          try {
+            updated = await deps.chatStore.attachChatToWorkspace(
+              chatId,
+              targetWorkspaceId,
+              async (chat) => {
+                assertAdmitted();
+                const liveSurface = chatSurface(chat);
+                if (liveSurface !== "regular" && liveSurface !== "ephemeral") {
+                  throw new Error("Only regular or temporary chats can move to another workspace.");
+                }
+                if (persistedChatWorkspaceId(chat.workspaceId) !== oldWorkspaceId) {
+                  throw new Error("This chat's workspace changed before it could move.");
+                }
+                wasEphemeral = chat.ephemeral === true;
+                await options.assertCurrent?.(chat);
+                // Atomically verify no refusal exists and hold the move-commit barrier
+                // through the durable chat-store write so a concurrent invalid save cannot
+                // mark `oldWorkspaceId` while the workspace assignment is committing.
+                releaseMoveCommit = deps.designRefusedWorkspaces?.beginMoveCommit(oldWorkspaceId);
+              },
+            );
+          } finally {
+            releaseMoveCommit?.();
+            releaseMoveCommit = undefined;
+          }
           // Commit succeeded: keep copied files and the new No workspace folder from here on.
           committed = true;
           rollbackCopiedFiles = undefined;

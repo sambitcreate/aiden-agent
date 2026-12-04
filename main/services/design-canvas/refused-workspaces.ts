@@ -4,9 +4,12 @@
  *
  * Scoped per sender window so reload/crash/close clears only that window's
  * entries, while cross-window workspace mutations (such as Quick Chat attaching
- * a No-workspace chat to a project) consult `has(workspaceId)` before moving
- * or releasing the source workspace.
+ * a No-workspace chat to a project) acquire `beginMoveCommit(workspaceId)` to
+ * linearize against concurrent invalid saves.
  */
+
+export const REFUSED_DESIGN_MOVE_ERROR =
+  "Resolve or discard the unsaved Design canvas error before moving this chat.";
 
 export interface DesignRefusedWorkspaces {
   mark(sender: object, workspaceId: string): void;
@@ -14,10 +17,33 @@ export interface DesignRefusedWorkspaces {
   clearSender(sender: object): void;
   clearWorkspace(workspaceId: string): void;
   has(workspaceId: string): boolean;
+  /**
+   * Asserts `workspaceId` has no refused edits and opens a commit barrier until
+   * the returned release callback runs. While held, concurrent invalid saves
+   * targeting `workspaceId` wait on `waitForMoveCommit` before deciding whether
+   * to mark or return `moved`.
+   */
+  beginMoveCommit(workspaceId: string): () => void;
+  isMoveCommitting(workspaceId: string): boolean;
+  waitForMoveCommit(workspaceId: string): Promise<void>;
+}
+
+interface PendingCommit {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
 }
 
 export function createDesignRefusedWorkspaces(): DesignRefusedWorkspaces {
   const bySender = new Map<object, Set<string>>();
+  const committingMoves = new Map<string, Set<PendingCommit>>();
+
+  const has = (workspaceId: string): boolean => {
+    for (const workspaces of bySender.values()) {
+      if (workspaces.has(workspaceId)) return true;
+    }
+    return false;
+  };
+
   return {
     mark(sender, workspaceId) {
       let workspaces = bySender.get(sender);
@@ -42,11 +68,44 @@ export function createDesignRefusedWorkspaces(): DesignRefusedWorkspaces {
         if (workspaces.size === 0) bySender.delete(sender);
       }
     },
-    has(workspaceId) {
-      for (const workspaces of bySender.values()) {
-        if (workspaces.has(workspaceId)) return true;
+    has,
+    beginMoveCommit(workspaceId) {
+      if (has(workspaceId)) {
+        throw new Error(REFUSED_DESIGN_MOVE_ERROR);
       }
-      return false;
+      let resolve!: () => void;
+      const promise = new Promise<void>((res) => {
+        resolve = res;
+      });
+      const pending: PendingCommit = { promise, resolve };
+      let active = committingMoves.get(workspaceId);
+      if (!active) {
+        active = new Set();
+        committingMoves.set(workspaceId, active);
+      }
+      active.add(pending);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const current = committingMoves.get(workspaceId);
+        if (current) {
+          current.delete(pending);
+          if (current.size === 0) committingMoves.delete(workspaceId);
+        }
+        pending.resolve();
+      };
+    },
+    isMoveCommitting(workspaceId) {
+      const active = committingMoves.get(workspaceId);
+      return active !== undefined && active.size > 0;
+    },
+    async waitForMoveCommit(workspaceId) {
+      while (true) {
+        const active = committingMoves.get(workspaceId);
+        if (!active || active.size === 0) return;
+        await Promise.all([...active].map((entry) => entry.promise));
+      }
     },
   };
 }

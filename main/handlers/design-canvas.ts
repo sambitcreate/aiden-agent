@@ -555,7 +555,10 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   /** The window behind `event` (its `sender`), to know which chats a reset clears; null when unknown. */
   senderOf?(event: Event): object | null;
   /** Main-process tracker of workspaces whose canvas save was refused in an active window. */
-  refusedWorkspaces?: Pick<DesignRefusedWorkspaces, "mark" | "clear" | "clearSender">;
+  refusedWorkspaces?: Pick<
+    DesignRefusedWorkspaces,
+    "mark" | "clear" | "clearSender" | "isMoveCommitting" | "waitForMoveCommit"
+  >;
   /**
    * 5b (S238): the DESIGN.md watcher, gated by `appFrames.enabled` (unless AIDEN_DESIGN_LIVE=0).
    * Left out, `designCanvas:stylesWatch` answers unavailable.
@@ -809,8 +812,22 @@ export function registerDesignCanvasHandlers<Event>(deps: {
   });
 
   const defaultRefusalSender = {};
+  const refusalSenderEpochs = new WeakMap<object, number>();
   const refusalSenderOf = (event: Event): object =>
     deps.senderOf?.(event) ?? (event && typeof event === "object" ? (event as object) : defaultRefusalSender);
+  const trackRefusalSender = (event: Event, sender: object): (() => boolean) => {
+    const isDestroyed = () => {
+      const maybe = sender as { isDestroyed?: () => boolean };
+      return typeof maybe.isDestroyed === "function" && maybe.isDestroyed();
+    };
+    if (isDestroyed()) return () => false;
+    const epoch = refusalSenderEpochs.get(sender) ?? 0;
+    deps.whenSenderResets?.(event, "refused-workspaces", () => {
+      refusalSenderEpochs.set(sender, (refusalSenderEpochs.get(sender) ?? 0) + 1);
+      deps.refusedWorkspaces?.clearSender(sender);
+    });
+    return () => !isDestroyed() && (refusalSenderEpochs.get(sender) ?? 0) === epoch;
+  };
 
   deps.handle("designCanvas:save", async (event, chatId, doc, baseRevision, options) => {
     if (
@@ -820,11 +837,14 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     ) {
       throw new Error("Invalid canvas revision.");
     }
+    const sender = refusalSenderOf(event);
+    // Register reset cleanup and capture the document epoch BEFORE any await so a reload,
+    // crash, or destruction while `save` is in flight can never leave a stale refusal mark.
+    const senderStillCurrent = trackRefusalSender(event, sender);
     const { undoneRoutes, redoneRoutes, undoneCards, workspaceId: expected } = saveOptions(options);
     const chat = await requireChat(chatId);
     // One workspace for the whole save: the one this chat is in now.
     const workspaceId = designCanvasWorkspaceOf(chat);
-    const sender = refusalSenderOf(event);
     // The canvas the renderer is saving belongs to a workspace the chat has
     // since left: nothing is written, and the renderer drops those edits and
     // opens the canvas of the workspace the chat is in now.
@@ -850,9 +870,27 @@ export function registerDesignCanvasHandlers<Event>(deps: {
     if (result.ok) {
       deps.refusedWorkspaces?.clear(sender, workspaceId);
       deps.broadcast({ workspaceId, chatId: chat.id, revision: result.revision });
-    } else if (result.reason === "invalid") {
-      deps.refusedWorkspaces?.mark(sender, workspaceId);
-      deps.whenSenderResets?.(event, "refused-workspaces", () => deps.refusedWorkspaces?.clearSender(sender));
+    } else if (result.reason === "invalid" && deps.refusedWorkspaces) {
+      // Linearize against any concurrent chat move committing out of `workspaceId`:
+      // wait for the move commit barrier, re-read the chat's authoritative workspace,
+      // and only mark `workspaceId` if the chat stayed there and this sender is still current.
+      while (true) {
+        if (deps.refusedWorkspaces.isMoveCommitting(workspaceId)) {
+          await deps.refusedWorkspaces.waitForMoveCommit(workspaceId);
+        }
+        const liveChat = await deps.getChat(chat.id);
+        if (!liveChat) return result;
+        const liveWorkspaceId = designCanvasWorkspaceOf(liveChat);
+        if (liveWorkspaceId !== workspaceId) {
+          deps.refusedWorkspaces.clear(sender, workspaceId);
+          return { ok: false, reason: "moved", workspaceId: liveWorkspaceId } satisfies DesignCanvasSaveResult;
+        }
+        if (deps.refusedWorkspaces.isMoveCommitting(workspaceId)) continue;
+        if (senderStillCurrent()) {
+          deps.refusedWorkspaces.mark(sender, workspaceId);
+        }
+        break;
+      }
     }
     return result;
   });

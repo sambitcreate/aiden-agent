@@ -1485,7 +1485,7 @@ test("cross-window authority: Quick Chat cannot attach a No-workspace chat while
         return "carried";
       },
     },
-    hasRefusedDesignCanvas: (workspaceId) => refusedWorkspaces.has(workspaceId),
+    designRefusedWorkspaces: refusedWorkspaces,
     afterChatRemoved: async () => {
       removedOldWorkspace += 1;
     },
@@ -1541,4 +1541,252 @@ test("cross-window authority: Quick Chat cannot attach a No-workspace chat while
   assert.equal(attached.chat.workspaceId, wsProject.id);
   assert.equal(carried, 1);
   assert.equal(removedOldWorkspace, 1);
+});
+
+test("deferred invalid save interleaving with attach commit barrier returns moved without leaving a stale refusal", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-refused-race-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dirNoWs = path.join(root, "nows");
+  const dirProject = path.join(root, "project");
+  const canvasDir = path.join(root, "canvases");
+  await fs.mkdir(dirNoWs, { recursive: true });
+  await fs.mkdir(dirProject, { recursive: true });
+
+  const wsNoWs: Workspace = {
+    id: "nows-race",
+    name: "No workspace",
+    folderPath: dirNoWs,
+    permission: "ask",
+    noWorkspace: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const wsProject: Workspace = {
+    id: "ws-project",
+    name: "Project",
+    folderPath: dirProject,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let liveChat: Chat = {
+    id: "chat-race",
+    workspaceId: wsNoWs.id,
+    title: "Race chat",
+    providerId: "anthropic",
+    model: "claude-sonnet-4-5",
+    designMode: true,
+    messages: [{ id: "m1", role: "user", content: "hi", createdAt: 1 }],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const refusedWorkspaces = createDesignRefusedWorkspaces();
+  const baseStore = new DesignChatCanvases({
+    store: new DesignCanvasStore({ root: () => canvasDir }),
+    workspaceIdOf: async (id) => (id === liveChat.id ? (liveChat.workspaceId ?? null) : null),
+  });
+  let releaseDeferredSave: (() => void) | null = null;
+  let saveEntered!: () => void;
+  const saveEnteredPromise = new Promise<void>((res) => {
+    saveEntered = res;
+  });
+  const deferredStore: Pick<DesignChatCanvases, "get" | "save" | "update"> = {
+    get: baseStore.get.bind(baseStore),
+    update: baseStore.update.bind(baseStore),
+    save: async (...args) => {
+      saveEntered();
+      await new Promise<void>((res) => {
+        releaseDeferredSave = res;
+      });
+      return baseStore.save(...args);
+    },
+  };
+
+  const handlers = new Map<string, (event: { sender: object }, ...args: unknown[]) => unknown>();
+  registerDesignCanvasHandlers<{ sender: object }>({
+    enabled: () => true,
+    handle: (channel, handler) => {
+      handlers.set(channel, handler);
+    },
+    store: deferredStore,
+    broadcast: () => undefined,
+    getChat: async (id) => (id === liveChat.id ? liveChat : null),
+    grants: new DesignGrantRegistry(),
+    views: new DesignCanvasViews(),
+    senderOf: (event) => event.sender,
+    refusedWorkspaces,
+    workspaceRoot: async () => dirNoWs,
+    windowFor: () => null,
+    watcher: { set: async () => undefined, clear: () => undefined, ownWrite: () => () => undefined },
+    pickFile: async () => null,
+    saveFile: async () => null,
+    renderFrame: async () => new Uint8Array(),
+    artifactPreview: async () => undefined,
+    exportArtifactSource: async () => ({ saved: false, canceled: true }),
+    artifactHtml: async () => undefined,
+    artifactTitle: async () => undefined,
+  });
+
+  let enteredPostCheckWrite!: () => void;
+  const enteredPostCheckWritePromise = new Promise<void>((res) => {
+    enteredPostCheckWrite = res;
+  });
+  let releaseStoreWrite!: () => void;
+  const releaseStoreWritePromise = new Promise<void>((res) => {
+    releaseStoreWrite = res;
+  });
+
+  const application = fixture({
+    chatStore: {
+      get: async (id: string) => (id === liveChat.id ? liveChat : null),
+      getMeta: async (id: string) =>
+        id === liveChat.id
+          ? { id: liveChat.id, workspaceId: liveChat.workspaceId, title: liveChat.title, createdAt: 1, updatedAt: 1 }
+          : null,
+      list: async () => [{ id: liveChat.id, workspaceId: liveChat.workspaceId, title: liveChat.title, createdAt: 1, updatedAt: 1 }],
+      attachChatToWorkspace: async (_id: string, targetWorkspaceId: string, assertAllowed?: (current: Chat) => Promise<void>) => {
+        await assertAllowed?.(liveChat);
+        // Pause right after the final check returned and BEFORE the durable workspace write commits.
+        enteredPostCheckWrite();
+        await releaseStoreWritePromise;
+        liveChat = { ...liveChat, workspaceId: targetWorkspaceId };
+        return liveChat;
+      },
+    } as unknown as ChatApplicationDependencies["chatStore"],
+    configStore: {
+      getWorkspace: async (id: string) => (id === wsNoWs.id ? wsNoWs : id === wsProject.id ? wsProject : null),
+    } as ChatApplicationDependencies["configStore"],
+    designRefusedWorkspaces: refusedWorkspaces,
+  });
+
+  const mainWindow = { id: "main" };
+  const saveHandler = handlers.get("designCanvas:save")!;
+  const savePromise = Promise.resolve(
+    saveHandler({ sender: mainWindow }, liveChat.id, { version: 999 }, 0, { workspaceId: wsNoWs.id }),
+  );
+  await saveEnteredPromise;
+
+  const attachPromise = application.service.attachToWorkspace(liveChat.id, wsProject.id);
+  await enteredPostCheckWritePromise;
+  assert.equal(refusedWorkspaces.isMoveCommitting(wsNoWs.id), true);
+
+  // Release the invalid save while attach is paused between assertAllowed and the durable write.
+  releaseDeferredSave!();
+  await new Promise((res) => setTimeout(res, 10));
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), false, "invalid save waits on the commit barrier instead of marking mid-commit");
+
+  // Allow the durable write to commit: attach succeeds, save resolves `moved`, and no stale refusal remains.
+  releaseStoreWrite();
+  const [attached, saveResult] = await Promise.all([attachPromise, savePromise]);
+  assert.equal(attached.chat.workspaceId, wsProject.id);
+  assert.deepEqual(saveResult, { ok: false, reason: "moved", workspaceId: wsProject.id });
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), false);
+});
+
+test("deferred invalid save whose sender resets or is destroyed in flight never marks a stale workspace refusal", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-refused-dead-sender-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const canvasDir = path.join(root, "canvases");
+
+  const liveChat: Chat = {
+    id: "chat-dead-sender",
+    workspaceId: "nows-dead",
+    title: "Dead sender",
+    providerId: "anthropic",
+    model: "claude-sonnet-4-5",
+    designMode: true,
+    messages: [{ id: "m1", role: "user", content: "hi", createdAt: 1 }],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const refusedWorkspaces = createDesignRefusedWorkspaces();
+  const baseStore = new DesignChatCanvases({
+    store: new DesignCanvasStore({ root: () => canvasDir }),
+    workspaceIdOf: async () => "nows-dead",
+  });
+  let releaseSave: (() => void) | null = null;
+  let saveStarted: (() => void) | null = null;
+  const deferredStore: Pick<DesignChatCanvases, "get" | "save" | "update"> = {
+    get: baseStore.get.bind(baseStore),
+    update: baseStore.update.bind(baseStore),
+    save: async (...args) => {
+      saveStarted?.();
+      await new Promise<void>((res) => {
+        releaseSave = res;
+      });
+      return baseStore.save(...args);
+    },
+  };
+
+  const handlers = new Map<string, (event: { sender: object }, ...args: unknown[]) => unknown>();
+  const senderResets = new Map<object, Map<string, () => void>>();
+  registerDesignCanvasHandlers<{ sender: object }>({
+    enabled: () => true,
+    handle: (channel, handler) => {
+      handlers.set(channel, handler);
+    },
+    store: deferredStore,
+    broadcast: () => undefined,
+    getChat: async (id) => (id === liveChat.id ? liveChat : null),
+    grants: new DesignGrantRegistry(),
+    views: new DesignCanvasViews(),
+    senderOf: (event) => event.sender,
+    whenSenderResets: (event, key, reset) => {
+      let map = senderResets.get(event.sender);
+      if (!map) {
+        map = new Map();
+        senderResets.set(event.sender, map);
+      }
+      map.set(key, reset);
+    },
+    refusedWorkspaces,
+    workspaceRoot: async () => root,
+    windowFor: () => null,
+    watcher: { set: async () => undefined, clear: () => undefined, ownWrite: () => () => undefined },
+    pickFile: async () => null,
+    saveFile: async () => null,
+    renderFrame: async () => new Uint8Array(),
+    artifactPreview: async () => undefined,
+    exportArtifactSource: async () => ({ saved: false, canceled: true }),
+    artifactHtml: async () => undefined,
+    artifactTitle: async () => undefined,
+  });
+
+  const saveHandler = handlers.get("designCanvas:save")!;
+
+  // Case 1: Sender reloads/resets while `store.save` is awaiting.
+  const reloadedSender = { id: "reloaded", isDestroyed: () => false };
+  const started1 = new Promise<void>((res) => {
+    saveStarted = res;
+  });
+  const save1 = Promise.resolve(
+    saveHandler({ sender: reloadedSender }, liveChat.id, { version: 999 }, 0, { workspaceId: "nows-dead" }),
+  );
+  await started1;
+  // Reset fires BEFORE `store.save` resolves invalid.
+  for (const reset of senderResets.get(reloadedSender)?.values() ?? []) reset();
+  releaseSave!();
+  const res1 = (await save1) as { ok: boolean; reason?: string };
+  assert.equal(res1.ok, false);
+  assert.equal(res1.reason, "invalid");
+  assert.equal(refusedWorkspaces.has("nows-dead"), false, "reset during await prevents marking refusal");
+
+  // Case 2: Sender is destroyed while `store.save` is awaiting (even without an extra reset event).
+  let destroyed = false;
+  const dyingSender = { id: "dying", isDestroyed: () => destroyed };
+  const started2 = new Promise<void>((res) => {
+    saveStarted = res;
+  });
+  const save2 = Promise.resolve(
+    saveHandler({ sender: dyingSender }, liveChat.id, { version: 999 }, 0, { workspaceId: "nows-dead" }),
+  );
+  await started2;
+  destroyed = true;
+  releaseSave!();
+  const res2 = (await save2) as { ok: boolean; reason?: string };
+  assert.equal(res2.ok, false);
+  assert.equal(res2.reason, "invalid");
+  assert.equal(refusedWorkspaces.has("nows-dead"), false, "destroyed sender never leaves a stale refusal lock");
 });

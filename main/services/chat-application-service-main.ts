@@ -66,7 +66,7 @@ export const chatApplicationService = createChatApplicationService({
       peekLoadedSubsystem("designCanvas")?.designModeConsent.forgetDecline(chatId);
     },
   },
-  hasRefusedDesignCanvas: (workspaceId) => designRefusedWorkspaces.has(workspaceId),
+  designRefusedWorkspaces,
   // Tracked whichever way design mode turned on, so the chat's canvas writes wait for its claim.
   designPagesOnEntry: (chat, workspaceRoot) =>
     designCanvasLoader.run(
