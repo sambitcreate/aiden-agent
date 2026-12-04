@@ -50,7 +50,6 @@ function setup(options: {
       return result(...args);
     };
   const service = {
-    noticeStatus: record("noticeStatus", (audienceId) => ({ audienceId, acknowledged: false })),
     acknowledgeNotice: record("acknowledgeNotice", (audienceId, _ack, assertCurrent, ackOptions) => {
       (assertCurrent as () => void)();
       const after = options.noticeAfterAcknowledge;
@@ -193,17 +192,12 @@ test("Bot access update conflicts become refresh guidance instead of raw service
   );
 });
 
-test("the desktop one-time notice is read and acknowledged only as the desktop audience", async () => {
+test("the desktop one-time notice is acknowledged only as the desktop audience", async () => {
   const { calls, invoke, invokeFrom, audiences } = setup();
-  assert.deepEqual(await invoke("bots:getAccessNotice", "telegram:work:owner:1"), {
-    audienceId: DESKTOP,
-    acknowledged: false,
-  });
   assert.deepEqual(await invoke("bots:acknowledgeAccessNotice", ACKNOWLEDGEMENT), {
     audienceId: DESKTOP,
     acknowledged: true,
   });
-  assert.deepEqual(audiences("noticeStatus"), [DESKTOP]);
   assert.deepEqual(audiences("acknowledgeNotice"), [DESKTOP]);
   assert.deepEqual(calls[calls.length - 1]?.args[1], ACKNOWLEDGEMENT);
 

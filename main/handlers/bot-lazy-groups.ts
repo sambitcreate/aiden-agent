@@ -32,7 +32,6 @@ export const BOT_COMPUTER_CHANNELS = [
 ] as const;
 
 export const BOT_CHANNELS = [
-  "bots:getAccessNotice",
   "bots:acknowledgeAccessNotice",
   "bots:acceptFirstBotAccess",
   "bots:create",
@@ -52,7 +51,6 @@ export const BOT_CHANNELS = [
   "bots:withdraw",
   "bots:stop",
   "bots:createFromPreset",
-  "bots:createFirst",
   "bots:presetBots",
   "bots:introduce",
   "bots:connections:grant",

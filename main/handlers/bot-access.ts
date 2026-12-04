@@ -24,7 +24,6 @@ export interface BotAccessHandlerDependencies<Event> {
   handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
   service: Pick<
     BotApplicationService,
-    | "noticeStatus"
     | "acknowledgeNotice"
     | "createBot"
     | "capabilityCatalog"
@@ -79,7 +78,6 @@ export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependenc
     };
   };
 
-  deps.handle("bots:getAccessNotice", async () => service.noticeStatus(desktopAudienceId));
   deps.handle("bots:acknowledgeAccessNotice", async (event, input: unknown) => {
     const assertCurrent = ownerCheck(event);
     return service.acknowledgeNotice(

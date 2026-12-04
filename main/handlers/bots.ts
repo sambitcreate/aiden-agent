@@ -191,14 +191,6 @@ export function registerBotHandlers(): void {
     // "Stopping" in every open chat, on the Mac and on phones; taken back if the Stop fails.
     return stopWithIntents(botTurnIntents, botId, async () => (await botSessionRuntime()).stop(botId));
   });
-  // Onboarding's silent first Bot (plan §4.1): made once, a repeat returns it.
-  // It introduces itself only after the person presses Start using Aiden,
-  // which accepts its Full access (`bots:introduce`).
-  handle("bots:createFirst", async (_event, input: unknown) => {
-    if (input !== undefined) throw new Error("Invalid first Bot request.");
-    const { bot, created } = await botStarter().startFirst({ introduce: false });
-    return { bot, created };
-  });
   // Templates: which ones already made a Bot, so their detail offers Open.
   handle("bots:presetBots", async () => botStarter().presetBots());
   handle("bots:introduce", async (_event, id: unknown) => {

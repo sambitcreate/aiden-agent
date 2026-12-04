@@ -7,7 +7,8 @@ import { analyticsRegistryView } from "../../main/handlers/analytics";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import type { AnalyticsStatusView } from "../shared/analytics";
 import type { OnboardingSnapshot } from "../shared/onboarding";
-import { OnboardingFlow, waitForOnboardingActiveCheck } from "./onboarding-flow";
+import { OnboardingFlow } from "./onboarding-flow";
+import { waitForOnboardingActiveCheck } from "./onboarding-gate";
 import { Toaster } from "./ui";
 import { UsageDataNotice, UsageDataOnboardingRow, UsageDataSettings } from "./usage-data";
 

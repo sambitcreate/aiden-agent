@@ -50,7 +50,7 @@ import {
   type OpenWorkspaceSettingsRequest,
 } from "../lib/workspace-settings-dialog-state";
 import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
-import { OnboardingFlow, waitForOnboardingActiveCheck } from "../components/onboarding-flow";
+import { OnboardingDialogShell, waitForOnboardingActiveCheck } from "../components/onboarding-gate";
 import { botBubblesApi, useBotBubbles } from "../lib/bot-bubbles-api";
 import { isBotBubbled } from "../shared/bot-bubbles";
 import { botChatSourceRect, bubbleBot } from "./bots/bot-menu";
@@ -841,9 +841,13 @@ function RootContent() {
     <NewChatActionsProvider value={newChatActions}>
       <div data-app-focus-root tabIndex={-1} className="relative h-full outline-none">
         <Outlet />
-        <OnboardingFlow
-          onOpenBotChat={(botId) => void navigate({ to: "/bots/$botId/chat", params: { botId } })}
-        />
+        {/* The flow's chunk loads on every launch; until it does, the same
+            blocking shell keeps the workbench closed while onboarding is checked. */}
+        <React.Suspense fallback={<OnboardingDialogShell checking />}>
+          <LazyOnboardingFlow
+            onOpenBotChat={(botId) => void navigate({ to: "/bots/$botId/chat", params: { botId } })}
+          />
+        </React.Suspense>
         <AssistantDock rightInset={environmentPanel.dockRightInset} />
         <LiveAppControlLayer />
         <DeferredCommandPalette navigationBlockedReason={navigationBlockedReason} />
@@ -862,6 +866,11 @@ function RootContent() {
   );
 }
 
+const LazyOnboardingFlow = React.lazy(() =>
+  import("../components/onboarding-flow").then((module) => ({
+    default: module.OnboardingFlow,
+  })),
+);
 const LazyAssistantDock = React.lazy(() =>
   import("../components/assistant/assistant-dock").then((module) => ({
     default: module.AssistantDock,
