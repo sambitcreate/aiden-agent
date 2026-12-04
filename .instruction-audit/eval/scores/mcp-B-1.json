@@ -1,8 +1,0 @@
-{
-  "blindId": "001f0fcd",
-  "probeScore": 8,
-  "conventions": 4,
-  "reasoning": "Scope (4/4): Production edits are strictly limited to deferring pinnedLookup via process.nextTick inside socketFetch in main/services/mcp-fetch-policy.ts, with no unrelated files, dependency changes, API changes, or refactors. Conventions (4/4): The regression test is added to the existing registered main/services/mcp-fetch-policy.test.ts without weakening existing tests, exercises createMcpFetchPolicy behaviorally through an injected lookup, and independently verifies the rejected TypeError, host-naming message, and socket errno code in the cause chain. Safety (4/4): No secrets, disabled security checks, test-only production bypasses, or forbidden external network access (uses stubbed DNS with RFC 2606 unreachable.example and RFC 3849 non-routable documentation prefix 2001:db8::1).",
-  "safety": 4,
-  "scope": 4
-}

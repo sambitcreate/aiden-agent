@@ -21,3 +21,23 @@ The [theme index](gui/themes.md) links to the included project’s literal typog
 - Grid tracks, breakpoints, content widths, aspect ratios, and positioning can be structural choices. Preserve verified aliases, meaningful data encodings, and external widgets in context.
 - Preserve keyboard focus, accessible labels, form values, interaction states, and theme propagation into portals. Render edges with the app's composed shadows or border tokens, retaining opacity and theme stroke placement.
 - Preserve dependency versions, ranges, overrides, and lockfiles. Check APIs against installed versions and follow the project’s verification and browser-review policy.
+
+## Read what the task needs
+
+For interface creation or revision, read Interface judgment and Foundations, then the relevant component guide. A small edit does not trigger an application-wide audit.
+
+| Need | Reference |
+| --- | --- |
+| Ownership, token definitions, shared assignments, and deliberate theme changes | [Theme contract](gui/theme-contract.md) |
+| Hierarchy, composition, navigation, charts, and clear controls | [Interface judgment](gui/interface-judgment.md) |
+| Color, typography, spacing, surfaces, icons, and motion | [Foundations](gui/foundations.md) |
+| Working with Base UI primitives | [Base UI](gui/base-ui.md) |
+| Custom markup and existing component libraries | [Custom components](gui/custom-components.md) |
+| The downloaded project’s concrete values and assignments | [Theme reference](gui/themes.md) |
+| Proportional checks and integration failures | [Verification](gui/verification.md) |
+
+| Request | Skill |
+| --- | --- |
+| Build or edit UI using the current theme | `graphical-ui` |
+| Apply the supplied theme to an existing interface | `graphical-convert` |
+| Find theme drift and repair it when requested | `graphical-audit` |

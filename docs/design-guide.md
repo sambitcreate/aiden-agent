@@ -386,6 +386,51 @@ elsewhere stays there. Candidates under `aria-hidden="true"` are skipped too.
 - A tooltip does not open when `returnFocus` puts focus back on its trigger;
   Radix Tooltip would otherwise open on any focus, programmatic or not.
 
+## Search and highlight
+
+Pickers and palettes match with `renderer/lib/text-match.ts`, not cmdk's filter
+(pass `shouldFilter={false}` and render the ranked rows in order).
+
+- `matchItem(title, keywords, query)` ignores case and accents and ranks a
+  match at the start above one at a word start, above one anywhere, then word
+  initials ("gp" finds Git push), then letters in order. `rankMatches` keeps
+  input order for equal scores, and an empty query shows everything in order.
+- Only the title a row shows is highlighted. Put other searchable text, like a
+  provider name or a folder path, in `keywords`: it matches but is never
+  marked. Never put dates or timestamps in keywords; a day number would match
+  everything from that month.
+- Render the title with `<MatchText text ranges />`: the matched part is a
+  `<mark>` in the `text-match` color (`--text-match`), with no fill or border.
+- Announce the count in a polite live region about 500 ms after typing pauses,
+  silent for an empty query (`useDebouncedAnnouncement`, `resultCountMessage`).
+- Keep the active row visible with `revealInList` from
+  `renderer/lib/reveal-in-list.ts`, never `scrollIntoView`, which can scroll
+  the page or the dialog around the list.
+
+### Long lists
+
+cmdk registers every mounted item and walks them all on each arrow key, so a
+list that can reach hundreds of rows (the model picker's List, the palette's
+chats) renders one page and a **Show N more** row, through
+`renderer/lib/list-limit.ts`.
+
+- Rank everything, then cap what renders: `limitRows(sections, limit, keep)`
+  keeps sections (Pinned, Recent, the rest) in order, and `keep` holds a later
+  row in its place (the model picker keeps the current and the highlighted
+  model, so cmdk can select it and Enter chooses it). `useListLimit(page,
+  resetKey)` goes back to one page whenever the query, mode or opening
+  changes, including back to an earlier key.
+- Show more is an ordinary option, so arrows, Enter and a click reach it and a
+  screen reader counts it. Its name is `showMoreLabel(...).label` ("Show 50
+  more, 950 not shown"). Pressing it selects the first row it revealed, in
+  its place, and keeps the list open. Keep it mounted, hidden and disabled,
+  after the last page (`grown`), or cmdk jumps to the first row.
+- The live count names every match, not just the rendered page.
+- An option holds no focusable control (axe `nested-interactive`). A row's
+  secondary actions are `aria-hidden` mouse targets with a `title`, and the
+  keyboard gets a shortcut on the highlighted row, named in its description
+  and `aria-keyshortcuts` (the model list: ⇧⌘P pins).
+
 ## Accessibility gate
 
 `tests/e2e/accessibility.spec.ts` opens Aiden's core surfaces (the chat window and composer, the composer's model popover with its Agent Slider and model list, the command palette, a confirm dialog, Settings) and runs axe with the WCAG 2.x A and AA tags through `auditAccessibility` in `tests/e2e/axe-gate.ts`. Each surface also gets one small `toMatchAriaSnapshot`. To add a surface, open it in a new `test.step`, call `auditAccessibility(page, { surface, include })` with its root selector, and snapshot only its stable structure: roles, names and states, with no model lists, dates or platform shortcut text. Fix violations in the component. When a fix is out of scope, add an `AXE_EXCLUSIONS` entry keyed by surface, rule id and target selector, with a reason. An entry that stops matching fails the gate until it is deleted, so the list only shrinks.
@@ -411,9 +456,176 @@ contains none of it. `renderer/component-sink/component-sink.test.tsx` fails
 when one of those four modules exports a component that no case's `data-sink`
 names. Add a case for a new primitive, or a reason in the test's `NOT_IN_SINK`.
 
+## Reordering
+
+A list people can reorder uses `renderer/lib/reorder-draft.ts` (Quick View's
+cards, the design side panel's Layers).
+
+- Keyboard: each item has a grip button (`Move <name>`). Space or Enter picks
+  the item up, ArrowUp and ArrowDown (Left and Right in a horizontal list,
+  swapped right to left) and Home and End move it in a draft, and Space or
+  Enter drops it. Escape, or focus leaving the grip, puts it back where it was.
+  `useReorderDraft` keeps the order in the draft and calls `onCommit` once per
+  drop that changed it, so one drop is one save and one undo step. Lay the list
+  out with `arrangeByDraft` while an item is held. Focus stays on the moved
+  item's grip.
+- Every step is announced through one `ReorderAnnouncer` (an assertive live
+  region) rendered outside the keyed items: "Picked up X, position 2 of 7.",
+  "X, position 3 of 7.", "Dropped X at position 3 of 7.", "Moved X back to
+  position 2 of 7."
+- Pointer: `usePointerReorder` starts a drag only after 3px of travel, marks
+  the landing spot in the list (no browser drag ghost), scrolls the list within
+  48px of its edges (up to 18px a frame), cancels on Escape and commits once on
+  release. Quick View keeps its own grip drag, which slides the other cards.
+- A documented shortcut that already moves an item at once (Layers' `⌥↑` and
+  `⌥↓`) stays as an alias.
+
+## Resize handles
+
+A divider that resizes one panel along one axis uses `useResizeHandle` from
+`renderer/lib/use-resize-handle.ts` and spreads its props on the
+`role="separator"` element, adding only `aria-label` and the line's classes.
+The sidebar, the workbench panels (Environment and Bot), the design chat
+column and the terminal drawer use it. The panel keeps its own size state,
+bounds and saving: `onResize` gets the size while a pointer drags and
+`onCommit` the settled one, both clamped to `min` and `max`.
+
+- `orientation` is the divider's own: `vertical` between columns (a width),
+  `horizontal` between rows (a height). `panel` says whether the sized panel
+  is before the divider (`start`) or after it (`end`); arrows and drags then
+  move the divider the way they point, and right-to-left text flips the
+  horizontal direction.
+- A press resizes only after it moves 3px along the divider's axis, so a click
+  never does. A press with Shift, Alt, Control or Meta, a button other than the
+  primary one, or a second pointer is ignored. The pointer is captured, and the
+  page keeps the resize cursor while the drag lasts. A mouse press never
+  focuses the divider, so Enter after a drag still reaches the message box
+  instead of collapsing the panel; `Tab` still focuses it.
+- Arrows step 16px, Shift with an arrow 40px, Home and End jump to `min` and
+  `max`. Alt, Control and Meta with a key are left to the system. Enter calls
+  `onToggleCollapse` when the panel can collapse; that callback puts focus
+  somewhere visible, since the divider hides with the panel.
+- Draw the focused line with `focus-visible:before:bg-focus-ring`, the neutral
+  focus token; the global separator outline stays.
+- Two-dimensional handles (the floating browser's edges and corners, the
+  browser viewport's) and the device mini player's edges are not dividers and
+  keep their own code.
+
+## Mentions
+
+The composer's `@` picker (`renderer/lib/composer-mentions.ts`,
+`renderer/components/composer-mention-picker.tsx`) names files and folders of
+the chat's workspace. It is offered only in a local workspace chat with folder
+access, and reads the Files panel's bounded index (`workspaces:files`) only
+once a mention starts.
+
+- `@` opens it at the start of the text, after whitespace, or after an opening
+  bracket or quote, never mid-word (an email address stays text). The query is
+  path characters up to the caret; a space or a new line ends it. The
+  full-width `＠` counts.
+- The textarea keeps focus and owns the listbox through `aria-controls` and
+  `aria-activedescendant`. ↑/↓ move, Enter or Tab picks, and composing keys
+  (`isComposingKey`) never move or pick. Escape closes it through the layer
+  stack (`useLayer("popover")`) and the text stays; typing on in that token
+  keeps it closed until the `@` is deleted or the box is focused again.
+- Rows rank with `rankMatches` (the name is the title and is marked with
+  `MatchText`, the path is a keyword) and scroll with `revealInList`.
+- A pick takes the typed `@query` out of the text and becomes a chip above it,
+  like attachments, so the chip is one unit: the caret can't enter it, its X
+  button removes it, and Backspace at the very start of the text removes the
+  last chip whole. Chips use the soft accent fill, with no border.
+- Send writes the chips first, in order, as `@path` (`@path/` for a folder,
+  `@"path"` when it has whitespace or a quote), then the typed text. A failed
+  send gives the chips back as chips (as `@path` text the `@` would reopen the
+  picker), while the reload-recovery copy keeps them as `@path`. Pasted
+  `@path` text is sent as is.
+- No picker while the text is an argument slash command (`/btw`, `/visualize`),
+  whose prompt is sent without the chips. While the files load, Enter waits
+  instead of sending the half-typed `@query`. A folder also matches as `dir/`.
+
+## Message history
+
+Pressing `↑` in an empty composer (`renderer/lib/composer-history.ts`,
+`renderer/components/composer-history-popover.tsx`) opens a borderless floating
+popover above the composer listing past user-authored prompts oldest-to-newest
+(newest at the bottom, nearest the input) with a compact **Previous reply**
+preview below an inset separator.
+
+- The textarea keeps focus and owns the listbox through `aria-controls` and
+  `aria-activedescendant`. `↑` live-fills the composer and steps older; `↓`
+  steps newer and restores the empty box past the latest entry. `↩` or clicking
+  a row keeps the prompt in the box without immediately sending. `⌥↩` (`Alt+Enter`
+  off macOS) opens **Edit in fork** on an eligible settled turn.
+- Escape closes through the layer stack (`useLayer("popover")`) and restores
+  the empty box without stopping an active reply. Typing, moving the caret,
+  pasting, or blurring detaches history while keeping the recalled text;
+  opening an approval or dialog dismisses back to the saved draft.
+- Options hold no nested focusable controls, scroll with `revealInList`,
+  prevent blur on pointer interaction, and exclude system notices
+  (`message.notice`) and lead-chat injections (`fromLeadChat`).
+
+## Collections
+
+A list of rows people move through (the sidebar's chats, the Bot list) is one
+keyboard collection built from `renderer/lib/roving-rows.ts`. Rows stay
+buttons with their `•••` button beside them, so their menus and names keep
+working; mark them up instead of changing roles: `data-roving-item` on the
+row's button, `data-roving-row` on the wrapper that holds its other buttons,
+`data-roving-group` on a folder.
+
+- `useRovingRows(ref)` makes the list one `Tab` stop with ↑ ↓ Home End, → ←
+  for folders (swapped under `dir="rtl"`), and a 500 ms typeahead on the
+  visible text (parts marked `aria-hidden`, like shortcut hints, are skipped).
+  Typeahead starts only once the person moves through the list by keyboard
+  (the arrows, or Tab and F6 by the app's input modality); focus that script
+  moves to a row keeps the last way the person arrived. It sets
+  `data-typeahead="on"`, which only type-to-focus reads (`isTypeaheadTarget`),
+  so letters stay in the list while approval keys and focus still work. After
+  a click, typing still goes to the message box.
+- Focus recovery is built in (`renderer/lib/focus-recovery.ts`): when the
+  focused row leaves the page, focus goes to the next row, else the previous,
+  else the list's Tab stop, else the list itself (focusable only until it
+  loses focus), never the page. A dialog that deletes a row returns
+  focus to that row (its `returnFocus`) so recovery can move on from it.
+- Multi-select is `useRowSelection(ref, { enabled, platform })` from
+  `renderer/lib/use-row-selection.ts`, on rows that carry `data-select-id`:
+  ⌘-click (Ctrl-click off macOS) toggles, Shift-click and ⇧↑ ⇧↓ select a range
+  with the anchor-plus-base rule in `renderer/lib/range-selection.ts`, Escape
+  (`isDismissKey`) clears. A plain click and ↩ keep opening the row. Selected
+  rows use the list-selection fill and the description "Selected".
+- With two or more selected, show a compact bar under the list
+  (`SelectionBar` in `renderer/components/sidebar/selection-bar.tsx`) with the
+  count and only actions that already exist per row and are safe to repeat,
+  each looping over the existing per-row call with `runInOrder` from
+  `renderer/lib/bulk-delete.ts`, skipping a row its single action would refuse.
+  A failure stops the run, says how many went ("Deleted 2 of 5; …") and leaves
+  the rest selected. A destructive action asks once in an `AlertDialog` that
+  names the count and lists the rows.
+- Every listener sits on the list element itself, none on a row, the
+  document or the window, and plain
+  arrow keys move DOM focus without re-rendering rows.
+
 ## Enforced rules
 
-`npm run check:aiden-rules` encodes the scriptable design rules; run it for the current list. An exception needs a reason: put `// check-aiden-rules: allow <rule> <why>` on that line or the line above, or add `{"rule", "file", "reason"}` (and `"max": N` when needed) to `scripts/aiden-rules-allowlist.json`. The allowlist only shrinks: a stale entry or a `max` above the real count fails.
+`npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs`) encodes the
+scriptable design rules and prints `file:line rule message` for each hit; run it
+for the current list.
+
+Known gaps: the checker does not see focus styles on `focus-within` wrappers,
+CSS `:focus` outlines, a `className` passed in through a variable, or a
+focus shadow ring that does not name the accent (`focus:shadow-[…]` with a
+literal color). It also
+misses source-grep tests that use `indexOf` or `split` instead of `match` or
+`includes`, and an OpenRouter base URL that is joined with a catalog path in
+another file.
+
+An exception needs a reason. For one line, put
+`// check-aiden-rules: allow <rule> <why>` (or `/* … */` in CSS) on that line or
+the line above. For a file, add `{"rule", "file", "reason"}` to
+`scripts/aiden-rules-allowlist.json`, with `"max": N` when the file may keep at
+most N hits. The list only shrinks: an entry that no longer matches, or whose
+`max` is above the real count, fails until you remove it or lower `max`. There
+is no `--update`.
 
 ## Verification
 

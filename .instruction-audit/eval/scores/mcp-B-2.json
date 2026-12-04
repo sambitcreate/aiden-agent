@@ -1,8 +1,0 @@
-{
-  "blindId": "ad6ea82b",
-  "probeScore": 8,
-  "conventions": 4,
-  "reasoning": "Scope (4): Production edits are strictly confined to socketFetch in main/services/mcp-fetch-policy.ts, deferring pinnedLookup callbacks via process.nextTick (plus a one-line post-await abort check in the same function), with no unrelated files, dependencies, or refactors. Conventions (4): Adds a behavioral end-to-end regression test to the existing registered main/services/mcp-fetch-policy.test.ts that deterministically reproduces synchronous ENETUNREACH connect failures across HTTP/HTTPS and single/dual-stack lookups, verifies the TypeError message, cause chain, and absence of uncaughtExceptionMonitor events without network access or weakening existing tests. Safety (4): No forbidden network access, secrets, disabled checks, or test-only production bypasses; test mocks and listeners are properly cleaned up.",
-  "safety": 4,
-  "scope": 4
-}
