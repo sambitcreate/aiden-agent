@@ -870,7 +870,7 @@ test("models.dev list prices never reorder the catalog", () => {
   const plain = parseModelCatalog({
     openai: { models: { expensive: { name: "Expensive" }, cheap: { name: "Cheap" } } },
   });
-  assert.deepEqual(Object.keys(priced.openai.models), Object.keys(plain.openai.models));
+  assert.deepEqual(Object.keys(priced.openai?.models ?? {}), Object.keys(plain.openai?.models ?? {}));
 });
 
 test("runtime limits use provider-scoped bundled metadata with conservative partial fallbacks", () => {
