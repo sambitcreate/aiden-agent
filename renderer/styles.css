@@ -1895,6 +1895,13 @@ textarea {
   corner-shape: squircle;
 }
 
+/* Full-width interactive rows inside rounded Bot panel cards fill edge-to-edge and keep inset focus rings unclipped. */
+:root .bot-panel-row {
+  border-radius: 0;
+  corner-shape: round;
+  --keyboard-focus-offset: -2px;
+}
+
 /* Joined actions share one outer silhouette; their hover fills meet at square seams. */
 :root .squircle-action-group > [data-slot="button"] {
   border-radius: 0;

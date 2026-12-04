@@ -496,8 +496,8 @@ test("persisted and live chips share one transcript integration path", () => {
   const chips = source("./subagent-chips.tsx");
 
   assert.match(messages, /message\.subagents \? \(/u);
-  assert.match(messages, /<SubagentChips reference=\{message\.subagents\}/u);
-  assert.match(messages, /<SubagentChips runs=\{liveSubagents\}/u);
+  assert.match(messages, /<SubagentChips\s+reference=\{message\.subagents\}/u);
+  assert.match(messages, /<SubagentChips\s+runs=\{liveSubagents\}/u);
   assert.match(messages, /liveSubagents\.length > 0/u);
   assert.match(messages, /onOpen=\{onOpenSubagent\}/u);
   assert.doesNotMatch(chips, /aria-live=/u);

@@ -47,6 +47,8 @@ import type {
 } from "../../../renderer/shared/subagent-transcript.js";
 import { createForegroundSubagentPersistenceV2 } from "./subagent-foreground-persistence-v2.js";
 import type { ProductionSubagentRunStore } from "./subagent-run-store-production.js";
+import { loadHelperConversation } from "./subagent-follow-up.js";
+import { SubagentChatBatch } from "./subagent-chat-batch.js";
 import { createSubagentTool } from "./subagent-tool.js";
 import { SUBAGENT_PARENT_SECURITY_GUIDANCE, subagentRoleSystemPrompt } from "./role-catalog.js";
 import { normalizeSubagentModelText } from "./model-text.js";
@@ -101,7 +103,7 @@ test("completed-summary projection preserves supplementary characters at both cu
   }
 });
 import { createSubagentAuthorityV2, type SubagentAuthorityV2 } from "./authority-v2.js";
-import type { SubagentContextCapture } from "./forked-context.js";
+import { capturePersistedSubagentContext, type SubagentContextCapture } from "./forked-context.js";
 
 const TEST_SUPERVISOR_SCOPE = {
   chatId: "chat-test",
@@ -2066,7 +2068,7 @@ test("Phase 6B carries usage budgets across repeated model tool calls", async ()
   assert.equal(childRuns, 1);
 });
 
-test("Phase 6B telemetry budget exhaustion cancels and terminalizes the whole scheduler tree", async () => {
+test("an exhausted shared ceiling returns partial reports and seals further launches", async () => {
   const projector = new SubagentEventProjector({
     generationId: "generation-phase6b",
     chatId: TEST_SUPERVISOR_SCOPE.chatId,
@@ -2097,7 +2099,9 @@ test("Phase 6B telemetry budget exhaustion cancels and terminalizes the whole sc
     },
   });
 
-  await assert.rejects(supervisor.execute(request(["Over budget"])), /budget exhausted/u);
+  const answer = await supervisor.execute(request(["Over budget"]));
+  assert.match(answer, /shared output characters allowance was exhausted/u);
+  assert.match(answer, /Result for Over budget/u);
   assert.deepEqual(
     projector.snapshot().map(({ state }) => state),
     ["interrupted"],
@@ -2106,6 +2110,219 @@ test("Phase 6B telemetry budget exhaustion cancels and terminalizes the whole sc
     supervisor.execute(request(["Cannot reset"])),
     /generation tree budget exhausted.*new parent turn with narrower tasks/u,
   );
+});
+
+test("a scout can spend its share while two siblings finish and the parent receives all three reports", async () => {
+  const calls: string[] = [];
+  const supervisor = new SubagentSupervisor({
+    generationId: "generation-phase6b",
+    ...TEST_SUPERVISOR_SCOPE,
+    runtime: runtime(),
+    thinkingLevel: "high",
+    workspaceRoot: "/workspace",
+    permission: "full",
+    inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+    prepareRun: async ({ identity, contextRevision }) =>
+      phase6Prepared(
+        phase6Authority({
+          runId: identity.runId,
+          contextRevision,
+          delegate: false,
+        }),
+      ),
+    runChild: async (child) => {
+      const label = child.request.label;
+      calls.push(label);
+      child.telemetry?.usage(usageWithTokens(label === "Renderer" ? 22_000 : 1000));
+      if (label === "Renderer") {
+        assert.equal(child.signal?.aborted, true);
+        return {
+          role: "scout",
+          label,
+          status: "interrupted",
+          summary: "The menu handler drops the selected item.",
+        };
+      }
+      assert.equal(child.signal?.aborted, false);
+      return completed(label);
+    },
+  });
+  const result = await supervisor.execute(request(["Renderer", "Main", "Tests"]));
+  assert.deepEqual(calls.sort(), ["Main", "Renderer", "Tests"]);
+  assert.match(result, /Renderer[\s\S]*Status: interrupted[\s\S]*menu handler/u);
+  assert.match(result, /Main[\s\S]*Status: completed[\s\S]*Result for Main/u);
+  assert.match(result, /Tests[\s\S]*Status: completed[\s\S]*Result for Tests/u);
+});
+
+test("only a user-renewed single helper can continue after the shared ceiling", async () => {
+  const launches: string[] = [];
+  const supervisor = new SubagentSupervisor({
+    generationId: "generation-phase6b",
+    ...TEST_SUPERVISOR_SCOPE,
+    runtime: runtime(),
+    thinkingLevel: "high",
+    workspaceRoot: "/workspace",
+    permission: "full",
+    inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+    prepareRun: async ({ identity, contextRevision }) =>
+      phase6Prepared(
+        phase6Authority({
+          runId: identity.runId,
+          contextRevision,
+          delegate: false,
+        }),
+      ),
+    loadHelperContext: async (id) => ({
+      runId: id,
+      role: "scout",
+      label: "Original",
+      capture: capturePersistedSubagentContext({
+        id: TEST_SUPERVISOR_SCOPE.chatId,
+        updatedAt: 1,
+        messages: [{ role: "assistant", content: "Saved finding before the limit.", createdAt: 1 }],
+      }),
+    }),
+    runChild: async (child) => {
+      launches.push(child.request.label);
+      if (!child.request.previousRunId) child.telemetry?.usage(usageWithTokens(65_000));
+      else assert.match(JSON.stringify(child.context.messages), /Saved finding before the limit/u);
+      return completed(child.request.label);
+    },
+  });
+  await supervisor.execute(request(["Original"]));
+  const follow = {
+    tasks: [
+      {
+        role: "scout",
+        label: "Original",
+        task: "Check the earlier finding.",
+        previousRunId: "run-1",
+      },
+    ],
+  };
+  await assert.rejects(supervisor.execute(follow), /tree budget exhausted/u);
+  await assert.rejects(
+    supervisor.execute(request(["Different"]), undefined, true),
+    /tree budget exhausted/u,
+  );
+  assert.match(await supervisor.execute(follow, undefined, true), /Status: completed/u);
+  assert.deepEqual(launches, ["Original", "Original"]);
+});
+
+test("an older helper card resumes only its own linked rounds, including an old run without a transcript", async () => {
+  const saved = (runId: string, chatId: string, startedAt: number, summary: string) => ({
+    version: 1 as const,
+    groupId: "group",
+    generationId: "generation",
+    childId: runId,
+    runId,
+    chatId,
+    workspaceId: "workspace",
+    revision: 1,
+    role: "scout" as const,
+    label: "Notes",
+    taskPreview: "Review notes",
+    state: "completed" as const,
+    startedAt,
+    updatedAt: startedAt + 1,
+    finishedAt: startedAt + 1,
+    modelId: "model",
+    turns: 1,
+    tools: 0,
+    tokens: 0,
+    warnings: [],
+    terminalMarkdown: summary,
+  });
+  const runs = [
+    saved("first", "ours", 1, "Found the original issue."),
+    saved("same-label", "ours", 2, "Unrelated task."),
+    saved("second", "ours", 3, "Found a follow-up detail."),
+    saved("foreign", "other", 4, "Other chat data."),
+  ];
+  const checked: string[] = [];
+  const load = (id: string) =>
+    loadHelperConversation(
+      "ours",
+      id,
+      runs,
+      async (runId) => {
+        checked.push(runId);
+        return runId === "second"
+          ? {
+              version: 1,
+              runId,
+              revision: 2,
+              trimmed: false,
+              entries: [{ kind: "task", text: "Look again", previousRunId: "first" }],
+            }
+          : null;
+      },
+      new AbortController().signal,
+    );
+  const resumed = await load("first");
+  assert.equal(resumed.runId, "second");
+  const evidence = resumed.capture.messages.map((message) => message.content).join(" ");
+  assert.match(evidence, /original issue.*follow-up detail/su);
+  assert.doesNotMatch(evidence, /Unrelated|Other chat/u);
+  await assert.rejects(load("foreign"), /unavailable/u);
+  assert.ok(!checked.includes("foreign"));
+});
+
+test("steering delivers guidance while helpers finish, then delivers their ordered reports for synthesis", async () => {
+  const batch = new SubagentChatBatch();
+  let finish!: (value: string) => void;
+  const report = new Promise<string>((resolve) => {
+    finish = resolve;
+  });
+  const original = batch.run("audit", false, async () => report);
+  batch.userInput();
+  assert.match(await original, /still working/u);
+  const turn = {
+    message: assistant("I can answer that while the scouts work."),
+    context: { messages: [] },
+    newMessages: [],
+    toolResults: [],
+  };
+  const waitForSynthesis = batch.finishTurn(turn);
+  finish("Main: done. Renderer: partial evidence. Tests: done.");
+  assert.deepEqual(await waitForSynthesis, { action: "continue" });
+  const receipt = {
+    role: "toolResult" as const,
+    toolName: "subagent",
+    toolCallId: "audit",
+    content: [{ type: "text" as const, text: "working" }],
+    timestamp: 1,
+    isError: false,
+  };
+  const synthesis = batch.context({ messages: [receipt] });
+  assert.deepEqual(synthesis.messages[0]?.role === "toolResult" && synthesis.messages[0].content, [
+    { type: "text", text: await report },
+  ]);
+  assert.equal(await batch.finishTurn(turn), undefined);
+  assert.equal(
+    await batch.run("follow", true, async (_signal, renewed) => String(renewed)),
+    "true",
+  );
+  assert.equal(
+    await batch.run("automatic", true, async (_signal, renewed) => String(renewed)),
+    "false",
+  );
+  await batch.close();
+});
+
+test("an unconsumed steer prevents a stale helper call from launching", async () => {
+  const batch = new SubagentChatBatch();
+  batch.hasQueuedInput = () => true;
+  let launches = 0;
+  assert.match(
+    await batch.run("stale", false, async () => {
+      launches++;
+      return "";
+    }),
+    /before.*start/u,
+  );
+  assert.equal(launches, 0);
+  await batch.close();
 });
 
 test("one child failure is isolated and combined results stay bounded", async () => {

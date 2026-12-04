@@ -92,9 +92,9 @@ test("connector watches require explicit source discovery and keep the editor us
     { bot, templates: BOT_CONNECTOR_WATCH_TEMPLATES, rules: defaultBotRulesView(bot.id) },
   );
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  // Watches live in the side panel's Routines tab; the Bot's name opens the panel.
+  // Watches live in the side panel's Routines view; the Bot's name opens the panel.
   await page.getByRole("button", { name: "Inbox Helper settings" }).click();
-  await page.getByRole("tab", { name: "Routines", exact: true }).click();
+  await page.getByRole("button", { name: "Routine models", exact: true }).click();
   const group = page
     .getByRole("heading", { name: "Connected-app watches", exact: true })
     .locator("xpath=ancestor::section[1]");
@@ -337,9 +337,9 @@ test("an eligible Calendar watch supports preview, editing, pause, same-request 
       () => (globalThis as { calendarJourney?: CalendarJourneyState }).calendarJourney!,
     );
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  // Watches live in the side panel's Routines tab; the Bot's name opens the panel.
+  // Watches live in the side panel's Routines view; the Bot's name opens the panel.
   await page.getByRole("button", { name: "Calendar Helper settings" }).click();
-  await page.getByRole("tab", { name: "Routines", exact: true }).click();
+  await page.getByRole("button", { name: "Routine models", exact: true }).click();
   const group = page
     .getByRole("heading", { name: "Connected-app watches", exact: true })
     .locator("xpath=ancestor::section[1]");

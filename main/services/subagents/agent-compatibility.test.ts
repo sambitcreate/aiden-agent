@@ -62,6 +62,7 @@ async function reportBudgetFixture(
     now?: () => number;
     onEffect?: () => void;
     report?: () => AssistantMessage;
+    cachedInputTokens?: number;
     signal?: AbortSignal;
   } = {},
 ) {
@@ -77,7 +78,17 @@ async function reportBudgetFixture(
           )
         );
       }
-      return fauxAssistantMessage(fauxToolCall("inspect_fixture", {}), { stopReason: "toolUse" });
+      const message = fauxAssistantMessage(fauxToolCall("inspect_fixture", {}), {
+        stopReason: "toolUse",
+      });
+      if (options.cachedInputTokens) {
+        message.usage = {
+          ...EMPTY_USAGE,
+          cacheRead: options.cachedInputTokens,
+          totalTokens: options.cachedInputTokens,
+        };
+      }
+      return message;
     }),
   );
   const registry = new SubagentRuntimeRegistry();
@@ -154,6 +165,18 @@ test("reporting consumes remaining tool and wall-clock budgets without extending
     assert.match(result.warning ?? "", scenario.warning);
     assert.match(result.summary, /acceptance checks remain unrun/u);
   }
+});
+
+test("cached context consumption reserves a text report while the scout still has turns available", async () => {
+  const { result, core, effects } = await reportBudgetFixture({
+    cachedInputTokens: 400,
+    policy: { maxTokens: 1_000, maxTurns: 8 },
+  });
+  assert.equal(effects, 1);
+  assert.equal(core.state.callCount, 2);
+  assert.equal(result.status, "interrupted");
+  assert.match(result.warning ?? "", /token allowance/u);
+  assert.match(result.summary, /fixture reads settled/u);
 });
 
 test("a chat helper near its safety net keeps working instead of reserving a report turn", async () => {

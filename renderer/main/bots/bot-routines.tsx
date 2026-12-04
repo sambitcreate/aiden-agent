@@ -1,7 +1,8 @@
 import * as React from "react";
-import { AlarmClock, CalendarClock, ChevronRight, Plus, RotateCcw } from "lucide-react";
+import { AlarmClock, CalendarClock, ChevronRight, Clock, Plus, RotateCcw } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Text, toast } from "../../components/ui";
+import { Button, Switch, Text, toast } from "../../components/ui";
+import { returnFocus } from "../../lib/focus-return";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { botWakeUpWhen } from "../../shared/bot-wake-ups";
@@ -37,6 +38,12 @@ export function BotRoutines({
   });
   const [editing, setEditingState] = React.useState<Editing>(null);
   const [editorSession, setEditorSession] = React.useState(0);
+  const [togglingIds, setTogglingIds] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [cancellingIds, setCancellingIds] = React.useState<ReadonlySet<string>>(() => new Set());
+  const togglingRef = React.useRef<Set<string>>(new Set());
+  const cancellingRef = React.useRef<Set<string>>(new Set());
+  const sectionRef = React.useRef<HTMLElement>(null);
+  const addButtonRef = React.useRef<HTMLButtonElement>(null);
   const setEditing = (next: Editing) => {
     if (next !== null) setEditorSession((value) => value + 1);
     setEditingState(next);
@@ -45,6 +52,7 @@ export function BotRoutines({
   const key = botRoutinesKey(bot.id);
   // The editor's answer is placed in the list at once; the reread follows in the background.
   const placeSaved = (saved: BotRoutine) => {
+    void qc.cancelQueries({ queryKey: key });
     qc.setQueryData<BotRoutine[]>(key, (current) => {
       const rows = current ?? [];
       return rows.some((row) => row.id === saved.id)
@@ -54,46 +62,92 @@ export function BotRoutines({
     void qc.invalidateQueries({ queryKey: key });
   };
   const dropDeleted = (id: string) => {
+    void qc.cancelQueries({ queryKey: key });
     qc.setQueryData<BotRoutine[]>(key, (current) => current?.filter((row) => row.id !== id));
     void qc.invalidateQueries({ queryKey: key });
+  };
+
+  const toggleEnabled = async (routine: BotRoutine, enabled: boolean) => {
+    if (togglingRef.current.has(routine.id)) return;
+    togglingRef.current.add(routine.id);
+    setTogglingIds(new Set(togglingRef.current));
+    await qc.cancelQueries({ queryKey: key });
+    qc.setQueryData<BotRoutine[]>(key, (current) =>
+      current?.map((row) => (row.id === routine.id ? { ...row, enabled } : row)),
+    );
+    try {
+      const saved = await botsApi.routines.update({
+        botId: bot.id,
+        id: routine.id,
+        expectedUpdatedAt: routine.updatedAt,
+        enabled,
+      });
+      placeSaved(saved);
+    } catch (error) {
+      qc.setQueryData<BotRoutine[]>(key, (current) =>
+        current?.map((row) =>
+          row.id === routine.id && row.updatedAt === routine.updatedAt
+            ? { ...row, enabled: routine.enabled }
+            : row,
+        ),
+      );
+      toast.error(userFacingErrorMessage(error, `Aiden couldn’t update ${routine.name}.`));
+    } finally {
+      togglingRef.current.delete(routine.id);
+      setTogglingIds(new Set(togglingRef.current));
+      void qc.invalidateQueries({ queryKey: key });
+    }
   };
 
   // A wake-up the Bot set for itself has no editor: Cancel is the one action.
   // It leaves the list at once and comes back if main refuses.
   const cancelWakeUp = async (routine: BotRoutine) => {
-    const before = qc.getQueryData<BotRoutine[]>(key);
+    if (cancellingRef.current.has(routine.id)) return;
+    cancellingRef.current.add(routine.id);
+    setCancellingIds(new Set(cancellingRef.current));
+    await qc.cancelQueries({ queryKey: key });
     qc.setQueryData<BotRoutine[]>(key, (current) =>
       current?.filter((row) => row.id !== routine.id),
+    );
+    requestAnimationFrame(() =>
+      returnFocus([() => addButtonRef.current, () => sectionRef.current], { region: null }),
     );
     try {
       await botsApi.routines.delete({ botId: bot.id, id: routine.id });
     } catch (error) {
-      qc.setQueryData(key, before);
+      qc.setQueryData<BotRoutine[]>(key, (current) => {
+        const rows = current ?? [];
+        return rows.some((row) => row.id === routine.id) ? rows : [...rows, routine];
+      });
       toast.error(userFacingErrorMessage(error, "Aiden couldn’t cancel that wake-up."));
     } finally {
+      cancellingRef.current.delete(routine.id);
+      setCancellingIds(new Set(cancellingRef.current));
       void qc.invalidateQueries({ queryKey: key });
     }
   };
 
   const titleId = `routines-${bot.id}`;
-  const rowClass =
-    "relative flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left outline-none transition-colors duration-150 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none";
+  const rowSeparator =
+    "relative after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator";
+  const rowClass = `bot-panel-row ${rowSeparator} flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left outline-none transition-colors duration-150 hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring motion-reduce:transition-none`;
 
   return (
     <section
+      ref={sectionRef}
+      tabIndex={-1}
       aria-labelledby={titleId}
-      className={compact ? "settings-group mb-5" : "settings-group mb-7"}
+      className={compact ? "settings-group mb-5 outline-none" : "settings-group mb-7 outline-none"}
     >
-      <h2
-        id={titleId}
-        className={
-          compact
-            ? "settings-group-title mb-2 px-4 text-strong text-primary"
-            : "settings-group-title mb-3 px-4 text-large-strong text-primary"
-        }
-      >
-        Routines
-      </h2>
+      {compact ? (
+        <h3 id={titleId} className="settings-group-title mb-2 px-4 text-strong text-primary">
+          Scheduled
+        </h3>
+      ) : (
+        <h2 id={titleId} className="settings-group-title mb-3 px-4 text-large-strong text-primary">
+          Routines
+        </h2>
+      )}
       <div className="settings-group-card overflow-hidden rounded-card bg-well">
         {routines.isLoading ? (
           <div
@@ -114,7 +168,16 @@ export function BotRoutines({
             <Text as="p" variant="small" color="secondary">
               Aiden couldn’t load {bot.name}’s routines.
             </Text>
-            <Button size="small" variant="filled" onClick={() => void routines.refetch()}>
+            <Button
+              size="small"
+              variant="filled"
+              onClick={() => {
+                void routines.refetch();
+                returnFocus([() => addButtonRef.current, () => sectionRef.current], {
+                  region: null,
+                });
+              }}
+            >
               <RotateCcw /> Try again
             </Button>
           </div>
@@ -144,9 +207,9 @@ export function BotRoutines({
         ) : (
           <ul aria-label="Routines">
             {list.map((routine) => (
-              <li key={routine.id} className="flex min-w-0 items-center">
+              <li key={routine.id} className={`${rowSeparator} flex min-w-0 items-center`}>
                 {routine.wakeUp ? (
-                  <div className="relative flex w-full min-w-0 items-center gap-3 px-4 py-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator">
+                  <div className="flex w-full min-w-0 items-center gap-3 px-4 py-3">
                     <AlarmClock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-strong text-primary">
@@ -167,6 +230,7 @@ export function BotRoutines({
                       <Button
                         size="small"
                         variant="filled"
+                        disabled={cancellingIds.has(routine.id)}
                         onClick={() => void cancelWakeUp(routine)}
                       >
                         Cancel
@@ -174,7 +238,13 @@ export function BotRoutines({
                     ) : null}
                   </div>
                 ) : (
-                  <button type="button" className={rowClass} onClick={() => setEditing(routine)}>
+                  <button
+                    type="button"
+                    disabled={togglingIds.has(routine.id)}
+                    className="bot-panel-row flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2 text-left outline-none transition-colors duration-150 hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-70 motion-reduce:transition-none"
+                    onClick={() => setEditing(routine)}
+                  >
+                    <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-strong text-primary">
                         {routine.name}
@@ -192,21 +262,29 @@ export function BotRoutines({
                         </span>
                       ) : null}
                     </span>
-                    <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
                   </button>
                 )}
-                {!routine.wakeUp && (
-                  <BotRoutineModelButton
-                    botId={bot.id}
-                    routineId={routine.id}
-                    routineName={routine.name}
-                  />
-                )}
+                {!routine.wakeUp ? (
+                  <div className="flex shrink-0 items-center gap-1 pr-3">
+                    <BotRoutineModelButton
+                      botId={bot.id}
+                      routineId={routine.id}
+                      routineName={routine.name}
+                    />
+                    <Switch
+                      checked={routine.enabled}
+                      disabled={togglingIds.has(routine.id)}
+                      aria-label={`Enable ${routine.name}`}
+                      onCheckedChange={(next) => void toggleEnabled(routine, next)}
+                    />
+                  </div>
+                ) : null}
               </li>
             ))}
           </ul>
         )}
         <button
+          ref={addButtonRef}
           type="button"
           className={`${rowClass} after:hidden`}
           onClick={() => setEditing("new")}
@@ -235,6 +313,7 @@ export function BotRoutines({
         }}
         onSaved={placeSaved}
         onDeleted={dropDeleted}
+        returnFocus={() => addButtonRef.current ?? sectionRef.current}
       />
     </section>
   );

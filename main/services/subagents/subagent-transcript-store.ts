@@ -208,10 +208,11 @@ export function createSubagentTranscriptFactory(
   store: SubagentTranscriptStore,
   options: SubagentTranscriptFactoryOptions = {},
 ): SubagentTranscriptFactory {
-  return ({ runId, chatId, task }) =>
+  return ({ runId, chatId, task, previousRunId }) =>
     new SubagentTranscriptRecorder({
       runId,
       task,
+      previousRunId,
       onError: options.onError,
       sink: {
         persist: (transcript, final) => store.write(chatId, transcript, { durable: final }),

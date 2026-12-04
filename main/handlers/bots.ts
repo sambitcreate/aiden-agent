@@ -5,7 +5,7 @@ import { registerBotApprovalDecisionHandler } from "./bot-approvals.js";
 import { botPlans } from "../services/bot-plans/plans-main.js";
 import { answerBotAccessRequest } from "../services/bot-runtime/bot-access-requests-main.js";
 import { publicBotApprovalPrompt } from "../services/bot-runtime/bot-approvals.js";
-import { BrowserWindow, handleIpc, ipcMain, logger, powerMonitor } from "../platform.js";
+import { BrowserWindow, handleIpc, ipcMain, logger, powerMonitor, shell } from "../platform.js";
 import { setBotChatInFrontProbe } from "../services/bot-delivery/in-front.js";
 import { chatStore } from "../services/chat-store.js";
 import { botApplicationService } from "../services/bot-application-service-main.js";
@@ -57,7 +57,12 @@ import { botRules } from "../services/bot-rules/store-main.js";
 import { botMemoryService } from "../services/bot-memory/bot-memory-main.js";
 import { registerBotBrowserHandlers } from "./bot-browser.js";
 import { registerBotFileHandlers } from "./bot-files.js";
-import { listWorkspaceFiles, readWorkspaceFile } from "../services/workspace-files.js";
+import {
+  listWorkspaceFiles,
+  readWorkspaceFile,
+  readWorkspaceImage,
+  resolveWorkspaceFileForReveal,
+} from "../services/workspace-files.js";
 import { botQuestions } from "../services/bot-runtime/bot-questions-main.js";
 import { botHandoffs } from "../services/bot-runtime/bot-handoffs-main.js";
 import { botIssues } from "../services/bot-issues/service-main.js";
@@ -493,6 +498,10 @@ export function registerBotHandlers(): void {
       (await botApplicationService.resolveManagedWorkspace(botId)).homePath,
     list: listWorkspaceFiles,
     read: readWorkspaceFile,
+    readImage: readWorkspaceImage,
+    reveal: async (root, relative, signal) => {
+      shell.showItemInFolder(await resolveWorkspaceFileForReveal(root, relative, signal));
+    },
   });
   // The Bot's own browser, watched and driven in its panel's Browser tab.
   registerBotBrowserHandlers({

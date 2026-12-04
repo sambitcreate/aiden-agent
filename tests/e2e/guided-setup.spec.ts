@@ -270,7 +270,7 @@ test("New bot from just a name, then disable a tool in the Advanced tab", async 
 
   // The Bot's name in its chat opens its settings in the side panel.
   await page.getByRole("button", { name: "Meal Planner settings", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Advanced", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "Settings", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
   );

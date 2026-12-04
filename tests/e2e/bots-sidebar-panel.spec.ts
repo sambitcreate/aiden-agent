@@ -127,7 +127,10 @@ test("the Bots page lists only Bots, opens the latest one, and its panel shows a
 
   await page.getByRole("button", { name: "Open groceries.md" }).click();
   const panel = page.getByRole("complementary", { name: "Bot panel" });
-  await expect(panel.getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
+  await expect(panel.getByRole("tab", { name: "Library" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect(panel.getByLabel("Contents of lists/groceries.md")).toHaveText("eggs\nmilk");
   // At this width the panel sits beside the chat: the composer moves over rather than being covered.
   await expect

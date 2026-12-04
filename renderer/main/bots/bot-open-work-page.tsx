@@ -834,7 +834,7 @@ export function BotOpenWorkPage({ bot, onClose }: { bot: BotDefinition; onClose(
   );
 }
 
-/** Compact entry for the Advanced tab and the Bot’s Activity tab. */
+/** Compact entry for the Settings tab and the Bot’s Activity tab. */
 export function BotOpenWorkRow({
   botId,
   onOpen,
@@ -854,8 +854,8 @@ export function BotOpenWorkRow({
       onClick={onOpen}
       className={
         compact
-          ? "w-full justify-start"
-          : "settings-field h-auto min-h-16 w-full justify-start gap-3 p-4 text-left"
+          ? "bot-panel-row w-full justify-start"
+          : "bot-panel-row settings-field h-auto min-h-16 w-full justify-start gap-3 p-4 text-left"
       }
     >
       <ListTodo aria-hidden="true" className="size-4 shrink-0 text-secondary" />

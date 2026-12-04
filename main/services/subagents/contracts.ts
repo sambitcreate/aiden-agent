@@ -41,6 +41,8 @@ export interface SubagentRequestedCapabilities {
 }
 
 export interface SubagentTaskRequest {
+  /** The saved conversation this helper continues. */
+  previousRunId?: string;
   role: SubagentRole;
   label: string;
   task: string;
@@ -124,8 +126,8 @@ function boundedIdentifier(value: unknown, field: string): string {
 function parseRequestedCapabilities(value: unknown): SubagentRequestedCapabilities {
   const input = snapshotExactPlainRecord(
     value,
-    ["workspaceRead", "web", "mcp"],
-    ["workspaceWrite", "shell", "delegate", "mcpMutations"],
+    ["workspaceRead"],
+    ["web", "mcp", "workspaceWrite", "shell", "delegate", "mcpMutations"],
   );
   if (
     !input ||
@@ -135,9 +137,9 @@ function parseRequestedCapabilities(value: unknown): SubagentRequestedCapabiliti
     (Object.prototype.hasOwnProperty.call(input, "shell") && typeof input.shell !== "boolean") ||
     (Object.prototype.hasOwnProperty.call(input, "delegate") &&
       typeof input.delegate !== "boolean") ||
-    typeof input.web !== "boolean" ||
-    !Array.isArray(input.mcp) ||
-    input.mcp.length > MAX_SUBAGENT_REQUESTED_MCP_SERVERS ||
+    (input.web !== undefined && typeof input.web !== "boolean") ||
+    (input.mcp !== undefined &&
+      (!Array.isArray(input.mcp) || input.mcp.length > MAX_SUBAGENT_REQUESTED_MCP_SERVERS)) ||
     (input.mcpMutations !== undefined &&
       (!Array.isArray(input.mcpMutations) ||
         input.mcpMutations.length > MAX_SUBAGENT_REQUESTED_MCP_SERVERS))
@@ -168,7 +170,7 @@ function parseRequestedCapabilities(value: unknown): SubagentRequestedCapabiliti
       return { serverId, tools };
     });
   };
-  const mcp = parseLane(input.mcp, "MCP read");
+  const mcp = parseLane(input.mcp ?? [], "MCP read");
   const mcpMutations = parseLane(input.mcpMutations ?? [], "MCP mutation");
   const readPairs = new Set(
     mcp.flatMap((scope) => scope.tools.map((tool) => `${scope.serverId}\0${tool}`)),
@@ -185,7 +187,7 @@ function parseRequestedCapabilities(value: unknown): SubagentRequestedCapabiliti
     workspaceWrite: input.workspaceWrite === true,
     ...(input.shell === undefined ? {} : { shell: input.shell === true }),
     ...(input.delegate === undefined ? {} : { delegate: input.delegate === true }),
-    web: input.web,
+    web: input.web === true,
     mcp,
     ...(input.mcpMutations === undefined ? {} : { mcpMutations }),
   };
@@ -335,7 +337,7 @@ export function parseSubagentToolRequest(input: unknown): SubagentToolRequest {
     const task = snapshotExactPlainRecord(
       entry,
       ["role", "label", "task"],
-      ["capabilities", "maxTurns", "model", "effort"],
+      ["capabilities", "maxTurns", "model", "effort", "previousRunId"],
     );
     if (!task) throw new Error("Invalid subagent task fields.");
     if (typeof task.role !== "string" || !isSubagentRole(task.role)) {
@@ -359,6 +361,10 @@ export function parseSubagentToolRequest(input: unknown): SubagentToolRequest {
     }
     return {
       role: task.role,
+      previousRunId:
+        task.previousRunId === undefined
+          ? undefined
+          : boundedIdentifier(task.previousRunId, "previous run ID"),
       label: boundedText(task.label, "label", MAX_SUBAGENT_LABEL_CHARS),
       task: boundedText(task.task, "task", MAX_SUBAGENT_TASK_CHARS),
       maxTurns: task.maxTurns as number | undefined,
@@ -405,6 +411,7 @@ export function parseSubagentToolRequest(input: unknown): SubagentToolRequest {
         role: task.role,
         label: task.label,
         task: task.task,
+        ...(task.previousRunId ? { previousRunId: task.previousRunId } : {}),
         ...(task.maxTurns === undefined ? {} : { maxTurns: task.maxTurns }),
         ...(taskCapabilities ? { capabilities: taskCapabilities } : {}),
         ...(task.model === undefined ? {} : { model: task.model }),

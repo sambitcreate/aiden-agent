@@ -81,7 +81,7 @@ test("small tiles draw the small cut without highlight cells; large tiles keep t
 
 test("the small cut reaches up to a 24 px face and stops above it", () => {
   installBotTestIpc();
-  const cut = (size: "small" | "medium" | "large") => {
+  const cut = (size: "small" | "medium" | "large" | "hero") => {
     const { container, unmount } = render(<BotAvatar avatar={AVATAR} name="Chief" size={size} />);
     const found = sprite(container)?.dataset.cut;
     unmount();
@@ -90,6 +90,16 @@ test("the small cut reaches up to a 24 px face and stops above it", () => {
   assert.equal(cut("small"), "small");
   assert.equal(cut("medium"), "small");
   assert.equal(cut("large"), "full");
+  assert.equal(cut("hero"), "full");
+});
+
+test("hero size uses the 64 px squircle tile and full-cut sprite", () => {
+  installBotTestIpc();
+  const { container } = render(<BotAvatar avatar={AVATAR} name="Chief" size="hero" />);
+  const root = container.querySelector<HTMLElement>(".bot-avatar");
+  assert.ok(root?.className.includes("size-16"));
+  assert.ok(root?.className.includes("squircle-control"));
+  assert.equal(sprite(container)?.dataset.cut, "full");
 });
 
 /** Fills of the open eyes, and strokes of the happy or wince marks, upper-cased. */

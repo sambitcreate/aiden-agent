@@ -341,3 +341,18 @@ export interface WorkspaceFileDocument {
   version: string;
   warning?: string;
 }
+
+export type WorkspaceImageMimeType =
+  | "image/png"
+  | "image/jpeg"
+  | "image/gif"
+  | "image/webp"
+  | "image/bmp";
+
+export interface WorkspaceImageDocument {
+  path: string;
+  mimeType: WorkspaceImageMimeType;
+  data: Uint8Array;
+  size: number;
+  modifiedAt: number;
+}

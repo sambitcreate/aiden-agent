@@ -109,7 +109,7 @@ export function botComputerToolDescription(elementControl = false): string {
       'This computer has element control: capture with app (such as "Safari") also lists that app\'s numbered elements, and click, double_click and right_click take element in place of coordinate. Element numbers last until anything acts, so capture with app again before the next element step. '
     : "Vision only: capture a screenshot first, then act with coordinates in pixels of the newest capture, and capture again (or pass capture_after) to see the result. ";
   return (
-    "Use your own computer: a macOS virtual machine that is yours alone, apart from the person's Mac, which they can watch and take over from your Computer tab. " +
+    "Use your own computer: a macOS virtual machine that is yours alone, apart from the person's Mac, which they can watch and take over from your Computer view. " +
     lane +
     'Every click, double_click, right_click, drag, scroll, type and key needs a short intent saying what the step does, such as "Click Place order"; never put typed text, passwords or codes in it. ' +
     "Typed text can't contain line breaks or tabs: send Return or Tab with key as its own step. " +

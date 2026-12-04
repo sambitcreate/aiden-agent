@@ -276,7 +276,7 @@ export function assemblyState(
 
 export function testAdmit(state: AssemblyState): (botId: string) => Promise<BotAdmission> {
   return async () => {
-    if (state.revoked) throw new Error("This Bot's access changed. Review it in Advanced.");
+    if (state.revoked) throw new Error("This Bot's access changed. Review it in Settings.");
     const authority = state.authority;
     const controller = new AbortController();
     return {

@@ -3583,7 +3583,7 @@ export class BrowserService {
         // The person's cookies never move into a Bot's browser.
         if (isBotBrowserProfileId(command.profileId))
           throw new Error(
-            "A Bot's browser keeps its own sign-ins. Sign in from its Browser tab instead.",
+            "A Bot's browser keeps its own sign-ins. Sign in from its Browser view instead.",
           );
         result.importResult = await importBrowserCookies(
           command.sourceId,

@@ -1,20 +1,15 @@
 // The Bot side panel (spec §8) on the C1 workbench shell, beside a Bot's chat:
-// fixed Activity, Files, Memory, Routines and Advanced (the Bot's settings, plan §4.4) tabs, Browser once the Bot's
-// own browser has a tab (a stored Browser tab shows Activity until then; a tab
-// the Bot or a hand-off opens to show reveals it), and Computer while the Bot
-// has a computer on a Mac with Bot computers (plan §8.5; a stored Computer tab
-// shows Activity once the computer is known to be gone; a sign-in on the
-// computer that the person holds reveals it). The computer can also
-// float over the chat, in the Simulator's floating player. A tab's body mounts the first
-// time it is shown, then stays mounted like the workspace views. The panel has
-// its own state, id, surface name, width key, focus hand-off and Escape, so the
-// workspace Environment panel (suppressed on Bots pages) is never touched.
+// calm inspector chrome with a centered Bot hero (avatar + name) and three primary
+// pill tabs (Activity, Library, Settings), plus focused sub-views for Memory,
+// Routines, Browser (once the Bot's own browser has a tab), and Computer (while
+// the Bot has a computer on a Mac with Bot computers). A tab's body mounts the
+// first time it is shown, then stays mounted like the workspace views. The panel
+// has its own state, id, surface name, width key, focus hand-off and Escape, so
+// the workspace Environment panel (suppressed on Bots pages) is never touched.
 // Floating over a narrow chat, it repeats a waiting hand-off card's buttons.
 
 import * as React from "react";
 import { LiveGuard } from "../../components/live-guard";
-import { CalendarClock, Files, Globe, ListChecks, Monitor, SlidersHorizontal } from "lucide-react";
-import { MemoryCardIcon } from "../../components/memory-card-icon";
 import {
   WorkbenchPanel,
   useWorkbenchWidth,
@@ -25,24 +20,23 @@ import {
   BOT_PANEL_WIDTH_BOUNDS,
   resolveEnvironmentPanelLayout,
 } from "../../lib/environment-panel-layout";
+import { returnFocus } from "../../lib/focus-return";
 import { useLayer } from "../../lib/layer-stack";
 import { useBot } from "../../lib/queries";
 import { cn } from "../../lib/ui-utils";
-import { useBotLive } from "../../lib/use-bot-live";
-import type { BotTranscriptEntry } from "../../shared/bot-live";
+import { BotAdvancedTab, clearUnsavedBotName, getUnsavedBotName } from "./bot-advanced";
 import { BotBrowserTab, useBotBrowserPresence } from "./bot-browser-tab";
-import { BotAdvancedTab } from "./bot-advanced";
+import { useBotChatHome } from "./bot-bubble-card";
 import { BotComputerFloat } from "./bot-computer-float";
-import { BotConnectorWatches } from "./bot-connector-watches";
-import { BotEventRoutines } from "./bot-event-routines";
 import {
   BotComputerSignInReveal,
   BotComputerTab,
   useBotComputer,
   useBotComputerStart,
 } from "./bot-computer-tab";
+import { BotConnectorWatches } from "./bot-connector-watches";
+import { BotEventRoutines } from "./bot-event-routines";
 import { BotMemoryContent } from "./bot-memory-page";
-import { BotPanelActivity } from "./bot-panel-activity";
 import {
   BOT_PANEL_ID,
   BOT_PANEL_TABS,
@@ -52,62 +46,9 @@ import {
 } from "./bot-panel-context";
 import { BotPanelFiles } from "./bot-panel-files";
 import { BotPanelHandoff } from "./bot-panel-handoff";
-import { useBotChatHome } from "./bot-bubble-card";
+import { BOT_PANEL_PRIMARY_TABS, BotPanelHeader, isBotPanelSubView } from "./bot-panel-header";
+import { BotPanelOverview } from "./bot-panel-overview";
 import { BotRoutines } from "./bot-routines";
-import { BotOpenWorkPanelRow } from "./bot-open-work-page";
-
-const TAB_META: Record<
-  BotPanelTab,
-  { label: string; icon: React.ComponentType<{ className?: string }> }
-> = {
-  activity: { label: "Activity", icon: ListChecks },
-  files: { label: "Files", icon: Files },
-  memory: { label: "Memory", icon: MemoryCardIcon },
-  routines: { label: "Routines", icon: CalendarClock },
-  browser: { label: "Browser", icon: Globe },
-  computer: { label: "Computer", icon: Monitor },
-  advanced: { label: "Advanced", icon: SlidersHorizontal },
-};
-
-/**
- * The log redraws only when its entries or running state change, never for a
- * streamed token (`partial`) or other live fields it doesn't show.
- */
-const MemoBotPanelActivity = React.memo(BotPanelActivity);
-const NO_ENTRIES: readonly BotTranscriptEntry[] = [];
-
-/**
- * The Activity tab owns its read of the live conversation, so a live event
- * re-renders this subtree and not the rest of the panel. It shares the Bot's
- * one live subscription with the chat beside it.
- */
-function ActivityTab({
-  botId,
-  botName,
-  liveHere,
-}: {
-  botId: string;
-  botName: string;
-  liveHere: boolean;
-}) {
-  // A bubbled Bot's feed belongs to its bubble: this window must not subscribe.
-  const live = useBotLive(liveHere ? botId : undefined);
-  // Always the full log: Show tool activity (Appearance) shapes only the in-chat
-  // recap, and opening this tab is the person asking to see every step.
-  return (
-    <>
-      <BotOpenWorkPanelRow botId={botId} />
-      <MemoBotPanelActivity
-        botName={botName}
-        entries={live.snapshot?.entries ?? NO_ENTRIES}
-        running={live.snapshot?.state.kind === "running"}
-        loading={liveHere && live.snapshot === null && !live.failed}
-        failed={live.snapshot === null && live.failed}
-        onRetry={live.reload}
-      />
-    </>
-  );
-}
 
 /**
  * Wraps a Bot's chat with its side panel. The chat holds the Bot's live
@@ -151,8 +92,12 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
     (id === "browser" && !browserShown) || (id === "computer" && !computerShown);
   const tab: BotPanelTab = hidden(storedTab) ? "activity" : storedTab;
   const shownTabs = BOT_PANEL_TABS.filter((id) => !hidden(id));
+
   const containerRef = React.useRef<HTMLDivElement>(null);
   const activeTabRef = React.useRef<HTMLButtonElement | null>(null);
+  const backButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const searchButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const focusAfterNavigationRef = React.useRef<"subview" | "primary" | null>(null);
   const [containerWidth, setContainerWidth] = React.useState(() => window.innerWidth);
   const panelWidth = useWorkbenchWidth(BOT_PANEL_WIDTH_KEY, BOT_PANEL_WIDTH_BOUNDS);
   // Beside the chat, reflowing it, wherever the chat keeps a usable column.
@@ -165,6 +110,18 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
   // Mark the shown tab visited in the same render, so its body never paints a blank frame.
   if (open && !visited.has(tab)) setVisited(new Set([...visited, tab]));
 
+  const [librarySearchOpen, setLibrarySearchOpen] = React.useState(false);
+  const [libraryFileOpen, setLibraryFileOpen] = React.useState(false);
+  const [librarySearchRequest, setLibrarySearchRequest] = React.useState(0);
+  const [nameEdit, setNameEdit] = React.useState<string | null>(() => getUnsavedBotName(botId));
+  const lastPrimaryTabRef = React.useRef<BotPanelTab>("activity");
+  if (!isBotPanelSubView(tab)) lastPrimaryTabRef.current = tab;
+
+  // Reset inline Library search when switching away from Library.
+  React.useEffect(() => {
+    if (tab !== "files" && librarySearchOpen) setLibrarySearchOpen(false);
+  }, [librarySearchOpen, tab]);
+
   React.useLayoutEffect(() => {
     const element = containerRef.current;
     if (!element) return;
@@ -175,16 +132,41 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
     return () => observer.disconnect();
   }, []);
 
-  // A person-initiated open focuses the selected tab; a panel restored open at launch does not.
+  // A person-initiated open focuses the selected primary tab (or sub-view Back button);
+  // wait until the target is mounted so a loading Bot never drops the focus request.
+  // A panel restored open at launch does not steal focus.
+  const hasBot = bot !== null;
+  const openingSettingsDialog =
+    tab === "advanced" &&
+    sectionRequest !== null &&
+    sectionRequest.botId === botId &&
+    (sectionRequest.section === "instructions" || sectionRequest.section === "quiet-hours");
   React.useEffect(() => {
     if (!open) return;
+    if (openingSettingsDialog) {
+      consumeFocusRequest();
+      return;
+    }
     const frame = requestAnimationFrame(() => {
-      if (consumeFocusRequest()) activeTabRef.current?.focus();
+      const target = isBotPanelSubView(tab) ? backButtonRef.current : activeTabRef.current;
+      if (!target) return;
+      if (!consumeFocusRequest()) return;
+      target.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [open, tab, focusRequest, consumeFocusRequest]);
+  }, [open, tab, hasBot, focusRequest, consumeFocusRequest, openingSettingsDialog]);
 
-  // Arrow keys in the strip select a tab; focus follows to the strip's one tab stop.
+  // Entering or leaving a sub-view unmounts/hides the clicked trigger; move focus cleanly
+  // inside the panel so Escape keeps working and focus never falls to document.body.
+  React.useLayoutEffect(() => {
+    const pending = focusAfterNavigationRef.current;
+    if (!pending) return;
+    focusAfterNavigationRef.current = null;
+    const target = pending === "subview" ? () => backButtonRef.current : () => activeTabRef.current;
+    returnFocus([target], { region: null });
+  }, [tab]);
+
+  // Arrow keys in the pill tab strip select a tab; focus follows to the strip's one tab stop.
   React.useEffect(() => {
     const active = document.activeElement;
     if (
@@ -207,24 +189,98 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
     },
   });
 
-  const tabs: WorkbenchTab[] = shownTabs.map((id) => ({
-    id,
-    viewId: id,
-    label: TAB_META[id].label,
-    icon: TAB_META[id].icon,
-    selected: tab === id,
+  const openSubView = React.useCallback(
+    (next: BotPanelTab) => {
+      focusAfterNavigationRef.current = "subview";
+      setTab(next);
+    },
+    [setTab],
+  );
+
+  const openComputer = React.useCallback(() => {
+    // The person choosing Computer starts a stopped computer; a tab restored at launch never does.
+    if (computer.computer?.state === "stopped") computerStart.start();
+    openSubView("computer");
+  }, [computer.computer?.state, computerStart, openSubView]);
+
+  const handleSelectTab = React.useCallback(
+    (next: BotPanelTab) => {
+      if (next === "computer" && tab !== "computer" && computer.computer?.state === "stopped")
+        computerStart.start();
+      if (isBotPanelSubView(next)) focusAfterNavigationRef.current = "subview";
+      setTab(next);
+    },
+    [computer.computer?.state, computerStart, setTab, tab],
+  );
+
+  const handleBackFromSubView = React.useCallback(() => {
+    focusAfterNavigationRef.current = "primary";
+    setTab(lastPrimaryTabRef.current);
+  }, [setTab]);
+
+  const externalNameDraft = React.useMemo(
+    () => ({ nameEdit, onNameChange: setNameEdit }),
+    [nameEdit],
+  );
+
+  const fallbackPanelFocus = React.useCallback(
+    () => (isBotPanelSubView(tab) ? backButtonRef.current : activeTabRef.current),
+    [tab],
+  );
+
+  const handleToggleLibrarySearch = React.useCallback(() => {
+    if (libraryFileOpen) {
+      setLibrarySearchOpen(true);
+      setLibrarySearchRequest((value) => value + 1);
+      return;
+    }
+    setLibrarySearchOpen((value) => !value);
+  }, [libraryFileOpen]);
+
+  const handleDraftNameRevert = React.useCallback(() => {
+    clearUnsavedBotName(botId);
+    setNameEdit(null);
+  }, [botId]);
+
+  const tabs: WorkbenchTab[] = BOT_PANEL_PRIMARY_TABS.map((entry) => ({
+    id: entry.id,
+    viewId: entry.id,
+    label: entry.label,
+    selected: tab === entry.id,
     closable: false,
-    // Opening Computer starts the Bot's VM: only the person does that, never Aiden Live.
-    ...(id === "computer" ? { dataAttributes: { "data-live-guard": "you" } } : {}),
   }));
+
   const body = (id: BotPanelTab, active: boolean): React.ReactNode => {
     if (!bot) return null;
     switch (id) {
       case "activity":
-        return <ActivityTab botId={bot.id} botName={bot.name} liveHere={liveHere} />;
+        return (
+          <BotPanelOverview
+            bot={bot}
+            liveHere={liveHere}
+            computer={computer.supported ? computer.computer : undefined}
+            browserShown={browserShown}
+            onOpenComputer={openComputer}
+            onOpenBrowser={() => openSubView("browser")}
+            onOpenMemory={() => openSubView("memory")}
+            onOpenRoutines={() => openSubView("routines")}
+            onOpenSettingsSection={(section) => show("advanced", { botId: bot.id, section })}
+            fallbackFocus={fallbackPanelFocus}
+          />
+        );
       case "files":
         return (
-          <BotPanelFiles botId={bot.id} botName={bot.name} active={active} request={fileRequest} />
+          <BotPanelFiles
+            botId={bot.id}
+            botName={bot.name}
+            active={active}
+            request={fileRequest}
+            searchOpen={librarySearchOpen}
+            searchRequest={librarySearchRequest}
+            searchButtonRef={searchButtonRef}
+            onSearchOpenChange={setLibrarySearchOpen}
+            onFileOpenChange={setLibraryFileOpen}
+          />
         );
       case "memory":
         // Editing or deleting what the Bot remembers is the person's to do.
@@ -247,7 +303,12 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
         // A Bot's settings are the person's to change, never Aiden Live's.
         return (
           <LiveGuard guard="you">
-            <BotAdvancedTab bot={bot} sectionRequest={sectionRequest} />
+            <BotAdvancedTab
+              bot={bot}
+              sectionRequest={sectionRequest}
+              externalNameDraft={externalNameDraft}
+              fallbackFocus={fallbackPanelFocus}
+            />
           </LiveGuard>
         );
       case "browser":
@@ -271,8 +332,11 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
         ) : null;
     }
   };
+
   const views: WorkbenchView[] = shownTabs.map((id) => ({
     id,
+    role: isBotPanelSubView(id) ? "region" : "tabpanel",
+    ...(isBotPanelSubView(id) ? { labelledBy: `${BOT_PANEL_ID}-${id}-heading` } : {}),
     render: ({ presented, selected }) =>
       id === "browser" || id === "computer" ? (
         // The page owns the whole area: no padding or scroller of its own.
@@ -281,10 +345,12 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
         ) : null
       ) : visited.has(id) ? (
         <div
-          // The log has no controls of its own, so its scroller takes a tab stop to scroll by
-          // keyboard. The tab panel around it already carries the "Activity" name.
+          // The Activity view's scroller takes a tab stop to scroll by keyboard.
           {...(id === "activity" ? { tabIndex: 0 } : {})}
-          className="h-full min-h-0 overflow-y-auto px-3 py-4 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+          className={cn(
+            "h-full min-h-0 overflow-y-auto px-4 pt-2 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring",
+            id === "advanced" ? "pb-0" : "pb-5",
+          )}
         >
           {body(id, presented && selected)}
         </div>
@@ -328,6 +394,25 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
         onWidthCommit={panelWidth.commitPreferredWidth}
         views={views}
         selectedViewId={tab}
+        header={
+          <BotPanelHeader
+            bot={bot}
+            open={open}
+            tab={tab}
+            activeTabRef={activeTabRef}
+            backButtonRef={backButtonRef}
+            searchButtonRef={searchButtonRef}
+            librarySearchOpen={librarySearchOpen}
+            libraryFileOpen={libraryFileOpen}
+            onToggleLibrarySearch={handleToggleLibrarySearch}
+            draftName={nameEdit}
+            onDraftNameChange={setNameEdit}
+            onDraftNameRevert={handleDraftNameRevert}
+            onSelectTab={handleSelectTab}
+            onBackFromSubView={handleBackFromSubView}
+            onClose={close}
+          />
+        }
         // Floating, the panel covers the hand-off card above the composer; it carries the card's buttons instead.
         notice={
           open && !inline && bot && liveHere ? (
@@ -338,15 +423,8 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
         tabs={tabs}
         idPrefix={BOT_PANEL_ID}
         tabListLabel="Bot panel views"
-        // Four tabs fit the narrowest panel; past that, the list reveals any that scroll away.
-        tabMenu={shownTabs.length > 4}
-        onSelectTab={(entry) => {
-          const next = entry.viewId as BotPanelTab;
-          // The person switching to Computer starts a stopped computer; a tab restored at launch never does.
-          if (next === "computer" && tab !== "computer" && computer.computer?.state === "stopped")
-            computerStart.start();
-          setTab(next);
-        }}
+        tabMenu={false}
+        onSelectTab={(entry) => handleSelectTab(entry.viewId as BotPanelTab)}
         onCloseTab={() => undefined}
         closeLabel="Close Bot panel"
         closeTitle="Close panel"

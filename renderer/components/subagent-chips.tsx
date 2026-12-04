@@ -26,7 +26,13 @@ import { useObserveSubagentGroup } from "../lib/subagent-group-visibility";
 import { type SubagentMessageReferenceV1, type SubagentRunSnapshot } from "../shared/subagent-runs";
 import type { ActivityMark } from "../shared/activity-marks";
 import { AidenActivityMark } from "./aiden-activity-mark";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
+import {
+  askMainChatToRetrySubagent,
+  useSubagentHelperChatStore,
+} from "../lib/subagent-helper-chat-store";
+import { subagentsApi } from "../lib/ipc";
+import { Markdown } from "./markdown";
+import { Button, HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
 
 function fallbackMarkForRole(role: SubagentRunViewRole | undefined): ActivityMark {
   if (role === "scout") return "scan-grid";
@@ -179,6 +185,7 @@ export function revealSubagentRunInTranscript(
 }
 
 export interface SubagentChipsProps {
+  chatId?: string;
   reference?: SubagentMessageReferenceV1;
   runs?: readonly SubagentRunSnapshot[];
   onOpen: (runId: string, trigger: HTMLButtonElement) => void;
@@ -244,7 +251,13 @@ interface GroupRun {
  * side panel. Rows keep `data-subagent-chip-run-id` so focus survives the
  * live-to-saved handoff and the composer pill can reveal them.
  */
-export function SubagentChips({ reference, runs = [], onOpen, className }: SubagentChipsProps) {
+export function SubagentChips({
+  chatId,
+  reference,
+  runs = [],
+  onOpen,
+  className,
+}: SubagentChipsProps) {
   const snapshotsById = React.useMemo(
     () => new Map(runs.map((run) => [run.runId, run] as const)),
     [runs],
@@ -376,6 +389,7 @@ export function SubagentChips({ reference, runs = [], onOpen, className }: Subag
             {groupRuns.map((item) => (
               <SubagentGroupRow
                 key={item.runId}
+                chatId={chatId}
                 item={item}
                 now={now}
                 onOpen={onOpen}
@@ -390,11 +404,13 @@ export function SubagentChips({ reference, runs = [], onOpen, className }: Subag
 }
 
 function SubagentGroupRow({
+  chatId,
   item,
   now,
   onOpen,
   showRole,
 }: {
+  chatId?: string;
   item: GroupRun;
   now: number;
   onOpen: (runId: string, trigger: HTMLButtonElement) => void;
@@ -402,6 +418,23 @@ function SubagentGroupRow({
   showRole: boolean;
 }) {
   const { runId, label, role, state, run } = item;
+  const store = useSubagentHelperChatStore();
+  const finished = !isActiveState(state);
+  const [saved, setSaved] = React.useState<SubagentRunSnapshot | null>(null);
+  const [readState, setReadState] = React.useState<"idle" | "loading" | "unavailable">("idle");
+  const snapshot = run || saved;
+  const report = snapshot?.terminalMarkdown || snapshot?.latestText;
+  async function readFindings() {
+    if (run || saved || readState === "loading" || !chatId) return;
+    setReadState("loading");
+    try {
+      const detail = await subagentsApi.get(chatId, runId);
+      setSaved(detail?.snapshot ?? null);
+      setReadState(detail ? "idle" : "unavailable");
+    } catch {
+      setReadState("unavailable");
+    }
+  }
   const status = subagentStatusLabel(state, run?.activity);
   const model = run ? subagentModelDisplay(run) : undefined;
   const catalog = useSubagentModelCatalog();
@@ -444,40 +477,83 @@ function SubagentGroupRow({
       </span>
     </button>
   );
-  if (!model) return <li>{row}</li>;
   return (
     <li>
-      <HoverCard openDelay={200} closeDelay={100}>
-        <HoverCardTrigger asChild>{row}</HoverCardTrigger>
-        <HoverCardContent
-          side="top"
-          align="start"
-          className="w-[min(18rem,calc(100vw-2rem))]"
-          data-subagent-model-card={runId}
+      {!model ? (
+        row
+      ) : (
+        <HoverCard openDelay={200} closeDelay={100}>
+          <HoverCardTrigger asChild>{row}</HoverCardTrigger>
+          <HoverCardContent
+            side="top"
+            align="start"
+            className="w-[min(18rem,calc(100vw-2rem))]"
+            data-subagent-model-card={runId}
+          >
+            <p className="truncate text-small font-medium text-primary">{label}</p>
+            <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-mini">
+              <dt className="text-tertiary">Model</dt>
+              <dd
+                className="break-words text-secondary [overflow-wrap:anywhere]"
+                title={model.model}
+              >
+                {modelName}
+              </dd>
+              {model.effort && run?.thinkingLevel !== "off" ? (
+                <>
+                  <dt className="text-tertiary">Effort</dt>
+                  <dd className="text-secondary">{model.effort}</dd>
+                </>
+              ) : null}
+              {model.selection ? (
+                <>
+                  <dt className="text-tertiary">Model choice</dt>
+                  <dd className="text-secondary">{model.selection}</dd>
+                </>
+              ) : null}
+              <dt className="text-tertiary">Status</dt>
+              <dd className="break-words text-secondary">{status}</dd>
+            </dl>
+          </HoverCardContent>
+        </HoverCard>
+      )}
+      {finished && (report || (chatId && store)) && (
+        <details
+          className="mx-2 mb-1 text-small text-secondary"
+          onToggle={(event) => {
+            if (event.currentTarget.open) void readFindings();
+          }}
         >
-          <p className="truncate text-small font-medium text-primary">{label}</p>
-          <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-mini">
-            <dt className="text-tertiary">Model</dt>
-            <dd className="break-words text-secondary [overflow-wrap:anywhere]" title={model.model}>
-              {modelName}
-            </dd>
-            {model.effort && run?.thinkingLevel !== "off" ? (
-              <>
-                <dt className="text-tertiary">Effort</dt>
-                <dd className="text-secondary">{model.effort}</dd>
-              </>
-            ) : null}
-            {model.selection ? (
-              <>
-                <dt className="text-tertiary">Model choice</dt>
-                <dd className="text-secondary">{model.selection}</dd>
-              </>
-            ) : null}
-            <dt className="text-tertiary">Status</dt>
-            <dd className="break-words text-secondary">{status}</dd>
-          </dl>
-        </HoverCardContent>
-      </HoverCard>
+          <summary className="cursor-pointer">
+            {(snapshot?.state ?? state) === "completed" || (!snapshot && state === "finished")
+              ? "Findings"
+              : "Partial findings"}
+          </summary>
+          {report ? (
+            <Markdown content={report} />
+          ) : (
+            <p>
+              {snapshot
+                ? snapshot.warnings[0] || "This helper returned no findings."
+                : readState === "unavailable"
+                  ? "Couldn’t load these findings. Reopen to try again."
+                  : "Loading findings…"}
+            </p>
+          )}
+        </details>
+      )}
+      {finished && chatId && store && (
+        <Button
+          variant="transparent"
+          size="small"
+          aria-label={`Follow up with ${label}`}
+          onClick={() =>
+            askMainChatToRetrySubagent(store, chatId, `Follow up with ${label} (${runId}): `)
+          }
+        >
+          Follow up
+        </Button>
+      )}
     </li>
   );
 }

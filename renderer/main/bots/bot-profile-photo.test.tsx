@@ -66,7 +66,7 @@ async function openPhotoMenu() {
 
 function pickFile(file: File) {
   const input = document.querySelector<HTMLInputElement>(
-    '[data-bot-settings-header] input[type="file"]',
+    '[data-bot-panel-hero] input[type="file"], [data-bot-settings-header] input[type="file"]',
   );
   assert.ok(input, "the photo picker is mounted");
   fireEvent.change(input, { target: { files: [file] } });

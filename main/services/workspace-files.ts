@@ -13,7 +13,10 @@ import type {
   WorkspaceFileEntry as SharedWorkspaceFileEntry,
   WorkspaceFileIndex as SharedWorkspaceFileIndex,
   WorkspaceFileKind,
+  WorkspaceImageDocument,
+  WorkspaceImageMimeType,
 } from "../../renderer/shared/ipc-workspace-git-contracts.js";
+import { imageBytesMatchMime, MAX_IMAGE_BYTES } from "./attachments.js";
 import {
   listConfinedWorkspaceDirectory,
   type WorkspaceDirectoryIdentities,
@@ -38,7 +41,12 @@ const SKIP_DIRECTORIES = new Set([
   "release",
 ]);
 
-export type { WorkspaceFileDocument, WorkspaceFileKind };
+export type {
+  WorkspaceFileDocument,
+  WorkspaceFileKind,
+  WorkspaceImageDocument,
+  WorkspaceImageMimeType,
+};
 
 export interface WorkspaceFileEntry extends SharedWorkspaceFileEntry {
   filesystemDevice?: string;
@@ -474,6 +482,71 @@ export async function readWorkspaceFile(
     modifiedAt: stats.mtimeMs,
     version: contentVersion(buffer),
   };
+}
+
+const PREVIEWABLE_IMAGE_MIMES: readonly WorkspaceImageMimeType[] = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+];
+
+function detectPreviewImageMime(buffer: Buffer): WorkspaceImageMimeType | null {
+  for (const mimeType of PREVIEWABLE_IMAGE_MIMES) {
+    if (imageBytesMatchMime(buffer, mimeType)) return mimeType;
+  }
+  return null;
+}
+
+export async function readWorkspaceImage(
+  root: string,
+  suppliedPath: string,
+  signal?: AbortSignal,
+  options: { maxBytes?: number } = {},
+): Promise<WorkspaceImageDocument> {
+  throwIfAborted(signal);
+  const limit = Math.min(options.maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES);
+  const { fullPath, relativePath } = await resolveExistingPath(root, suppliedPath);
+  const stats = await fs.stat(fullPath);
+  if (!stats.isFile()) throw new Error(`${relativePath} is not a file.`);
+  if (stats.size === 0) throw new Error(`${relativePath} is empty and cannot be previewed.`);
+  if (stats.size > limit) {
+    throw new Error(
+      `${relativePath} is too large to preview in Aiden (${Math.ceil(stats.size / 1_000_000)} MB).`,
+    );
+  }
+  const buffer = await readRegularFile(fullPath, limit).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "EFBIG") {
+      throw new Error(`${relativePath} is too large to preview in Aiden.`);
+    }
+    throw error;
+  });
+  throwIfAborted(signal);
+  const mimeType = detectPreviewImageMime(buffer);
+  if (!mimeType) {
+    throw new Error(`${relativePath} is not a supported image.`);
+  }
+  return {
+    path: relativePath,
+    mimeType,
+    data: new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength),
+    size: buffer.byteLength,
+    modifiedAt: stats.mtimeMs,
+  };
+}
+
+export async function resolveWorkspaceFileForReveal(
+  root: string,
+  suppliedPath: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  throwIfAborted(signal);
+  const { fullPath, relativePath } = await resolveExistingPath(root, suppliedPath);
+  const stats = await fs.stat(fullPath);
+  if (!stats.isFile()) throw new Error(`${relativePath} is not a file.`);
+  throwIfAborted(signal);
+  return fullPath;
 }
 
 export async function writeWorkspaceFile(

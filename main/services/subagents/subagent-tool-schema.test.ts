@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import Ajv from "ajv";
 import { createSubagentTool } from "./subagent-tool.js";
-import { parseSubagentToolRequest } from "./contracts.js";
+import { effectiveSubagentTaskCapabilities, parseSubagentToolRequest } from "./contracts.js";
 import type { SubagentSupervisor } from "./subagent-supervisor.js";
 import { subagentWorkspaceWriteAllowedForGeneration } from "./eligibility.js";
 
@@ -263,6 +263,26 @@ test("workspace-write schema exposure is positive, rollbackable, and truthful ab
     }),
     true,
   );
+  const edits = {
+    tasks: [
+      {
+        role: "scout",
+        label: "Update notes",
+        task: "Edit the notes",
+        capabilities: { workspaceRead: true, workspaceWrite: true },
+      },
+      { role: "scout", label: "Read notes", task: "Review the notes" },
+    ],
+  };
+  assert.equal(enabledValidate(edits), true);
+  const parsed = parseSubagentToolRequest(edits);
+  const [writer, reader] = parsed.tasks.map((task) =>
+    effectiveSubagentTaskCapabilities(parsed, task),
+  );
+  assert.equal(writer?.workspaceWrite, true);
+  assert.ok(!writer?.shell && !writer?.web && writer?.mcp.length === 0);
+  assert.equal(reader?.workspaceRead, true);
+  assert.equal(reader?.workspaceWrite, false);
   assert.match(enabled.description, /positive foreground authority request/u);
   assert.match(enabled.description, /Only write_file\/edit_file calls are exposed/u);
   assert.match(JSON.stringify(enabled.parameters), /run-scoped grant/u);

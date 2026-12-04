@@ -405,7 +405,7 @@ reach cards, the Bot's own computer or browser, routines or subagents.
   the Bot's own screen: on the Mac its Take control opens the Bot's browser
   or its computer (never the person's own browser), and on a phone
   (a device holding `bot:handoff-on-mac`) Finish on your Mac opens it there.
-  The Mac's Bot panel then shows that browser tab or the Computer tab, once
+  The Mac's Bot panel then shows that browser tab or the Computer view, once
   per card and without moving keyboard focus. A browser step that names no
   page holds the tab the Bot is on, as it is; with no tab open, only the
   chat comes forward.

@@ -117,12 +117,7 @@ test("the Bot's settings show how much it remembers, and Memory opens the panel'
   fireEvent.click(row);
 
   const panel = document.getElementById("bot-panel")!;
-  await waitFor(() =>
-    assert.equal(
-      within(panel).getByRole("tab", { name: "Memory" }).getAttribute("aria-selected"),
-      "true",
-    ),
-  );
+  await waitFor(() => assert.ok(within(panel).getByRole("heading", { level: 2, name: "Memory" })));
   const aboutYou = await within(panel).findByRole("list", { name: "About you" });
   assert.deepEqual(
     within(aboutYou)

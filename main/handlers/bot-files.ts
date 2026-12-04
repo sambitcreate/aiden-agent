@@ -2,14 +2,22 @@
 //
 // - `bots:files:list(botId)` → the folder's file index.
 // - `bots:files:read(botId, path)` → one text file, by its path in the folder.
+// - `bots:files:readImage(botId, path)` → one bounded raster image preview (PNG/JPEG/GIF/WebP/BMP).
+// - `bots:files:reveal(botId, path)` → reveals one file in the OS file manager (never executes).
 //
 // Paths are resolved below the Bot's folder by the shared workspace file
 // readers (no traversal, no symlink escape). Nothing here writes.
 
-import type { WorkspaceFileDocument, WorkspaceFileIndex } from "../services/workspace-files.js";
+import type {
+  WorkspaceFileDocument,
+  WorkspaceFileIndex,
+  WorkspaceImageDocument,
+} from "../services/workspace-files.js";
 
 export const BOT_FILES_LIST_CHANNEL = "bots:files:list";
 export const BOT_FILES_READ_CHANNEL = "bots:files:read";
+export const BOT_FILES_READ_IMAGE_CHANNEL = "bots:files:readImage";
+export const BOT_FILES_REVEAL_CHANNEL = "bots:files:reveal";
 
 const MAX_BOT_ID_CHARS = 160;
 const MAX_PATH_CHARS = 4_096;
@@ -20,6 +28,8 @@ export interface BotFileHandlerDependencies {
   homePath(botId: string): Promise<string>;
   list(root: string, signal: AbortSignal): Promise<WorkspaceFileIndex>;
   read(root: string, path: string, signal: AbortSignal): Promise<WorkspaceFileDocument>;
+  readImage(root: string, path: string, signal: AbortSignal): Promise<WorkspaceImageDocument>;
+  reveal(root: string, path: string, signal: AbortSignal): Promise<void>;
 }
 
 function botIdOf(value: unknown): string {
@@ -56,5 +66,17 @@ export function registerBotFileHandlers(dependencies: BotFileHandlerDependencies
     const relative = pathOf(filePath);
     const root = await dependencies.homePath(id);
     return dependencies.read(root, relative, new AbortController().signal);
+  });
+  dependencies.handle(BOT_FILES_READ_IMAGE_CHANNEL, async (_event, botId, filePath) => {
+    const id = botIdOf(botId);
+    const relative = pathOf(filePath);
+    const root = await dependencies.homePath(id);
+    return dependencies.readImage(root, relative, new AbortController().signal);
+  });
+  dependencies.handle(BOT_FILES_REVEAL_CHANNEL, async (_event, botId, filePath) => {
+    const id = botIdOf(botId);
+    const relative = pathOf(filePath);
+    const root = await dependencies.homePath(id);
+    await dependencies.reveal(root, relative, new AbortController().signal);
   });
 }

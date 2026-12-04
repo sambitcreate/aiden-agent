@@ -27,12 +27,14 @@ export function BotInstructionsDialog({
   onOpenChange,
   seed,
   onSaved,
+  returnFocus,
 }: {
   bot: Pick<BotDefinition, "id" | "name" | "instructions">;
   open: boolean;
   onOpenChange(open: boolean): void;
   seed?: string;
   onSaved?(instructions: string): void | Promise<void>;
+  returnFocus?: () => HTMLElement | null;
 }) {
   const qc = useQueryClient();
   const counterId = React.useId();
@@ -91,6 +93,7 @@ export function BotInstructionsDialog({
       confirmDisabled={empty || saving}
       busy={saving}
       onConfirm={save}
+      returnFocus={returnFocus}
       submitOnEnter
     >
       <div className="flex flex-col gap-2">

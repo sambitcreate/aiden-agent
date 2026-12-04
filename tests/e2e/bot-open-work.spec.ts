@@ -85,10 +85,10 @@ test("Open work keeps source evidence readable and its editor usable at narrow w
     { bot, rules: defaultBotRulesView(bot.id), snapshot },
   );
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  // The Bot's name opens its Advanced tab, whose Open work row opens the page.
+  // The Bot's name opens its Settings tab, whose Open work row opens the page.
   await page.getByRole("button", { name: "Work Helper settings" }).click();
   await page
-    .getByRole("tabpanel", { name: "Advanced" })
+    .getByRole("tabpanel", { name: "Settings" })
     .getByRole("button", { name: /^Open work/u })
     .click();
   await expect(page.getByText("Waiting · Waiting for the receipt", { exact: true })).toBeVisible();

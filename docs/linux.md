@@ -198,7 +198,7 @@ Computer Use and Apple Foundation Models are not included in the Linux
 build. Their settings, navigation, onboarding promises, helper bundles, and
 chat controls are omitted. Bot computers (a macOS VM per Bot) need a Mac with
 Apple silicon, so on Linux the Settings → Computers & VMs → Bot computers page, the Bot
-profile's Computer section, the Bot panel's Computer tab and the onboarding
+settings Computer section, the Bot panel's Computer card and view and the onboarding
 tour's Bot computers tile do not appear, and no Lume code runs. Connectors
 served by a Mac app (iMCP) are not offered: Settings → Connectors leaves out
 their cards, and a saved one carried over from a Mac never runs. Global dictation remains available when the desktop can register its

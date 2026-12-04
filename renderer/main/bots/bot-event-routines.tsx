@@ -212,6 +212,8 @@ export function BotEventRoutines({
   const [draft, setDraft] = React.useState<Draft | null>(null);
   const [link, setLink] = React.useState<{ name: string; link: string | null } | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const [togglingIds, setTogglingIds] = React.useState<ReadonlySet<string>>(() => new Set());
+  const togglingRef = React.useRef<Set<string>>(new Set());
   const formId = React.useId();
 
   const reload = React.useCallback(async () => {
@@ -327,7 +329,11 @@ export function BotEventRoutines({
               <Switch
                 aria-label={`${routine.name} on`}
                 checked={routine.enabled}
-                onCheckedChange={(enabled) =>
+                disabled={togglingIds.has(routine.id)}
+                onCheckedChange={(enabled) => {
+                  if (togglingRef.current.has(routine.id)) return;
+                  togglingRef.current.add(routine.id);
+                  setTogglingIds(new Set(togglingRef.current));
                   void api
                     .update({ botId: bot.id, id: routine.id, enabled })
                     .then(reload, (error: unknown) =>
@@ -335,7 +341,11 @@ export function BotEventRoutines({
                         userFacingErrorMessage(error, "Aiden couldn’t change that routine."),
                       ),
                     )
-                }
+                    .finally(() => {
+                      togglingRef.current.delete(routine.id);
+                      setTogglingIds(new Set(togglingRef.current));
+                    });
+                }}
               />
               {routine.trigger.kind === "webhook" ? (
                 <Button

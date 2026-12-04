@@ -116,6 +116,8 @@ export const BOT_CHANNELS = [
   "bots:rules:update",
   "bots:files:list",
   "bots:files:read",
+  "bots:files:readImage",
+  "bots:files:reveal",
   "bots:browser:workspace",
   "bots:delete",
   "bots:update",

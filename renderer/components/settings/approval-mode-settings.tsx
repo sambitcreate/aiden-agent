@@ -258,7 +258,7 @@ export function ApprovalModeSettings({
         </Field>
         <Field
           label="Bot messaging"
-          description="Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Advanced tab."
+          description="Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab."
         >
           <div ref={messagingRow} className="flex">
             <Switch

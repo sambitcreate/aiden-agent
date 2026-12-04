@@ -610,7 +610,7 @@ export class BotAccessChangedError extends Error {
     super(
       reason === "bot_missing"
         ? "This Bot no longer exists."
-        : "This Bot's access changed. Review it in Advanced.",
+        : "This Bot's access changed. Review it in Settings.",
     );
     this.name = "BotAccessChangedError";
   }

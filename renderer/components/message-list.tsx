@@ -728,7 +728,11 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
             imagePlacements={imagePlacements}
             subagentChips={
               subagentsEnabled && message.subagents ? (
-                <SubagentChips reference={message.subagents} onOpen={onOpenSubagent} />
+                <SubagentChips
+                  reference={message.subagents}
+                  chatId={chatId}
+                  onOpen={onOpenSubagent}
+                />
               ) : undefined
             }
             visuals={visuals}
@@ -1331,7 +1335,7 @@ export function MessageList({
         attachments: liveAttachments,
         subagentChips:
           subagentsEnabled && liveSubagents.length > 0 ? (
-            <SubagentChips runs={liveSubagents} onOpen={onOpenSubagent} />
+            <SubagentChips runs={liveSubagents} chatId={chatId} onOpen={onOpenSubagent} />
           ) : undefined,
         streamComplete,
         onStreamHandoffComplete,
