@@ -695,6 +695,7 @@ test("F4: picture: true with target captures a 1× bounded PNG in the same hidde
   assert.equal(answer.picture.mimeType, "image/png");
   assert.equal(answer.picture.width, 1024);
   assert.equal(answer.picture.height, 640);
+  assert.deepEqual(answer.picture.covered, { width: 1280, height: 800 });
   assert.ok(Buffer.from(answer.picture.data, "base64").byteLength > 0);
   assert.ok(scripts.some((script) => script.startsWith("(async (window, target")));
   assert.equal(destroyed(), true);

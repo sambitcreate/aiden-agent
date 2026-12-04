@@ -37,7 +37,7 @@ import {
   APP_INSPECT_LIMITS,
   appInspectProbeScript,
   appInspectTokenSet,
-  inspectPictureTargetSize,
+  inspectPictureLayout,
   parseAppInspectProbe,
   type AppInspectPicture,
   type AppInspectPictureError,
@@ -214,9 +214,9 @@ async function captureInspectPicture(
     }
     if (!image) return { pictureError: "empty" };
     const got = image.getSize();
-    const target = inspectPictureTargetSize(got, viewport);
-    if (target.width !== got.width || target.height !== got.height) {
-      image = image.resize({ width: target.width, height: target.height, quality: "best" });
+    const layout = inspectPictureLayout(got, viewport);
+    if (layout.target.width !== got.width || layout.target.height !== got.height) {
+      image = image.resize({ width: layout.target.width, height: layout.target.height, quality: "best" });
     }
     const encoded = encodeBoundedSnapshotPng(image, deps.pictureMaxBytes ?? COMPONENT_SNAPSHOT_MAX_BYTES);
     if (!encoded.ok) return { pictureError: encoded.reason };
@@ -226,6 +226,7 @@ async function captureInspectPicture(
         mimeType: "image/png",
         width: encoded.width,
         height: encoded.height,
+        covered: layout.covered,
       },
     };
   } catch (error) {

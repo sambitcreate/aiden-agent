@@ -12,6 +12,7 @@ import {
   appInspectProbeScript,
   appInspectTokenSet,
   formatDesignInspectAnswer,
+  inspectPictureLayout,
   inspectPictureTargetSize,
   parseAppInspectProbe,
   readAppInspectArgs,
@@ -325,10 +326,59 @@ test("F4: inspectPictureTargetSize normalizes high-DPI captures to 1× without u
   assert.deepEqual(inspectPictureTargetSize({ width: 390, height: 844 }, { width: 390, height: 844 }), { width: 390, height: 844 });
   assert.deepEqual(inspectPictureTargetSize({ width: 780, height: 1688 }, { width: 390, height: 844 }), { width: 390, height: 844 });
   assert.deepEqual(inspectPictureTargetSize({ width: 800, height: 2000 }, { width: 800, height: 2000 }), { width: 512, height: 1280 });
-  // OS-clamped 1× capture stays below viewport without upscaling.
+  // OS-clamped 1× capture stays below viewport without upscaling and marks clipped coverage.
+  assert.deepEqual(inspectPictureLayout({ width: 1280, height: 600 }, { width: 1280, height: 1600 }), {
+    covered: { width: 1280, height: 600 },
+    target: { width: 1024, height: 480 },
+    clipped: true,
+  });
   assert.deepEqual(inspectPictureTargetSize({ width: 1280, height: 600 }, { width: 1280, height: 1600 }), { width: 1024, height: 480 });
   // Component card stays crisp at 1×.
   assert.deepEqual(inspectPictureTargetSize({ width: 640, height: 360 }, { width: 320, height: 180 }), { width: 320, height: 180 });
+});
+
+test("F4: formatDesignInspectAnswer reports clipped captures by covered region and refuses linear full-viewport multipliers on aspect-ratio mismatch", () => {
+  const tallFrame = { ...frame, viewport: { width: 1280, height: 1600 } } as DesignFrame;
+  const clippedScaled = formatDesignInspectAnswer({
+    frame: tallFrame,
+    result: {
+      matched: 0,
+      elements: [],
+      picture: { data: "AQID", mimeType: "image/png", width: 1024, height: 480, covered: { width: 1280, height: 600 } },
+    },
+  });
+  assert.equal(
+    clippedScaled.split("\n")[1],
+    "Fresh partial screenshot attached (1024×480 PNG, covering only the top-left 1280×600 CSS pixels of the 1280×1600 viewport; multiply image coordinates by 1.25 for CSS pixels within that region).",
+  );
+  assert.equal(clippedScaled.includes("3.33"), false, "never maps missing viewport height to CSS coordinates");
+
+  const clipped1x = formatDesignInspectAnswer({
+    frame: { ...frame, viewport: { width: 800, height: 1200 } } as DesignFrame,
+    result: {
+      matched: 0,
+      elements: [],
+      picture: { data: "AQID", mimeType: "image/png", width: 800, height: 600, covered: { width: 800, height: 600 } },
+    },
+  });
+  assert.equal(
+    clipped1x.split("\n")[1],
+    "Fresh 1× partial screenshot attached (800×600 PNG, covering only the top-left 800×600 CSS pixels of the 800×1200 viewport).",
+  );
+
+  // Without `covered`, an aspect-ratio mismatch warns instead of inventing per-axis full-viewport multipliers.
+  const mismatched = formatDesignInspectAnswer({
+    frame: tallFrame,
+    result: {
+      matched: 0,
+      elements: [],
+      picture: { data: "AQID", mimeType: "image/png", width: 1024, height: 480 },
+    },
+  });
+  assert.equal(
+    mismatched.split("\n")[1],
+    "Fresh screenshot attached (1024×480 PNG; aspect ratio differs from the 1280×1600 viewport, so image coordinates do not map linearly to full-viewport CSS pixels).",
+  );
 });
 
 test("F4: formatDesignInspectAnswer formats picture-only, target+picture, component card headers, scale hints, and picture errors", () => {

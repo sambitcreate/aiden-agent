@@ -65,6 +65,8 @@ export type AppInspectPicture = {
   mimeType: "image/png";
   width: number;
   height: number;
+  /** The 1× CSS-pixel region actually covered by the capture (top-left of the viewport). */
+  covered?: { width: number; height: number };
 };
 
 export type AppInspectPictureError = "empty" | "too-large" | "not-mounted" | "failed";
@@ -87,6 +89,38 @@ export type AppInspectArgs = {
 };
 
 /**
+ * Computes the 1× CSS-pixel region covered by a captured bitmap (normalizing
+ * high-DPI >1× captures without upscaling OS-clamped bitmaps) and the bounded
+ * target pixel size fitting within `DESIGN_INSPECT_PICTURE` (`1024×1280`).
+ */
+export function inspectPictureLayout(
+  captured: { width: number; height: number },
+  viewport: { width: number; height: number },
+  bounds: { maxWidth: number; maxHeight: number } = DESIGN_INSPECT_PICTURE,
+): {
+  covered: { width: number; height: number };
+  target: { width: number; height: number };
+  clipped: boolean;
+} {
+  const cw = Math.max(1, Math.round(captured.width));
+  const ch = Math.max(1, Math.round(captured.height));
+  const vw = Math.max(1, Math.round(viewport.width));
+  const vh = Math.max(1, Math.round(viewport.height));
+  const dpi = cw > vw || ch > vh ? Math.max(cw / vw, ch / vh) : 1;
+  const coveredWidth = Math.max(1, Math.min(vw, Math.round(cw / dpi)));
+  const coveredHeight = Math.max(1, Math.min(vh, Math.round(ch / dpi)));
+  const fit = Math.min(1, bounds.maxWidth / coveredWidth, bounds.maxHeight / coveredHeight);
+  return {
+    covered: { width: coveredWidth, height: coveredHeight },
+    target: {
+      width: Math.max(1, Math.round(coveredWidth * fit)),
+      height: Math.max(1, Math.round(coveredHeight * fit)),
+    },
+    clipped: coveredWidth < vw || coveredHeight < vh,
+  };
+}
+
+/**
  * Target pixel size for a `design_inspect` screenshot: normalizes high-DPI
  * (>1×) captures back to 1× viewport CSS pixels without upscaling OS-clamped
  * bitmaps, then fits within `DESIGN_INSPECT_PICTURE` (`1024×1280`) preserving
@@ -97,18 +131,7 @@ export function inspectPictureTargetSize(
   viewport: { width: number; height: number },
   bounds: { maxWidth: number; maxHeight: number } = DESIGN_INSPECT_PICTURE,
 ): { width: number; height: number } {
-  const cw = Math.max(1, Math.round(captured.width));
-  const ch = Math.max(1, Math.round(captured.height));
-  const vw = Math.max(1, Math.round(viewport.width));
-  const vh = Math.max(1, Math.round(viewport.height));
-  const dpi = cw > vw || ch > vh ? Math.max(cw / vw, ch / vh) : 1;
-  const oneXWidth = Math.max(1, Math.round(cw / dpi));
-  const oneXHeight = Math.max(1, Math.round(ch / dpi));
-  const fit = Math.min(1, bounds.maxWidth / oneXWidth, bounds.maxHeight / oneXHeight);
-  return {
-    width: Math.max(1, Math.round(oneXWidth * fit)),
-    height: Math.max(1, Math.round(oneXHeight * fit)),
-  };
+  return inspectPictureLayout(captured, viewport, bounds).target;
 }
 
 /** C0 and C1 controls, and the two Unicode line breaks. */
@@ -319,7 +342,20 @@ function pictureStatusLine(
   pictureNote?: string,
 ): string | undefined {
   if (result.picture) {
-    const { width, height } = result.picture;
+    const { width, height, covered } = result.picture;
+    const isClipped =
+      covered !== undefined && (covered.width < viewport.width || covered.height < viewport.height);
+    if (isClipped) {
+      if (width === covered.width && height === covered.height) {
+        return `Fresh 1× partial screenshot attached (${width}×${height} PNG, covering only the top-left ${covered.width}×${covered.height} CSS pixels of the ${viewport.width}×${viewport.height} viewport).`;
+      }
+      const scaleX = covered.width / Math.max(1, width);
+      const scaleY = covered.height / Math.max(1, height);
+      if (Math.abs(scaleX - scaleY) < 0.02) {
+        return `Fresh partial screenshot attached (${width}×${height} PNG, covering only the top-left ${covered.width}×${covered.height} CSS pixels of the ${viewport.width}×${viewport.height} viewport; multiply image coordinates by ${scaleX.toFixed(2)} for CSS pixels within that region).`;
+      }
+      return `Fresh partial screenshot attached (${width}×${height} PNG, covering only the top-left ${covered.width}×${covered.height} CSS pixels of the ${viewport.width}×${viewport.height} viewport).`;
+    }
     if (width === viewport.width && height === viewport.height) {
       return `Fresh 1× screenshot attached (${width}×${height} PNG).`;
     }
@@ -329,7 +365,7 @@ function pictureStatusLine(
       const pct = Math.max(1, Math.round((width / Math.max(1, viewport.width)) * 100));
       return `Fresh screenshot attached (${width}×${height} PNG, scaled to ${pct}% of the ${viewport.width}×${viewport.height} viewport; multiply image coordinates by ${scaleX.toFixed(2)} for CSS pixels).`;
     }
-    return `Fresh screenshot attached (${width}×${height} PNG for the ${viewport.width}×${viewport.height} viewport; multiply image x by ${scaleX.toFixed(2)} and y by ${scaleY.toFixed(2)} for CSS pixels).`;
+    return `Fresh screenshot attached (${width}×${height} PNG; aspect ratio differs from the ${viewport.width}×${viewport.height} viewport, so image coordinates do not map linearly to full-viewport CSS pixels).`;
   }
   if (pictureNote) return pictureNote;
   if (result.pictureError === "too-large") {
