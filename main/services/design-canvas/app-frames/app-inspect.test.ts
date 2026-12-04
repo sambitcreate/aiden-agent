@@ -932,7 +932,11 @@ test("6a (S408): runDesignInspect loads a component frame from runningBoardOrigi
 function fakeSnapshotImage(
   width: number,
   height: number,
-  options: { empty?: boolean; bytesFor?: (w: number, h: number) => number; resizes?: Array<{ width: number; height: number; quality?: string }> } = {},
+  options: {
+    empty?: boolean;
+    bytesFor?: (w: number, h: number) => number;
+    resizes?: Array<{ width: number; height: number; quality?: string }>;
+  } = {},
 ): SnapshotNativeImage {
   return {
     isEmpty: () => options.empty === true || width <= 0 || height <= 0,
@@ -941,7 +945,13 @@ function fakeSnapshotImage(
       options.resizes?.push(next);
       return fakeSnapshotImage(next.width, next.height, options);
     },
-    toPNG: () => Buffer.alloc(options.bytesFor ? options.bytesFor(width, height) : Math.max(16, Math.round((width * height) / 100)), 0x42),
+    toPNG: () =>
+      Buffer.alloc(
+        options.bytesFor
+          ? options.bytesFor(width, height)
+          : Math.max(16, Math.round((width * height) / 100)),
+        0x42,
+      ),
   };
 }
 
@@ -960,11 +970,22 @@ test("F4: picture: true with target captures a 1× bounded PNG in the same hidde
   };
   let windowsCreated = 0;
   const answer = await runDesignInspect(
-    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "main > section" }, limit: 1, picture: true },
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: appFrame(),
+      target: { selector: "main > section" },
+      limit: 1,
+      picture: true,
+    },
     {
       servers: servers(),
       registry,
-      inspectWindow: { createWindow: () => ((windowsCreated += 1), window), zoomGate: openGate, quietMs: 1 },
+      inspectWindow: {
+        createWindow: () => ((windowsCreated += 1), window),
+        zoomGate: openGate,
+        quietMs: 1,
+      },
       resolveSource: async () => ({ path: "web/src/PriceCard.tsx", line: 12 }),
     },
   );
@@ -972,7 +993,9 @@ test("F4: picture: true with target captures a 1× bounded PNG in the same hidde
   assert.ok("elements" in answer);
   assert.equal(answer.elements.length, 1);
   assert.deepEqual(resizedTo, [{ width: 1280, height: 800 }]);
-  assert.deepEqual(capturedRects, [{ rect: { x: 0, y: 0, width: 1280, height: 800 }, opts: { stayHidden: true } }]);
+  assert.deepEqual(capturedRects, [
+    { rect: { x: 0, y: 0, width: 1280, height: 800 }, opts: { stayHidden: true } },
+  ]);
   assert.deepEqual(imageResizes, [{ width: 1024, height: 640, quality: "best" }]);
   assert.ok(answer.picture);
   assert.equal(answer.picture.mimeType, "image/png");
@@ -988,7 +1011,13 @@ test("F4: picture-only call skips DOM probe script and works on app frames", asy
   const { window, scripts, destroyed } = fakeWindow();
   window.webContents.capturePage = async () => fakeSnapshotImage(390, 844);
   const answer = await runDesignInspect(
-    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame({ viewport: { width: 390, height: 844 } }), limit: 1, picture: true },
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: appFrame({ viewport: { width: 390, height: 844 } }),
+      limit: 1,
+      picture: true,
+    },
     {
       servers: servers(),
       registry,
@@ -1017,11 +1046,22 @@ test("F4: empty capturePage retries up to 3 times; persistent failure degrades g
     return attempts < 2 ? fakeSnapshotImage(0, 0, { empty: true }) : fakeSnapshotImage(640, 400);
   };
   const ok = await runDesignInspect(
-    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame({ viewport: { width: 640, height: 400 } }), limit: 1, picture: true },
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: appFrame({ viewport: { width: 640, height: 400 } }),
+      limit: 1,
+      picture: true,
+    },
     {
       servers: servers(),
       registry,
-      inspectWindow: { createWindow: () => first.window, zoomGate: openGate, quietMs: 1, pictureRetryDelayMs: 1 },
+      inspectWindow: {
+        createWindow: () => first.window,
+        zoomGate: openGate,
+        quietMs: 1,
+        pictureRetryDelayMs: 1,
+      },
     },
   );
   assert.equal(attempts, 2);
@@ -1039,7 +1079,12 @@ test("F4: empty capturePage retries up to 3 times; persistent failure degrades g
     {
       servers: servers(),
       registry,
-      inspectWindow: { createWindow: () => emptyOnly.window, zoomGate: openGate, quietMs: 1, pictureRetryDelayMs: 1 },
+      inspectWindow: {
+        createWindow: () => emptyOnly.window,
+        zoomGate: openGate,
+        quietMs: 1,
+        pictureRetryDelayMs: 1,
+      },
     },
   );
   assert.equal(emptyCalls, 3);
@@ -1049,13 +1094,26 @@ test("F4: empty capturePage retries up to 3 times; persistent failure degrades g
   const hugeWithTarget = fakeWindow({
     answer: (script) => (script.startsWith("(async (window, target") ? probeAnswer : undefined),
   });
-  hugeWithTarget.window.webContents.capturePage = async () => fakeSnapshotImage(640, 400, { bytesFor: () => 20_000 });
+  hugeWithTarget.window.webContents.capturePage = async () =>
+    fakeSnapshotImage(640, 400, { bytesFor: () => 20_000 });
   const degraded = await runDesignInspect(
-    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame({ viewport: { width: 640, height: 400 } }), target: { selector: "main > section" }, limit: 1, picture: true },
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: appFrame({ viewport: { width: 640, height: 400 } }),
+      target: { selector: "main > section" },
+      limit: 1,
+      picture: true,
+    },
     {
       servers: servers(),
       registry,
-      inspectWindow: { createWindow: () => hugeWithTarget.window, zoomGate: openGate, quietMs: 1, pictureMaxBytes: 100 },
+      inspectWindow: {
+        createWindow: () => hugeWithTarget.window,
+        zoomGate: openGate,
+        quietMs: 1,
+        pictureMaxBytes: 100,
+      },
       resolveSource: async () => null,
     },
   );
@@ -1072,7 +1130,14 @@ test("F4: empty capturePage retries up to 3 times; persistent failure degrades g
     throw new Error("GPU process crashed");
   };
   const survived = await runDesignInspect(
-    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "main > section" }, limit: 1, picture: true },
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: appFrame(),
+      target: { selector: "main > section" },
+      limit: 1,
+      picture: true,
+    },
     {
       servers: servers(),
       registry,
@@ -1104,7 +1169,14 @@ test("F4: abort during capturePage rejects with AbortError and destroys window; 
   };
   await assert.rejects(
     runDesignInspect(
-      { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), limit: 1, picture: true, signal: turn.signal },
+      {
+        workspaceId: "ws-1",
+        workspaceRoot: "/work",
+        frame: appFrame(),
+        limit: 1,
+        picture: true,
+        signal: turn.signal,
+      },
       {
         servers: servers(),
         registry,
@@ -1161,7 +1233,13 @@ test("F4: execution order runs dark -> setContentSize -> settle -> probe -> capt
   });
   textWin.window.setContentSize = (w, h) => void textOrder.push(`resize:${w}x${h}`);
   await runDesignInspect(
-    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "main > section" }, limit: 1 },
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: appFrame(),
+      target: { selector: "main > section" },
+      limit: 1,
+    },
     {
       servers: servers(),
       registry,
@@ -1209,7 +1287,10 @@ test("F4: component card picture checks mount readiness and invalid-selector ski
           },
         ],
       }),
-      boardForOrigin: (origin: string) => (origin === BOARD_ORIGIN ? { workspaceId: "ws-1", appRoot: "web", server: "board" as const } : undefined),
+      boardForOrigin: (origin: string) =>
+        origin === BOARD_ORIGIN
+          ? { workspaceId: "ws-1", appRoot: "web", server: "board" as const }
+          : undefined,
     },
   };
 
@@ -1244,7 +1325,14 @@ test("F4: component card picture checks mount readiness and invalid-selector ski
     return fakeSnapshotImage(320, 180);
   };
   const unmountedWithTarget = await runDesignInspect(
-    { workspaceId: "ws-1", workspaceRoot: "/work", frame: componentFrame, target: { selector: "button" }, limit: 1, picture: true },
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: componentFrame,
+      target: { selector: "button" },
+      limit: 1,
+      picture: true,
+    },
     {
       servers: liveWithBoard,
       registry,
@@ -1258,7 +1346,10 @@ test("F4: component card picture checks mount readiness and invalid-selector ski
 
   // Invalid selector skips capturePage completely.
   const invalidWin = fakeWindow({
-    answer: (script) => (script.startsWith("(async (window, target") ? JSON.stringify({ error: "invalid-selector" }) : undefined),
+    answer: (script) =>
+      script.startsWith("(async (window, target")
+        ? JSON.stringify({ error: "invalid-selector" })
+        : undefined,
   });
   let invalidCaptures = 0;
   invalidWin.window.webContents.capturePage = async () => {
@@ -1266,7 +1357,14 @@ test("F4: component card picture checks mount readiness and invalid-selector ski
     return fakeSnapshotImage(1280, 800);
   };
   const invalidRes = await runDesignInspect(
-    { workspaceId: "ws-1", workspaceRoot: "/work", frame: appFrame(), target: { selector: "[[" }, limit: 1, picture: true },
+    {
+      workspaceId: "ws-1",
+      workspaceRoot: "/work",
+      frame: appFrame(),
+      target: { selector: "[[" },
+      limit: 1,
+      picture: true,
+    },
     {
       servers: servers(),
       registry,

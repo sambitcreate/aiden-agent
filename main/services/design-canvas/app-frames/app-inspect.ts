@@ -44,14 +44,25 @@ import {
   type AppInspectResult,
   type AppInspectTarget,
 } from "./app-inspect-core.js";
-import type { AppCssVar, DesignMdTokenWire } from "../../../../renderer/shared/design-canvas/design-tokens.js";
+import type {
+  AppCssVar,
+  DesignMdTokenWire,
+} from "../../../../renderer/shared/design-canvas/design-tokens.js";
 import { isConcreteRoute } from "../../../../renderer/shared/design-canvas/app-routes.js";
 import { parseAppTokensReply } from "../../../../renderer/shared/design-canvas/app-scan-messages.js";
 import type { DesignAppRoutesResult, DesignAppServers } from "../app-server/app-server-main.js";
-import { resolveElementSource, type ElementSourceRequest, type ResolvedElementSource } from "./element-source.js";
+import {
+  resolveElementSource,
+  type ElementSourceRequest,
+  type ResolvedElementSource,
+} from "./element-source.js";
 import { APP_SHEET_WALK_SOURCE } from "./sheet-walk-source.js";
 import { TOKENS_CORE_SOURCE } from "./tokens-core-source.js";
-import { runningAppOrigin, runningBoardOrigin, type RunningAppServers } from "./running-app-origin.js";
+import {
+  runningAppOrigin,
+  runningBoardOrigin,
+  type RunningAppServers,
+} from "./running-app-origin.js";
 
 /** The longest a call waits for its workspace's slot before it answers busy. */
 export const APP_INSPECT_WAIT_MS = 30_000;
@@ -129,7 +140,10 @@ export function acquireAppInspectSlot(
       void previous.then(release);
     };
     const onAbort = () => leave(abortError());
-    const timer = (options.schedule ?? realSchedule)(() => leave(new AppInspectBusy()), options.waitMs ?? APP_INSPECT_WAIT_MS);
+    const timer = (options.schedule ?? realSchedule)(
+      () => leave(new AppInspectBusy()),
+      options.waitMs ?? APP_INSPECT_WAIT_MS,
+    );
     signal?.addEventListener("abort", onAbort, { once: true });
     void previous.then(() => {
       if (settled) return;
@@ -174,15 +188,23 @@ export type AppInspectWindowDeps = {
   pictureMaxBytes?: number;
 };
 
-async function electronWindow(options: ReturnType<typeof appExportWindowOptions>): Promise<AppInspectWindow> {
-  const [{ BrowserWindow }, { markAuxiliaryWindow }] = await Promise.all([import("../../../platform.js"), import("../../../windows/auxiliary-windows.js")]);
+async function electronWindow(
+  options: ReturnType<typeof appExportWindowOptions>,
+): Promise<AppInspectWindow> {
+  const [{ BrowserWindow }, { markAuxiliaryWindow }] = await Promise.all([
+    import("../../../platform.js"),
+    import("../../../windows/auxiliary-windows.js"),
+  ]);
   const window = new BrowserWindow(options);
   markAuxiliaryWindow(window);
   return window as unknown as AppInspectWindow;
 }
 
 /** What a fresh hidden load needs: main's own address for the route, and its viewport and look. */
-type AppLoadRequest = Pick<DesignAppRenderRequest, "url" | "origin" | "width" | "height" | "colorScheme">;
+type AppLoadRequest = Pick<
+  DesignAppRenderRequest,
+  "url" | "origin" | "width" | "height" | "colorScheme"
+>;
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -217,7 +239,10 @@ async function captureInspectPicture(
         : undefined;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (inner.aborted) throw abortError();
-      const shot = await contents.capturePage({ x: 0, y: 0, width: viewport.width, height: viewport.height }, { stayHidden: true });
+      const shot = await contents.capturePage(
+        { x: 0, y: 0, width: viewport.width, height: viewport.height },
+        { stayHidden: true },
+      );
       if (inner.aborted) throw abortError();
       const shotSize = shot.isEmpty() ? { width: 0, height: 0 } : shot.getSize();
       if (!shot.isEmpty() && shotSize.width > 0 && shotSize.height > 0) {
@@ -230,9 +255,16 @@ async function captureInspectPicture(
     const got = image.getSize();
     const layout = inspectPictureLayout(got, viewport, { ...(contentSize ? { contentSize } : {}) });
     if (layout.target.width !== got.width || layout.target.height !== got.height) {
-      image = image.resize({ width: layout.target.width, height: layout.target.height, quality: "best" });
+      image = image.resize({
+        width: layout.target.width,
+        height: layout.target.height,
+        quality: "best",
+      });
     }
-    const encoded = encodeBoundedSnapshotPng(image, deps.pictureMaxBytes ?? COMPONENT_SNAPSHOT_MAX_BYTES);
+    const encoded = encodeBoundedSnapshotPng(
+      image,
+      deps.pictureMaxBytes ?? COMPONENT_SNAPSHOT_MAX_BYTES,
+    );
     if (!encoded.ok) return { pictureError: encoded.reason };
     return {
       picture: {
@@ -274,7 +306,9 @@ async function loadAppRouteAndInspect(
   try {
     const live = registry();
     const windowOptions = appExportWindowOptions({ width: request.width, height: request.height });
-    const window = deps.createWindow ? deps.createWindow(windowOptions) : await electronWindow(windowOptions);
+    const window = deps.createWindow
+      ? deps.createWindow(windowOptions)
+      : await electronWindow(windowOptions);
     try {
       const contents = window.webContents;
       const guard = guardAppExportContents(contents as never, request.origin);
@@ -297,7 +331,8 @@ async function loadAppRouteAndInspect(
             if (inner.aborted) throw abortError();
             // `prefers-color-scheme` follows `nativeTheme` here (matching the values probe);
             // the frame's own dark toggle applies the three DOM scheme flags via APP_EXPORT_DARK_SCRIPT.
-            if (request.colorScheme === "dark") await contents.executeJavaScript(APP_EXPORT_DARK_SCRIPT);
+            if (request.colorScheme === "dark")
+              await contents.executeJavaScript(APP_EXPORT_DARK_SCRIPT);
             // Post-load setContentSize bypasses Linux/X11's screen-bound creation clamp on every load.
             if (!window.isDestroyed()) window.setContentSize?.(request.width, request.height);
             await waitForQuietNetwork({
@@ -322,11 +357,18 @@ async function loadAppRouteAndInspect(
             }
             if (options.componentCard) {
               if (inner.aborted) throw abortError();
-              const mounted = Boolean(await contents.executeJavaScript(COMPONENT_SNAPSHOT_READY_SCRIPT, false));
+              const mounted = Boolean(
+                await contents.executeJavaScript(COMPONENT_SNAPSHOT_READY_SCRIPT, false),
+              );
               if (inner.aborted) throw abortError();
               if (!mounted) return { text, pictureError: "not-mounted" };
             }
-            const captured = await captureInspectPicture(window, { width: request.width, height: request.height }, inner, deps);
+            const captured = await captureInspectPicture(
+              window,
+              { width: request.width, height: request.height },
+              inner,
+              deps,
+            );
             return {
               text,
               ...(captured.picture ? { picture: captured.picture } : {}),
@@ -378,11 +420,24 @@ export async function inspectAppFrame(
   signal?: AbortSignal,
   deps: AppInspectWindowDeps = {},
 ): Promise<string> {
-  return loadAppRouteAndRun(request, appInspectProbeScript(request.target, request.limit), registry, signal, deps);
+  return loadAppRouteAndRun(
+    request,
+    appInspectProbeScript(request.target, request.limit),
+    registry,
+    signal,
+    deps,
+  );
 }
 
 export type DesignInspectError = {
-  error: "app-not-running" | "busy" | "not-settled" | "invalid-selector" | "no-page" | "unreadable" | "picture-failed";
+  error:
+    | "app-not-running"
+    | "busy"
+    | "not-settled"
+    | "invalid-selector"
+    | "no-page"
+    | "unreadable"
+    | "picture-failed";
 };
 
 /**
@@ -404,12 +459,19 @@ export async function runDesignInspect(
     servers: RunningAppServers & { clearSettled?(origin: string): Promise<void> };
     registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null;
     inspectWindow?: AppInspectWindowDeps;
-    resolveSource?: (workspaceRoot: string, request: ElementSourceRequest) => Promise<ResolvedElementSource | null>;
+    resolveSource?: (
+      workspaceRoot: string,
+      request: ElementSourceRequest,
+    ) => Promise<ResolvedElementSource | null>;
     /**
      * 5a (S265): the app root's DESIGN.md tokens, read with `report: false`;
      * undefined when it isn't ok. Left out, the answer has CSS variables only.
      */
-    designMdTokens?: (workspaceRoot: string, appRoot: string, signal?: AbortSignal) => Promise<readonly DesignMdTokenWire[] | undefined>;
+    designMdTokens?: (
+      workspaceRoot: string,
+      appRoot: string,
+      signal?: AbortSignal,
+    ) => Promise<readonly DesignMdTokenWire[] | undefined>;
   },
 ): Promise<AppInspectResult | DesignInspectError> {
   const { frame, signal } = input;
@@ -426,7 +488,9 @@ export async function runDesignInspect(
     isComponent
       ? runningBoardOrigin(deps.servers, input.workspaceId, appRoot)
       : runningAppOrigin(deps.servers, input.workspaceId, appRoot);
-  const framePath = isComponent ? componentCardPath(frame.componentFile!, frame.exportName!) : (frame.route ?? "/");
+  const framePath = isComponent
+    ? componentCardPath(frame.componentFile!, frame.exportName!)
+    : (frame.route ?? "/");
   // Checked before queueing, to refuse at once, and again once the slot is ours.
   if (!(await resolveOrigin())) return { error: "app-not-running" };
   let release: () => void;
@@ -445,7 +509,11 @@ export async function runDesignInspect(
     await deps.servers.clearSettled?.(origin).catch(() => undefined);
     if (signal?.aborted) throw abortError();
     const viewport = frame.viewport ?? APP_DEFAULT_VIEWPORT;
-    let loaded: { text: string; picture?: AppInspectPicture; pictureError?: AppInspectPictureError };
+    let loaded: {
+      text: string;
+      picture?: AppInspectPicture;
+      pictureError?: AppInspectPictureError;
+    };
     try {
       loaded = await loadAppRouteAndInspect(
         {
@@ -472,7 +540,8 @@ export async function runDesignInspect(
     } catch (error) {
       // A stopped turn is an abort wherever it landed, the zoom gate included,
       // whose own refusal isn't an AbortError.
-      if (signal?.aborted) throw error instanceof Error && error.name === "AbortError" ? error : abortError();
+      if (signal?.aborted)
+        throw error instanceof Error && error.name === "AbortError" ? error : abortError();
       if (error instanceof AppExportTimeout) return { error: "not-settled" };
       return { error: "no-page" };
     }
@@ -497,7 +566,10 @@ export async function runDesignInspect(
       }),
     );
     // 5a (S230): only a page that sent its variables gets token fields; DESIGN.md is read then.
-    const designMd = parsed.tokens && deps.designMdTokens ? await deps.designMdTokens(input.workspaceRoot, appRoot, signal).catch(() => undefined) : undefined;
+    const designMd =
+      parsed.tokens && deps.designMdTokens
+        ? await deps.designMdTokens(input.workspaceRoot, appRoot, signal).catch(() => undefined)
+        : undefined;
     if (signal?.aborted) throw abortError();
     const tokenSet = appInspectTokenSet(designMd, parsed.tokens);
     return {
@@ -539,8 +611,11 @@ export function appDraftTokensScript(maxBytes: number = APP_INSPECT_LIMITS.token
 }
 
 /** The probe's answer through 5a's own parser; anything malformed or over 64 KiB is null. */
-export function parseAppDraftTokens(text: unknown): { vars: AppCssVar[]; rootFontSize: number } | null {
-  if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > APP_INSPECT_LIMITS.resultBytes) return null;
+export function parseAppDraftTokens(
+  text: unknown,
+): { vars: AppCssVar[]; rootFontSize: number } | null {
+  if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > APP_INSPECT_LIMITS.resultBytes)
+    return null;
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -548,7 +623,10 @@ export function parseAppDraftTokens(text: unknown): { vars: AppCssVar[]; rootFon
     return null;
   }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const reply = parseAppTokensReply({ ...(raw as Record<string, unknown>), requestId: "design-draft" });
+  const reply = parseAppTokensReply({
+    ...(raw as Record<string, unknown>),
+    requestId: "design-draft",
+  });
   return reply ? { vars: reply.vars, rootFontSize: reply.rootFontSize } : null;
 }
 
@@ -614,35 +692,57 @@ export async function readAppTokensForDraft(
   const probeSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
   /** The caller's abort goes on up; anything else, the deadline included, is no live source. */
   const quietly = (error: unknown): null => {
-    if (signal?.aborted) throw error instanceof Error && error.name === "AbortError" ? error : abortError();
+    if (signal?.aborted)
+      throw error instanceof Error && error.name === "AbortError" ? error : abortError();
     return null;
   };
   try {
-    if (!(await untilAborted(runningAppOrigin(deps.servers, workspaceId, appRoot), probeSignal))) return null;
+    if (!(await untilAborted(runningAppOrigin(deps.servers, workspaceId, appRoot), probeSignal)))
+      return null;
     const routes = await untilAborted(
-      deps.servers.apps.routes(workspaceId, appRoot).catch((): DesignAppRoutesResult => ({ error: "unavailable" })),
+      deps.servers.apps
+        .routes(workspaceId, appRoot)
+        .catch((): DesignAppRoutesResult => ({ error: "unavailable" })),
       probeSignal,
     );
     let release: () => void;
     try {
-      release = await acquireAppInspectSlot(workspaceId, probeSignal, { schedule, waitMs: Math.max(0, left()) });
+      release = await acquireAppInspectSlot(workspaceId, probeSignal, {
+        schedule,
+        waitMs: Math.max(0, left()),
+      });
     } catch (error) {
       return quietly(error);
     }
     try {
       // The app may have stopped or moved port while this probe waited. Both reads end with the deadline
       // or the turn's stop, so a stalled one doesn't keep design_inspect's slot.
-      const origin = await untilAborted(runningAppOrigin(deps.servers, workspaceId, appRoot), probeSignal);
+      const origin = await untilAborted(
+        runningAppOrigin(deps.servers, workspaceId, appRoot),
+        probeSignal,
+      );
       if (!origin) return null;
-      await untilAborted(deps.servers.clearSettled?.(origin).catch(() => undefined) ?? Promise.resolve(), probeSignal);
+      await untilAborted(
+        deps.servers.clearSettled?.(origin).catch(() => undefined) ?? Promise.resolve(),
+        probeSignal,
+      );
       const remaining = left();
       if (probeSignal.aborted || remaining <= 0) return quietly(abortError());
       const text = await loadAppRouteAndRun(
-        { url: `${origin}${draftProbeRoute(routes)}`, origin, width: APP_DEFAULT_VIEWPORT.width, height: APP_DEFAULT_VIEWPORT.height },
+        {
+          url: `${origin}${draftProbeRoute(routes)}`,
+          origin,
+          width: APP_DEFAULT_VIEWPORT.width,
+          height: APP_DEFAULT_VIEWPORT.height,
+        },
         appDraftTokensScript(),
         deps.registry,
         probeSignal,
-        { ...deps.inspectWindow, timeoutMs: Math.min(remaining, deps.inspectWindow?.timeoutMs ?? remaining), ...(deps.schedule ? { schedule: deps.schedule } : {}) },
+        {
+          ...deps.inspectWindow,
+          timeoutMs: Math.min(remaining, deps.inspectWindow?.timeoutMs ?? remaining),
+          ...(deps.schedule ? { schedule: deps.schedule } : {}),
+        },
       );
       return parseAppDraftTokens(text);
     } finally {
