@@ -115,6 +115,9 @@ class AidenRemoteClient(
         explicitNulls = false
     }
 
+    private inline fun <reified T> decode(bytes: ByteArray): T =
+        json.decodeFromString(String(bytes, Charsets.UTF_8))
+
     private val httpClient: OkHttpClient = customOkHttpClient ?: createOkHttpClient(
         serverSpkiSha256 = "",
         trust = null,
@@ -675,28 +678,13 @@ class AidenRemoteClient(
         }
     }
 
-    suspend fun updateDeviceIdentity(name: String) {
-        val resp = executeRequest<DeviceIdentityResponse>(
-            "/device/identity",
-            method = "PATCH",
-            bodyJson = json.encodeToString(DeviceIdentityRequest(name = name))
-        ) { bytes ->
-            json.decodeFromString(String(bytes, Charsets.UTF_8))
-        }
-        if (resp.name != name) {
-            throw AidenRemoteClientException.InvalidResponse()
-        }
-    }
-
     // --- Workspaces ---
     suspend fun workspaces(): List<AidenWorkspace> = executeRequest("/workspaces") { bytes ->
         val resp = json.decodeFromString<WorkspaceListResponse>(String(bytes, Charsets.UTF_8))
         resp.workspaces
     }
 
-    suspend fun workspace(id: String): AidenWorkspace = executeRequest("/workspaces/$id") { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    suspend fun workspace(id: String): AidenWorkspace = executeRequest("/workspaces/$id") { bytes -> decode(bytes) }
 
     suspend fun createWorkspace(
         create: AidenWorkspaceCreate,
@@ -707,9 +695,7 @@ class AidenRemoteClient(
         bodyJson = json.encodeToString(create),
         idempotencyKey = idempotencyKey,
         acceptedStatus = setOf(201)
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     suspend fun updateWorkspace(
         id: String,
@@ -720,9 +706,7 @@ class AidenRemoteClient(
         method = "PATCH",
         ifMatchRevision = revision,
         bodyJson = json.encodeToString(patch)
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     suspend fun appControls(chatId: String, panelId: String): AidenAppControlSnapshot = executeRequest("/chats/$chatId/controls/$panelId") { bytes ->
         json.decodeFromString<AidenAppControlSnapshot>(String(bytes, Charsets.UTF_8)).also { require(it.isWireSafe) { "Invalid controls response" } }
@@ -738,9 +722,7 @@ class AidenRemoteClient(
 
     suspend fun createProvider(input: AidenProviderCreation, idempotencyKey: UUID): AidenProviderCreationReceipt =
         executeRequest("/providers", method = "POST", idempotencyKey = idempotencyKey,
-            acceptedStatus = setOf(201), bodyJson = json.encodeToString(input)) { bytes ->
-            json.decodeFromString(String(bytes, Charsets.UTF_8))
-        }
+            acceptedStatus = setOf(201), bodyJson = json.encodeToString(input)) { bytes -> decode(bytes) }
 
     /** Revision 47: the chat's or Bot's spending limit, or `spending: null` without one. */
     override suspend fun spending(owner: AidenSpendingOwner): AidenSpendingStatus =
@@ -799,9 +781,7 @@ class AidenRemoteClient(
     }
 
     suspend fun memorySettings(): AidenMemorySettings =
-        executeRequest("/memory/settings") { bytes ->
-            json.decodeFromString(String(bytes, Charsets.UTF_8))
-        }
+        executeRequest("/memory/settings") { bytes -> decode(bytes) }
 
     suspend fun updateMemorySettings(revision: String, enabled: Boolean): AidenMemorySettings =
         executeRequest(
@@ -809,9 +789,7 @@ class AidenRemoteClient(
             method = "PATCH",
             ifMatchRevision = revision,
             bodyJson = json.encodeToString(AidenMemorySettingsMutation(enabled = enabled))
-        ) { bytes ->
-            json.decodeFromString(String(bytes, Charsets.UTF_8))
-        }
+        ) { bytes -> decode(bytes) }
 
     // --- Revision 71: keep-awake, spend by Bot, workspace artifacts ---
 
@@ -872,9 +850,7 @@ class AidenRemoteClient(
 
     suspend fun browserChildren(location: String, cursor: String? = null): AidenBrowserPage {
         val query = if (cursor != null) "?location=$location&cursor=$cursor" else "?location=$location"
-        return executeRequest("/workspace-browser/children$query") { bytes ->
-            json.decodeFromString(String(bytes, Charsets.UTF_8))
-        }
+        return executeRequest("/workspace-browser/children$query") { bytes -> decode(bytes) }
     }
 
     suspend fun createWorkspaceSelection(location: String): AidenWorkspaceSelection =
@@ -883,9 +859,7 @@ class AidenRemoteClient(
             method = "POST",
             bodyJson = json.encodeToString(BrowserSelectionRequest(location = location)),
             acceptedStatus = setOf(201)
-        ) { bytes ->
-            json.decodeFromString(String(bytes, Charsets.UTF_8))
-        }
+        ) { bytes -> decode(bytes) }
 
     // --- Chats ---
     suspend fun chats(workspaceId: String? = null): List<AidenChat> {
@@ -1178,9 +1152,7 @@ class AidenRemoteClient(
         idempotencyKey = idempotencyKey,
         acceptedStatus = setOf(201),
         botScope = AidenBotPrivateResponseScope.ChatProjection
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     suspend fun updateChat(
         id: String,
@@ -1192,9 +1164,7 @@ class AidenRemoteClient(
         ifMatchRevision = revision,
         bodyJson = json.encodeToString(ChatUpdateRequest(title = title)),
         botScope = AidenBotPrivateResponseScope.ChatProjection
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     suspend fun removeChat(id: String, revision: String) =
         executeRequest<Unit>(
@@ -1286,9 +1256,7 @@ class AidenRemoteClient(
         idempotencyKey = idempotencyKey,
         bodyJson = json.encodeToString(ChatMoveRequest(workspaceId = workspaceId)),
         botScope = AidenBotPrivateResponseScope.ChatProjection
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     /**
      * Revision 53 (`chat:new-worktree`, with `git:write`): the Mac makes a worktree named from
@@ -1392,9 +1360,7 @@ class AidenRemoteClient(
     suspend fun cancelForkSummary(chatId: String): AidenChatForkSummaryCancel = executeRequest(
         "/chats/$chatId/fork-summary/cancel",
         method = "POST"
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     private suspend fun forkSummaryChatAction(chatId: String, action: String): AidenChat = executeRequest(
         "/chats/$chatId/fork-summary/$action",
@@ -1435,9 +1401,7 @@ class AidenRemoteClient(
             headers = headers,
             acceptedStatus = setOf(201),
             customBody = AidenProgressRequestBody(body, contentType.toMediaType(), onProgress)
-        ) { bytes ->
-            json.decodeFromString(String(bytes, Charsets.UTF_8))
-        }
+        ) { bytes -> decode(bytes) }
     }
 
     suspend fun removeAttachment(chatId: String, attachmentId: String) =
@@ -1687,19 +1651,13 @@ class AidenRemoteClient(
         idempotencyKey = idempotencyKey,
         acceptedStatus = setOf(202),
         botScope = AidenBotPrivateResponseScope.ChatProjection
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
-    suspend fun streamStatus(id: String): AidenStreamStatus = executeRequest("/streams/$id") { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    suspend fun streamStatus(id: String): AidenStreamStatus = executeRequest("/streams/$id") { bytes -> decode(bytes) }
 
     suspend fun streamStatus(chatId: String, streamId: String): AidenStreamStatus = streamStatus(streamId)
 
-    suspend fun streamApproval(id: String): AidenStreamApprovalSnapshot = executeRequest("/streams/$id/approval") { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    suspend fun streamApproval(id: String): AidenStreamApprovalSnapshot = executeRequest("/streams/$id/approval") { bytes -> decode(bytes) }
 
     suspend fun pendingApproval(chatId: String, streamId: String): AidenStreamPendingApproval? =
         streamApproval(streamId).approval
@@ -1713,9 +1671,7 @@ class AidenRemoteClient(
         retryConnectionFailure = false,
         idempotencyKey = idempotencyKey,
         acceptedStatus = setOf(202)
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     suspend fun cancelTurn(chatId: String, turnId: String) {
         cancelStream(turnId)
@@ -1734,9 +1690,7 @@ class AidenRemoteClient(
         retryConnectionFailure = false,
         bodyJson = json.encodeToString(input),
         idempotencyKey = idempotencyKey
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     suspend fun respondToApproval(
         id: String,
@@ -1749,9 +1703,7 @@ class AidenRemoteClient(
         retryConnectionFailure = false,
         bodyJson = json.encodeToString(AidenApprovalRequest.of(decision, scope)),
         idempotencyKey = idempotencyKey
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     suspend fun respondToApproval(
         chatId: String,
@@ -2982,20 +2934,6 @@ class AidenRemoteClient(
         AidenWorkspaceEnvironmentValidation.validated(doc, fileId)
     }
 
-    suspend fun writeBotConversationFile(
-        chatId: String,
-        fileId: String,
-        content: String,
-        expectedVersion: String
-    ): AidenWorkspaceFileDocument = executeRequest(
-        "/bot-conversations/$chatId/files/$fileId",
-        method = "PUT",
-        bodyJson = json.encodeToString(AidenWorkspaceFileWriteRequest(content, expectedVersion))
-    ) { bytes ->
-        val doc = json.decodeFromString<AidenWorkspaceFileDocument>(String(bytes, Charsets.UTF_8))
-        AidenWorkspaceEnvironmentValidation.validated(doc, fileId)
-    }
-
     suspend fun putBotAvatar(
         botId: String,
         revision: String,
@@ -3008,9 +2946,7 @@ class AidenRemoteClient(
         idempotencyKey = idempotencyKey,
         bodyJson = json.encodeToString(upload),
         botScope = AidenBotPrivateResponseScope.Root("botAvatarMetadata")
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     suspend fun deleteBotAvatar(botId: String, revision: String): AidenBotDetail = executeRequest(
         "/bots/$botId/avatar",
@@ -3103,32 +3039,6 @@ class AidenRemoteClient(
         decodeScheduledTask(bytes)
     }
 
-    suspend fun createScheduledTask(
-        mutation: AidenScheduledTaskMutation,
-        idempotencyKey: UUID = UUID.randomUUID()
-    ): AidenScheduledTask = executeRequest(
-        "/scheduled-tasks",
-        method = "POST",
-        bodyJson = json.encodeToString(mutation),
-        idempotencyKey = idempotencyKey,
-        acceptedStatus = setOf(201)
-    ) { bytes ->
-        decodeScheduledTask(bytes)
-    }
-
-    suspend fun updateScheduledTask(
-        id: String,
-        revision: String,
-        mutation: AidenScheduledTaskMutation
-    ): AidenScheduledTask = executeRequest(
-        "/scheduled-tasks/$id",
-        method = "PATCH",
-        ifMatchRevision = revision,
-        bodyJson = json.encodeToString(mutation)
-    ) { bytes ->
-        decodeScheduledTask(bytes)
-    }
-
     suspend fun removeScheduledTask(id: String, revision: String) =
         executeRequest<Unit>(
             "/scheduled-tasks/$id",
@@ -3175,9 +3085,7 @@ class AidenRemoteClient(
         ifMatchRevision = revision,
         idempotencyKey = idempotencyKey,
         acceptedStatus = setOf(202)
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    ) { bytes -> decode(bytes) }
 
     suspend fun scheduledRuns(taskId: String): List<AidenScheduledRun> = executeRequest(
         "/scheduled-tasks/$taskId/runs"
@@ -3198,51 +3106,13 @@ class AidenRemoteClient(
         }
     }
 
-    suspend fun previewSchedule(cron: String, timezone: String, count: Int = 3): List<Instant> = executeRequest(
-        "/scheduled-tasks/preview",
-        method = "POST",
-        bodyJson = json.encodeToString(ScheduledPreviewRequest(cron, timezone, count.coerceIn(1, 20)))
-    ) { bytes ->
-        val resp = json.decodeFromString<AidenScheduledPreview>(String(bytes, Charsets.UTF_8))
-        resp.dates
-    }
-
-    suspend fun scheduledScripts(workspaceId: String? = null): List<AidenScheduledScript> {
-        val query = if (workspaceId != null) "?workspaceId=$workspaceId" else ""
-        return executeRequest("/scheduled-tasks/scripts$query") { bytes ->
-            val resp = json.decodeFromString<ScheduledScriptListResponse>(String(bytes, Charsets.UTF_8))
-            resp.scripts
-        }
-    }
-
-    suspend fun scheduledMcpServers(): List<AidenScheduledMcpServer> = executeRequest("/scheduled-tasks/mcp-servers") { bytes ->
-        val resp = json.decodeFromString<ScheduledMcpServerListResponse>(String(bytes, Charsets.UTF_8))
-        resp.servers
-    }
-
-    suspend fun scheduledSettings(): AidenScheduledSettings = executeRequest("/scheduled-tasks/settings") { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
-
-    suspend fun updateScheduledSettings(
-        revision: String,
-        mutation: AidenScheduledSettingsMutation
-    ): AidenScheduledSettings = executeRequest(
-        "/scheduled-tasks/settings",
-        method = "PATCH",
-        ifMatchRevision = revision,
-        bodyJson = json.encodeToString(mutation)
-    ) { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
-
     suspend fun readAloudStatus(chatId: String? = null): AidenReadAloudStatus = executeRequest(
         if (chatId == null) "/read-aloud" else "/chats/$chatId/read-aloud"
-    ) { bytes -> json.decodeFromString(String(bytes, Charsets.UTF_8)) }
+    ) { bytes -> decode(bytes) }
 
     suspend fun startReadAloud(chatId: String, request: AidenReadAloudStart): AidenReadAloudJob = executeRequest(
         "/chats/$chatId/read-aloud", method = "POST", bodyJson = json.encodeToString(request), retryConnectionFailure = false
-    ) { bytes -> json.decodeFromString(String(bytes, Charsets.UTF_8)) }
+    ) { bytes -> decode(bytes) }
 
     suspend fun stopReadAloud(chatId: String, requestId: String): Unit = executeRequest(
         "/chats/$chatId/read-aloud/stop", method = "POST", bodyJson = json.encodeToString(AidenReadAloudStop(requestId)), retryConnectionFailure = false
@@ -3250,33 +3120,26 @@ class AidenRemoteClient(
 
     suspend fun readAloudAudio(chatId: String, jobId: String, segment: Int, offset: Int): AidenReadAloudAudio = executeRequest(
         "/chats/$chatId/read-aloud/audio/$jobId/$segment/$offset"
-    ) { bytes -> json.decodeFromString(String(bytes, Charsets.UTF_8)) }
+    ) { bytes -> decode(bytes) }
 
-    suspend fun speechStatus(): AidenSpeechStatus = executeRequest("/speech") { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    suspend fun speechStatus(): AidenSpeechStatus = executeRequest("/speech") { bytes -> decode(bytes) }
 
     suspend fun selectSpeechModel(modelId: String): AidenSpeechStatus = executeRequest(
         "/speech",
         method = "PATCH",
         bodyJson = json.encodeToString(AidenSpeechSelectionRequest(modelId))
-    ) { bytes -> json.decodeFromString(String(bytes, Charsets.UTF_8)) }
+    ) { bytes -> decode(bytes) }
 
     suspend fun downloadSpeechModel(modelId: String): AidenSpeechStatus = executeRequest(
         "/speech/models/$modelId/download",
         method = "POST",
         acceptedStatus = setOf(202)
-    ) { bytes -> json.decodeFromString(String(bytes, Charsets.UTF_8)) }
+    ) { bytes -> decode(bytes) }
 
     suspend fun cancelSpeechModelDownload(modelId: String): AidenSpeechStatus = executeRequest(
         "/speech/models/$modelId/download",
         method = "DELETE"
-    ) { bytes -> json.decodeFromString(String(bytes, Charsets.UTF_8)) }
-
-    suspend fun deleteSpeechModel(modelId: String): AidenSpeechStatus = executeRequest(
-        "/speech/models/$modelId",
-        method = "DELETE"
-    ) { bytes -> json.decodeFromString(String(bytes, Charsets.UTF_8)) }
+    ) { bytes -> decode(bytes) }
 
     suspend fun transcribeSpeech(pcmBase64: String, modelId: String): AidenSpeechTranscription {
         val (body, compressed) = withContext(Dispatchers.Default) {
@@ -3297,7 +3160,7 @@ class AidenRemoteClient(
             bodyBytes = compressed,
             headers = if (compressed != null) mapOf("Content-Encoding" to "gzip") else emptyMap(),
             requestTimeoutSeconds = 120
-        ) { bytes -> json.decodeFromString(String(bytes, Charsets.UTF_8)) }
+        ) { bytes -> decode(bytes) }
     }
 
     // --- Files & Git ---
@@ -3353,8 +3216,6 @@ class AidenRemoteClient(
         AidenWorkspaceEnvironmentValidation.validated(doc, fileId)
     }
 
-    suspend fun readFile(workspaceId: String, fileId: String): AidenWorkspaceFileDocument = workspaceFile(workspaceId, fileId)
-
     suspend fun writeWorkspaceFile(
         workspaceId: String,
         fileId: String,
@@ -3369,9 +3230,6 @@ class AidenRemoteClient(
         val doc = json.decodeFromString<AidenWorkspaceFileDocument>(String(bytes, Charsets.UTF_8))
         AidenWorkspaceEnvironmentValidation.validatedSave(doc, displayPath)
     }
-
-    suspend fun writeFile(workspaceId: String, fileId: String, displayPath: String, content: String, expectedVersion: String): AidenWorkspaceFileDocument =
-        writeWorkspaceFile(workspaceId, fileId, displayPath, content, expectedVersion)
 
     suspend fun gitReview(workspaceId: String): AidenGitResult = executeRequest(
         "/workspaces/$workspaceId/git/review"
@@ -3504,15 +3362,6 @@ class AidenRemoteClient(
         AidenWorkspaceEnvironmentValidation.validated(result)
     }
 
-    suspend fun gitComparisonDiff(workspaceId: String, comparisonId: String, fileId: String): AidenGitResult = executeRequest(
-        "/workspaces/$workspaceId/git/comparison-diff",
-        method = "POST",
-        bodyJson = json.encodeToString(AidenGitComparisonDiffRequest(comparisonId = comparisonId, fileId = fileId))
-    ) { bytes ->
-        val result = json.decodeFromString(AidenGitResultWire, String(bytes, Charsets.UTF_8))
-        AidenWorkspaceEnvironmentValidation.validated(result)
-    }
-
     suspend fun gitWorktrees(workspaceId: String): AidenGitResult = executeRequest(
         "/workspaces/$workspaceId/git/worktrees"
     ) { bytes ->
@@ -3553,18 +3402,14 @@ class AidenRemoteClient(
     }
 
     // --- Models & Usage ---
-    suspend fun modelCatalog(): AidenModelCatalog = executeRequest("/models") { bytes ->
-        json.decodeFromString(String(bytes, Charsets.UTF_8))
-    }
+    suspend fun modelCatalog(): AidenModelCatalog = executeRequest("/models") { bytes -> decode(bytes) }
 
     suspend fun usage(range: String = "30d"): AidenUsageSummary {
         // Revision 71 adds `month`, the calendar month so far.
         if (!listOf("7d", "30d", "90d", "1y", "all", "month").contains(range)) {
             throw AidenRemoteClientException.InvalidResponse()
         }
-        return executeRequest("/usage?range=$range") { bytes ->
-            json.decodeFromString(String(bytes, Charsets.UTF_8))
-        }
+        return executeRequest("/usage?range=$range") { bytes -> decode(bytes) }
     }
 
     // --- Simulators (contract revision 26, `simulators:mobile`) ---
@@ -3579,9 +3424,7 @@ class AidenRemoteClient(
         return executeRequest(
             "/simulators$query",
             maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
-        ) { bytes ->
-            json.decodeFromString<AidenSimulatorListing>(String(bytes, Charsets.UTF_8))
-        }
+        ) { bytes -> decode(bytes) }
     }
 
     /** Boots the device when needed, which can take tens of seconds. */
@@ -3689,12 +3532,6 @@ class AidenRemoteClient(
     )
 
     @Serializable
-    private data class DeviceIdentityRequest(val name: String)
-
-    @Serializable
-    private data class DeviceIdentityResponse(val name: String)
-
-    @Serializable
     private data class WorkspaceListResponse(val workspaces: List<AidenWorkspace>)
 
     @Serializable
@@ -3770,19 +3607,6 @@ class AidenRemoteClient(
         val notifications: List<AidenScheduledRunNotification>,
         val now: Long
     )
-
-    @Serializable
-    private data class ScheduledScriptListResponse(val scripts: List<AidenScheduledScript>)
-
-    @Serializable
-    private data class ScheduledMcpServerListResponse(val servers: List<AidenScheduledMcpServer>)
-
-    @Serializable
-    private data class ScheduledPreviewRequest(
-        val cron: String,
-        val timezone: String,
-        val count: Int
-    )
 }
 
 @Serializable
@@ -3830,12 +3654,6 @@ data class AidenGitPushRequest(
 @Serializable
 data class AidenGitCompareRequest(
     val baseRef: String
-)
-
-@Serializable
-data class AidenGitComparisonDiffRequest(
-    val comparisonId: String,
-    val fileId: String
 )
 
 @Serializable
