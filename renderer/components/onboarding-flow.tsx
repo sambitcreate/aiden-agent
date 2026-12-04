@@ -25,6 +25,7 @@ import { UsageDataNotice, UsageDataOnboardingRow } from "./usage-data";
 import {
   analyticsApi,
   appApi,
+  botsApi,
   profileApi,
   providersApi,
   settingsApi,
@@ -100,7 +101,8 @@ import {
   type AppearanceScheme,
   type ThemePresetId,
 } from "../shared/appearance";
-import { parseApprovalMode, type ApprovalMode } from "../shared/approval-mode";
+import { approvalModeHelp, parseApprovalMode, type ApprovalMode } from "../shared/approval-mode";
+import { BOT_FULL_ACCESS_NOTICE_VERSION } from "../shared/bot-capabilities";
 import { localComputerNoun, type LocalComputerNoun } from "../shared/computer-noun";
 import {
   onboardingStepIndex,
@@ -157,18 +159,18 @@ function starterSafetyOptions(computer: LocalComputerNoun): ReadonlyArray<{
     {
       value: "auto",
       label: "Auto",
-      description: "A model approves routine actions and asks you about the rest.",
+      description: approvalModeHelp("auto", computer),
       recommended: true,
     },
     {
       value: "ask",
       label: "Ask",
-      description: "Asks before sending, spending, or changing anything.",
+      description: approvalModeHelp("ask", computer),
     },
     {
       value: "never",
       label: "Never ask",
-      description: `Asks only before purchases, sharing your data, and the first use of your ${computer}.`,
+      description: approvalModeHelp("never", computer),
     },
     {
       value: "chat-only",
@@ -2058,6 +2060,20 @@ export function OnboardingFlow({
       clearLegacyOnboardingCompletion();
       setOpen(false);
       settleOnboardingCheck(false);
+      if (capabilities.bots) {
+        // This press is the go-ahead for the Bot Full access the step names. Every
+        // Bot turn, a phone's included, is admitted under this Mac's notice, and a
+        // paired phone can't accept it. Main keeps an earlier review-first choice.
+        void botsApi
+          .acceptFirstBotAccess({
+            version: BOT_FULL_ACCESS_NOTICE_VERSION,
+            decision: "continue_full",
+            confirmedForeground: true,
+          })
+          .catch(() =>
+            toast.error("Aiden couldn’t save Bot access. You can set it when you make a Bot."),
+          );
+      }
       focusRegionWhenShown("composer");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Aiden couldn't finish onboarding.");
@@ -2069,6 +2085,7 @@ export function OnboardingFlow({
     allProviders,
     baseUrl,
     canContinue,
+    capabilities.bots,
     chatGptSelection,
     choice,
     completeProviderStep,
@@ -3215,11 +3232,19 @@ export function OnboardingFlow({
                       >
                         <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                         <Text variant="small" className="block leading-5 text-status-warning">
-                          Never ask runs routine actions in this starter workspace without asking
-                          each time, pausing only before purchases, sharing your data, and the first
-                          use of your {computerNoun}.
+                          In this starter workspace Aiden won’t ask first, even before a purchase
+                          or the first use of your {computerNoun}. Your other workspaces and your
+                          Bots follow Settings → Approvals.
                         </Text>
                       </div>
+                    ) : null}
+
+                    {capabilities.bots ? (
+                      <Text as="p" variant="small" color="tertiary" className="leading-5">
+                        Bots you make start with Full access: they can use your files, apps and
+                        the web as you can. Start using Aiden accepts this; you can narrow a Bot’s
+                        access any time in its Settings tab.
+                      </Text>
                     ) : null}
                   </div>
                 </div>

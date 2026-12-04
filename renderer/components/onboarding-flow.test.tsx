@@ -153,6 +153,7 @@ function renderGate(
   handlers: Record<string, (...args: unknown[]) => unknown> = {},
   options: {
     platform?: "darwin" | "linux";
+    bots?: boolean;
     withWorkspaceProvider?: boolean;
     windowChrome?: "mac" | "aiden" | "system";
     onOpenNewChatIn?: (workspaceId: string) => Promise<void>;
@@ -214,6 +215,10 @@ function renderGate(
     "settings:previewAppearance": () => undefined,
     "settings:set": () => ({}),
     "workspaces:list": () => [],
+    "bots:acceptFirstBotAccess": () => ({
+      requiresAcknowledgement: false,
+      acceptedDecision: "continue_full",
+    }),
     ...handlers,
   };
 
@@ -258,7 +263,7 @@ function renderGate(
       capabilities={{
         ...DISABLED_APP_CAPABILITIES,
         platform,
-        bots: true,
+        bots: options.bots ?? true,
         computerUse: platform === "darwin",
         botComputers: platform === "darwin",
       }}
@@ -937,7 +942,7 @@ test("Step 3 chooses optional folder, defaults to Auto (Recommended), scopes Nev
   const autoRadio = within(approvalsGroup).getByRole("radio", { name: /^Auto Recommended/u });
   const askRadio = within(approvalsGroup).getByRole("radio", { name: /^Ask Asks before/u });
   const neverRadio = within(approvalsGroup).getByRole("radio", {
-    name: /^Never ask Asks only before purchases, sharing your data, and the first use of your Mac/u,
+    name: /^Never ask Runs commands on your Mac, changes files, uses Computer Use and goes ahead with purchases without asking\. Passwords and codes still come to you/u,
   });
   const chatOnlyRadio = within(approvalsGroup).getByRole("radio", { name: /^Chat only/u });
   assert.equal(autoRadio.getAttribute("aria-checked"), "true");
@@ -949,7 +954,7 @@ test("Step 3 chooses optional folder, defaults to Auto (Recommended), scopes Nev
   assert.equal(neverRadio.getAttribute("aria-checked"), "true");
   assert.ok(
     screen.getByText(
-      /Never ask runs routine actions in this starter workspace without asking each time, pausing only before purchases, sharing your data, and the first use of your Mac\./u,
+      /In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your Mac\. Your other workspaces and your Bots follow Settings → Approvals\./u,
     ),
   );
 
@@ -966,6 +971,86 @@ test("Step 3 chooses optional folder, defaults to Auto (Recommended), scopes Nev
     ["completed", "anthropic"],
   ]);
   assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+});
+
+// Every Bot turn, a paired phone's included, is admitted under this Mac's Full
+// access notice, and a phone can't accept it: a Bot made from a phone's
+// Templates right after setup could not act unless finishing setup accepted it.
+test("Start using Aiden names and accepts Bot Full access for this Mac", async () => {
+  const { calls } = renderGate({
+    "app:getOnboardingState": () =>
+      makeSnapshot({
+        lastSatisfiedStep: "provider",
+        profileReady: true,
+        providerReady: true,
+        selectedProviderId: "anthropic",
+      }),
+  });
+  await flush();
+  await flush();
+
+  assert.ok(
+    screen.getByText(
+      /Bots you make start with Full access: they can use your files, apps and the web as you can\. Start using Aiden accepts this/u,
+    ),
+  );
+  assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), []);
+
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+
+  assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), [
+    [{ version: "bot-full-access-v1", decision: "continue_full", confirmedForeground: true }],
+  ]);
+  assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+});
+
+test("finishing setup still closes when Bot access can't be saved, and a host without Bots accepts nothing", async () => {
+  const failing = renderGate({
+    "app:getOnboardingState": () =>
+      makeSnapshot({
+        lastSatisfiedStep: "provider",
+        profileReady: true,
+        providerReady: true,
+        selectedProviderId: "anthropic",
+      }),
+    "bots:acceptFirstBotAccess": () => {
+      throw new Error("store unavailable");
+    },
+  });
+  await flush();
+  await flush();
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+  assert.equal(channelCalls(failing.calls, "bots:acceptFirstBotAccess").length, 1);
+  assert.deepEqual(channelCalls(failing.calls, "app:setOnboardingOutcome"), [
+    ["completed", "anthropic"],
+  ]);
+  assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+  cleanup();
+
+  const noBots = renderGate(
+    {
+      "app:getOnboardingState": () =>
+        makeSnapshot({
+          lastSatisfiedStep: "provider",
+          profileReady: true,
+          providerReady: true,
+          selectedProviderId: "anthropic",
+        }),
+    },
+    { bots: false },
+  );
+  await flush();
+  await flush();
+  assert.equal(screen.queryByText(/Bots you make start with Full access/u), null);
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+  assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+  assert.deepEqual(channelCalls(noBots.calls, "bots:acceptFirstBotAccess"), []);
 });
 
 test("Step 3 updates active workspace to Chat only when chosen, uses Linux computer noun, and keeps untouched legacy Full workspaces intact", async () => {
@@ -1008,7 +1093,7 @@ test("Step 3 updates active workspace to Chat only when chosen, uses Linux compu
   const approvalsGroup = screen.getByRole("radiogroup", { name: "Starter workspace approvals" });
   assert.ok(
     within(approvalsGroup).getByRole("radio", {
-      name: /first use of your computer/u,
+      name: /^Never ask Runs commands on your computer/u,
     }),
   );
   fireEvent.click(within(approvalsGroup).getByRole("radio", { name: /^Chat only/u }));
