@@ -219,10 +219,11 @@ shortcut mechanism (`globalShortcut`, like toggle dictation — not the
 hold-to-dictate Global Shortcuts portal) and can be rebound or disabled in
 Settings → Keyboard shortcuts.
 
-Provider inventories may refresh only from the provider services the user has
-configured. Descriptive model metadata uses the bundled release snapshot or a validated
-device-local display cache. The explicit **Update model catalogs** action in
-Settings → Providers → Advanced may refresh that cache; startup and ordinary reads stay offline.
+Provider inventories may refresh only from the provider services the user has configured,
+except the pinned pi.dev model overlay, which Aiden revalidates at launch and then hourly.
+Descriptive model metadata uses the bundled release snapshot or a validated device-local
+display cache. The explicit **Update model catalogs** action in Settings → Providers →
+Advanced may refresh that cache; models.dev, image catalogs, and ordinary reads stay manual-only.
 
 ### Dictation paste
 
@@ -305,6 +306,21 @@ AppImage, `.deb` and `.rpm`). Unlike macOS releases, this does not provide Apple
 code-signing verification; `install.sh` and the manual `gh attestation verify`
 command (see [Release artifact provenance](releasing.md#linux-package-provenance))
 remain the way to authenticate the publisher.
+
+```sh
+approved_commit=REPLACE_WITH_APPROVED_40_CHARACTER_COMMIT
+for subject in Aiden-Agent-*.AppImage Aiden-Agent-*.deb Aiden-Agent-*.rpm latest-linux*.yml install.sh SHA256SUMS; do
+  gh attestation verify "$subject" \
+    --hostname github.com \
+    --repo sambitcreate/aiden-agent \
+    --source-ref refs/heads/main \
+    --source-digest "$approved_commit" \
+    --signer-digest "$approved_commit" \
+    --deny-self-hosted-runners \
+    --predicate-type https://slsa.dev/provenance/v1 \
+    --format json
+done
+```
 
 Native subagent file replacement preserves metadata or fails closed. On an
 SELinux host, Aiden preserves a non-default `security.selinux` label when the

@@ -110,6 +110,11 @@ export default [
               message:
                 "Use Pi's MCP client (@earendil-works/pi-mcp) for MCP client code. The SDK is only for hosting MCP servers.",
             },
+            {
+              group: ["posthog-js", "posthog", "@posthog/*"],
+              message:
+                "Do not import an analytics SDK, feature flags, or replay; main/services/analytics owns product analytics.",
+            },
           ],
         },
       ],
