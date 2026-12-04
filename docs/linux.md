@@ -83,6 +83,11 @@ without a usable FUSE mount can still use AppImage's extraction fallback:
 - `tar` for on-device speech-model installation and `openssl` only when the
   optional nearby Aiden On The Go listener creates its local TLS identity.
 - Tailscale only when the optional private-tailnet remote route is selected.
+- `gio` (GLib's `libglib2.0-bin` on Debian and Ubuntu, `glib2` on Fedora and
+  RHEL) only for design mode's live apps, whose Adopt, Move page file to
+  Trash, and undo of a Duplicate page as variant move a file to the Trash.
+  Without it, Adopt and Move page file to Trash leave files and frames as they
+  were, and undoing a copy leaves the copy on disk.
 
 Aiden deliberately refuses to save secrets when Electron reports the Linux
 `basic_text` backend. Unlock or configure the desktop keyring and restart Aiden;
@@ -130,7 +135,7 @@ Tailscale refuses it.
 The workspace agent, providers, local models, MCP, skills, Web Search,
 web page reading with extract mode,
 schedules, terminal, Git, file editor, generative UI artifacts, workspace
-artifacts, coding follow-through (background jobs, followed pull requests,
+artifacts, Design mode (including live app dev servers and Vite/Next.js React component card boards), coding follow-through (background jobs, followed pull requests,
 `/until` checks and check-backs), [chats that run other chats](chats-that-run-chats.md), diagnostics,
 Gemini voice transcription, remote access, notifications, profile, themes, and
 native subagents and [hooks](hooks.md) use the same contracts as macOS. Linux-specific integrations include:

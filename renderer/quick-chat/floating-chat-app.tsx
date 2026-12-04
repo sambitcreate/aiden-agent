@@ -33,6 +33,7 @@ import { MessageList } from "../components/message-list";
 import { ChatApprovalCard } from "../components/chat-approval-card";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
 import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
+import { persistedChatWorkspaceId } from "../shared/chat-workspace";
 import {
   chatsApi,
   createChatTurnId,
@@ -1334,6 +1335,10 @@ export function FloatingChatApp() {
           onOpenChange={setAttachDialogOpen}
           chatId={chat.id}
           workspaces={workspaces}
+          {...(() => {
+            const source = workspaces.find((ws) => ws.id === persistedChatWorkspaceId(chat.workspaceId));
+            return source ? { sourceWorkspace: source } : {};
+          })()}
           beforeAttach={() => void quickChatApi.suppressBlur(10_000).catch(() => undefined)}
           onWorkspaceCreated={() => {
             void qc.invalidateQueries({ queryKey: queryKeys.workspaces });

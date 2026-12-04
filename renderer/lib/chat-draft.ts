@@ -7,6 +7,7 @@ import {
 } from "./chat-draft-git-memory";
 import type { FirstMessageWorktreeRequest } from "../shared/worktree-on-send";
 import { discardComposerDraft, loadComposerDraft } from "./composer-draft-store";
+import { clearDesignElementChips } from "../design/element-chip-store";
 
 export type { ChatDraftGitMode } from "./chat-draft-git-memory";
 
@@ -306,6 +307,7 @@ export function discardChatDraft(id: string): void {
   focusRequests.delete(id);
   if (drafts.delete(id)) {
     discardComposerDraft(id);
+    clearDesignElementChips(id);
     notify();
   }
 }

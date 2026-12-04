@@ -122,6 +122,48 @@ test("zoom scales the on-screen area and the view in canvas coordinates", () => 
   assert.deepEqual(sorted(live(frames, { viewport: { x: 0, y: 0, zoom: 0.5 } })), ["in"]);
 });
 
+function app(id: string, x: number, y: number, w = 200, h = 200): DesignFrame {
+  return { id, kind: "app", title: id, x, y, w, h, appRoot: ".", route: "/", viewport: { width: 400, height: 400 }, scale: 0.5, pageId: "page-1", createdBy: "aiden" };
+}
+
+test("app frames compete with page frames for the six live slots, and an entered app frame is always live", () => {
+  const frames = [
+    ...Array.from({ length: 4 }, (_, index) => file(`page-${index}`, index * 210, 0)),
+    ...Array.from({ length: 4 }, (_, index) => app(`app-${index}`, index * 210, 300)),
+  ];
+  const chosen = live(frames);
+  assert.equal(chosen.size, DESIGN_LIVE_LIMIT);
+  assert.ok([...chosen].some((id) => id.startsWith("app-")), "app frames can be live");
+  const far = app("far", 5000, 5000);
+  assert.ok(live([...frames, far], { entered: "far" }).has("far"), "the entered app frame is live even off screen");
+});
+
+test("6a (n4): component card frames share the 6-live slot cap and promote when selected or entered", () => {
+  const card = (id: string, x: number, y: number): DesignFrame => ({
+    id,
+    kind: "component",
+    title: id,
+    x,
+    y,
+    w: 200,
+    h: 176,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName: `Card${id}`,
+    viewport: { width: 400, height: 280 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "person",
+  });
+  const eight = Array.from({ length: 8 }, (_, i) => card(`c${i}`, (i % 4) * 220, Math.floor(i / 4) * 200));
+  const initial = live(eight);
+  assert.equal(initial.size, DESIGN_LIVE_LIMIT);
+  assert.equal(initial.has("c7"), false);
+  const promoted = live(eight, { selected: ["c7"], previous: [...initial] });
+  assert.equal(promoted.size, DESIGN_LIVE_LIMIT);
+  assert.equal(promoted.has("c7"), true);
+});
+
 test("while hidden, no frame stays live — not even selected or entered frames", () => {
   const frames = [file("a", 0, 0), file("b", 300, 0)];
   assert.deepEqual(sorted(live(frames, { selected: ["a"], entered: "b", visible: false })), []);

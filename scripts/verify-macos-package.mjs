@@ -3,11 +3,11 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { lstat, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { extractFile, listPackage, statFile } from "@electron/asar";
 import { parse as parseAcorn } from "acorn";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
@@ -74,6 +74,57 @@ const PACKAGED_MODELS_DEV_ENTRY = "resources/model-capabilities.json";
 const PACKAGED_SUBAGENT_INFERENCE_WORKER_ENTRY = "build/main/subagent-inference-worker.js";
 const PACKAGED_SUBAGENT_INFERENCE_RUNTIME_ENTRY = "build/main/subagent-inference-worker-runtime.js";
 const PACKAGED_LOCAL_SPEECH_WORKER_ENTRY = "build/main/local-speech-worker.js";
+export const PACKAGED_DESIGN_BOARD_RUNNER_ENTRY = "build/main/design-board-runner.mjs";
+const MAX_DESIGN_BOARD_RUNNER_BYTES = 4 * 1024 * 1024;
+const PACKAGED_DESIGN_MD_PACKAGE = "node_modules/@google/design.md";
+/** The DESIGN.md lint worker and the one linter entry it loads (spec S42). */
+export const PACKAGED_DESIGN_MD_ENTRIES = Object.freeze([
+  "build/main/design-md-lint-worker.js",
+  `${PACKAGED_DESIGN_MD_PACKAGE}/package.json`,
+  `${PACKAGED_DESIGN_MD_PACKAGE}/dist/linter/index.js`,
+  `${PACKAGED_DESIGN_MD_PACKAGE}/dist/linter/spec-config.yaml`,
+]);
+/**
+ * Packages only @google/design.md's CLI needs: its linter is one bundled
+ * file, so none of them ships. unified, remark-parse, remark-stringify,
+ * unist-util-visit, yaml and zod do ship, since other dependencies use them.
+ */
+export const DESIGN_MD_ONLY_DEPENDENCIES = Object.freeze([
+  "citty",
+  "consola",
+  "estree-util-visit",
+  "fault",
+  "format",
+  "mdast-util-frontmatter",
+  "mdast-util-mdx",
+  "micromark-extension-frontmatter",
+  "micromark-extension-mdx-expression",
+  "micromark-extension-mdx-jsx",
+  "micromark-extension-mdx-md",
+  "micromark-extension-mdxjs",
+  "micromark-extension-mdxjs-esm",
+  "micromark-factory-mdx-expression",
+  "micromark-util-events-to-acorn",
+  "remark-frontmatter",
+  "remark-mdx",
+  "unist-util-position-from-estree",
+]);
+/** What only the package's CLI reads; `build.files` leaves it out. */
+export const DESIGN_MD_BUILD_FILE_RULES = Object.freeze([
+  `!**/${PACKAGED_DESIGN_MD_PACKAGE}/dist/index.js`,
+  `!**/${PACKAGED_DESIGN_MD_PACKAGE}/dist/spec.md`,
+  `!**/${PACKAGED_DESIGN_MD_PACKAGE}/dist/spec-config.yaml`,
+  `!**/${PACKAGED_DESIGN_MD_PACKAGE}/dist/linter/spec.md`,
+  `!**/${PACKAGED_DESIGN_MD_PACKAGE}/node_modules/**`,
+  `!**/node_modules/{${DESIGN_MD_ONLY_DEPENDENCIES.join(",")}}/**`,
+]);
+const TRIMMED_DESIGN_MD_ENTRIES = Object.freeze([
+  `${PACKAGED_DESIGN_MD_PACKAGE}/dist/index.js`,
+  `${PACKAGED_DESIGN_MD_PACKAGE}/dist/spec.md`,
+  `${PACKAGED_DESIGN_MD_PACKAGE}/dist/spec-config.yaml`,
+  `${PACKAGED_DESIGN_MD_PACKAGE}/dist/linter/spec.md`,
+]);
+const MAX_DESIGN_MD_ENTRY_BYTES = 8 * 1024 * 1024;
 const PACKAGED_SILERO_VAD_RESOURCE = path.join("speech", "silero_vad.onnx");
 // transcribe.cpp (Parakeet on Metal) loads these with dlopen, which cannot read
 // inside app.asar, so each must be an unpacked regular file.
@@ -151,6 +202,114 @@ export async function assertRegularFile(file) {
     throw new Error(`Expected a regular non-symlinked package file: ${file}`);
   }
   return info;
+}
+
+/** The design app template's files that must ship as regular files (design mode v2 Phase 3d, S105). */
+export const PACKAGED_DESIGN_APP_TEMPLATE_FILES = Object.freeze([
+  "package.json",
+  "package-lock.json",
+  ".npmrc",
+  ".gitignore",
+  "vite.config.js",
+  "src/aiden/route-path.ts",
+]);
+
+/**
+ * Design mode copies `<resources>/design-app-template` into a workspace. Its
+ * dotfiles must ship (a template without `.npmrc` would run its dependencies'
+ * install scripts), its `.npmrc` must turn install scripts off, and its
+ * package.json must carry the design app marker.
+ */
+export async function verifyPackagedDesignAppTemplate(resourcesDirectory) {
+  const template = path.join(resourcesDirectory, "design-app-template");
+  for (const name of PACKAGED_DESIGN_APP_TEMPLATE_FILES) {
+    const info = await assertRegularFile(path.join(template, ...name.split("/"))).catch(() => null);
+    if (!info) throw new Error(`Packaged design app template file must be a regular non-symlinked file: ${name}`);
+    if (info.size === 0) throw new Error(`Packaged design app template file is empty: ${name}`);
+  }
+  const npmrc = await readFile(path.join(template, ".npmrc"), "utf8");
+  if (!npmrc.split(/\r?\n/u).some((line) => line.trim() === "ignore-scripts=true")) {
+    throw new Error("Packaged design app template .npmrc must set ignore-scripts=true.");
+  }
+  let marker;
+  try {
+    marker = JSON.parse(await readFile(path.join(template, "package.json"), "utf8"))?.aiden?.designApp;
+  } catch {
+    throw new Error("Packaged design app template package.json must be valid JSON.");
+  }
+  if (marker !== 1) throw new Error('Packaged design app template package.json must carry "aiden": {"designApp": 1}.');
+}
+
+/** The bundled Next.js component board runner's zero-network shims (design mode v2 Phase 6b, S421). */
+export const PACKAGED_DESIGN_BOARD_RUNNER_SHIMS = Object.freeze([
+  "shims/next/link.mjs",
+  "shims/next/image.mjs",
+  "shims/next/navigation.mjs",
+  "shims/next/router.mjs",
+  "shims/next/head.mjs",
+  "shims/next/dynamic.mjs",
+  "shims/next/script.mjs",
+  "shims/next/font.mjs",
+]);
+
+/** The bundled component board runner resource files that must ship as regular files (Phase 6b, S421, m3). */
+export const PACKAGED_DESIGN_BOARD_RUNNER_RESOURCE_FILES = Object.freeze([
+  "package.json",
+  "package-lock.json",
+  ".npmrc",
+  ...PACKAGED_DESIGN_BOARD_RUNNER_SHIMS,
+]);
+
+/**
+ * Design mode v2 Phase 6b (S421, m3): `<resources>/design-board-runner` holds
+ * exact Vite + React plugin pins (never React itself), `.npmrc` with
+ * `ignore-scripts=true`, committed `package-lock.json`, and zero-network
+ * `shims/next/*.mjs`. Every file must ship as a regular non-symlinked file and
+ * every shim must pass `node --check`.
+ */
+export async function verifyPackagedDesignBoardRunnerResources(resourcesDirectory) {
+  const runnerDir = path.join(resourcesDirectory, "design-board-runner");
+  for (const name of PACKAGED_DESIGN_BOARD_RUNNER_RESOURCE_FILES) {
+    const info = await assertRegularFile(path.join(runnerDir, ...name.split("/"))).catch(() => null);
+    if (!info) throw new Error(`Packaged design board runner resource file must be a regular non-symlinked file: ${name}`);
+    if (info.size === 0) throw new Error(`Packaged design board runner resource file is empty: ${name}`);
+  }
+  const npmrc = await readFile(path.join(runnerDir, ".npmrc"), "utf8");
+  if (!npmrc.split(/\r?\n/u).some((line) => line.trim() === "ignore-scripts=true")) {
+    throw new Error("Packaged design board runner .npmrc must set ignore-scripts=true.");
+  }
+  let pkg;
+  try {
+    pkg = JSON.parse(await readFile(path.join(runnerDir, "package.json"), "utf8"));
+  } catch {
+    throw new Error("Packaged design board runner package.json must be valid JSON.");
+  }
+  if (pkg?.aiden?.designBoardRunner !== 1) {
+    throw new Error('Packaged design board runner package.json must carry "aiden": {"designBoardRunner": 1}.');
+  }
+  if (pkg?.name !== "aiden-design-board-runner") {
+    throw new Error('Packaged design board runner package.json must set "name": "aiden-design-board-runner".');
+  }
+  const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
+  if (deps.vite !== "8.3.5" || deps["@vitejs/plugin-react"] !== "6.0.3") {
+    throw new Error("Packaged design board runner package.json must pin exact vite 8.3.5 and @vitejs/plugin-react 6.0.3.");
+  }
+  if ("react" in deps || "react-dom" in deps) {
+    throw new Error("Packaged design board runner package.json must not pin react or react-dom.");
+  }
+  for (const shim of PACKAGED_DESIGN_BOARD_RUNNER_SHIMS) {
+    const shimPath = path.join(runnerDir, ...shim.split("/"));
+    try {
+      await executeFile(process.execPath, ["--check", shimPath], {
+        env: {},
+        timeout: 30_000,
+        maxBuffer: 256 * 1024,
+      });
+    } catch (error) {
+      const detail = typeof error?.stderr === "string" ? error.stderr.trim().slice(-2_000) : String(error?.message ?? error);
+      throw new Error(`Packaged design board runner shim failed node --check (${shim}): ${detail}`);
+    }
+  }
 }
 
 /** The Silero VAD model ships as an extra resource beside app.asar. */
@@ -578,6 +737,327 @@ export async function verifyPackagedLocalSpeechWorker(appAsar) {
     throw new Error(
       "Packaged on-device transcription worker must be a bounded packed regular file.",
     );
+  }
+}
+
+// Lints a fixed DESIGN.md with the extracted linter and prints what it found.
+const DESIGN_MD_LINT_PROBE = `const { lint } = await import(process.argv[1]);
+const report = lint("---\\nname: Probe\\ncolors:\\n  primary: \\"#1A1C1E\\"\\n  surface: \\"#FFFFFF\\"\\n---\\n\\n## Overview\\n\\nProbe.\\n");
+process.stdout.write(JSON.stringify({
+  summary: report.summary,
+  sections: report.sections,
+  rules: report.findings.map((finding) => finding.rule),
+}));`;
+
+/**
+ * The DESIGN.md linter ships packed and trimmed (spec S42): the lint worker,
+ * the linter entry and the spec config it reads are bounded packed regular
+ * files; the package's CLI, its top-level spec files, its nested
+ * node_modules and the packages only its CLI needs are absent; and the packed
+ * linter, extracted and run under
+ * Node, lints a fixed DESIGN.md with its rules.
+ */
+export async function verifyPackagedDesignMdLinter(appAsar) {
+  await assertRegularFile(appAsar);
+  for (const name of PACKAGED_DESIGN_MD_ENTRIES) {
+    const entry = statFile(appAsar, name, false);
+    if (
+      !entry ||
+      entry.unpacked === true ||
+      !Number.isSafeInteger(entry.size) ||
+      entry.size <= 0 ||
+      entry.size > MAX_DESIGN_MD_ENTRY_BYTES ||
+      typeof entry.offset !== "string" ||
+      "files" in entry ||
+      "link" in entry
+    ) {
+      throw new Error(`Packaged DESIGN.md linter entry must be a bounded packed regular file: ${name}`);
+    }
+  }
+  const entries = listPackage(appAsar, { isPack: false }).map((entry) =>
+    entry.replaceAll("\\", "/").replace(/^\//u, ""),
+  );
+  const shipped = new Set(entries);
+  const cliOnly = new Set(DESIGN_MD_ONLY_DEPENDENCIES);
+  const trimmed = [
+    ...TRIMMED_DESIGN_MD_ENTRIES.filter((entry) => shipped.has(entry)),
+    ...entries.filter((entry) => entry.startsWith(`${PACKAGED_DESIGN_MD_PACKAGE}/node_modules/`)).slice(0, 5),
+    ...entries
+      .filter((entry) => [...entry.matchAll(/(?:^|\/)node_modules\/([^/]+)(?=\/)/gu)].some((match) => cliOnly.has(match[1])))
+      .slice(0, 5),
+  ];
+  if (trimmed.length > 0) {
+    throw new Error(`Packaged app.asar ships trimmed DESIGN.md files: ${trimmed.join(", ")}`);
+  }
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-design-md-linter-probe-"));
+  try {
+    const linterPrefix = `${PACKAGED_DESIGN_MD_PACKAGE}/dist/linter/`;
+    for (const name of [`${PACKAGED_DESIGN_MD_PACKAGE}/package.json`, ...entries.filter((entry) => entry.startsWith(linterPrefix))]) {
+      const entry = statFile(appAsar, name, false);
+      if (!entry || "files" in entry || "link" in entry) continue;
+      const target = path.join(directory, ...name.slice(PACKAGED_DESIGN_MD_PACKAGE.length + 1).split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, extractFile(appAsar, name, false));
+    }
+    let report;
+    try {
+      const { stdout } = await executeFile(
+        process.execPath,
+        ["--input-type=module", "-e", DESIGN_MD_LINT_PROBE, pathToFileURL(path.join(directory, "dist", "linter", "index.js")).href],
+        { cwd: directory, env: {}, timeout: 30_000, maxBuffer: 256 * 1024 },
+      );
+      report = JSON.parse(stdout);
+    } catch (error) {
+      const detail = typeof error?.stderr === "string" && error.stderr.trim() ? error.stderr.trim().slice(-2_000) : String(error?.message ?? error);
+      throw new Error(`Packaged DESIGN.md linter could not lint a fixture: ${detail}`);
+    }
+    // The fixture has no typography, so the rules must warn about it, and nothing else.
+    if (
+      report?.summary?.errors !== 0 ||
+      report?.summary?.warnings !== 1 ||
+      !Array.isArray(report.rules) ||
+      !report.rules.includes("missing-typography") ||
+      JSON.stringify(report.sections) !== JSON.stringify(["Overview"])
+    ) {
+      throw new Error(`Packaged DESIGN.md linter could not lint a fixture: unexpected report ${JSON.stringify(report).slice(0, 500)}`);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Extracts real ESM static/dynamic import specifiers while ignoring string/template/comment contents. */
+const REGEX_PRECEDING_WORDS = new Set([
+  "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "yield", "await", "else", "do",
+]);
+
+const PAREN_REGEX_KEYWORDS = new Set(["if", "while", "for", "with"]);
+
+export function findBareExternalImports(source) {
+  const bare = [];
+  const len = source.length;
+  let i = 0;
+  let lastWord = "";
+  let canStartRegex = true;
+  const parenStack = [];
+  const isWord = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+  const readString = (quote) => {
+    const start = i + 1;
+    i += 1;
+    while (i < len) {
+      const c = source.charCodeAt(i);
+      if (c === 92) { i += 2; continue; }
+      if (c === quote) { const val = source.slice(start, i); i += 1; return val; }
+      i += 1;
+    }
+    return null;
+  };
+  const skipRegex = () => {
+    i += 1;
+    let inClass = false;
+    while (i < len) {
+      const rc = source.charCodeAt(i);
+      if (rc === 92) { i += 2; continue; }
+      if (rc === 10 || rc === 13) break;
+      if (rc === 91) { inClass = true; i += 1; continue; }
+      if (rc === 93) { inClass = false; i += 1; continue; }
+      if (rc === 47 && !inClass) {
+        i += 1;
+        while (i < len && isWord(source.charCodeAt(i))) i += 1;
+        break;
+      }
+      i += 1;
+    }
+  };
+  const checkSpec = (spec) => {
+    if (spec && !spec.startsWith("node:") && !spec.startsWith(".") && !spec.startsWith("/")) bare.push(spec);
+  };
+  while (i < len) {
+    const c = source.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) { i += 1; continue; }
+    if (c === 47 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
+      i += 2;
+      while (i < len && source.charCodeAt(i) !== 10) i += 1;
+      continue;
+    }
+    if (c === 47 && i + 1 < len && source.charCodeAt(i + 1) === 42) {
+      const end = source.indexOf("*/", i + 2);
+      i = end < 0 ? len : end + 2;
+      continue;
+    }
+    if (c === 47 && canStartRegex) {
+      skipRegex();
+      lastWord = "";
+      canStartRegex = false;
+      continue;
+    }
+    if (c === 96) {
+      // Skip template literal contents, tracking nested `${...}` brace depth, strings, regexes, comments, parens, and nested templates.
+      const stack = [{ braceDepth: 0, canStartRegex: true, lastWord: "", parenStack: [] }];
+      i += 1;
+      while (i < len && stack.length > 0) {
+        const frame = stack[stack.length - 1];
+        const tc = source.charCodeAt(i);
+        if (frame.braceDepth === 0) {
+          if (tc === 92) { i += 2; continue; }
+          if (tc === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
+            frame.braceDepth = 1;
+            frame.canStartRegex = true;
+            frame.lastWord = "";
+            frame.parenStack = [];
+            i += 2;
+            continue;
+          }
+          if (tc === 96) { stack.pop(); i += 1; continue; }
+          i += 1;
+        } else {
+          if (tc === 32 || tc === 9 || tc === 10 || tc === 13) { i += 1; continue; }
+          if (tc === 34 || tc === 39) { readString(tc); frame.lastWord = ""; frame.canStartRegex = false; continue; }
+          if (tc === 96) {
+            stack.push({ braceDepth: 0, canStartRegex: true, lastWord: "", parenStack: [] });
+            frame.lastWord = "";
+            frame.canStartRegex = false;
+            i += 1;
+            continue;
+          }
+          if (tc === 47 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
+            i += 2;
+            while (i < len && source.charCodeAt(i) !== 10) i += 1;
+            continue;
+          }
+          if (tc === 47 && i + 1 < len && source.charCodeAt(i + 1) === 42) {
+            const end = source.indexOf("*/", i + 2);
+            i = end < 0 ? len : end + 2;
+            continue;
+          }
+          if (tc === 47 && frame.canStartRegex) {
+            skipRegex();
+            frame.lastWord = "";
+            frame.canStartRegex = false;
+            continue;
+          }
+          if (isWord(tc)) {
+            const s = i;
+            while (i < len && isWord(source.charCodeAt(i))) i += 1;
+            frame.lastWord = source.slice(s, i);
+            frame.canStartRegex = REGEX_PRECEDING_WORDS.has(frame.lastWord);
+            continue;
+          }
+          if (tc === 40) {
+            frame.parenStack.push(PAREN_REGEX_KEYWORDS.has(frame.lastWord));
+            frame.lastWord = "";
+            frame.canStartRegex = true;
+            i += 1;
+            continue;
+          }
+          if (tc === 41) {
+            frame.canStartRegex = frame.parenStack.length > 0 ? Boolean(frame.parenStack.pop()) : false;
+            frame.lastWord = "";
+            i += 1;
+            continue;
+          }
+          if (tc === 123) { frame.braceDepth += 1; frame.lastWord = ""; frame.canStartRegex = true; i += 1; continue; }
+          if (tc === 125) { frame.braceDepth -= 1; frame.lastWord = ""; frame.canStartRegex = false; i += 1; continue; }
+          frame.lastWord = "";
+          frame.canStartRegex = tc !== 93;
+          i += 1;
+        }
+      }
+      lastWord = "";
+      canStartRegex = false;
+      continue;
+    }
+    if (c === 34 || c === 39) {
+      const val = readString(c);
+      if (lastWord === "from" || lastWord === "import") checkSpec(val);
+      lastWord = "";
+      canStartRegex = false;
+      continue;
+    }
+    if (isWord(c)) {
+      const s = i;
+      while (i < len && isWord(source.charCodeAt(i))) i += 1;
+      lastWord = source.slice(s, i);
+      canStartRegex = REGEX_PRECEDING_WORDS.has(lastWord);
+      continue;
+    }
+    if (c === 40) {
+      if (lastWord === "import") {
+        // Dynamic import("...")
+        parenStack.push(false);
+        i += 1;
+        while (i < len && (source.charCodeAt(i) === 32 || source.charCodeAt(i) === 9 || source.charCodeAt(i) === 10)) i += 1;
+        if (i < len && (source.charCodeAt(i) === 34 || source.charCodeAt(i) === 39)) {
+          checkSpec(readString(source.charCodeAt(i)));
+        }
+        lastWord = "";
+        canStartRegex = true;
+        continue;
+      }
+      parenStack.push(PAREN_REGEX_KEYWORDS.has(lastWord));
+      lastWord = "";
+      canStartRegex = true;
+      i += 1;
+      continue;
+    }
+    if (c === 41) {
+      canStartRegex = parenStack.length > 0 ? Boolean(parenStack.pop()) : false;
+      lastWord = "";
+      i += 1;
+      continue;
+    }
+    lastWord = "";
+    canStartRegex = c !== 93 && c !== 125;
+    i += 1;
+  }
+  return bare;
+}
+
+/**
+ * Design mode v2 Phase 6a (S395, m-E, m-F): the component board runner ships
+ * ASAR-unpacked so the person's standalone `node` can execute it outside the
+ * asar, must pass `node --check`, and must have zero bare imports outside `node:*`.
+ */
+export async function verifyPackagedDesignBoardRunner(appAsar) {
+  await assertRegularFile(appAsar);
+  let entry;
+  try {
+    entry = statFile(appAsar, PACKAGED_DESIGN_BOARD_RUNNER_ENTRY, false);
+  } catch {
+    entry = null;
+  }
+  if (
+    !entry ||
+    entry.unpacked !== true ||
+    typeof entry.size !== "number" ||
+    !Number.isSafeInteger(entry.size) ||
+    entry.size <= 0 ||
+    entry.size > MAX_DESIGN_BOARD_RUNNER_BYTES ||
+    "files" in entry ||
+    "link" in entry
+  ) {
+    throw new Error(`Packaged design board runner must be a bounded ASAR-unpacked regular file: ${PACKAGED_DESIGN_BOARD_RUNNER_ENTRY}`);
+  }
+  const unpackedFile = path.join(`${appAsar}.unpacked`, PACKAGED_DESIGN_BOARD_RUNNER_ENTRY);
+  const info = await assertRegularFile(unpackedFile);
+  if (info.size <= 0 || info.size > MAX_DESIGN_BOARD_RUNNER_BYTES) {
+    throw new Error(`Packaged design board runner size out of bounds: ${unpackedFile}`);
+  }
+  const source = await readFile(unpackedFile, "utf8");
+  const bare = findBareExternalImports(source);
+  if (bare.length > 0) {
+    throw new Error(`Packaged design board runner must not import bare external packages: ${bare[0]}`);
+  }
+  try {
+    await executeFile(process.execPath, ["--check", unpackedFile], {
+      env: {},
+      timeout: 30_000,
+      maxBuffer: 256 * 1024,
+    });
+  } catch (error) {
+    const detail = typeof error?.stderr === "string" ? error.stderr.trim().slice(-2_000) : String(error?.message ?? error);
+    throw new Error(`Packaged design board runner failed node --check: ${detail}`);
   }
 }
 
@@ -1154,9 +1634,13 @@ export async function verifyMacPackage(appPath) {
   await verifyPackagedLocalSpeechWorker(appAsar);
   await verifyPackagedMetalSpeechEngine(appAsar);
   await verifyPackagedVccWorker(appAsar);
+  await verifyPackagedDesignMdLinter(appAsar);
+  await verifyPackagedDesignBoardRunner(appAsar);
   await verifyPackagedNodePtyResources(appAsar);
   await verifyPackagedGenerativeUiLibraries(paths.app);
   await verifyPackagedSpeechResources(path.join(paths.app, "Contents", "Resources"));
+  await verifyPackagedDesignAppTemplate(path.join(paths.app, "Contents", "Resources"));
+  await verifyPackagedDesignBoardRunnerResources(path.join(paths.app, "Contents", "Resources"));
   await verifyExactComputerUseHelperTree(paths.helperApp);
   assertComputerUseExecutableMode((await lstat(paths.broker)).mode, paths.broker);
   assertComputerUseExecutableMode((await lstat(paths.driver)).mode, paths.driver);

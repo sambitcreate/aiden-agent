@@ -4,8 +4,8 @@
 
 import type { StudioFeature } from "./studio-routes.js";
 
-/** An app capability a command can depend on: a Studio, or design mode. */
-export type CommandCapability = StudioFeature | "designMode";
+/** An app capability a command can depend on: a Studio, design mode, or design mode's live app frames. */
+export type CommandCapability = StudioFeature | "designMode" | "designLive";
 
 export const COMMAND_IDS = [
   "composer.focus",
@@ -71,6 +71,7 @@ export const COMMAND_IDS = [
   "chat.copyLatest",
   "chat.details",
   "chat.stop",
+  "designCanvas.find",
   "chat.find",
   "composer.attach",
   "workspace.access",
@@ -102,6 +103,12 @@ export interface CommandDefinition {
    * the open chat's actions; other commands show as disabled instead.
    */
   paletteWhenAvailable?: boolean;
+  /**
+   * Resolved only while focus is in this area (the design canvas region and its
+   * popovers). It sits before the command it shares a key with, which then runs
+   * everywhere else, and when no handler is registered (S191, S202).
+   */
+  focusArea?: "designCanvas";
   showInPalette: boolean;
   showInSettings: boolean;
 }
@@ -665,6 +672,24 @@ export const COMMANDS = [
     scope: "chat",
     global: false,
     allowInEditable: true,
+    paletteWhenAvailable: true,
+    showInPalette: true,
+    showInSettings: true,
+  }),
+  // Before chat.find: dispatch runs the first match, so ⌘F on the design canvas
+  // finds frames and stays Find in chat everywhere else (S191).
+  command({
+    id: "designCanvas.find",
+    title: "Find a frame",
+    description: "On the design canvas, find a frame on any page by its title, route or file.",
+    category: "Tools",
+    keywords: ["search", "frame", "canvas", "route", "page"],
+    defaultBinding: "Command+F",
+    scope: "chat",
+    global: false,
+    allowInEditable: true,
+    requiresCapability: "designLive",
+    focusArea: "designCanvas",
     paletteWhenAvailable: true,
     showInPalette: true,
     showInSettings: true,
@@ -1243,11 +1268,23 @@ const RESERVED_BINDINGS = new Set([
   "Command+`",
 ]);
 
+const FOCUS_AREA_PAIRS: ReadonlyArray<readonly [CommandId, CommandId]> = [
+  ["designCanvas.find", "chat.find"],
+];
+
+function focusAreaPair(left: CommandDefinition, right: CommandDefinition): boolean {
+  return FOCUS_AREA_PAIRS.some(
+    ([a, b]) => (left.id === a && right.id === b) || (left.id === b && right.id === a),
+  );
+}
+
 export function commandScopesOverlap(left: CommandDefinition, right: CommandDefinition): boolean {
   if (left.global || right.global) return true;
   // Electron menu accelerators are resolved before the renderer sees the key.
   // They cannot participate in the renderer's editable/file-editor scoping.
   if (left.nativeMenu || right.nativeMenu) return true;
+  // Find a frame takes ⌘F only inside the canvas, and Find in chat everywhere else (S191).
+  if (focusAreaPair(left, right)) return false;
   if (left.scope === right.scope) return true;
 
   const appCommand = left.scope === "app" ? left : right.scope === "app" ? right : null;
@@ -1326,6 +1363,7 @@ const INTRODUCED_DEFAULT_COMMANDS: readonly CommandId[] = [
   "agentSlider.previous",
   "agentSlider.next",
   "bots.bubble",
+  "designCanvas.find",
 ];
 
 function yieldIntroducedDefaults(next: KeybindingOverridesV1): void {
