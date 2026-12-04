@@ -6,3 +6,6 @@
 
 # Apply oxfmt after merging main (#1052 and #1067)
 2e04c12880435d47671365534f747596f75ad23b
+
+# Apply oxfmt after merging main (#1059 and #1058)
+e47d838650cb793152b02cdfc275ce1ab543af03
