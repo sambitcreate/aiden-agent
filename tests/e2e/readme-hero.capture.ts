@@ -1,4 +1,4 @@
-import { access, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "@playwright/test";
 import { chooseWorkspace, setDisplayWidth } from "./design-mode-helpers";
@@ -169,8 +169,13 @@ const HERO_CHAT: Scripted = {
 };
 
 // Onboarding makes Chief by itself; the others come from New bot. Each Bot's
-// hidden first-meeting turn is answered in creation order.
+// hidden first-meeting turn offers no tools, so it is answered as a tool-free
+// completion, one queued answer per Bot in creation order.
 const BOT_INTRO_PROMPT = "Introduce yourself to me for the first time";
+/** The phone screenshots the operator takes, and the file that hands control back. */
+const PHONE_SHOTS = ["phone.png", "phone-bots.png"] as const;
+const PHONE_DONE = "phone-done";
+const PHONE_WAIT_MS = 10 * 60_000;
 const BOTS = [
   { name: "Chief", intro: "Hi, I'm Chief. I keep Northwind's week on track and pass work to the right Bot." },
   { name: "Inventory Scout", intro: "Oat milk at Alberta St runs out Thursday. Want me to add two cases to Friday's order?" },
@@ -180,7 +185,8 @@ const BOTS = [
 
 test.use({ workspaceSeed: [WORKSPACE, "Personal"], lmStudioCatalog: ["Qwen3 Coder 30B"], isolatedKeychain: true });
 test.skip(process.platform !== "darwin", "The isolated keychain fixture is macOS-only.");
-test.setTimeout(PAIR ? 1_500_000 : 240_000);
+// Pairing waits up to 20 minutes and the phone handoff up to 10 more.
+test.setTimeout(PAIR ? 2_400_000 : 240_000);
 
 async function newChat(page: Page, workspace: "northwind" | "notes"): Promise<void> {
   await page.getByRole("button", { name: "New Agent", exact: true }).click();
@@ -194,9 +200,12 @@ async function send(page: Page, prompt: string): Promise<void> {
 
 test("README hero: desktop window", async ({ aiden }) => {
   await mkdir(OUTPUT_DIR, { recursive: true });
+  // Outputs of an earlier run must never satisfy this run's phone handoff.
+  await Promise.all([...PHONE_SHOTS, PHONE_DONE].map((name) => rm(path.join(OUTPUT_DIR, name), { force: true })));
+  const runStartedAt = Date.now();
   const { page, app, lmStudio, workspaceDir } = aiden;
-  // The introduction is an agent turn, so answer it with one scripted part per Bot, in order.
-  lmStudio.cutOffCompletions!(BOT_INTRO_PROMPT, BOTS.map(({ intro }) => ({ text: intro, end: "stop" as const })));
+  // The introduction offers no tools, so queue one tool-free answer per Bot, used in order.
+  for (const { intro } of BOTS) lmStudio.answerToolFreeCompletions!(BOT_INTRO_PROMPT, intro, { times: 1 });
 
   // With an empty Bot store, onboarding makes Chief and opens its chat.
   const onboarding = page.locator('section[aria-label="Set up Aiden"]');
@@ -321,16 +330,43 @@ test("README hero: desktop window", async ({ aiden }) => {
       if (node.nodeValue?.includes("aiden-e2e-vision")) node.nodeValue = node.nodeValue.split("aiden-e2e-vision").join(modelId);
     }
   }, GEMINI_MODEL_ID);
-  await page.screenshot({ path: path.join(OUTPUT_DIR, "desktop-content.png") });
-  // Keep the supplier chat running until the phone screenshot is taken, so both halves show it in progress.
-  if (PAIR) {
-    const shot = path.join(OUTPUT_DIR, "phone-done");
-    for (let tick = 0; tick < 300 && !(await access(shot).then(() => true, () => false)); tick += 1) await page.waitForTimeout(2_000);
+  try {
+    await page.screenshot({ path: path.join(OUTPUT_DIR, "desktop-content.png") });
+    // Keep the app, its Remote server and the running supplier chat up until the
+    // operator hands back with this run's phone screenshots, so both halves show it in progress.
+    if (PAIR) await waitForPhoneHandoff(page, runStartedAt);
+  } finally {
+    // Let the working chat finish so the app can shut down.
+    supplier.push("Ridgeline is the pick.");
+    supplier.finish();
   }
-  // Let the working chat finish so the app can shut down.
-  supplier.push("Ridgeline is the pick.");
-  supplier.finish();
 });
+
+/** The output file if it was written during this run. */
+async function freshFile(name: string, since: number): Promise<string | undefined> {
+  const file = path.join(OUTPUT_DIR, name);
+  const info = await stat(file).catch(() => undefined);
+  return info && info.mtimeMs >= since ? file : undefined;
+}
+
+/**
+ * Waits for this run's `phone-done`, then checks both phone screenshots were
+ * taken in this run too. Fails loudly rather than letting the capture end, and
+ * fixture teardown close the app and its paired Remote server, without them.
+ */
+async function waitForPhoneHandoff(page: Page, since: number): Promise<void> {
+  console.log(`[readme-hero] Desktop captured. Take ${PHONE_SHOTS.join(" and ")} in ${OUTPUT_DIR}, then touch ${path.join(OUTPUT_DIR, PHONE_DONE)}.`);
+  const deadline = Date.now() + PHONE_WAIT_MS;
+  while (!(await freshFile(PHONE_DONE, since))) {
+    if (Date.now() >= deadline) {
+      throw new Error(`No ${PHONE_DONE} in ${OUTPUT_DIR} within ${PHONE_WAIT_MS / 60_000} minutes; the phone half was not captured.`);
+    }
+    await page.waitForTimeout(2_000);
+  }
+  const missing: string[] = [];
+  for (const name of PHONE_SHOTS) if (!(await freshFile(name, since))) missing.push(name);
+  if (missing.length > 0) throw new Error(`${PHONE_DONE} arrived but ${missing.join(" and ")} from this run are missing in ${OUTPUT_DIR}.`);
+}
 
 type AidenIpcWindow = { aidenAPI: { ipc: { invoke(channel: string, ...args: unknown[]): Promise<unknown> } } };
 
@@ -347,8 +383,7 @@ async function pairPhone(page: Page): Promise<void> {
   await page.evaluate(() => (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke("remote:setDisplayName", "Studio Mac"));
   await writeFile(path.join(OUTPUT_DIR, "pairing.txt"), await page.locator("body").innerText());
   await page.screenshot({ path: path.join(OUTPUT_DIR, "pairing.png") });
-  const marker = path.join(OUTPUT_DIR, "paired");
-  const isPaired = async () => await access(marker).then(() => true, () => false) || await page.evaluate(async () => {
+  const isPaired = async () => await page.evaluate(async () => {
     const snapshot = await (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke("remote:get") as { devices?: unknown[] };
     return (snapshot.devices?.length ?? 0) > 0;
   });
