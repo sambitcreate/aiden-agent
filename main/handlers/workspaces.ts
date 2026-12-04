@@ -117,18 +117,21 @@ function asGitComparisonDiffInput(value: unknown): GitComparisonDiffInput {
   };
 }
 
+function workspaceOwner(event: IpcMainInvokeEvent) {
+  return rendererDocumentOwner(
+    event,
+    () => new Error("Workspace access requires the active renderer document."),
+  );
+}
+
 async function withWorkspaceOperation<T>(
   event: IpcMainInvokeEvent,
   workspaceIdValue: unknown,
   operation: (resolved: WorkspaceEnvironmentDirectory, signal: AbortSignal) => Promise<T>,
   allowNoAccess = false,
 ): Promise<T> {
-  const owner = rendererDocumentOwner(
-    event,
-    () => new Error("Workspace access requires the active renderer document."),
-  );
   return workspaceEnvironmentApplicationService.run(
-    owner,
+    workspaceOwner(event),
     asString(workspaceIdValue, "workspaceId"),
     operation,
     { allowNoAccess },
@@ -138,17 +141,10 @@ async function withWorkspaceOperation<T>(
 async function withOptionalWorkspaceOperation<T>(
   event: IpcMainInvokeEvent,
   workspaceIdValue: unknown,
-  operation: (
-    resolved: WorkspaceEnvironmentDirectory | undefined,
-    signal: AbortSignal,
-  ) => Promise<T>,
+  operation: (resolved: WorkspaceEnvironmentDirectory | undefined, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  const owner = rendererDocumentOwner(
-    event,
-    () => new Error("Workspace access requires the active renderer document."),
-  );
   return workspaceEnvironmentApplicationService.runOptional(
-    owner,
+    workspaceOwner(event),
     asString(workspaceIdValue, "workspaceId"),
     operation,
   );
@@ -180,10 +176,7 @@ export function registerWorkspaceHandlers(): void {
         import("../services/memory-store-main.js"),
         import("../services/config-store.js"),
       ]);
-      return createWorkspaceMemoryFacts({
-        getWorkspace: (id) => configStore.getWorkspace(id),
-        store: memoryStore,
-      });
+      return createWorkspaceMemoryFacts({ getWorkspace: (id) => configStore.getWorkspace(id), store: memoryStore });
     })().catch((error: unknown) => {
       memoryFactsService = undefined;
       throw error;
@@ -193,14 +186,13 @@ export function registerWorkspaceHandlers(): void {
   ipcMain.handle("workspaces:memoryFacts", async (_event, workspaceId: unknown) =>
     (await memoryFacts()).list(workspaceId),
   );
-  ipcMain.handle(
-    "workspaces:deleteMemoryFact",
-    async (_event, workspaceId: unknown, factId: unknown) =>
-      (await memoryFacts()).remove(workspaceId, factId),
+  ipcMain.handle("workspaces:deleteMemoryFact", async (_event, workspaceId: unknown, factId: unknown) =>
+    (await memoryFacts()).remove(workspaceId, factId),
   );
 
-  ipcMain.handle("workspaces:get", async (_event, id: unknown) =>
-    workspaceApplicationService.get(asString(id, "id")),
+  ipcMain.handle(
+    "workspaces:get",
+    async (_event, id: unknown) => workspaceApplicationService.get(asString(id, "id")),
   );
 
   ipcMain.handle("workspaces:create", async (_event, input: unknown) =>
@@ -223,10 +215,7 @@ export function registerWorkspaceHandlers(): void {
   registerWorkspaceIntakeHandlers<IpcMainInvokeEvent>({
     handle: handleIpc,
     owner: (event) => {
-      const owner = rendererDocumentOwner(
-        event,
-        () => new Error("Workspace access requires the active renderer document."),
-      );
+      const owner = workspaceOwner(event);
       return {
         key: `${owner.id}:${owner.documentId}`,
         isDestroyed: owner.isDestroyed,
@@ -273,34 +262,22 @@ export function registerWorkspaceHandlers(): void {
     }),
   );
 
-  ipcMain.handle(
-    "git:pullRequestStatus",
-    async (event, workspaceId: unknown, interactive?: unknown) =>
-      withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
-        if (!resolved)
-          return {
-            availability: "not-repo" as const,
-            message: "This workspace has no accessible folder.",
-          };
-        const info = await gitInfo(resolved.folderPath, signal);
-        if (!info.isRepo) {
-          return {
-            availability: "not-repo" as const,
-            message: "This workspace is not a Git repository.",
-          };
-        }
-        if (!info.hasRemote) {
-          return {
-            availability: "no-pull-request" as const,
-            message: "This repository has no remote to inspect for pull requests.",
-          };
-        }
-        return githubCurrentPullRequest(
-          resolved.folderPath,
-          signal,
-          interactive === true ? { interactive: true } : undefined,
-        );
-      }),
+  ipcMain.handle("git:pullRequestStatus", async (event, workspaceId: unknown, interactive?: unknown) =>
+    withOptionalWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
+      if (!resolved) return { availability: "not-repo" as const, message: "This workspace has no accessible folder." };
+      const info = await gitInfo(resolved.folderPath, signal);
+      if (!info.isRepo) {
+        return { availability: "not-repo" as const, message: "This workspace is not a Git repository." };
+      }
+      if (!info.hasRemote) {
+        return { availability: "no-pull-request" as const, message: "This repository has no remote to inspect for pull requests." };
+      }
+      return githubCurrentPullRequest(
+        resolved.folderPath,
+        signal,
+        interactive === true ? { interactive: true } : undefined,
+      );
+    }),
   );
 
   // ── Environment panel: Files + Review ────────────────────────────────
@@ -418,11 +395,11 @@ export function registerWorkspaceHandlers(): void {
   );
 
   ipcMain.handle("git:createWorktree", async (event, workspaceId: unknown, name: unknown) => {
-    const { workspaceId: sourceWorkspaceId, branch } = parseWorktreeCreateParams(workspaceId, name);
-    const owner = rendererDocumentOwner(
-      event,
-      () => new Error("Workspace access requires the active renderer document."),
+    const { workspaceId: sourceWorkspaceId, branch } = parseWorktreeCreateParams(
+      workspaceId,
+      name,
     );
+    const owner = workspaceOwner(event);
     return workspaceWorktreeApplicationService.create(owner, sourceWorkspaceId, branch);
   });
 
@@ -434,10 +411,7 @@ export function registerWorkspaceHandlers(): void {
         typeof options === "object" &&
         options !== null &&
         (options as { force?: unknown }).force === true;
-      const owner = rendererDocumentOwner(
-        event,
-        () => new Error("Workspace access requires the active renderer document."),
-      );
+      const owner = workspaceOwner(event);
       return workspaceWorktreeApplicationService.remove(owner, id, undefined, { force });
     },
   );
@@ -445,8 +419,7 @@ export function registerWorkspaceHandlers(): void {
   // Whether the workspace's folder is still on disk, so the composer can say it
   // was moved or deleted before a send fails inside a tool.
   ipcMain.handle("workspaces:folderPresence", async (_event, workspaceId: unknown) => {
-    if (typeof workspaceId !== "string" || !workspaceId)
-      throw new Error("A workspace id is required.");
+    if (typeof workspaceId !== "string" || !workspaceId) throw new Error("A workspace id is required.");
     const workspace = await workspaceApplicationService.get(workspaceId);
     if (!workspace || !workspaceFolderCheckApplies(workspace)) {
       return { presence: "none" } satisfies WorkspaceFolderPresenceResult;
@@ -460,11 +433,7 @@ export function registerWorkspaceHandlers(): void {
             worktrees: (repositoryPath) => gitWorktrees(repositoryPath),
             deletionPending: (managed) =>
               managed.worktreeGitDir && managed.ownershipToken
-                ? gitManagedWorktreeDeletionPending(
-                    managed.worktreePath,
-                    managed.worktreeGitDir,
-                    managed.ownershipToken,
-                  )
+                ? gitManagedWorktreeDeletionPending(managed.worktreePath, managed.worktreeGitDir, managed.ownershipToken)
                 : Promise.resolve(false),
             folderExists: async (folder) => {
               try {
@@ -486,10 +455,7 @@ export function registerWorkspaceHandlers(): void {
   // comes only from this picker, never from renderer input.
   ipcMain.handle("workspaces:changeMissingFolder", async (event, workspaceId: unknown) => {
     const id = asString(workspaceId, "workspaceId");
-    rendererDocumentOwner(
-      event,
-      () => new Error("Workspace access requires the active renderer document."),
-    );
+    workspaceOwner(event);
     // Refuse before the picker opens: a folder that is still there, or one Aiden manages.
     const workspace = await workspaceApplicationService.assertMissingFolderReplaceable(id);
     const parent = BrowserWindow.fromWebContents(event.sender);
@@ -510,10 +476,7 @@ export function registerWorkspaceHandlers(): void {
   // Put back a managed worktree whose folder was deleted outside Aiden.
   ipcMain.handle("workspaces:restoreDeletedWorktree", async (event, workspaceId: unknown) => {
     const id = asString(workspaceId, "workspaceId");
-    const owner = rendererDocumentOwner(
-      event,
-      () => new Error("Workspace access requires the active renderer document."),
-    );
+    const owner = workspaceOwner(event);
     return workspaceWorktreeApplicationService.restoreDeleted(owner, id);
   });
 
