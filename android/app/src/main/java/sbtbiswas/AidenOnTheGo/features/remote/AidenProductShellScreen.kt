@@ -29,6 +29,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotsHomeScreen
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotsViewModel
+import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIcon
+import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIconGlyph
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenWorkspaceShellScreen
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenWorkspaceHomeViewModel
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
@@ -241,9 +243,9 @@ fun AidenProductSwitcher(
                 DropdownMenuItem(
                     text = { Text(stringResource(area.displayTitle)) },
                     leadingIcon = {
-                        Icon(
-                            imageVector = if (area == AidenProductArea.BOTS) Icons.Outlined.SmartToy else Icons.Outlined.FolderOpen,
-                            contentDescription = null,
+                        AidenNavIconGlyph(
+                            icon = if (area == AidenProductArea.BOTS) AidenNavIcon.BOTS else AidenNavIcon.WORKSPACES,
+                            selected = area == activeArea,
                             tint = if (area == activeArea) palette.accent else palette.secondary
                         )
                     },

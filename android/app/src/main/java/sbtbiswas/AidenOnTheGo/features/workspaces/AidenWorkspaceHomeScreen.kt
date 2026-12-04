@@ -47,7 +47,6 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DataUsage
-import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.Forum
@@ -71,7 +70,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material.icons.outlined.Inbox
 import kotlinx.coroutines.delay
 import java.time.Instant
 import sbtbiswas.AidenOnTheGo.models.AidenChatTriageChange
@@ -94,7 +92,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -113,6 +113,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenProductTopBar
+import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIcon
+import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIconGlyph
 import sbtbiswas.AidenOnTheGo.features.remote.AidenProductTopBarAction
 import sbtbiswas.AidenOnTheGo.features.remote.AidenProductTopBarHeight
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
@@ -520,7 +522,7 @@ private fun AidenWorkspaceHome(
                             AidenWorkspaceNavigationRow(
                                 index = 2,
                                 count = 3,
-                                icon = Icons.Outlined.FolderOpen,
+                                painter = painterResource(AidenNavIcon.WORKSPACES.outlinedRes),
                                 title = stringResource(R.string.workspace_home_manage),
                                 showsChevron = false,
                                 onClick = onOpenDirectory
@@ -626,24 +628,41 @@ private fun AidenWorkspaceHome(
                     }
                     if (listPresentation == AidenReadPresentation.EMPTY) {
                         item {
-                            AidenEmptyState(
-                                icon = if (isSearching) Icons.Outlined.Search else Icons.Outlined.FolderOpen,
-                                title = if (isSearching) {
-                                    stringResource(R.string.workspace_home_empty_search_title)
-                                } else if (sidebarOrganization == AidenWorkspaceSidebarOrganization.WORKSPACE) {
-                                    stringResource(R.string.workspace_home_empty_workspaces_title)
+                            val emptyTitle = if (isSearching) {
+                                stringResource(R.string.workspace_home_empty_search_title)
+                            } else if (sidebarOrganization == AidenWorkspaceSidebarOrganization.WORKSPACE) {
+                                stringResource(R.string.workspace_home_empty_workspaces_title)
+                            } else {
+                                stringResource(R.string.workspace_home_empty_chats_title)
+                            }
+                            val emptyBody = if (isSearching) {
+                                stringResource(R.string.workspace_home_empty_search_body)
+                            } else if (sidebarOrganization == AidenWorkspaceSidebarOrganization.WORKSPACE) {
+                                stringResource(R.string.workspace_home_empty_workspaces_body)
+                            } else {
+                                stringResource(R.string.workspace_home_empty_chats_body)
+                            }
+                            val emptyModifier = Modifier.padding(top = if (isSearching) 80.dp else 32.dp)
+                            if (isSearching) {
+                                AidenEmptyState(
+                                    icon = Icons.Outlined.Search,
+                                    title = emptyTitle,
+                                    body = emptyBody,
+                                    modifier = emptyModifier
+                                )
+                            } else {
+                                val navIcon = if (sidebarOrganization == AidenWorkspaceSidebarOrganization.INBOX) {
+                                    AidenNavIcon.INBOX
                                 } else {
-                                    stringResource(R.string.workspace_home_empty_chats_title)
-                                },
-                                body = if (isSearching) {
-                                    stringResource(R.string.workspace_home_empty_search_body)
-                                } else if (sidebarOrganization == AidenWorkspaceSidebarOrganization.WORKSPACE) {
-                                    stringResource(R.string.workspace_home_empty_workspaces_body)
-                                } else {
-                                    stringResource(R.string.workspace_home_empty_chats_body)
-                                },
-                                modifier = Modifier.padding(top = if (isSearching) 80.dp else 32.dp)
-                            )
+                                    AidenNavIcon.WORKSPACES
+                                }
+                                AidenEmptyState(
+                                    painter = painterResource(navIcon.outlinedRes),
+                                    title = emptyTitle,
+                                    body = emptyBody,
+                                    modifier = emptyModifier
+                                )
+                            }
                         }
                     }
 
@@ -678,20 +697,22 @@ private fun AidenWorkspaceHome(
                     } else if (showsInbox) {
                         if (listPresentation == AidenReadPresentation.CONTENT && inboxProjection.isEmpty) {
                             item(key = "inbox-empty") {
-                                AidenEmptyState(
-                                    icon = if (isSearching) Icons.Outlined.Search else Icons.Outlined.Inbox,
-                                    title = if (isSearching) {
-                                        stringResource(R.string.workspace_home_empty_search_title)
-                                    } else {
-                                        stringResource(R.string.inbox_empty_title)
-                                    },
-                                    body = if (isSearching) {
-                                        stringResource(R.string.workspace_home_empty_search_body)
-                                    } else {
-                                        stringResource(R.string.inbox_empty_body)
-                                    },
-                                    modifier = Modifier.padding(top = if (isSearching) 80.dp else 32.dp)
-                                )
+                                val emptyModifier = Modifier.padding(top = if (isSearching) 80.dp else 32.dp)
+                                if (isSearching) {
+                                    AidenEmptyState(
+                                        icon = Icons.Outlined.Search,
+                                        title = stringResource(R.string.workspace_home_empty_search_title),
+                                        body = stringResource(R.string.workspace_home_empty_search_body),
+                                        modifier = emptyModifier
+                                    )
+                                } else {
+                                    AidenEmptyState(
+                                        painter = painterResource(AidenNavIcon.INBOX.outlinedRes),
+                                        title = stringResource(R.string.inbox_empty_title),
+                                        body = stringResource(R.string.inbox_empty_body),
+                                        modifier = emptyModifier
+                                    )
+                                }
                             }
                         }
                         aidenInboxItems(
@@ -848,7 +869,7 @@ private fun AidenWorkspaceHome(
                 AidenNewChatChoice(
                     stringResource(R.string.workspace_home_choice_existing),
                     stringResource(R.string.workspace_home_choice_existing_detail),
-                    Icons.Outlined.FolderOpen,
+                    painter = painterResource(AidenNavIcon.WORKSPACES.outlinedRes),
                     enabled = workspaceChoices.isNotEmpty()
                 ) {
                     showNewChatChoices = false
@@ -883,9 +904,9 @@ private fun AidenWorkspaceHome(
                             },
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
-                            Icon(
-                                Icons.Outlined.FolderOpen,
-                                contentDescription = null,
+                            AidenNavIconGlyph(
+                                icon = AidenNavIcon.WORKSPACES,
+                                selected = false,
                                 tint = palette.accent,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -1177,12 +1198,30 @@ private val AidenWorkspaceSidebarOrganization.menuTitle: Int
         AidenWorkspaceSidebarOrganization.INBOX -> R.string.workspace_home_organize_inbox
     }
 
-private val AidenWorkspaceSidebarOrganization.icon: ImageVector
-    get() = when (this) {
-        AidenWorkspaceSidebarOrganization.WORKSPACE -> Icons.Outlined.FolderCopy
-        AidenWorkspaceSidebarOrganization.RECENT -> Icons.Outlined.History
-        AidenWorkspaceSidebarOrganization.INBOX -> Icons.Outlined.Inbox
+@Composable
+private fun AidenSidebarOrganizationIcon(
+    organization: AidenWorkspaceSidebarOrganization,
+    selected: Boolean,
+    tint: Color
+) {
+    when (organization) {
+        AidenWorkspaceSidebarOrganization.WORKSPACE -> AidenNavIconGlyph(
+            icon = AidenNavIcon.WORKSPACES,
+            selected = selected,
+            tint = tint
+        )
+        AidenWorkspaceSidebarOrganization.RECENT -> Icon(
+            imageVector = Icons.Outlined.History,
+            contentDescription = null,
+            tint = tint
+        )
+        AidenWorkspaceSidebarOrganization.INBOX -> AidenNavIconGlyph(
+            icon = AidenNavIcon.INBOX,
+            selected = selected,
+            tint = tint
+        )
     }
+}
 
 @Composable
 private fun AidenSidebarOrganizationMenu(
@@ -1213,7 +1252,11 @@ private fun AidenSidebarOrganizationMenu(
                 },
                 label = "SidebarOrganizationIcon"
             ) { organization ->
-                Icon(organization.icon, contentDescription = null, tint = palette.secondary)
+                AidenSidebarOrganizationIcon(
+                    organization = organization,
+                    selected = false,
+                    tint = palette.secondary
+                )
             }
         }
         DropdownMenu(
@@ -1227,9 +1270,9 @@ private fun AidenSidebarOrganizationMenu(
                 DropdownMenuItem(
                     text = { Text(stringResource(organization.menuTitle)) },
                     leadingIcon = {
-                        Icon(
-                            organization.icon,
-                            contentDescription = null,
+                        AidenSidebarOrganizationIcon(
+                            organization = organization,
+                            selected = isSelected,
                             tint = if (isSelected) palette.accent else palette.secondary
                         )
                     },
@@ -1255,6 +1298,50 @@ private fun AidenWorkspaceNavigationRow(
     showsChevron: Boolean = true,
     onClick: () -> Unit
 ) {
+    AidenWorkspaceNavigationRowLayout(
+        index = index,
+        count = count,
+        title = title,
+        enabled = enabled,
+        showsChevron = showsChevron,
+        onClick = onClick
+    ) { tint ->
+        Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun AidenWorkspaceNavigationRow(
+    index: Int,
+    count: Int,
+    painter: Painter,
+    title: String,
+    enabled: Boolean = true,
+    showsChevron: Boolean = true,
+    onClick: () -> Unit
+) {
+    AidenWorkspaceNavigationRowLayout(
+        index = index,
+        count = count,
+        title = title,
+        enabled = enabled,
+        showsChevron = showsChevron,
+        onClick = onClick
+    ) { tint ->
+        Icon(painter, null, tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun AidenWorkspaceNavigationRowLayout(
+    index: Int,
+    count: Int,
+    title: String,
+    enabled: Boolean,
+    showsChevron: Boolean,
+    onClick: () -> Unit,
+    iconContent: @Composable (Color) -> Unit
+) {
     val palette = AidenTheme.palette
     AidenGroupCard(
         index = index,
@@ -1272,12 +1359,7 @@ private fun AidenWorkspaceNavigationRow(
                     AidenShape.Button
                 )
         ) {
-            Icon(
-                icon,
-                null,
-                tint = if (enabled) palette.accent else palette.secondary.copy(alpha = .45f),
-                modifier = Modifier.size(20.dp)
-            )
+            iconContent(if (enabled) palette.accent else palette.secondary.copy(alpha = .45f))
         }
         Text(
             title,
@@ -1344,12 +1426,21 @@ internal fun AidenWorkspaceSidebarSectionRow(
                         .graphicsLayer { rotationZ = chevronRotation }
                 )
                 Spacer(Modifier.width(4.dp))
-                Icon(
-                    if (section.workspace.noWorkspace) Icons.Outlined.Forum else Icons.Outlined.FolderOpen,
-                    contentDescription = null,
-                    tint = palette.accent,
-                    modifier = Modifier.size(21.dp)
-                )
+                if (section.workspace.noWorkspace) {
+                    Icon(
+                        Icons.Outlined.Forum,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(21.dp)
+                    )
+                } else {
+                    AidenNavIconGlyph(
+                        icon = AidenNavIcon.WORKSPACES,
+                        selected = false,
+                        tint = palette.accent,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
                 Spacer(Modifier.width(12.dp))
                 Text(
                     section.workspace.name,
@@ -1517,14 +1608,40 @@ private fun AidenWorkspaceChatRow(
 private fun AidenNewChatChoice(
     title: String,
     detail: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     enabled: Boolean = true,
     onClick: () -> Unit
+) {
+    AidenNewChatChoiceLayout(title = title, detail = detail, enabled = enabled, onClick = onClick) { tint ->
+        Icon(icon, null, tint = tint)
+    }
+}
+
+@Composable
+private fun AidenNewChatChoice(
+    title: String,
+    detail: String,
+    painter: Painter,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    AidenNewChatChoiceLayout(title = title, detail = detail, enabled = enabled, onClick = onClick) { tint ->
+        Icon(painter, null, tint = tint, modifier = Modifier.size(24.dp))
+    }
+}
+
+@Composable
+private fun AidenNewChatChoiceLayout(
+    title: String,
+    detail: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    iconContent: @Composable (Color) -> Unit
 ) {
     val palette = AidenTheme.palette
     Surface(onClick = onClick, enabled = enabled, color = Color.Transparent, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp)) {
-            Icon(icon, null, tint = if (enabled) palette.foreground else palette.secondary.copy(alpha = .45f))
+            iconContent(if (enabled) palette.foreground else palette.secondary.copy(alpha = .45f))
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, color = if (enabled) palette.foreground else palette.secondary)
