@@ -187,6 +187,7 @@ import {
 import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
 import { OpenInEditorPicker } from "../components/open-in-editor-picker";
 import { DesignModeBannerSlot, useDesignChatBodyHidden } from "../design/design-shell";
+import { hasRefusedDesignCanvas, subscribeRefusedDesignCanvas } from "../design/design-refused-store";
 import { useCommandHandler, useCommandSystem, useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { useComposerTypeFocus } from "../lib/use-composer-type-focus";
 import {
@@ -3701,6 +3702,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
   }, [chatId]);
   const [attachDialogOpen, setAttachDialogOpen] = React.useState(false);
   const [promotingEphemeral, setPromotingEphemeral] = React.useState(false);
+  const hasRefusedDesignCanvasForWorkspace = React.useSyncExternalStore(
+    subscribeRefusedDesignCanvas,
+    () => hasRefusedDesignCanvas(effectiveWorkspace?.id),
+  );
   const attachWorkspaceBlockedReason = React.useMemo(() => {
     if (documentAppendReconciliationRequired) {
       return "Reload Aiden before moving this chat.";
@@ -3712,11 +3717,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
     if (environmentPanel.editorState.dirty) {
       return "Save or discard the open file's edits before moving this chat.";
     }
+    if (hasRefusedDesignCanvasForWorkspace) {
+      return "Resolve or discard the unsaved Design canvas error before moving this chat.";
+    }
     return null;
   }, [
     documentAppendReconciliationRequired,
     environmentPanel.editorState.dirty,
     environmentPanel.editorState.saving,
+    hasRefusedDesignCanvasForWorkspace,
     workspaceChangeBusy,
   ]);
   // A saved, ordinary chat can move with its history: a No workspace or

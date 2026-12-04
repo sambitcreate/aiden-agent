@@ -46,6 +46,7 @@ import {
   undo,
   type CanvasHistory,
 } from "./canvas-history-core";
+import { registerRefusedDesignCanvas, resetRefusedDesignCanvasStoreForTests } from "./design-refused-store";
 
 export const DESIGN_CANVAS_SAVE_DELAY_MS = 800;
 /** How long a closed canvas waits before each further try at edits it could not save. */
@@ -1195,10 +1196,11 @@ function currentRendererApi(): unknown {
   return typeof window !== "undefined" ? (window as { electronAPI?: unknown }).electronAPI : undefined;
 }
 /**
- * Closed sessions that still hold unpersisted refused edits, keyed by workspace + chat.
- * Remounting that canvas adopts the refused state and releases the closed session's guard
- * so recovery (Undo / Discard & reload / Download backup) is always reachable and no
- * orphaned close guard lingers after recovery.
+ * Closed sessions that still hold unpersisted refused edits, keyed by workspace.
+ * Design canvases are workspace-scoped, so any chat opening that workspace's canvas
+ * adopts the refused state and releases the closed session's guard, keeping recovery
+ * (Undo / Discard & reload / Download backup) reachable even if the original chat
+ * was deleted or switched away.
  */
 const closedRefusedSessions = new Map<string, ClosedRefusedCanvas>();
 
@@ -1206,6 +1208,7 @@ const closedRefusedSessions = new Map<string, ClosedRefusedCanvas>();
 export function resetClosedRefusedCanvasesForTests(): void {
   for (const entry of [...closedRefusedSessions.values()]) entry.release();
   closedRefusedSessions.clear();
+  resetRefusedDesignCanvasStoreForTests();
 }
 
 function viewsEqual(a: DesignCanvasSyncView, b: DesignCanvasSyncView): boolean {
@@ -1230,8 +1233,9 @@ function createCanvasSync(
   let timerHandle: ReturnType<typeof setTimeout> | null = null;
   let inFlightPromise: Promise<void> | null = null;
   const guardKey = Symbol(chatId);
-  const refusalKey = `${workspaceId}\u0000${chatId}`;
+  const refusalKey = workspaceId;
   const sessionApi = currentRendererApi();
+  let unregisterRefused: (() => void) | null = null;
 
   const reportGuard = () => {
     const before = guardStates.get(guardKey);
@@ -1341,6 +1345,8 @@ function createCanvasSync(
       case "finish":
         clearScheduledTimer();
         unregisterFlush();
+        unregisterRefused?.();
+        unregisterRefused = null;
         guardStates.delete(guardKey);
         publishDesignGuard();
         break;
@@ -1351,11 +1357,34 @@ function createCanvasSync(
     if (closedRefusedSessions.get(refusalKey)?.release === releaseClosedRefusal) {
       closedRefusedSessions.delete(refusalKey);
     }
+    if (!unsubscribed) {
+      unsubscribed = true;
+      unsubscribe();
+    }
     clearScheduledTimer();
     unregisterFlush();
+    unregisterRefused?.();
+    unregisterRefused = null;
     guardStates.delete(guardKey);
     publishDesignGuard();
     state = { ...state, lifecycle: "disposed" };
+  };
+
+  const syncRefusedRegistry = () => {
+    const isRefused =
+      state.lifecycle !== "disposed" &&
+      state.lifecycle !== "moved" &&
+      state.local !== null &&
+      state.failed &&
+      state.failedReason === "refused";
+    if (isRefused) {
+      if (!unregisterRefused) {
+        unregisterRefused = registerRefusedDesignCanvas(workspaceId, guardKey, releaseClosedRefusal);
+      }
+    } else if (unregisterRefused) {
+      unregisterRefused();
+      unregisterRefused = null;
+    }
   };
 
   const dispatch = (event: DesignCanvasSyncEvent) => {
@@ -1363,6 +1392,7 @@ function createCanvasSync(
     const transition = reduceDesignCanvasSync(state, event);
     state = transition.state;
     reportGuard();
+    syncRefusedRegistry();
     if (
       state.lifecycle === "closing" &&
       state.server !== null &&
@@ -1416,7 +1446,7 @@ function createCanvasSync(
   const activeRefusal = stashedRefusal && stashedRefusal.api === sessionApi ? stashedRefusal : undefined;
   if (activeRefusal) {
     closedRefusedSessions.delete(refusalKey);
-    activeRefusal.release();
+    // Adopt first so the workspace's refused status and close guard never flicker to false across handoff.
     dispatch({
       type: "restore_refused",
       server: activeRefusal.server,
@@ -1424,6 +1454,7 @@ function createCanvasSync(
       history: activeRefusal.history,
       announced: activeRefusal.announced,
     });
+    activeRefusal.release();
     // Check in the background whether another writer advanced the stored revision while unmounted,
     // so Discard & reload fetches the newest server copy without clobbering the refused local edits.
     void designCanvasApi.getDesignCanvas(chatId).then(

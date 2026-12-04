@@ -21,6 +21,7 @@ import {
   selectDesignCanvasView,
   useDesignCanvas,
 } from "./use-design-canvas";
+import { discardRefusedDesignCanvas, hasRefusedDesignCanvas } from "./design-refused-store";
 import { applyNodeChanges, gestureEdit } from "./canvas-adapter-core";
 
 type Controller = ReturnType<typeof useDesignCanvas>;
@@ -2055,4 +2056,66 @@ test("unmounting a refused canvas keeps the close guard dirty, remounting restor
   assert.equal(designDirty(), false, "no orphaned close guard lingers after recovery");
   assert.equal(dataset.aidenDirty, "0");
   second.unmount();
+});
+
+test("refused canvas is workspace-scoped across chats, and explicit workspace discard clears data and close guard", async () => {
+  const dataset = document.documentElement.dataset;
+  const designDirty = () => (dataset.aidenDirtySources ?? "").split(" ").includes("design");
+  saveReplies.push(() => ({ ok: false, reason: "invalid", issues: ["too large"] }));
+
+  // Chat 1 hits save_refused and unmounts (e.g. deleted or switched away).
+  const first = await mount("chat-1");
+  await act(async () => controller.change(addNote("oversized")));
+  await tick(DESIGN_CANVAS_SAVE_DELAY_MS);
+  assert.equal(controller.saveError, "refused");
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  first.unmount();
+  await settle();
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  // Another chat in the same workspace adopts the refused edits and keeps recovery reachable.
+  const second = await mount("chat-2");
+  assert.equal(controller.saveError, "refused");
+  assert.equal(controller.canUndo, true);
+  assert.deepEqual(ids(controller.doc), ["a", "oversized"]);
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  // Explicit workspace discard while closed (e.g. removing the workspace or deleting a hidden No-workspace chat)
+  // drops the stashed refused document and clears the close guard.
+  second.unmount();
+  await settle();
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  discardRefusedDesignCanvas("workspace-1");
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), false);
+  assert.equal(designDirty(), false);
+  assert.equal(dataset.aidenDirty, "0");
+
+  // Reopening after explicit discard loads fresh from the server instead of restoring discarded edits.
+  const third = await mount("chat-3");
+  assert.equal(controller.status, "ready");
+  assert.equal(controller.saveError, null);
+  assert.deepEqual(ids(controller.doc), ["a"]);
+  assert.equal(designDirty(), false);
+
+  // Explicit workspace discard while still mounted also clears data & guard without re-stashing on unmount.
+  saveReplies.push(() => ({ ok: false, reason: "invalid", issues: ["too large"] }));
+  await act(async () => controller.change(addNote("oversized-2")));
+  await tick(DESIGN_CANVAS_SAVE_DELAY_MS);
+  assert.equal(controller.saveError, "refused");
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), true);
+  assert.equal(designDirty(), true);
+
+  discardRefusedDesignCanvas("workspace-1");
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), false);
+  assert.equal(designDirty(), false);
+  third.unmount();
+  await settle();
+  assert.equal(hasRefusedDesignCanvas("workspace-1"), false);
+  assert.equal(designDirty(), false);
 });

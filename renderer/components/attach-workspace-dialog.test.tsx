@@ -9,6 +9,13 @@ import {
   attachableProjectWorkspaces,
   AttachWorkspaceDialog,
 } from "./attach-workspace-dialog";
+import { emptyDesignCanvas } from "../shared/design-canvas/schema";
+import {
+  DESIGN_CANVAS_SAVE_DELAY_MS,
+  resetClosedRefusedCanvasesForTests,
+  useDesignCanvas,
+} from "../design/use-design-canvas";
+import { hasRefusedDesignCanvas } from "../design/design-refused-store";
 
 const WORKSPACES: Workspace[] = [
   { id: "default", name: "No workspace", folderPath: "/tmp/nows", permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 50 },
@@ -18,7 +25,10 @@ const WORKSPACES: Workspace[] = [
   { id: "ws-beta", name: "Beta", folderPath: "/Users/me/beta", permission: "ask", createdAt: 1, updatedAt: 100 },
 ];
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  resetClosedRefusedCanvasesForTests();
+});
 
 test("attachableProjectWorkspaces keeps only folder-backed project workspaces sorted by recency", () => {
   assert.deepEqual(
@@ -173,4 +183,83 @@ test("from a project workspace the dialog moves the chat: No workspace first, th
     { channel: "chats:attachToWorkspace", args: [{ chatId: "chat-1", toNoWorkspace: true }] },
   ]);
   assert.deepEqual(targets, [null]);
+});
+
+test("AttachWorkspaceDialog blocks moving a chat while its workspace has a refused Design canvas, then allows move after discard", async () => {
+  const doc = { ...emptyDesignCanvas(), revision: 1 };
+  const calls = installBotTestIpc({
+    "designCanvas:get": () => doc,
+    "designCanvas:save": () => ({ ok: false, reason: "invalid", issues: ["too large"] }),
+    "chats:attachToWorkspace": () => ({
+      chat: { id: "chat-1", title: "Parser", workspaceId: "ws-beta", createdAt: 1, updatedAt: 2, messages: [] } satisfies Chat,
+      copiedPaths: [],
+      oldWorkspaceId: "ws-alpha",
+    }),
+  });
+
+  let canvas!: ReturnType<typeof useDesignCanvas>;
+  function Harness() {
+    canvas = useDesignCanvas("ws-alpha", "chat-1");
+    return null;
+  }
+  const mountedCanvas = render(<Harness />);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  await act(async () => {
+    canvas.change((current) => ({
+      ...current,
+      frames: [
+        ...current.frames,
+        { id: "oversized", kind: "note", title: "oversized", x: 0, y: 0, w: 200, h: 120, text: "x", pageId: "page-1", createdBy: "person" },
+      ],
+    }));
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 30));
+  });
+  assert.equal(canvas.saveError, "refused");
+  assert.equal(hasRefusedDesignCanvas("ws-alpha"), true);
+  assert.equal(document.documentElement.dataset.aidenDirty, "1");
+
+  const targets: Array<string | null> = [];
+  render(
+    <AttachWorkspaceDialog
+      open
+      onOpenChange={() => undefined}
+      chatId="chat-1"
+      workspaces={WORKSPACES}
+      sourceWorkspace={WORKSPACES.find((ws) => ws.id === "ws-alpha")!}
+      onAttached={(_result, target) => { targets.push(target?.id ?? null); }}
+    />,
+  );
+
+  const betaBtn = screen.getByRole("button", { name: /Beta/u });
+  await act(async () => {
+    fireEvent.click(betaBtn);
+  });
+  assert.equal(
+    calls.some((call) => call.channel === "chats:attachToWorkspace"),
+    false,
+    "move must be blocked while workspace has a refused Design canvas",
+  );
+  assert.ok(screen.getByText(/Resolve or discard the unsaved Design canvas error/u));
+
+  // Discarding resolves the refusal, clears the close guard, and unblocks moving the chat.
+  await act(async () => {
+    canvas.discard();
+  });
+  assert.equal(hasRefusedDesignCanvas("ws-alpha"), false);
+  assert.equal(document.documentElement.dataset.aidenDirty, "0");
+
+  await act(async () => {
+    fireEvent.click(betaBtn);
+  });
+  assert.equal(
+    calls.some((call) => call.channel === "chats:attachToWorkspace"),
+    true,
+    "move succeeds once refused Design canvas is resolved",
+  );
+  assert.deepEqual(targets, ["ws-beta"]);
+  mountedCanvas.unmount();
 });
