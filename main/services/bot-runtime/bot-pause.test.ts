@@ -663,6 +663,10 @@ async function legacyChatHost() {
         hasLiveChatChildren: () => false,
       },
     },
+    // A person's Stop quiets the chat's background-helper notices.
+    "./subagents/background-subagent-main.js": {
+      backgroundSubagentNoticesMain: { quietChat() {} },
+    },
     "./tool-approval.js": { ToolApprovalCoordinator: class { cancelStream() {} } },
     "./approval-gate/approval-analytics.js": { ApprovalAnalytics: UnusedService },
     "./ask-user-question-coordinator.js": { AskUserQuestionCoordinator: UnusedService },
