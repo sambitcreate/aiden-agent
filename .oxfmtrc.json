@@ -28,6 +28,7 @@
     "resources/bot-computers/lume-artifact.json",
     "resources/computer-use/cua-driver-artifact.json",
     "docs/research/experiments/task-quality-fixtures/**",
+    "main/services/design-canvas/app-server/fixtures/**",
     "scripts/pullfrog-runtime-preload.mjs",
     "scripts/pullfrog-locked-runtime.mjs",
     "scripts/pullfrog-locked-runtime-core.mjs",
