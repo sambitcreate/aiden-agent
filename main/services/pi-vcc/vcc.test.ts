@@ -374,6 +374,25 @@ test("synthetic replay reports semantic retention separately from searchable his
   }
 });
 
+test("synthetic replay clamps sub-millisecond or coarse clock measurements to a positive integer millisecond", async (t) => {
+  const { runVccReplayCases } = await import("./evaluation.js");
+  let callIndex = 0;
+  let fakeNowMs = 1_000;
+  t.mock.method(performance, "now", () => {
+    callIndex += 1;
+    if (callIndex === 2) return fakeNowMs + 0.2;
+    if (callIndex === 4) {
+      fakeNowMs -= 0.5;
+    }
+    return fakeNowMs;
+  });
+  const report = await runVccReplayCases();
+  assert.equal(report.measurements.length, 2);
+  for (const measurement of report.measurements) {
+    assert.equal(measurement.durationMs, 1);
+  }
+});
+
 test("v4 restart preserves the VCC checkpoint and exact recall references; deletion removes its source", async (t) => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

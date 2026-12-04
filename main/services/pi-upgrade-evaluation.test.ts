@@ -111,6 +111,25 @@ test("executable replays emit the complete passing scorecard from observed outco
   );
 });
 
+test("executable replays record positive duration even under coarse or skewed monotonic clock ticks", async (t) => {
+  let callIndex = 0;
+  let fakeNowMs = 1_000;
+  t.mock.method(performance, "now", () => {
+    callIndex += 1;
+    if (callIndex % 4 === 0) {
+      fakeNowMs -= 0.5;
+    }
+    return fakeNowMs;
+  });
+  const measurements = await runPiUpgradeReplayCases();
+  for (const measurement of measurements) {
+    assert.ok(measurement.durationMs > 0, `${measurement.caseId} must record positive durationMs`);
+  }
+  const report = evaluatePiUpgradeReplay(measurements);
+  assert.equal(report.passed, true);
+  assert.ok(report.totalDurationMs > 0);
+});
+
 test("replay rejects a summary that loses a decision available only in old history", async () => {
   let historicalDecisionObserved = false;
   const measurements = await runPiUpgradeReplayCases({

@@ -424,6 +424,7 @@
         "scripts/check-aiden-rules.test.mjs",
         "scripts/docs-contract.test.mjs",
         "scripts/eslint-config.test.mjs",
+        "scripts/git-hooks.test.mjs",
         "tests/e2e/axe-gate.test.ts",
         "tests/e2e/electron-evaluate.test.ts",
         "main/services/generation-delta-coalescer.test.ts",

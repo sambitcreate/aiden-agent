@@ -13,7 +13,7 @@ import { createProcessGroupTerminator, decodeCappedUtf8 } from "../shared/proces
 import { redactUrlCredentials } from "../shared/redaction.js";
 import { execFile, spawn, type ChildProcess } from "child_process";
 import { createHash, randomUUID } from "crypto";
-import { constants as fsConstants, type BigIntStats } from "fs";
+import { constants as fsConstants, watch as watchFs, type BigIntStats, type FSWatcher } from "fs";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -54,6 +54,7 @@ import {
 const DEFAULT_READ_TIMEOUT_MS = 4_000;
 const DEFAULT_MUTATION_TIMEOUT_MS = 20_000;
 const DEFAULT_PUSH_TIMEOUT_MS = 120_000;
+const DEFAULT_PRE_PUSH_HOOK_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_BUFFER_BYTES = 1024 * 1024;
 const DEFAULT_SNAPSHOT_MAX_BYTES = 64 * 1024 * 1024;
 const DEFAULT_CACHE_TTL_MS = 1_000;
@@ -166,6 +167,7 @@ interface GitRunOptions {
   frozenRemoteAlias?: string;
   frozenRemote?: GitPushTransport;
   prePushProxy?: GitPrePushProxy;
+  prePushHookTimeoutMs?: number;
   /** Per-command config entries applied via GIT_CONFIG_* for this invocation only. */
   extraConfig?: ReadonlyArray<readonly [string, string]>;
   /** Point core.hooksPath at the null device so no repository hook can run. */
@@ -219,6 +221,7 @@ export interface GitServiceOptions {
   maxBufferBytes?: number;
   mutationTimeoutMs?: number;
   pushTimeoutMs?: number;
+  prePushHookTimeoutMs?: number;
   readTimeoutMs?: number;
   snapshotMaxBytes?: number;
   reviewStatsMaxBytes?: number;
@@ -1132,6 +1135,7 @@ export class GitService {
   private readonly readTimeoutMs: number;
   private readonly mutationTimeoutMs: number;
   private readonly pushTimeoutMs: number;
+  private readonly prePushHookTimeoutMs: number;
   private readonly cacheTtlMs: number;
   private readonly cacheEntries: number;
   private readonly worktreeDirectoryRemover: (
@@ -1198,6 +1202,9 @@ export class GitService {
     this.readTimeoutMs = options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
     this.mutationTimeoutMs = options.mutationTimeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS;
     this.pushTimeoutMs = options.pushTimeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
+    this.prePushHookTimeoutMs =
+      options.prePushHookTimeoutMs ??
+      (options.pushTimeoutMs !== undefined ? options.pushTimeoutMs : DEFAULT_PRE_PUSH_HOOK_TIMEOUT_MS);
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.cacheEntries = options.cacheEntries ?? DEFAULT_CACHE_ENTRIES;
     this.worktreeDirectoryRemover =
@@ -1322,11 +1329,74 @@ export class GitService {
 
       const abort = () => terminate("aborted");
       options.signal?.addEventListener("abort", abort, { once: true });
-      const timeout = setTimeout(() => terminate("timeout"), timeoutMs);
-      timeout.unref();
+
+      let activeTimeoutMs = timeoutMs;
+      let timeout: NodeJS.Timeout | undefined;
+      let hookWatcher: FSWatcher | undefined;
+      let hookPollTimer: NodeJS.Timeout | undefined;
+      let hookPhaseComplete = false;
+
+      const armTimeout = (durationMs: number) => {
+        if (timeout) clearTimeout(timeout);
+        activeTimeoutMs = durationMs;
+        timeout = setTimeout(() => terminate("timeout"), durationMs);
+        timeout.unref();
+      };
+
+      const stopHookMonitor = () => {
+        if (hookWatcher) {
+          try {
+            hookWatcher.close();
+          } catch {
+            // Ignore watcher close errors during teardown.
+          }
+          hookWatcher = undefined;
+        }
+        if (hookPollTimer) {
+          clearInterval(hookPollTimer);
+          hookPollTimer = undefined;
+        }
+      };
+
+      const prePushProxy = options.prePushProxy;
+      const hookTimeoutMs = options.prePushHookTimeoutMs;
+      if (prePushProxy?.originalHookPath && hookTimeoutMs !== undefined) {
+        armTimeout(hookTimeoutMs);
+        const checkHookCompleted = () => {
+          if (hookPhaseComplete || settled || termination) return;
+          void fs.access(prePushProxy.completedPath).then(
+            () => {
+              if (hookPhaseComplete || settled || termination) return;
+              hookPhaseComplete = true;
+              stopHookMonitor();
+              armTimeout(timeoutMs);
+            },
+            () => undefined,
+          );
+        };
+        try {
+          hookWatcher = watchFs(prePushProxy.tempDir, () => checkHookCompleted());
+          hookWatcher.on("error", () => {
+            // Fallback polling continues if fs.watch fails on this filesystem.
+          });
+          hookWatcher.unref();
+        } catch {
+          // Fallback polling handles environments where fs.watch is unavailable.
+        }
+        const pollMs = Math.max(10, Math.min(250, Math.floor(Math.min(hookTimeoutMs, timeoutMs) / 4)));
+        hookPollTimer = setInterval(checkHookCompleted, pollMs);
+        hookPollTimer.unref();
+        checkHookCompleted();
+      } else {
+        armTimeout(timeoutMs);
+      }
 
       const cleanup = () => {
-        clearTimeout(timeout);
+        if (timeout) {
+          clearTimeout(timeout);
+          timeout = undefined;
+        }
+        stopHookMonitor();
         options.signal?.removeEventListener("abort", abort);
       };
       const finishError = (error: GitServiceError) => {
@@ -1371,7 +1441,7 @@ export class GitService {
           reject(
             new GitServiceError(
               "timeout",
-              `Git did not finish within ${Math.ceil(timeoutMs / 1_000)} seconds.`,
+              `Git did not finish within ${Math.ceil(activeTimeoutMs / 1_000)} seconds.`,
             ),
           );
           return;
@@ -4210,6 +4280,9 @@ export class GitService {
               frozenRemote,
               mutation: true,
               prePushProxy,
+              prePushHookTimeoutMs: prePushProxy.originalHookPath
+                ? this.prePushHookTimeoutMs
+                : undefined,
               signal,
               timeoutMs: this.pushTimeoutMs,
             },

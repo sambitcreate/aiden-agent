@@ -30,8 +30,7 @@ function lineOf(sourceFile, node) {
 }
 
 function parse(file, text) {
-  const kind =
-    file.endsWith(".tsx") || file.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const kind = file.endsWith(".tsx") || file.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
 }
 
@@ -58,11 +57,7 @@ function stringTexts(node, out = []) {
 function isModuleSpecifier(node) {
   const parent = node.parent;
   if (!parent) return false;
-  if (
-    (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) &&
-    parent.moduleSpecifier === node
-  )
-    return true;
+  if ((ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) && parent.moduleSpecifier === node) return true;
   if (ts.isExternalModuleReference(parent)) return true;
   return ts.isCallExpression(parent) && parent.expression.kind === ts.SyntaxKind.ImportKeyword;
 }
@@ -79,54 +74,20 @@ const BRAIN_NAME = /^(?:Lucide)?Brain(?:[A-Z0-9]\w*)?$|Brain(?:Icon|Illustration
 const BRAIN_ICON_STRING = /^(?:lucide[-:])?brain(?:-[a-z0-9]+)*$/u;
 function noBrainIcon(file, text) {
   const hits = [];
-  if (
-    /^(?:renderer|public)\//u.test(file) &&
-    /brain/iu.test(path.posix.basename(file)) &&
-    !isTest(file)
-  ) {
-    hits.push({
-      line: 1,
-      message: "file is named for a brain; brain illustrations are not used in Aiden",
-    });
+  if (/^(?:renderer|public)\//u.test(file) && /brain/iu.test(path.posix.basename(file)) && !isTest(file)) {
+    hits.push({ line: 1, message: "file is named for a brain; brain illustrations are not used in Aiden" });
   }
   if (!isRendererSource(file) || !/brain/iu.test(text)) return hits;
   const sourceFile = parse(file, text);
   walk(sourceFile, (node) => {
-    if (
-      ts.isImportSpecifier(node) &&
-      (BRAIN_NAME.test(node.name.text) || BRAIN_NAME.test(node.propertyName?.text ?? ""))
-    ) {
-      hits.push({
-        line: lineOf(sourceFile, node),
-        message: `imports ${node.propertyName?.text ?? node.name.text}; use a non-brain icon`,
-      });
-    } else if (
-      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
-      BRAIN_NAME.test(node.tagName.getText(sourceFile))
-    ) {
-      hits.push({
-        line: lineOf(sourceFile, node),
-        message: `renders <${node.tagName.getText(sourceFile)}>; use a non-brain icon`,
-      });
-    } else if (
-      (ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) &&
-      node.name &&
-      ts.isIdentifier(node.name) &&
-      BRAIN_NAME.test(node.name.text)
-    ) {
-      hits.push({
-        line: lineOf(sourceFile, node),
-        message: `declares ${node.name.text}; brain illustrations are not used in Aiden`,
-      });
-    } else if (
-      ts.isStringLiteral(node) &&
-      !isModuleSpecifier(node) &&
-      BRAIN_ICON_STRING.test(node.text)
-    ) {
-      hits.push({
-        line: lineOf(sourceFile, node),
-        message: `names the "${node.text}" icon; use a non-brain icon`,
-      });
+    if (ts.isImportSpecifier(node) && (BRAIN_NAME.test(node.name.text) || BRAIN_NAME.test(node.propertyName?.text ?? ""))) {
+      hits.push({ line: lineOf(sourceFile, node), message: `imports ${node.propertyName?.text ?? node.name.text}; use a non-brain icon` });
+    } else if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && BRAIN_NAME.test(node.tagName.getText(sourceFile))) {
+      hits.push({ line: lineOf(sourceFile, node), message: `renders <${node.tagName.getText(sourceFile)}>; use a non-brain icon` });
+    } else if ((ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) && node.name && ts.isIdentifier(node.name) && BRAIN_NAME.test(node.name.text)) {
+      hits.push({ line: lineOf(sourceFile, node), message: `declares ${node.name.text}; brain illustrations are not used in Aiden` });
+    } else if (ts.isStringLiteral(node) && !isModuleSpecifier(node) && BRAIN_ICON_STRING.test(node.text)) {
+      hits.push({ line: lineOf(sourceFile, node), message: `names the "${node.text}" icon; use a non-brain icon` });
     }
   });
   return hits;
@@ -134,31 +95,11 @@ function noBrainIcon(file, text) {
 
 // text-input-focus-ring — AGENTS.md: "Text-entry controls must not add an accent border, outline, or ring when focused."
 const TEXT_ENTRY_TAGS = new Set(["input", "textarea", "Input", "Textarea"]);
-const NON_TEXT_INPUT_TYPES = new Set([
-  "checkbox",
-  "radio",
-  "range",
-  "color",
-  "file",
-  "submit",
-  "button",
-  "reset",
-  "image",
-  "hidden",
-]);
+const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "range", "color", "file", "submit", "button", "reset", "image", "hidden"]);
 const FOCUS_VARIANT = /^(?:focus|focus-visible|focus-within)$/u;
 // A focus shadow that names the accent is a ring by another name.
 const FOCUS_UTILITY = /^-?(?:ring|outline|border)(?:-|$)|^shadow-.*accent/u;
-const FOCUS_UTILITY_OK = new Set([
-  "ring-0",
-  "ring-transparent",
-  "outline-none",
-  "outline-hidden",
-  "outline-0",
-  "border-0",
-  "border-none",
-  "border-transparent",
-]);
+const FOCUS_UTILITY_OK = new Set(["ring-0", "ring-transparent", "outline-none", "outline-hidden", "outline-0", "border-0", "border-none", "border-transparent"]);
 
 function splitVariants(token) {
   const parts = [];
@@ -183,11 +124,7 @@ export function focusRingClass(className) {
     if (!token) return false;
     const parts = splitVariants(token);
     const utility = parts.pop().replace(/^!|!$/gu, "");
-    return (
-      parts.some((variant) => FOCUS_VARIANT.test(variant)) &&
-      FOCUS_UTILITY.test(utility) &&
-      !FOCUS_UTILITY_OK.has(utility)
-    );
+    return parts.some((variant) => FOCUS_VARIANT.test(variant)) && FOCUS_UTILITY.test(utility) && !FOCUS_UTILITY_OK.has(utility);
   });
 }
 
@@ -209,18 +146,13 @@ function textInputFocusRing(file, text) {
         className = attribute.initializer;
         classLine = lineOf(sourceFile, attribute);
       }
-      if (name === "type" && ts.isStringLiteral(attribute.initializer))
-        type = attribute.initializer.text;
+      if (name === "type" && ts.isStringLiteral(attribute.initializer)) type = attribute.initializer.text;
     }
     if (!className || NON_TEXT_INPUT_TYPES.has(type)) return;
     const bad = focusRingClass(stringTexts(className).join(" "));
     if (bad) {
       // An allowance may sit on or above the element's line or its className line.
-      hits.push({
-        line: lineOf(sourceFile, node),
-        allowLines: [classLine],
-        message: `<${tag}> adds "${bad}" on focus; text entry shows focus with fill and caret only`,
-      });
+      hits.push({ line: lineOf(sourceFile, node), allowLines: [classLine], message: `<${tag}> adds "${bad}" on focus; text entry shows focus with fill and caret only` });
     }
   });
   return hits;
@@ -230,8 +162,7 @@ function textInputFocusRing(file, text) {
 // for `[data-slot="dialog-content"]` or an open menu/popover (see .memory/ui-and-design-gotchas.md).
 const DIALOG_SLOT = /\[data-slot=["']?dialog-content["']?\]/u;
 const OPEN_STATE = /\[data-state=["']?open["']?\]/u;
-const OVERLAY_MARKER =
-  /\[(?:role=["']?(?:menu|dialog|alertdialog|listbox)["']?|data-slot=["']?[\w-]*(?:content|overlay)["']?|data-radix-popper-content-wrapper)\]/u;
+const OVERLAY_MARKER = /\[(?:role=["']?(?:menu|dialog|alertdialog|listbox)["']?|data-slot=["']?[\w-]*(?:content|overlay)["']?|data-radix-popper-content-wrapper)\]/u;
 export function isOverlaySniff(selector) {
   return DIALOG_SLOT.test(selector) || (OPEN_STATE.test(selector) && OVERLAY_MARKER.test(selector));
 }
@@ -241,15 +172,8 @@ function noDialogDomSniff(file, text) {
   const sourceFile = parse(file, text);
   const hits = [];
   walk(sourceFile, (node) => {
-    if (
-      (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
-      !ts.isJsxAttribute(node.parent) &&
-      isOverlaySniff(node.text)
-    ) {
-      hits.push({
-        line: lineOf(sourceFile, node),
-        message: `sniffs the DOM for an open overlay (${node.text}); ask the layer stack instead`,
-      });
+    if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && !ts.isJsxAttribute(node.parent) && isOverlaySniff(node.text)) {
+      hits.push({ line: lineOf(sourceFile, node), message: `sniffs the DOM for an open overlay (${node.text}); ask the layer stack instead` });
     }
   });
   return hits;
@@ -273,21 +197,12 @@ function networkAllowlist(file, text) {
   const hits = [];
   text.split("\n").forEach((line, index) => {
     const match = NETWORK_HOSTS.map((pattern) => line.match(pattern)).find(Boolean);
-    if (match)
-      hits.push({
-        line: index + 1,
-        message: `names the governed endpoint "${match[0]}"; only its owning module may`,
-      });
+    if (match) hits.push({ line: index + 1, message: `names the governed endpoint "${match[0]}"; only its owning module may` });
   });
   // The OpenRouter base URL is fine for inference, but not in a file that also builds a catalog path.
   if (hits.length === 0 && /(?:["'`]|\})\/(?:models|benchmarks)\b/u.test(text)) {
     text.split("\n").forEach((line, index) => {
-      if (OPENROUTER_BASE.test(line))
-        hits.push({
-          line: index + 1,
-          message:
-            "joins the OpenRouter API base with a /models or /benchmarks path; only the catalog owners may",
-        });
+      if (OPENROUTER_BASE.test(line)) hits.push({ line: index + 1, message: "joins the OpenRouter API base with a /models or /benchmarks path; only the catalog owners may" });
     });
   }
   return hits;
@@ -297,8 +212,7 @@ function networkAllowlist(file, text) {
 // .ts / .tsx / .css ... and assert.match / assert.doesNotMatch / substring counts against that source".
 const PRODUCTION_SOURCE_PATH = /\.(?:tsx?|[cm]ts|css)$/u;
 const NOT_PRODUCTION_PATH = /\.(?:test|spec)\.|\.d\.ts$|fixture/u;
-const isSourcePath = (value) =>
-  PRODUCTION_SOURCE_PATH.test(value) && !NOT_PRODUCTION_PATH.test(value);
+const isSourcePath = (value) => PRODUCTION_SOURCE_PATH.test(value) && !NOT_PRODUCTION_PATH.test(value);
 
 // Does `node` (a read call's path argument) name a production source file? Follows identifiers to
 // their variable, for-of or parameter origins a few levels, so `read(file)` helpers are seen through.
@@ -308,11 +222,7 @@ function namesSourcePath(node, index, depth, seen = new Set()) {
   if (stringTexts(node).some(isSourcePath)) return true;
   const names = new Set();
   walk(node, (child) => {
-    if (
-      ts.isIdentifier(child) &&
-      !(ts.isPropertyAccessExpression(child.parent) && child.parent.name === child)
-    )
-      names.add(child.text);
+    if (ts.isIdentifier(child) && !(ts.isPropertyAccessExpression(child.parent) && child.parent.name === child)) names.add(child.text);
   });
   for (const name of names) {
     for (const origin of index.get(name) ?? []) {
@@ -341,18 +251,15 @@ function originIndex(sourceFile) {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
       if (node.initializer) add(node.name.text, node.initializer);
       const loop = node.parent?.parent;
-      if (loop && (ts.isForOfStatement(loop) || ts.isForInStatement(loop)))
-        add(node.name.text, loop.expression);
+      if (loop && (ts.isForOfStatement(loop) || ts.isForInStatement(loop))) add(node.name.text, loop.expression);
     } else if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
       const fn = node.parent;
       const position = fn.parameters.indexOf(node);
       let fnName = fn.name && ts.isIdentifier(fn.name) ? fn.name.text : "";
-      if (!fnName && ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name))
-        fnName = fn.parent.name.text;
+      if (!fnName && ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name)) fnName = fn.parent.name.text;
       if (!fnName && ts.isCallExpression(fn.parent)) {
         // `paths.map((file) => read(file))`: the parameter comes from the array being mapped.
-        if (ts.isPropertyAccessExpression(fn.parent.expression))
-          add(node.name.text, fn.parent.expression.expression);
+        if (ts.isPropertyAccessExpression(fn.parent.expression)) add(node.name.text, fn.parent.expression.expression);
         return;
       }
       for (const call of callsByName.get(fnName) ?? []) {
@@ -373,23 +280,13 @@ function noSourceGrepTest(file, text) {
     const name = calleeName(node);
     if ((name === "readFileSync" || name === "readFile") && node.arguments[0]) reads.push(node);
     if (name === "match" || name === "doesNotMatch" || name === "includes") asserts = true;
-    if (
-      name === "test" &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      ts.isRegularExpressionLiteral(node.expression.expression)
-    )
-      asserts = true;
+    if (name === "test" && ts.isPropertyAccessExpression(node.expression) && ts.isRegularExpressionLiteral(node.expression.expression)) asserts = true;
   });
   if (!asserts || reads.length === 0) return [];
   const index = originIndex(sourceFile);
   const read = reads.find((call) => namesSourcePath(call.arguments[0], index, 0));
   if (!read) return [];
-  return [
-    {
-      line: lineOf(sourceFile, read),
-      message: "reads production source and greps it; test the behavior instead",
-    },
-  ];
+  return [{ line: lineOf(sourceFile, read), message: "reads production source and greps it; test the behavior instead" }];
 }
 
 // literal-motion — GUI.md: "Do not introduce colors, text steps, spacing steps, radii, shadows, or motion
@@ -428,27 +325,16 @@ function cssCodeLines(text) {
   });
 }
 
-const MOTION_MESSAGE =
-  "uses a literal cubic-bezier(); use a motion token (var(--motion-easing), ease-standard, ease-emphasized)";
+const MOTION_MESSAGE = "uses a literal cubic-bezier(); use a motion token (var(--motion-easing), ease-standard, ease-emphasized)";
 const TOKEN_KEY = /^--(?:motion|ease)-/u;
 
 function literalMotion(file, text) {
-  if (
-    !/^renderer\/.*\.(?:css|ts|tsx)$/u.test(file) ||
-    isTest(file) ||
-    !text.includes("cubic-bezier(")
-  )
-    return [];
+  if (!/^renderer\/.*\.(?:css|ts|tsx)$/u.test(file) || isTest(file) || !text.includes("cubic-bezier(")) return [];
   const hits = [];
   if (file.endsWith(".css")) {
     cssCodeLines(text).forEach((line, index) => {
-      for (
-        let at = line.indexOf("cubic-bezier(");
-        at !== -1;
-        at = line.indexOf("cubic-bezier(", at + 1)
-      ) {
-        if (!TOKEN_DEFINITION.test(line.slice(0, at)))
-          hits.push({ line: index + 1, message: MOTION_MESSAGE });
+      for (let at = line.indexOf("cubic-bezier("); at !== -1; at = line.indexOf("cubic-bezier(", at + 1)) {
+        if (!TOKEN_DEFINITION.test(line.slice(0, at))) hits.push({ line: index + 1, message: MOTION_MESSAGE });
       }
     });
     return hits;
@@ -457,33 +343,16 @@ function literalMotion(file, text) {
   const sourceFile = parse(file, text);
   walk(sourceFile, (node) => {
     const isText =
-      ts.isStringLiteral(node) ||
-      ts.isNoSubstitutionTemplateLiteral(node) ||
-      ts.isTemplateHead(node) ||
-      ts.isTemplateMiddle(node) ||
-      ts.isTemplateTail(node);
+      ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node);
     if (!isText) return;
     const parent = node.parent;
-    if (
-      parent &&
-      ts.isPropertyAssignment(parent) &&
-      parent.initializer === node &&
-      TOKEN_KEY.test(parent.name.getText(sourceFile).replace(/^["']|["']$/gu, ""))
-    )
-      return;
+    if (parent && ts.isPropertyAssignment(parent) && parent.initializer === node && TOKEN_KEY.test(parent.name.getText(sourceFile).replace(/^["']|["']$/gu, ""))) return;
     const raw = node.getText(sourceFile);
     const start = node.getStart(sourceFile);
-    for (
-      let at = raw.indexOf("cubic-bezier(");
-      at !== -1;
-      at = raw.indexOf("cubic-bezier(", at + 1)
-    ) {
+    for (let at = raw.indexOf("cubic-bezier("); at !== -1; at = raw.indexOf("cubic-bezier(", at + 1)) {
       const lineStart = raw.lastIndexOf("\n", at) + 1;
       if (TOKEN_DEFINITION.test(raw.slice(lineStart, at))) continue;
-      hits.push({
-        line: sourceFile.getLineAndCharacterOfPosition(start + at).line + 1,
-        message: MOTION_MESSAGE,
-      });
+      hits.push({ line: sourceFile.getLineAndCharacterOfPosition(start + at).line + 1, message: MOTION_MESSAGE });
     }
   });
   hits.sort((a, b) => a.line - b.line);
@@ -513,66 +382,32 @@ const WEB_REQUEST_METHODS = new Set([
   "onCompleted",
   "onErrorOccurred",
 ]);
-const SESSION_EVENTS = new Set([
-  "will-download",
-  "select-hid-device",
-  "select-serial-port",
-  "select-usb-device",
-]);
-const LISTEN_METHODS = new Set([
-  "on",
-  "once",
-  "addListener",
-  "prependListener",
-  "prependOnceListener",
-]);
+const SESSION_EVENTS = new Set(["will-download", "select-hid-device", "select-serial-port", "select-usb-device"]);
+const LISTEN_METHODS = new Set(["on", "once", "addListener", "prependListener", "prependOnceListener"]);
 function defaultSessionOwner(file, text) {
-  if (
-    !/^main\/.*\.(?:[cm]?ts|tsx)$/u.test(file) ||
-    isTest(file) ||
-    DEFAULT_SESSION_OWNER.test(file)
-  )
-    return [];
+  if (!/^main\/.*\.(?:[cm]?ts|tsx)$/u.test(file) || isTest(file) || DEFAULT_SESSION_OWNER.test(file)) return [];
   if (!/defaultSession|fromPartition|\.session\b/u.test(text)) return [];
   const sourceFile = parse(file, text);
   const aliases = new Set();
   const isDefault = (node) => {
-    while (
-      ts.isParenthesizedExpression(node) ||
-      ts.isNonNullExpression(node) ||
-      ts.isAsExpression(node)
-    )
-      node = node.expression;
+    while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node)) node = node.expression;
     if (ts.isIdentifier(node)) return aliases.has(node.text);
     if (ts.isPropertyAccessExpression(node)) {
       if (node.name.text === "defaultSession") return true;
       if (node.name.text === "session") {
         const owner = node.expression;
-        return (
-          (ts.isPropertyAccessExpression(owner) && owner.name.text === "webContents") ||
-          (ts.isIdentifier(owner) && owner.text === "webContents")
-        );
+        return (ts.isPropertyAccessExpression(owner) && owner.name.text === "webContents") || (ts.isIdentifier(owner) && owner.text === "webContents");
       }
       return false;
     }
     if (ts.isCallExpression(node) && calleeName(node) === "fromPartition") {
       const [arg] = node.arguments;
-      return Boolean(
-        arg &&
-        (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) &&
-        arg.text === "",
-      );
+      return Boolean(arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && arg.text === "");
     }
     return false;
   };
   walk(sourceFile, (node) => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      isDefault(node.initializer)
-    )
-      aliases.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isDefault(node.initializer)) aliases.add(node.name.text);
   });
   const hits = [];
   walk(sourceFile, (node) => {
@@ -581,22 +416,12 @@ function defaultSessionOwner(file, text) {
     const receiver = node.expression.expression;
     let hit = false;
     if (PERMISSION_SETTERS.has(method)) hit = isDefault(receiver);
-    else if (WEB_REQUEST_METHODS.has(method))
-      hit =
-        ts.isPropertyAccessExpression(receiver) &&
-        receiver.name.text === "webRequest" &&
-        isDefault(receiver.expression);
+    else if (WEB_REQUEST_METHODS.has(method)) hit = ts.isPropertyAccessExpression(receiver) && receiver.name.text === "webRequest" && isDefault(receiver.expression);
     else if (LISTEN_METHODS.has(method)) {
       const [event] = node.arguments;
-      hit = Boolean(
-        event && ts.isStringLiteral(event) && SESSION_EVENTS.has(event.text) && isDefault(receiver),
-      );
+      hit = Boolean(event && ts.isStringLiteral(event) && SESSION_EVENTS.has(event.text) && isDefault(receiver));
     }
-    if (hit)
-      hits.push({
-        line: lineOf(sourceFile, node),
-        message: `${method} on the default session; register through default-session-web-request.ts or default-session-permissions.ts`,
-      });
+    if (hit) hits.push({ line: lineOf(sourceFile, node), message: `${method} on the default session; register through default-session-web-request.ts or default-session-permissions.ts` });
   });
   return hits;
 }
@@ -665,8 +490,7 @@ function noLocalStructuralGuard(file, text) {
 // modes go on the allowlist with a reason.
 const PORT_REGISTRATION = new Set(["registerListeningPort", "registerLoopbackUrlPort"]);
 function loopbackListenRegistered(file, text) {
-  if (!/^main\/.*\.(?:[cm]?ts|tsx)$/u.test(file) || isTest(file) || /fixture/u.test(file))
-    return [];
+  if (!/^main\/.*\.(?:[cm]?ts|tsx)$/u.test(file) || isTest(file) || /fixture/u.test(file)) return [];
   if (!text.includes(".listen(")) return [];
   const sourceFile = parse(file, text);
   const listens = [];
@@ -677,20 +501,14 @@ function loopbackListenRegistered(file, text) {
     if (ts.isPropertyAccessExpression(callee)) {
       const method = callee.name.text;
       if (method === "listen") listens.push(node);
-      if (
-        method === "add" &&
-        ts.isIdentifier(callee.expression) &&
-        callee.expression.text === "aidenLoopbackPorts"
-      )
-        registers = true;
+      if (method === "add" && ts.isIdentifier(callee.expression) && callee.expression.text === "aidenLoopbackPorts") registers = true;
     }
     if (PORT_REGISTRATION.has(calleeName(node))) registers = true;
   });
   if (registers) return [];
   return listens.map((node) => ({
     line: lineOf(sourceFile, node),
-    message:
-      "listens without registering the port as Aiden's own; call registerListeningPort (main/services/loopback-ports.ts) or allowlist it with a reason",
+    message: "listens without registering the port as Aiden's own; call registerListeningPort (main/services/loopback-ports.ts) or allowlist it with a reason",
   }));
 }
 
@@ -723,21 +541,9 @@ function topLevelDeclaredNodes(sourceFile) {
       ts.isTypeAliasDeclaration(statement) ||
       ts.isEnumDeclaration(statement)
     ) {
-      entries.push({
-        name: statement.name.text,
-        node: statement,
-        exported: hasExportModifier(statement),
-      });
-    } else if (
-      (ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement)) &&
-      statement.name
-    ) {
-      entries.push({
-        name: statement.name.text,
-        node: statement,
-        exported: hasExportModifier(statement),
-        callableOrClass: true,
-      });
+      entries.push({ name: statement.name.text, node: statement, exported: hasExportModifier(statement) });
+    } else if ((ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement)) && statement.name) {
+      entries.push({ name: statement.name.text, node: statement, exported: hasExportModifier(statement), callableOrClass: true });
     } else if (ts.isVariableStatement(statement)) {
       const exported = hasExportModifier(statement);
       for (const declaration of statement.declarationList.declarations) {
@@ -756,20 +562,13 @@ function resolveRelativeSourcePath(fromFile, specifier, filesByPath) {
   const exact = path.posix.normalize(path.posix.join(baseDir, specifier));
   if (filesByPath.has(exact)) return exact;
   if (specifier.endsWith(".js")) {
-    const tsCandidate = path.posix.normalize(
-      path.posix.join(baseDir, `${specifier.slice(0, -3)}.ts`),
-    );
+    const tsCandidate = path.posix.normalize(path.posix.join(baseDir, `${specifier.slice(0, -3)}.ts`));
     if (filesByPath.has(tsCandidate)) return tsCandidate;
   }
   return null;
 }
 
-function exposedAndDeclaredIpcNames(
-  file,
-  filesByPath,
-  { exportedDeclarationsOnly = false } = {},
-  visited = new Set(),
-) {
+function exposedAndDeclaredIpcNames(file, filesByPath, { exportedDeclarationsOnly = false } = {}, visited = new Set()) {
   if (visited.has(file)) return new Set();
   visited.add(file);
   const text = filesByPath.get(file);
@@ -816,19 +615,10 @@ function exposedAndDeclaredIpcNames(
           if (sharedOrigin) names.add(sharedOrigin);
         }
       }
-    } else if (
-      !statement.exportClause &&
-      statement.moduleSpecifier &&
-      ts.isStringLiteral(statement.moduleSpecifier)
-    ) {
+    } else if (!statement.exportClause && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
       const target = resolveRelativeSourcePath(file, statement.moduleSpecifier.text, filesByPath);
       if (target) {
-        for (const name of exposedAndDeclaredIpcNames(
-          target,
-          filesByPath,
-          { exportedDeclarationsOnly: true },
-          visited,
-        )) {
+        for (const name of exposedAndDeclaredIpcNames(target, filesByPath, { exportedDeclarationsOnly: true }, visited)) {
           names.add(name);
         }
       }
@@ -882,8 +672,7 @@ function sharedIpcContracts(file, text, filesByPath) {
         if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
           hits.push({
             line: lineOf(sourceFile, node),
-            message:
-              "uses dynamic import(); shared IPC contract modules must have no runtime imports",
+            message: "uses dynamic import(); shared IPC contract modules must have no runtime imports",
           });
         } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
           hits.push({
@@ -905,14 +694,10 @@ function sharedIpcContracts(file, text, filesByPath) {
     if (!ts.isExportDeclaration(statement)) continue;
     if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
       for (const element of statement.exportClause.elements) {
-        if (
-          element.name.text === "StoredProvider" ||
-          element.propertyName?.text === "StoredProvider"
-        ) {
+        if (element.name.text === "StoredProvider" || element.propertyName?.text === "StoredProvider") {
           hits.push({
             line: lineOf(sourceFile, element),
-            message:
-              "exports StoredProvider; StoredProvider is main-only and must stay unexported from renderer/lib/types.ts",
+            message: "exports StoredProvider; StoredProvider is main-only and must stay unexported from renderer/lib/types.ts",
           });
         }
       }
@@ -924,8 +709,7 @@ function sharedIpcContracts(file, text, filesByPath) {
     ) {
       hits.push({
         line: lineOf(sourceFile, statement),
-        message:
-          "wildcard/namespace re-export from ipc-provider-contracts.js would leak main-only StoredProvider; use explicit named exports",
+        message: "wildcard/namespace re-export from ipc-provider-contracts.js would leak main-only StoredProvider; use explicit named exports",
       });
     }
   }
@@ -939,9 +723,7 @@ function sharedIpcContracts(file, text, filesByPath) {
     }
     for (const filePath of filesByPath.keys()) {
       if (!SHARED_IPC_CONTRACT.test(filePath) || isTest(filePath)) continue;
-      for (const name of exposedAndDeclaredIpcNames(filePath, filesByPath, {
-        exportedDeclarationsOnly: true,
-      })) {
+      for (const name of exposedAndDeclaredIpcNames(filePath, filesByPath, { exportedDeclarationsOnly: true })) {
         if (!mainDeclaredByName.has(name)) mainDeclaredByName.set(name, filePath);
       }
     }
@@ -998,7 +780,7 @@ function inlineAllowance(lines, hit, rule) {
  * `allowlist` (the parsed JSON array). Returns `problems` as `{ file, line, rule, message }`
  * plus the count of inline allowances honored.
  */
-export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PATH }) {
+export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PATH, contextFiles = [] }) {
   const problems = [];
   const counts = new Map();
   let allowances = 0;
@@ -1006,24 +788,19 @@ export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PA
 
   allowlist.forEach((entry, index) => {
     const at = { file: allowlistPath, line: index + 2, rule: "allowlist" };
-    if (!RULES[entry?.rule])
-      return problems.push({ ...at, message: `unknown rule "${entry?.rule}"` });
-    if (typeof entry.file !== "string" || !entry.file)
-      return problems.push({ ...at, message: `${entry.rule} entry has no file` });
-    if (typeof entry.reason !== "string" || !entry.reason.trim())
-      return problems.push({ ...at, message: `${entry.rule} ${entry.file} has no reason` });
-    if (entry.max !== undefined && (!Number.isInteger(entry.max) || entry.max < 1))
-      return problems.push({
-        ...at,
-        message: `${entry.rule} ${entry.file} max must be a positive integer`,
-      });
+    if (!RULES[entry?.rule]) return problems.push({ ...at, message: `unknown rule "${entry?.rule}"` });
+    if (typeof entry.file !== "string" || !entry.file) return problems.push({ ...at, message: `${entry.rule} entry has no file` });
+    if (typeof entry.reason !== "string" || !entry.reason.trim()) return problems.push({ ...at, message: `${entry.rule} ${entry.file} has no reason` });
+    if (entry.max !== undefined && (!Number.isInteger(entry.max) || entry.max < 1)) return problems.push({ ...at, message: `${entry.rule} ${entry.file} max must be a positive integer` });
     const key = `${entry.rule}\0${entry.file}`;
-    if (entries.has(key))
-      return problems.push({ ...at, message: `${entry.rule} ${entry.file} is listed twice` });
+    if (entries.has(key)) return problems.push({ ...at, message: `${entry.rule} ${entry.file} is listed twice` });
     entries.set(key, { ...entry, at });
   });
 
-  const filesByPath = new Map(files.map((entry) => [entry.path, entry.text]));
+  const filesByPath = new Map(contextFiles.map((entry) => [entry.path, entry.text]));
+  for (const entry of files) {
+    filesByPath.set(entry.path, entry.text);
+  }
   const hitsByKey = new Map();
   for (const { path: file, text } of files) {
     const lines = text.split("\n");
@@ -1035,12 +812,7 @@ export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PA
           continue;
         }
         if (allowance) {
-          problems.push({
-            file,
-            line: hit.line,
-            rule,
-            message: "inline allowance needs a reason after the rule id",
-          });
+          problems.push({ file, line: hit.line, rule, message: "inline allowance needs a reason after the rule id" });
           continue;
         }
         const key = `${rule}\0${file}`;
@@ -1056,60 +828,48 @@ export function checkAidenRules({ files, allowlist, allowlistPath = ALLOWLIST_PA
     if (!entry) {
       problems.push(...hits);
     } else if (entry.max !== undefined && hits.length > entry.max) {
-      problems.push(
-        ...hits.map((hit) => ({
-          ...hit,
-          message: `${hit.message} (${hits.length} in file, allowlist budget is ${entry.max})`,
-        })),
-      );
+      problems.push(...hits.map((hit) => ({ ...hit, message: `${hit.message} (${hits.length} in file, allowlist budget is ${entry.max})` })));
     }
   }
 
   for (const [key, entry] of entries) {
     const count = counts.get(key) ?? 0;
     if (count === 0) {
-      problems.push({
-        ...entry.at,
-        message: `stale allowlist entry — remove it (${entry.rule} ${entry.file} has no hits)`,
-      });
+      problems.push({ ...entry.at, message: `stale allowlist entry — remove it (${entry.rule} ${entry.file} has no hits)` });
     } else if (entry.max !== undefined && count < entry.max) {
-      problems.push({
-        ...entry.at,
-        message: `stale allowlist entry — lower max to ${count} (${entry.rule} ${entry.file})`,
-      });
+      problems.push({ ...entry.at, message: `stale allowlist entry — lower max to ${count} (${entry.rule} ${entry.file})` });
     }
   }
 
-  problems.sort(
-    (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule),
-  );
+  problems.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
   return { problems, allowances };
 }
 
 const RELEVANT_FILE = /\.(?:[cm]?[jt]s|tsx|jsx|css|svg|png|webp)$/u;
+const TEXT_RULE_FILE = /\.(?:[cm]?[jt]s|tsx|jsx|css)$/u;
+
+export function isRelevantAidenRuleFile(file) {
+  return (
+    Boolean(file) &&
+    RELEVANT_FILE.test(file) &&
+    !SKIPPED_DIRS.test(file) &&
+    !SKIPPED_PREFIXES.some((prefix) => file.startsWith(prefix))
+  );
+}
+
 export function listRepoFiles(root) {
-  const output = execFileSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    },
-  );
-  return [...new Set(output.split("\0"))].filter(
-    (file) =>
-      file &&
-      RELEVANT_FILE.test(file) &&
-      !SKIPPED_DIRS.test(file) &&
-      !SKIPPED_PREFIXES.some((prefix) => file.startsWith(prefix)),
-  );
+  const output = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return [...new Set(output.split("\0"))].filter(isRelevantAidenRuleFile);
 }
 
 function readRepoFiles(root) {
   const files = [];
   for (const file of listRepoFiles(root)) {
-    if (!/\.(?:[cm]?[jt]s|tsx|jsx|css)$/u.test(file)) {
+    if (!TEXT_RULE_FILE.test(file)) {
       files.push({ path: file, text: "" });
       continue;
     }
@@ -1122,19 +882,247 @@ function readRepoFiles(root) {
   return files;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const allowlist = JSON.parse(readFileSync(path.join(root, ALLOWLIST_PATH), "utf8"));
-  const { problems, allowances } = checkAidenRules({ files: readRepoFiles(root), allowlist });
-  for (const problem of problems)
-    console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
-  if (problems.length) {
-    console.log(
-      `\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`,
-    );
-    process.exit(1);
+export function parseStagedRawDiff(rawOutput) {
+  const present = new Map();
+  const deleted = new Set();
+  if (!rawOutput) {
+    return { present, deleted };
   }
-  console.log(
-    `Aiden design rules pass (${allowlist.length} allowlist entries, ${allowances} inline allowances).`,
-  );
+  const tokens = rawOutput.split("\0");
+  for (let index = 0; index < tokens.length; ) {
+    const meta = tokens[index++];
+    if (!meta) continue;
+    const match = meta.match(/^:(\d+)\s+(\d+)\s+[0-9a-f]+\s+[0-9a-f]+\s+([A-Z]\d*)$/iu);
+    if (!match) continue;
+    const [, , newMode, status] = match;
+    const code = status[0];
+    if (code === "R" || code === "C") {
+      const oldPath = tokens[index++] ?? "";
+      const newPath = tokens[index++] ?? "";
+      if (code === "R" && oldPath) deleted.add(oldPath);
+      if (newPath) {
+        deleted.delete(newPath);
+        present.set(newPath, { status: code, mode: newMode });
+      }
+    } else {
+      const filePath = tokens[index++] ?? "";
+      if (!filePath) continue;
+      if (code === "D") {
+        present.delete(filePath);
+        deleted.add(filePath);
+      } else {
+        deleted.delete(filePath);
+        present.set(filePath, { status: code, mode: newMode });
+      }
+    }
+  }
+  return { present, deleted };
+}
+
+function readIndexBlob(root, file, env = process.env) {
+  return execFileSync("git", ["show", `:${file}`], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+function listIndexFilesWithModes(root, env = process.env) {
+  const output = execFileSync("git", ["ls-files", "--stage", "-z"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const entries = [];
+  for (const record of output.split("\0")) {
+    if (!record) continue;
+    const tabIndex = record.indexOf("\t");
+    if (tabIndex === -1) continue;
+    const mode = record.slice(0, tabIndex).trim().split(/\s+/u)[0] ?? "";
+    const file = record.slice(tabIndex + 1);
+    if (file) entries.push({ file, mode });
+  }
+  return entries;
+}
+
+export function indexHasRegularFile(root, file, env = process.env) {
+  const output = execFileSync("git", ["ls-files", "--stage", "-z", "--", file], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  for (const record of output.split("\0")) {
+    if (!record) continue;
+    const tabIndex = record.indexOf("\t");
+    if (tabIndex === -1) continue;
+    const mode = record.slice(0, tabIndex).trim().split(/\s+/u)[0] ?? "";
+    const entryPath = record.slice(tabIndex + 1);
+    if (entryPath === file && (mode === "100644" || mode === "100755")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectIndexIpcContextFiles(root, env, files, deleted) {
+  const loadedByPath = new Map(files.map((entry) => [entry.path, entry.text]));
+  const regularIndexFiles = new Set();
+  for (const { file, mode } of listIndexFilesWithModes(root, env)) {
+    if ((mode === "100644" || mode === "100755") && !deleted.has(file) && isRelevantAidenRuleFile(file)) {
+      regularIndexFiles.add(file);
+    }
+  }
+
+  const queue = [...UNIFIED_MAIN_IPC_FILES];
+  for (const file of regularIndexFiles) {
+    if (SHARED_IPC_CONTRACT.test(file) && !isTest(file)) {
+      queue.push(file);
+    }
+  }
+  for (const file of loadedByPath.keys()) {
+    if (SHARED_IPC_CONTRACT.test(file) && !isTest(file)) {
+      queue.push(file);
+    }
+  }
+
+  const knownPaths = new Map();
+  for (const file of regularIndexFiles) knownPaths.set(file, true);
+  for (const file of loadedByPath.keys()) {
+    if (!deleted.has(file)) knownPaths.set(file, true);
+  }
+
+  const contextFiles = [];
+  const visited = new Set();
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (!file || visited.has(file) || deleted.has(file)) continue;
+    visited.add(file);
+
+    let text = loadedByPath.get(file);
+    if (text === undefined) {
+      if (!regularIndexFiles.has(file)) continue;
+      text = readIndexBlob(root, file, env);
+      contextFiles.push({ path: file, text });
+    }
+
+    if (!text.includes("export")) continue;
+    const sourceFile = parse(file, text);
+    for (const statement of sourceFile.statements) {
+      if (
+        ts.isExportDeclaration(statement) &&
+        !statement.exportClause &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        const target = resolveRelativeSourcePath(file, statement.moduleSpecifier.text, knownPaths);
+        if (target && !visited.has(target)) {
+          queue.push(target);
+        }
+      }
+    }
+  }
+
+  return { contextFiles, reachablePaths: visited };
+}
+
+export function checkStagedAidenRules(root, { env = process.env } = {}) {
+  const rawDiff = execFileSync("git", ["diff", "--cached", "--raw", "-z"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const { present, deleted } = parseStagedRawDiff(rawDiff);
+  if (present.size === 0 && deleted.size === 0) {
+    return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
+  }
+
+  let allowlist = [];
+  if (indexHasRegularFile(root, ALLOWLIST_PATH, env)) {
+    allowlist = JSON.parse(readIndexBlob(root, ALLOWLIST_PATH, env));
+  }
+
+  const fullIndexScan =
+    present.has(ALLOWLIST_PATH) ||
+    deleted.has(ALLOWLIST_PATH) ||
+    present.has("scripts/check-aiden-rules.mjs") ||
+    deleted.has("scripts/check-aiden-rules.mjs");
+
+  const files = [];
+  if (fullIndexScan) {
+    for (const { file, mode } of listIndexFilesWithModes(root, env)) {
+      if (!isRelevantAidenRuleFile(file)) continue;
+      if (mode !== "100644" && mode !== "100755") continue;
+      files.push({
+        path: file,
+        text: TEXT_RULE_FILE.test(file) ? readIndexBlob(root, file, env) : "",
+      });
+    }
+    const { problems, allowances } = checkAidenRules({ files, allowlist });
+    return { problems, allowances, allowlistCount: allowlist.length, checkedFiles: files.length };
+  }
+
+  for (const [file, { mode }] of present.entries()) {
+    if (!isRelevantAidenRuleFile(file)) continue;
+    if (mode !== "100644" && mode !== "100755") continue;
+    files.push({
+      path: file,
+      text: TEXT_RULE_FILE.test(file) ? readIndexBlob(root, file, env) : "",
+    });
+  }
+
+  const touchedPaths = new Set([...present.keys(), ...deleted]);
+  let contextFiles = [];
+  if (present.has("renderer/lib/types.ts") && !deleted.has("renderer/lib/types.ts")) {
+    ({ contextFiles } = collectIndexIpcContextFiles(root, env, files, deleted));
+  } else if (
+    !deleted.has("renderer/lib/types.ts") &&
+    [...present.keys()].some((file) => !isTest(file) && /\.tsx?$/u.test(file)) &&
+    indexHasRegularFile(root, "renderer/lib/types.ts", env)
+  ) {
+    const ipcGraph = collectIndexIpcContextFiles(root, env, files, deleted);
+    if ([...present.keys()].some((file) => ipcGraph.reachablePaths.has(file))) {
+      files.push({
+        path: "renderer/lib/types.ts",
+        text: readIndexBlob(root, "renderer/lib/types.ts", env),
+      });
+      touchedPaths.add("renderer/lib/types.ts");
+      contextFiles = ipcGraph.contextFiles;
+    }
+  }
+
+  const scopedAllowlist = allowlist.filter((entry) => touchedPaths.has(entry?.file));
+  if (files.length === 0 && scopedAllowlist.length === 0) {
+    return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
+  }
+
+  const { problems, allowances } = checkAidenRules({ files, allowlist: scopedAllowlist, contextFiles });
+  return { problems, allowances, allowlistCount: scopedAllowlist.length, checkedFiles: files.length };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const stagedMode = process.argv.slice(2).includes("--staged");
+  if (stagedMode) {
+    const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+    const { problems, allowances, allowlistCount } = checkStagedAidenRules(root);
+    for (const problem of problems) console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
+    if (problems.length) {
+      console.log(`\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`);
+      process.exit(1);
+    }
+    console.log(`Aiden design rules pass for staged changes (${allowlistCount} allowlist entries, ${allowances} inline allowances).`);
+  } else {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const allowlist = JSON.parse(readFileSync(path.join(root, ALLOWLIST_PATH), "utf8"));
+    const { problems, allowances } = checkAidenRules({ files: readRepoFiles(root), allowlist });
+    for (const problem of problems) console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
+    if (problems.length) {
+      console.log(`\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`);
+      process.exit(1);
+    }
+    console.log(`Aiden design rules pass (${allowlist.length} allowlist entries, ${allowances} inline allowances).`);
+  }
 }

@@ -73,6 +73,7 @@ Native builds discover the newest compatible full Xcode without changing the mac
 ## Verify changes
 
 ```bash
+npm run verify:static              # runs test:ci-policy, format:check, type-check, type-check:e2e, lint, and check:aiden-rules
 npm test                           # full CI suite (includes lanes needing Ruby, Cargo, Playwright Chromium)
 npm run test:ci-policy             # multi-ecosystem CI manifest inventory, routing, and workflow policy checks
 npm run build:native               # macOS + Xcode only (Apple Foundation Models and CUA-S1 Swift helpers)
@@ -85,6 +86,8 @@ npm run format:check      # check formatting with oxfmt (run `npm run format` to
 npm run lint
 npm run build
 ```
+
+`npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static`.
 
 Configure `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so local `git blame` ignores bulk formatting commits. When updating an open PR branch across `main`, merge `origin/main` rather than rebasing, then run `npm run format`.
 
