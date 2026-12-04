@@ -263,6 +263,9 @@ test("administrative script saves bind selection, reject swapped files, and lega
   const okRun = await api.scheduleCommand(dir, ["run", reviewed.id]);
   assert.equal(okRun.result, "success");
   assert.equal(okRun.output, "cli-reviewed");
+  // The reviewed file is unchanged, so the task can be turned on and off.
+  assert.equal((await api.scheduleCommand(dir, ["resume", reviewed.id])).enabled, true);
+  assert.equal((await api.scheduleCommand(dir, ["pause", reviewed.id])).enabled, false);
   // Replacing the file with a new inode must refuse to run until saved again.
   const oldPath = `${scriptFile}.old`;
   renameSync(scriptFile, oldPath);
@@ -270,6 +273,9 @@ test("administrative script saves bind selection, reject swapped files, and lega
   const refusedRun = await api.scheduleCommand(dir, ["run", reviewed.id]);
   assert.equal(refusedRun.result, "error");
   assert.match(refusedRun.error, /Review and save/);
+  // Resume rechecks the file identity too: the replaced script stays paused.
+  await assert.rejects(api.scheduleCommand(dir, ["resume", reviewed.id]), /Review and save/);
+  assert.equal((await api.scheduleCommand(dir, ["list"]))[0].enabled, false);
   // Legacy unbound persisted tasks load paused and cannot be resumed.
   const persisted = JSON.parse(readFileSync(join(dir, "schedules.json"), "utf8"));
   delete persisted[0].scriptBinding;

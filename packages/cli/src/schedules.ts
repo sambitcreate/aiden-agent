@@ -8,6 +8,7 @@ import { remoteDaemonCommand } from "./daemon-control.ts";
 import { createHash } from "node:crypto";
 import { createScheduleStore, nextScheduledRuns } from "../../../main/services/schedule-store-core.js";
 import { createScheduleServiceCore } from "../../../main/services/schedule-service-core.js";
+import { scheduledTaskScriptName } from "../../../main/services/schedule-script-policy.js";
 import type { ScheduledTaskInput, ScheduledRun } from "../../../main/services/types.js";
 import { JsonStore, acquireLease, readJson } from "./state.ts";
 import { workspaceStore, accessFor, assertCliWorkspaceFolderPresent } from "./workspaces.ts";
@@ -42,6 +43,11 @@ export function createCliScheduler(agentDir: string) {
   const service = createScheduleServiceCore({ store,
     globallyEnabled: async () => readJson<{ scheduledTasksEnabled?: boolean }>(join(agentDir, "aiden.json"), {}).scheduledTasksEnabled !== false,
     broadcast: () => {}, warn: (message) => process.stderr.write(message + "\n"), error: (message, error) => process.stderr.write(`${message} ${String(error)}\n`),
+    // Resume rechecks the reviewed script's root, file and workspace identities; a replaced file stays paused.
+    async verifyScriptBinding(task) {
+      const workspace = (await workspaceStore(agentDir).load()).find((entry) => entry.id === task.workspaceId);
+      await assertScheduledScriptBinding(task.scriptBinding, workspace?.folderPath ?? null, scheduledTaskScriptName(task));
+    },
     execution: {
       cancel(id) { const controller = active.get(id); controller?.abort(); return !!controller; },
       cancelAll() { for (const controller of active.values()) controller.abort(); },

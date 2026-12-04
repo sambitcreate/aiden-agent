@@ -223,6 +223,13 @@ export interface ScheduleServiceDependencies {
   pausedAfterFailures?(task: ScheduledTask, error: string): Promise<void>;
   /** Test seam for the periodic pending-fire reconciliation scan. */
   pendingRetryIntervalMs?: number;
+  /**
+   * Rechecks a script task's or script watch's reviewed file identity (root,
+   * file and workspace device/inode) before it is turned back on. Throws
+   * SCRIPT_REVIEW_REQUIRED when the file changed. Without it, resuming a
+   * script task fails closed.
+   */
+  verifyScriptBinding?(task: ScheduledTask): Promise<void>;
 }
 
 export function createScheduleServiceCore(
@@ -1007,6 +1014,12 @@ export function createScheduleServiceCore(
           throw new Error("This automation changed. Refresh it before trying again.");
         }
         throwIfAborted(options.signal, "resume");
+        if (current && scheduledTaskScriptName(current) !== undefined) {
+          // A replaced or moved script stays paused until it is reviewed and saved again.
+          if (!dependencies.verifyScriptBinding) throw new Error(SCRIPT_REVIEW_REQUIRED);
+          await dependencies.verifyScriptBinding(current);
+          throwIfAborted(options.signal, "resume");
+        }
         const task = await store.setEnabled(id, true);
         const restore = async () => {
           if (!current) return;

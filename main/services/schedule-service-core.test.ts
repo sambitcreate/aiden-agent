@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import test, { type TestContext } from "node:test";
 import { scheduledJobs, type Cron } from "croner";
 import { createCatchUpQueue, createScheduleServiceCore, type ScheduledRunTrigger } from "./schedule-service-core.js";
+import { assertScheduledScriptBinding, bindScheduledScript } from "./schedule-script.js";
+import { scheduledTaskScriptName } from "./schedule-script-policy.js";
 import { createScheduleStore } from "./schedule-store.js";
 import type { ScheduledRun, ScheduledTask } from "./types.js";
 
@@ -1595,4 +1600,89 @@ test("pause rolls back durable pause and rearms the cron job when caller aborts 
   await assert.rejects(h.service.pause(task.id, { signal: controller.signal }), /cancelled/u);
   assert.equal((await h.store.get(task.id))?.enabled, true);
   assert.ok(scheduledJobs.some((job) => job.name === `scheduled:${task.id}`));
+});
+
+for (const kind of ["script task", "script watch"] as const) {
+  test(`resuming a ${kind} rechecks the reviewed file and keeps a replaced one paused`, async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-schedule-resume-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const workspace = path.join(root, "workspace");
+    const scripts = path.join(workspace, ".aiden", "scripts");
+    await fs.mkdir(scripts, { recursive: true });
+    const name = kind === "script task" ? "report.sh" : "check.sh";
+    const file = path.join(scripts, name);
+    await fs.writeFile(file, "printf reviewed");
+    const scriptBinding = await bindScheduledScript({ script: name, workspaceRoot: workspace, homeDirectory: root });
+    const store = createScheduleStore(new MemoryPersistence<unknown[]>([]), new MemoryPersistence<unknown[]>([]));
+    const service = createScheduleServiceCore({
+      store,
+      execution: {
+        run: async () => {
+          throw new Error("not run");
+        },
+        cancel: () => false,
+        cancelAll: () => undefined,
+      },
+      globallyEnabled: async () => true,
+      broadcast: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      verifyScriptBinding: (task) => assertScheduledScriptBinding(task.scriptBinding, workspace, scheduledTaskScriptName(task)),
+    });
+    t.after(() => service.stop());
+    const task = await store.save(
+      kind === "script task"
+        ? { name: "Script", mode: "script", cron: "0 9 * * *", timezone: "UTC", script: name, permission: "full", scriptBinding, enabled: false }
+        : {
+            name: "Watch",
+            mode: "llm",
+            cron: "",
+            timezone: "UTC",
+            prompt: "Look.",
+            permission: "full",
+            scriptBinding,
+            trigger: { kind: "watch", source: { type: "script", script: name }, everyMinutes: 60 },
+            enabled: false,
+          },
+    );
+
+    // The reviewed file is still the one on disk: resume works, and same-file edits are fine.
+    await fs.writeFile(file, "printf edited in place");
+    assert.equal((await service.resume(task.id)).enabled, true);
+    await service.pause(task.id);
+
+    // Atomic replacement keeps the name but changes the inode.
+    await fs.rename(file, `${file}.old`);
+    await fs.writeFile(file, "printf replaced");
+    await assert.rejects(service.resume(task.id), /Review and save/u);
+    assert.equal((await store.get(task.id))?.enabled, false);
+  });
+}
+
+test("resuming a script task fails closed when no script check is wired", async (t) => {
+  const testbed = harness();
+  t.after(() => testbed.service.stop());
+  const task = await testbed.store.save({
+    name: "Script",
+    mode: "script",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    script: "report.sh",
+    permission: "full",
+    scriptBinding: {
+      version: 1,
+      environment: "agent-shell-v1",
+      location: "global",
+      selection: "/scripts/report.sh",
+      root: { path: "/scripts", device: "1", inode: "2" },
+      file: { path: "/scripts/report.sh", device: "1", inode: "3" },
+    },
+    enabled: false,
+  });
+  await assert.rejects(testbed.service.resume(task.id), /Review and save/u);
+  assert.equal((await testbed.store.get(task.id))?.enabled, false);
+  // A task that runs no script resumes as before.
+  const llm = await addTask(testbed.store);
+  await testbed.service.pause(llm.id);
+  assert.equal((await testbed.service.resume(llm.id)).enabled, true);
 });
