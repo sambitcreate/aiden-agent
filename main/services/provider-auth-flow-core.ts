@@ -37,7 +37,6 @@ const SAFE_ERROR_NAMES = new Set([
   "TypeError",
 ]);
 
-export type ProviderAuthEventType = AuthEvent["type"];
 export type {
   ProviderAuthDoneDto,
   ProviderAuthErrorCode,
