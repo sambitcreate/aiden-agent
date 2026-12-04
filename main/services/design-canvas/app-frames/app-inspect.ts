@@ -23,17 +23,23 @@ import {
   APP_EXPORT_DARK_SCRIPT,
   APP_EXPORT_SETTLE_SCRIPT,
   AppExportTimeout,
+  COMPONENT_SNAPSHOT_MAX_BYTES,
   abortableSleep,
   appExportWindowOptions,
+  encodeBoundedSnapshotPng,
   guardAppExportContents,
   waitForQuietNetwork,
   withAppExportRegistration,
+  type SnapshotNativeImage,
 } from "./app-export-core.js";
 import {
   APP_INSPECT_LIMITS,
   appInspectProbeScript,
   appInspectTokenSet,
+  inspectPictureTargetSize,
   parseAppInspectProbe,
+  type AppInspectPicture,
+  type AppInspectPictureError,
   type AppInspectResult,
   type AppInspectTarget,
 } from "./app-inspect-core.js";
@@ -142,8 +148,13 @@ export type AppInspectWindow = {
     setWindowOpenHandler(handler: () => { action: "deny" }): void;
     setWebRTCIPHandlingPolicy(policy: "disable_non_proxied_udp"): void;
     executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+    capturePage?(
+      rect: { x: number; y: number; width: number; height: number },
+      opts?: { stayHidden?: boolean },
+    ): Promise<SnapshotNativeImage>;
   };
   loadURL(url: string): Promise<void>;
+  setContentSize?(width: number, height: number): void;
   isDestroyed(): boolean;
   destroy(): void;
 };
@@ -156,6 +167,9 @@ export type AppInspectWindowDeps = {
   quietMs?: number;
   /** For tests: the load cap's timer. */
   schedule?: Schedule;
+  /** For tests: delay between empty capturePage retries (default 150 ms) and max PNG bytes (default 512 KiB). */
+  pictureRetryDelayMs?: number;
+  pictureMaxBytes?: number;
 };
 
 async function electronWindow(options: ReturnType<typeof appExportWindowOptions>): Promise<AppInspectWindow> {
@@ -168,25 +182,76 @@ async function electronWindow(options: ReturnType<typeof appExportWindowOptions>
 /** What a fresh hidden load needs: main's own address for the route, and its viewport and look. */
 type AppLoadRequest = Pick<DesignAppRenderRequest, "url" | "origin" | "width" | "height" | "colorScheme">;
 
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+type CapturedInspectPicture =
+  | { picture: AppInspectPicture; pictureError?: undefined }
+  | { picture?: undefined; pictureError: AppInspectPictureError };
+
+async function captureInspectPicture(
+  contents: AppInspectWindow["webContents"],
+  viewport: { width: number; height: number },
+  inner: AbortSignal,
+  deps: AppInspectWindowDeps,
+): Promise<CapturedInspectPicture> {
+  if (!contents.capturePage) return { pictureError: "failed" };
+  const retryDelayMs = deps.pictureRetryDelayMs ?? 150;
+  let image: SnapshotNativeImage | null = null;
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (inner.aborted) throw abortError();
+      const shot = await contents.capturePage({ x: 0, y: 0, width: viewport.width, height: viewport.height }, { stayHidden: true });
+      if (inner.aborted) throw abortError();
+      const shotSize = shot.isEmpty() ? { width: 0, height: 0 } : shot.getSize();
+      if (!shot.isEmpty() && shotSize.width > 0 && shotSize.height > 0) {
+        image = shot;
+        break;
+      }
+      if (attempt < 2) await abortableSleep(retryDelayMs, inner);
+    }
+    if (!image) return { pictureError: "empty" };
+    const got = image.getSize();
+    const target = inspectPictureTargetSize(got, viewport);
+    if (target.width !== got.width || target.height !== got.height) {
+      image = image.resize({ width: target.width, height: target.height, quality: "best" });
+    }
+    const encoded = encodeBoundedSnapshotPng(image, deps.pictureMaxBytes ?? COMPONENT_SNAPSHOT_MAX_BYTES);
+    if (!encoded.ok) return { pictureError: encoded.reason };
+    return {
+      picture: {
+        data: encoded.png.toString("base64"),
+        mimeType: "image/png",
+        width: encoded.width,
+        height: encoded.height,
+      },
+    };
+  } catch (error) {
+    if (inner.aborted || isAbortError(error)) throw error;
+    return { pictureError: "failed" };
+  }
+}
+
 /**
- * Loads the route fresh in a hidden export window and runs `script` once the
- * page is settled, resolving with its text answer. Rejects with
- * `AppExportTimeout` at the cap and with the caller's AbortError on abort;
- * the window is closed on every path.
+ * Loads the route fresh in a hidden export window, optionally runs `script`
+ * once settled, and optionally captures a bounded 1× PNG screenshot in the same
+ * window. Rejects with `AppExportTimeout` at the cap and with the caller's
+ * AbortError on abort; the window is closed on every path.
  */
-async function loadAppRouteAndRun(
+async function loadAppRouteAndInspect(
   request: AppLoadRequest,
-  script: string,
+  options: { script?: string; picture?: boolean },
   registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null,
   signal: AbortSignal | undefined,
   deps: AppInspectWindowDeps,
-): Promise<string> {
+): Promise<{ text: string; picture?: AppInspectPicture; pictureError?: AppInspectPictureError }> {
   const gate = deps.zoomGate ?? (await import("../frame-render.js")).designFrameZoomGate;
   const leave = await gate.enter(1, signal);
   try {
     const live = registry();
-    const options = appExportWindowOptions({ width: request.width, height: request.height });
-    const window = deps.createWindow ? deps.createWindow(options) : await electronWindow(options);
+    const windowOptions = appExportWindowOptions({ width: request.width, height: request.height });
+    const window = deps.createWindow ? deps.createWindow(windowOptions) : await electronWindow(windowOptions);
     try {
       const contents = window.webContents;
       const guard = guardAppExportContents(contents as never, request.origin);
@@ -194,23 +259,49 @@ async function loadAppRouteAndRun(
         live,
         contents.id,
         async (inner) => {
-          const startedAt = Date.now();
-          await window.loadURL(request.url);
-          guard.markLoaded();
-          if (request.colorScheme === "dark") await contents.executeJavaScript(APP_EXPORT_DARK_SCRIPT);
-          await waitForQuietNetwork({
-            lastRequestAt: () => live?.lastExportRequest(contents.id),
-            now: Date.now,
-            sleep: abortableSleep,
-            startedAt,
-            signal: inner,
-            ...(deps.quietMs !== undefined ? { quietMs: deps.quietMs } : {}),
-          });
-          await contents.executeJavaScript(APP_EXPORT_SETTLE_SCRIPT);
-          if (inner.aborted) throw abortError();
-          // No user gesture: the probe only reads.
-          const text = await contents.executeJavaScript(script, false);
-          return typeof text === "string" ? text : "";
+          const onAbort = () => {
+            if (!window.isDestroyed()) window.destroy();
+          };
+          if (inner.aborted) {
+            onAbort();
+            throw abortError();
+          }
+          inner.addEventListener("abort", onAbort, { once: true });
+          try {
+            const startedAt = Date.now();
+            await window.loadURL(request.url);
+            guard.markLoaded();
+            if (inner.aborted) throw abortError();
+            if (request.colorScheme === "dark") await contents.executeJavaScript(APP_EXPORT_DARK_SCRIPT);
+            if (options.picture && !window.isDestroyed()) {
+              window.setContentSize?.(request.width, request.height);
+            }
+            await waitForQuietNetwork({
+              lastRequestAt: () => live?.lastExportRequest(contents.id),
+              now: Date.now,
+              sleep: abortableSleep,
+              startedAt,
+              signal: inner,
+              ...(deps.quietMs !== undefined ? { quietMs: deps.quietMs } : {}),
+            });
+            await contents.executeJavaScript(APP_EXPORT_SETTLE_SCRIPT);
+            if (inner.aborted) throw abortError();
+            let text = "";
+            if (options.script !== undefined) {
+              // No user gesture: the probe only reads.
+              const raw = await contents.executeJavaScript(options.script, false);
+              text = typeof raw === "string" ? raw : "";
+            }
+            if (!options.picture) return { text };
+            const captured = await captureInspectPicture(contents, { width: request.width, height: request.height }, inner, deps);
+            return {
+              text,
+              ...(captured.picture ? { picture: captured.picture } : {}),
+              ...(captured.pictureError ? { pictureError: captured.pictureError } : {}),
+            };
+          } finally {
+            inner.removeEventListener("abort", onAbort);
+          }
         },
         {
           timeoutMs: deps.timeoutMs ?? APP_INSPECT_LIMITS.timeoutMs,
@@ -227,6 +318,23 @@ async function loadAppRouteAndRun(
 }
 
 /**
+ * Loads the route fresh in a hidden export window and runs `script` once the
+ * page is settled, resolving with its text answer. Rejects with
+ * `AppExportTimeout` at the cap and with the caller's AbortError on abort;
+ * the window is closed on every path.
+ */
+async function loadAppRouteAndRun(
+  request: AppLoadRequest,
+  script: string,
+  registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null,
+  signal: AbortSignal | undefined,
+  deps: AppInspectWindowDeps,
+): Promise<string> {
+  const loaded = await loadAppRouteAndInspect(request, { script }, registry, signal, deps);
+  return loaded.text;
+}
+
+/**
  * Loads the route fresh and runs the probe, resolving with its JSON text.
  * Rejects with `AppExportTimeout` at the cap and with the caller's AbortError
  * on abort; the window is closed on every path.
@@ -240,15 +348,25 @@ export async function inspectAppFrame(
   return loadAppRouteAndRun(request, appInspectProbeScript(request.target, request.limit), registry, signal, deps);
 }
 
-export type DesignInspectError = { error: "app-not-running" | "busy" | "not-settled" | "invalid-selector" | "no-page" | "unreadable" };
+export type DesignInspectError = {
+  error: "app-not-running" | "busy" | "not-settled" | "invalid-selector" | "no-page" | "unreadable" | "picture-failed";
+};
 
 /**
  * The tool's `inspectApp`: the running check (S147), the workspace's slot,
- * the load and the probe, then each source resolved by main (S120). An abort
- * rejects; everything else answers.
+ * the load and the probe (plus optional 1× PNG capture, F4), then each source
+ * resolved by main (S120). An abort rejects; everything else answers.
  */
 export async function runDesignInspect(
-  input: { workspaceId: string; workspaceRoot: string; frame: DesignFrame; target: AppInspectTarget; limit: number; signal?: AbortSignal },
+  input: {
+    workspaceId: string;
+    workspaceRoot: string;
+    frame: DesignFrame;
+    target?: AppInspectTarget;
+    limit: number;
+    picture?: boolean;
+    signal?: AbortSignal;
+  },
   deps: {
     servers: RunningAppServers & { clearSettled?(origin: string): Promise<void> };
     registry: () => Pick<AppFrameRegistry, "addExportContents" | "lastExportRequest"> | null;
@@ -262,6 +380,7 @@ export async function runDesignInspect(
   },
 ): Promise<AppInspectResult | DesignInspectError> {
   const { frame, signal } = input;
+  if (!input.target && !input.picture) return { error: "unreadable" };
   const isApp = frame.kind === "app" && typeof frame.appRoot === "string";
   const isComponent =
     frame.kind === "component" &&
@@ -293,21 +412,23 @@ export async function runDesignInspect(
     await deps.servers.clearSettled?.(origin).catch(() => undefined);
     if (signal?.aborted) throw abortError();
     const viewport = frame.viewport ?? APP_DEFAULT_VIEWPORT;
-    let text: string;
+    let loaded: { text: string; picture?: AppInspectPicture; pictureError?: AppInspectPictureError };
     try {
-      text = await inspectAppFrame(
+      loaded = await loadAppRouteAndInspect(
         {
           url: `${origin}${framePath}`,
           origin,
           width: viewport.width,
           height: viewport.height,
           ...(frame.colorScheme ? { colorScheme: frame.colorScheme } : {}),
-          target: input.target,
-          limit: input.limit,
+        },
+        {
+          ...(input.target ? { script: appInspectProbeScript(input.target, input.limit) } : {}),
+          ...(input.picture ? { picture: true } : {}),
         },
         deps.registry,
         signal,
-        deps.inspectWindow,
+        deps.inspectWindow ?? {},
       );
     } catch (error) {
       // A stopped turn is an abort wherever it landed, the zoom gate included,
@@ -316,7 +437,11 @@ export async function runDesignInspect(
       if (error instanceof AppExportTimeout) return { error: "not-settled" };
       return { error: "no-page" };
     }
-    const parsed = parseAppInspectProbe(text);
+    if (!input.target) {
+      if (loaded.picture) return { matched: 0, elements: [], picture: loaded.picture };
+      return { error: "picture-failed" };
+    }
+    const parsed = parseAppInspectProbe(loaded.text);
     if ("error" in parsed) return parsed;
     const resolve = deps.resolveSource ?? resolveElementSource;
     const elements = await Promise.all(
@@ -336,7 +461,13 @@ export async function runDesignInspect(
     const designMd = parsed.tokens && deps.designMdTokens ? await deps.designMdTokens(input.workspaceRoot, appRoot, signal).catch(() => undefined) : undefined;
     if (signal?.aborted) throw abortError();
     const tokenSet = appInspectTokenSet(designMd, parsed.tokens);
-    return { matched: parsed.matched, elements, ...(tokenSet ? { tokenSet } : {}) };
+    return {
+      matched: parsed.matched,
+      elements,
+      ...(tokenSet ? { tokenSet } : {}),
+      ...(loaded.picture ? { picture: loaded.picture } : {}),
+      ...(loaded.pictureError ? { pictureError: loaded.pictureError } : {}),
+    };
   } finally {
     release();
   }
