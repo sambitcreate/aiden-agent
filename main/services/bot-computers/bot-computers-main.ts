@@ -5,7 +5,7 @@
 
 import path from "node:path";
 import type { BotComputerHandlerDependencies } from "../../handlers/bot-computers.js";
-import { app, ipcMain, logger, nativeImage } from "../../platform.js";
+import { app, handleIpc, ipcMain, logger, nativeImage } from "../../platform.js";
 import type { NotificationChannel } from "../../../renderer/preload-channels.js";
 import { invalidateBotRuntimeInventoryAuthority } from "../bot-runtime-inventory-lease.js";
 import { hostPlatformCapabilities } from "../host-platform-capabilities.js";
@@ -126,7 +126,7 @@ export function botComputers(): BotComputers {
 export function botComputerHandlerDependencies(): BotComputerHandlerDependencies {
   const { host, viewer, control, sessions } = botComputers();
   return {
-    handle: (channel, handler) => ipcMain.handle(channel, handler),
+    handle: handleIpc,
     host,
     viewer,
     control,
@@ -187,3 +187,6 @@ export async function shutdownBotComputers(timeoutMs: number): Promise<void> {
   clearTimeout(timer);
   await singleton.host.shutdown(Math.max(0, timeoutMs - (Date.now() - began)));
 }
+
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
+registerLoadedSubsystem("botComputers", { shutdownBotComputers });

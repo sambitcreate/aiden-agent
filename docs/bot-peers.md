@@ -1,6 +1,6 @@
 # Bot peers
 
-Open **Approved Bot pairs** under **Advanced → Permissions** in a Bot's side panel on desktop, or **Profile → Bot peers** on iPhone or Android. Write a routing description to explain when another Bot should ask it for help. A description helps route a request; it grants no access.
+Open **Approved Bot pairs** under **Settings → Permissions** in a Bot's side panel on desktop, or **Profile → Bot peers** on iPhone or Android. Write a routing description to explain when another Bot should ask it for help. A description helps route a request; it grants no access.
 
 Choose another Bot, review both names, then approve the pair in both directions. Approval applies to these two Bots in the same Aiden profile. Each recipient keeps its own model, connected-app access, action rules and spending limit. Changing a description, approving a pair or revoking one does not discard a separately edited description. Save that description explicitly.
 
@@ -22,6 +22,6 @@ Phone support requires the owning host to advertise `bot:peers`. An open phone c
 
 Pair decisions and execution provenance live in the existing authenticated, rollback-protected Bot state. This private format is forward-only; use the matching Aiden build for that profile. Deleting a Bot removes its executable messaging authority. Minimal original financial reservations may remain to account for a late known provider charge without recreating that Bot or admitting another request. See [spending and recovery](usage-limits-and-spending.md).
 
-For contributors, `npm run test:bot-peers` exercises owner controls, transport contracts and desktop recovery. Native suites cover the same shared fixture. Physical-device acceptance and authenticated connector acceptance are tracked separately in the [continuity plan](plans/bot-continuity-plan.md).
+For contributors, `npm run test:bot-peers` exercises owner controls, transport contracts and desktop recovery. Native suites cover the same shared fixture. Physical-device acceptance and authenticated connector acceptance remain separate release gates.
 
 The approved-pair model tool is `message_peer`. The separately shipped `message_bot` tool keeps its own messaging switches and courier; peer turns cannot call it to bypass pair or depth limits, and Bot-message turns cannot enter pair delegation. Peer work cannot request fresh access or plan approvals.

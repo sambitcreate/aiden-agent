@@ -6,7 +6,7 @@ import {
   geminiLiveScreenEnabled,
 } from "./feature-flag.js";
 
-test("voice-only Gemini 3.8 Live ships on with an explicit kill switch", () => {
+test("voice-only Gemini 4 Live ships on with an explicit kill switch", () => {
   assert.equal(geminiLiveEnabled({}), true);
   assert.equal(geminiLiveEnabled({ AIDEN_EXPERIMENTAL_GEMINI_LIVE: "true" }), true);
   assert.equal(geminiLiveEnabled({ AIDEN_EXPERIMENTAL_GEMINI_LIVE: "1" }), true);
@@ -16,7 +16,7 @@ test("voice-only Gemini 3.8 Live ships on with an explicit kill switch", () => {
       AIDEN_EXPERIMENTAL_GEMINI_LIVE: "1",
       AIDEN_EXPERIMENTAL_GEMINI_LIVE_MODEL: "model",
     }),
-    "gemini-3.8-live-extended-thinking",
+    "gemini-4-live",
   );
   const disabled = { AIDEN_EXPERIMENTAL_GEMINI_LIVE: "0" };
   assert.equal(geminiLiveEnabled(disabled), false);
@@ -32,7 +32,7 @@ test("voice-only Gemini 3.8 Live ships on with an explicit kill switch", () => {
       AIDEN_EXPERIMENTAL_GEMINI_LIVE: "true",
       AIDEN_EXPERIMENTAL_GEMINI_LIVE_MODEL: "bad model",
     }),
-    "gemini-3.8-live-extended-thinking",
+    "gemini-4-live",
   );
 });
 

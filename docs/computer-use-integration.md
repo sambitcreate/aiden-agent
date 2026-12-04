@@ -23,9 +23,8 @@ computers in Lume) from tag `cua-driver-rs-v0.38.0` (published 2026-10-21) and
 source commit `85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19` (upgraded from 0.36.0
 on 2026-11-24; 0.38.0 is the newest release with at least 7 quiet days before
 the next upstream tag — 16.3 days until 0.39.0 on 2026-11-06 — avoiding the
-multi-release-per-day 0.39–0.61 burst; 0.36.0 replaced 0.34.1 on 2026-10-19,
-see [the 0.36 upgrade plan](plans/cua-driver-0-36-upgrade-plan.md); 0.34.1
-replaced 0.8.3 on 2026-10-09, see [the 0.34 plan](plans/cua-driver-0-34-upgrade-plan.md)).
+multi-release-per-day 0.39–0.61 burst; 0.36.0 replaced 0.34.1 on 2026-10-19;
+0.34.1 replaced 0.8.3 on 2026-10-09).
 The exact URL, archive byte size, archive SHA-256, extracted binary byte size,
 and binary SHA-256 are recorded in `resources/computer-use/cua-driver-artifact.json`
 (macOS universal) and `resources/computer-use/cua-driver-linux-arm64-artifact.json`
@@ -477,3 +476,12 @@ production Computer Use admission. Production still needs authenticated release
 acceptance, root-managed active-generation selection, exact-generation launch,
 complete process and loader confinement, live process-incarnation supervision,
 and an accepted GNOME capture/input driver.
+
+### Linux driver trust-boundary blockers (audited through `cua-driver` 0.36.0)
+
+GNOME compatibility itself is no longer the primary blocker (`winrects@cua` API 10 declares Shell 45–50 and supports per-actor capture); Aiden's trust boundary is what keeps Linux Computer Use disabled:
+
+- **Unauthenticated session-bus helper:** `org.cua.WinRects` exposes window geometry, activation, and occluded-window capture (`CaptureWindow`/`CaptureWindowPreview`) on the D-Bus session bus without caller/sender authentication, so any reachable same-UID process could invoke it directly.
+- **User-writable extension install:** Upstream's `wayland-helper/install.sh` installs into user-writable `~/.local/share/gnome-shell/extensions` (and shares the `winrects@cua` UUID with other ACP hosts), rather than a protected root-owned install.
+- **Opt-in Wayland & open portal/renderer gaps:** The Wayland route requires `CUA_DRIVER_RS_ENABLE_WAYLAND`, GNOME Electron/Tauri renderer coverage remains open upstream, and an `xdg-desktop-portal` (`RemoteDesktop`/`ScreenCast`) route does not yet supply exact-target window activation/geometry parity.
+- **Next gate before admission:** Either land authenticated sender enforcement + protected system-wide extension install (or a reviewed portal route) alongside complete SELinux/launcher confinement and run an app-owned GTK/Electron/Tauri acceptance matrix on GNOME.

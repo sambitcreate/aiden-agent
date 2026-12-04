@@ -12,7 +12,7 @@ Each task can have one extra temporary folder at a time. Approving another folde
 
 A temporary grant from an access card is unavailable while an unattended routine, Telegram or Bot input joins that run. A person's joined steer remains supported. A temporary validation-read failure stops that file call, but does not discard a still-live task approval. Retrying must pass the current owner, permissions and deadline checks again.
 
-A request for **your whole Mac** offers only Allow once and Deny. It is never saved as an Always grant. File access turned off is not a route to requesting more access; change that choice yourself under **Tools** in the Bot's **Advanced** tab.
+A request for **your whole Mac** offers only Allow once and Deny. It is never saved as an Always grant. File access turned off is not a route to requesting more access; change that choice yourself under **Tools** in the Bot's **Settings** tab.
 
 Folder cards that offer Always can show how often you allowed that exact
 folder in the last two weeks. After three approvals without a recent denial,
@@ -48,7 +48,7 @@ The CLI host does not offer `request_access`. Configure its saved Bot grants thr
 
 Startup finishes interrupted Bot deletions even when a folder approval still needs cleanup. Removing an unused approval record never deletes the person’s folder. If a permission save cannot finish its storage checkpoint, access changes stay paused until restart can verify the committed state; Aiden keeps the pending approval instead of treating it as absent.
 
-The [implementation plan](plans/bot-messaging-plan.md) tracks phase B review and acceptance. Local tests and simulator checks are separate from physical-device, live-provider and release acceptance.
+Local tests and simulator checks are separate from physical-device, live-provider and release acceptance.
 
 On supported paired iOS and Android clients, a repeated folder card shows its approval count only while the host grants both `bot:access-requests` and `bot:allowed`. Older clients keep the same access choices without that count. A live Allow once can earn a short weekly hint even when settlement happens after the original choice. Historical recovery never earns a new hint; retrying an exact choice retains its original result.
 

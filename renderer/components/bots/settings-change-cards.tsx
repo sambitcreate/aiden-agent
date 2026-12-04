@@ -1,4 +1,4 @@
-// Settings from chat (docs/plans/bot-ux-simplification.md §4.6). A change the
+// Settings from chat. A change the
 // Bot made in a run the person started is a receipt line, "Settings updated ·
 // Undo", that reads "Restored" once undone. A change that waits (another run
 // asked, the chat read outside content, or the Bot would reach out more) sits

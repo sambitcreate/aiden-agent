@@ -348,3 +348,34 @@ test("captured on-device PCM that outlasts its budget is cancelled in main", asy
     [["slow-local"]],
   );
 });
+
+for (const provider of ["openai", "gemini"] as const) {
+  test(`a long ${provider} recording is sent as WAV chunks cut at a pause, and the texts join in order`, async (t) => {
+    const samples = new Float32Array(150 * 16_000);
+    for (let index = 0; index < samples.length; index += 1) samples[index] = index % 2 === 0 ? 0.4 : -0.4;
+    samples.fill(0, 70 * 16_000, 71 * 16_000);
+    // The decode mocks are the same for every cloud provider.
+    const conversion = deferredConversion(t, "gemini", undefined, samples);
+    const transcribe = t.mock.method(voiceApi, "transcribe", async (_wav: string, _mime: string, _provider: string, _model: string, id: string) =>
+      id.includes("-c0-") ? "first half" : "second half",
+    );
+    const pending = transcribeBlob(new Blob(["audio"], { type: "audio/webm" }), {
+      provider,
+      model: "whisper-1",
+      operationId: "long",
+      audioSeconds: 150,
+    });
+    await conversion.ready;
+    conversion.finish();
+    assert.equal(await pending, "first half second half");
+    const calls = transcribe.mock.calls.map((call) => call.arguments);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls.map((args) => [args[1], args[2], args[4]]), [
+      ["audio/wav", provider, "long-c0-0"],
+      ["audio/wav", provider, "long-c1-0"],
+    ]);
+    // The cut sits inside the pause: the first WAV holds about 70.5 s of 16-bit samples.
+    const firstBytes = Buffer.from(calls[0]![0] as string, "base64").byteLength - 44;
+    assert.ok(firstBytes > 70 * 32_000 && firstBytes < 71 * 32_000);
+  });
+}

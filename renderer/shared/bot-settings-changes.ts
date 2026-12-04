@@ -1,4 +1,4 @@
-// Settings from chat (docs/plans/bot-ux-simplification.md §4.6): the Bot's
+// Settings from chat: the Bot's
 // own `update_bot` tool, its chat receipt ("Settings updated" with Undo) and
 // its held card ("Update instructions?" with Apply / Edit / Dismiss).
 //
@@ -9,6 +9,7 @@
 // other Bots, Bot messaging, Mac Computer Use (computerMode), approvals or
 // hooks: a Bot never widens its own powers from chat.
 
+import { isRecord } from "../../main/shared/guards.js";
 import {
   BOT_COMPUTER_SHARED_DEFAULT_NAME,
   BOT_COMPUTER_SHARED_ID,
@@ -297,10 +298,6 @@ function boundedText(value: unknown, maximum: number, allowEmpty: boolean): stri
     if ((code < 0x20 && character !== "\n" && character !== "\r" && character !== "\t") || code === 0x7f) return undefined;
   }
   return trimmed;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**

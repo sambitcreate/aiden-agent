@@ -4,6 +4,7 @@ import { connect, createServer, isIP } from "node:net";
 import path from "node:path";
 import { quoteRemoteArg } from "../devices/ssh-device-script.js";
 import { writeFileAtomic } from "../durable-fs.js";
+import { aidenLoopbackPorts } from "../loopback-ports.js";
 import { runBoundedProcess, type BoundedProcessResult } from "./bounded-process.js";
 import { BotComputerError, type BotComputerGuestCommandResult } from "./types.js";
 
@@ -480,6 +481,15 @@ export async function openGuestVncTunnel(
       throw new BotComputerError("cancelled", "Starting the computer was cancelled.");
     }
     const localPort = await reserveLoopbackPort();
+    // ssh listens on this port for the tunnel's life: it is Aiden's own, so live
+    // design-mode app frames (which may reach other loopback ports) never reach it.
+    aidenLoopbackPorts.add(localPort);
+    let portReleased = false;
+    const releasePort = () => {
+      if (portReleased) return;
+      portReleased = true;
+      aidenLoopbackPorts.delete(localPort);
+    };
     const args = guestSshTunnelArgs(target, deps.paths, { localPort, remoteSocket });
     const child = spawnImpl(sshCommand, args, {
       detached: false,
@@ -571,6 +581,7 @@ export async function openGuestVncTunnel(
           const handlePostStartExit = () => {
             if (closed) return;
             closed = true;
+            releasePort();
             cleanupStreams();
             for (const listener of [...exitListeners]) {
               try {
@@ -592,6 +603,7 @@ export async function openGuestVncTunnel(
               exitListeners.clear();
               cleanupStreams();
               await stopChildProcess(child);
+              releasePort();
             },
             onExit: (listener) => {
               if (closed) {
@@ -624,6 +636,7 @@ export async function openGuestVncTunnel(
       throw exitError ?? new BotComputerError("start_failed", "The computer's screen tunnel closed before opening.");
     } catch (error) {
       await stopChildProcess(child);
+      releasePort();
       if (error instanceof BotComputerError && error.code === "cancelled") throw error;
       lastError = error;
       // Retry only if our ephemeral loopback port raced with another local binder.

@@ -28,6 +28,7 @@ function fixture(options: {
   beforeDeviceList?: () => Promise<void>;
   botCapabilitiesSupported?: boolean;
   hostCapabilitiesSupported?: boolean;
+  progressCapabilitySupported?: (capability: string) => boolean;
 } = {}) {
   let now = 1_000;
   let issued = 0;
@@ -69,6 +70,7 @@ function fixture(options: {
     () => "Studio Mac",
     () => options.botCapabilitiesSupported ?? true,
     () => options.hostCapabilitiesSupported ?? false,
+    ...(options.progressCapabilitySupported ? [options.progressCapabilitySupported] : []),
   );
   return {
     service,
@@ -324,6 +326,28 @@ test("pairing grants progress authority only to clients that explicitly accept i
     ),
   );
   assert.equal((fullResult.capabilities as readonly string[]).includes("simulators:control"), false);
+});
+
+test("pairing grants only the progress capabilities the host serves", async () => {
+  // A host like `aiden serve`: no task, agent, question, app-control or skill surfaces.
+  const served = new Set<string>();
+  const narrow = fixture({ progressCapabilitySupported: (capability) => served.has(capability) });
+  const opened = narrow.service.begin(endpoint, fingerprint);
+  const result = await narrow.service.exchange(exchange(opened.bootstrap.secret, true, true, true), "cli-host");
+  assert.deepEqual(
+    AIDEN_REMOTE_PROGRESS_CAPABILITIES.filter((capability) => (result.capabilities as readonly string[]).includes(capability)),
+    [],
+  );
+  assert.equal(narrow.issuedAcceptsProgressCapabilities(), true, "the device still speaks the vocabulary and can ask later");
+
+  // The predicate is read at exchange time, so a surface wired later is granted then.
+  served.add("questions:respond");
+  const later = narrow.service.begin(endpoint, fingerprint);
+  const next = await narrow.service.exchange(exchange(later.bootstrap.secret, true, true, true), "cli-host-later");
+  assert.deepEqual(
+    AIDEN_REMOTE_PROGRESS_CAPABILITIES.filter((capability) => (next.capabilities as readonly string[]).includes(capability)),
+    ["questions:respond"],
+  );
 });
 
 test("Linux host policy narrows a Bot-aware pairing request to legacy authority", async () => {
@@ -614,4 +638,108 @@ test("phone count metadata cannot move an earlier pairing to a new analytics sen
   await analyticsSettled();
   assert.deepEqual(previous, []);
   assert.deepEqual(current, [], "the earlier pairing cannot be attributed to the replacement sender");
+});
+
+test("valid proof succeeds even after the same source hits the failed-attempt limit", async () => {
+  const pairing = fixture();
+  const opened = pairing.service.begin(endpoint, fingerprint);
+  for (let index = 0; index < 10; index += 1) {
+    await assert.rejects(
+      pairing.service.exchange(exchange("x".repeat(43)), "shared-source"),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "authentication_required",
+    );
+  }
+  await assert.rejects(
+    pairing.service.exchange(exchange("x".repeat(43)), "shared-source"),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+  const paired = await pairing.service.exchange(exchange(opened.bootstrap.secret), "shared-source");
+  assert.equal(paired.deviceId, "device-1");
+  assert.equal(pairing.issued(), 1);
+  // Once consumed, replaying the secret from the same exhausted source is rate-limited
+  // and never issues a second credential.
+  await assert.rejects(
+    pairing.service.exchange(exchange(opened.bootstrap.secret), "shared-source"),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+  assert.equal(pairing.issued(), 1);
+});
+
+test("valid proof succeeds even after MAX_RATE_LIMIT_SOURCES distinct sources saturate the rate-limit table", async () => {
+  const pairing = fixture();
+  const opened = pairing.service.begin(endpoint, fingerprint);
+  for (let index = 0; index < 1_024; index += 1) {
+    await assert.rejects(
+      pairing.service.exchange(exchange("x".repeat(43)), `source-${index}`),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "authentication_required",
+    );
+  }
+  await assert.rejects(
+    pairing.service.exchange(exchange("x".repeat(43)), "fresh-source"),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+  const paired = await pairing.service.exchange(exchange(opened.bootstrap.secret), "fresh-source");
+  assert.equal(paired.deviceId, "device-1");
+  assert.equal(pairing.issued(), 1);
+  // Anonymous invalid traffic from new sources remains rate-limited while the table is saturated.
+  await assert.rejects(
+    pairing.service.exchange(exchange("x".repeat(43)), "another-source"),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+});
+
+test("invalid, expired, and consumed proofs remain rate-limited normally", async () => {
+  const expired = fixture();
+  const expiredWindow = expired.service.begin(endpoint, fingerprint);
+  expired.advance(5 * 60_000);
+  for (let index = 0; index < 10; index += 1) {
+    await assert.rejects(
+      expired.service.exchange(exchange(expiredWindow.bootstrap.secret), "expired-source"),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "pairing_expired",
+    );
+  }
+  await assert.rejects(
+    expired.service.exchange(exchange(expiredWindow.bootstrap.secret), "expired-source"),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+
+  const consumed = fixture();
+  const consumedWindow = consumed.service.begin(endpoint, fingerprint);
+  await consumed.service.exchange(exchange(consumedWindow.bootstrap.secret), "consumed-source");
+  for (let index = 0; index < 10; index += 1) {
+    await assert.rejects(
+      consumed.service.exchange(exchange(consumedWindow.bootstrap.secret), "consumed-source"),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "pairing_already_used",
+    );
+  }
+  await assert.rejects(
+    consumed.service.exchange(exchange(consumedWindow.bootstrap.secret), "consumed-source"),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
+  assert.equal(consumed.issued(), 1);
+
+  const malformed = fixture();
+  malformed.service.begin(endpoint, fingerprint);
+  for (let index = 0; index < 10; index += 1) {
+    await assert.rejects(
+      malformed.service.exchange({ invalid: true }, "malformed-source"),
+      (error: unknown) =>
+        error instanceof AidenRemoteServiceError && error.code === "invalid_request",
+    );
+  }
+  await assert.rejects(
+    malformed.service.exchange({ invalid: true }, "malformed-source"),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError && error.code === "rate_limited",
+  );
 });

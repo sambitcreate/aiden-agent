@@ -87,8 +87,12 @@ const botPanel = (): HTMLElement => {
   return panel;
 };
 const panelTabs = () => within(botPanel()).queryAllByRole("tab");
-const tabNames = () => panelTabs().map((tab) => tab.textContent);
-const selectedTab = () => panelTabs().find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
+const selectedView = () => {
+  const subViewHeading = botPanel().querySelector<HTMLElement>('[data-bot-panel-header="subview"] h2');
+  if (subViewHeading) return subViewHeading.textContent;
+  return panelTabs().find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
+};
+const computerCard = () => botPanel().querySelector<HTMLButtonElement>("[data-bot-computer-card]");
 const computerCalls = (calls: BotTestIpcCall[], channel?: string) =>
   calls.filter((call) => (channel ? call.channel === channel : call.channel.startsWith("botComputers:")));
 
@@ -101,26 +105,32 @@ test("Computer is never offered where this Mac has no Bot computers, and main is
   openPanelOn("computer");
   const linux: AppCapabilities = { ...DISABLED_APP_CAPABILITIES, platform: "linux", bots: true };
   const { calls } = await mountBotChat({ computers: [computer({ state: "running" })] }, {}, linux);
-  await waitFor(() => assert.equal(selectedTab(), "Activity"));
-  assert.equal(tabNames().includes("Computer"), false);
+  await waitFor(() => assert.equal(selectedView(), "Activity"));
+  assert.equal(computerCard(), null);
   assert.deepEqual(computerCalls(calls), []);
 });
 
-test("Computer joins the panel while the Bot has a computer, and a saved Computer tab falls back once it is gone", async () => {
+test("Computer card joins Activity while the Bot has a computer, and a saved Computer view falls back once it is gone", async () => {
   openPanelOn("computer");
   const state = { computers: [] as BotComputerStatus[] };
   await mountBotChat(state);
-  await waitFor(() => assert.equal(selectedTab(), "Activity"));
-  assert.equal(tabNames().includes("Computer"), false, "a Bot without a computer");
+  await waitFor(() => assert.equal(selectedView(), "Activity"));
+  assert.equal(computerCard(), null, "a Bot without a computer");
 
   act(() => emitBotTestNotification(BOT_COMPUTERS_CHANGED_CHANNEL, status([computer()])));
-  await waitFor(() => assert.deepEqual(tabNames(), ["Activity", "Files", "Memory", "Routines", "Computer", "Advanced"]));
+  await waitFor(() => assert.equal(selectedView(), "Computer"));
+
+  // Returning to Activity shows the sleeping Computer overview card with its thumbnail.
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Back to Planner" }));
+  await waitFor(() => assert.ok(computerCard()));
+  assert.match(computerCard()!.textContent ?? "", /Asleep/u);
+  assert.ok(botPanel().querySelector('[data-bot-computer-thumbnail="asleep"]'));
 
   act(() => emitBotTestNotification(BOT_COMPUTERS_CHANGED_CHANNEL, status([])));
-  await waitFor(() => assert.equal(tabNames().includes("Computer"), false, "the computer was removed"));
+  await waitFor(() => assert.equal(computerCard() === null, true, "the computer was removed"));
 });
 
-test("a Computer tab restored at launch never starts the computer; the person switching to it does", async () => {
+test("a Computer view restored at launch never starts the computer; the person opening it from Activity does", async () => {
   openPanelOn("computer");
   const state = { computers: [computer()] };
   let finishStart: (() => void) | undefined;
@@ -135,14 +145,15 @@ test("a Computer tab restored at launch never starts the computer; the person sw
           })
         : never(),
   });
-  await waitFor(() => assert.equal(selectedTab(), "Computer"));
+  await waitFor(() => assert.equal(selectedView(), "Computer"));
   const panel = botPanel();
   await within(panel).findByText("Planner's computer is off");
   assert.ok(within(panel).getByRole("button", { name: "Start" }));
   assert.deepEqual(computerCalls(calls, "botComputers:viewerGrant"), [], "nothing started on its own");
 
-  fireEvent.click(within(panel).getByRole("tab", { name: "Activity" }));
-  fireEvent.click(within(panel).getByRole("tab", { name: "Computer" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Back to Planner" }));
+  await waitFor(() => assert.ok(computerCard()));
+  fireEvent.click(computerCard()!);
   await waitFor(() =>
     assert.deepEqual(
       computerCalls(calls, "botComputers:viewerGrant").map((call) => call.args),
@@ -216,7 +227,7 @@ test("while the Bot drives, the screen is read-only with its avatar at the last 
   await waitFor(() => assert.ok(within(panel).getByRole("button", { name: "Give back" })));
 });
 
-test("with Browser and Computer both shown, the six tabs keep their order and Open tabs reaches Computer, which starts it", async () => {
+test("with Browser and Computer both shown, Activity offers both cards and clicking Computer starts it", async () => {
   openPanelOn("activity");
   const workspaceId = "bot-home-1";
   const browserState = {
@@ -236,17 +247,15 @@ test("with Browser and Computer both shown, the six tabs keep their order and Op
     },
   );
   const panel = botPanel();
-  await waitFor(() => assert.deepEqual(tabNames(), ["Activity", "Files", "Memory", "Routines", "Browser", "Computer", "Advanced"]));
-  fireEvent.keyDown(within(panel).getByRole("button", { name: "Open tabs" }), { key: "Enter" });
-  const items = await screen.findAllByRole("menuitem");
-  assert.deepEqual(items.map((item) => item.textContent), ["Activity", "Files", "Memory", "Routines", "Browser", "Computer", "Advanced"]);
-  fireEvent.click(screen.getByRole("menuitem", { name: "Computer" }));
-  await waitFor(() => assert.equal(selectedTab(), "Computer"));
+  await waitFor(() => assert.ok(computerCard()));
+  await waitFor(() => assert.ok(panel.querySelector("[data-bot-browser-card]")));
+  fireEvent.click(computerCard()!);
+  await waitFor(() => assert.equal(selectedView(), "Computer"));
   await waitFor(() =>
     assert.deepEqual(
       computerCalls(calls, "botComputers:viewerGrant").map((call) => call.args),
       [["bot-1", { start: true }]],
-      "choosing Computer from the list is the person switching to it",
+      "choosing Computer from Activity is the person switching to it",
     ),
   );
 });
@@ -262,7 +271,8 @@ test("a failed start says why and offers Try again", async () => {
     },
   );
   const panel = botPanel();
-  fireEvent.click(await within(panel).findByRole("tab", { name: "Computer" }));
+  await waitFor(() => assert.ok(computerCard()));
+  fireEvent.click(computerCard()!);
   const alert = await within(panel).findByRole("alert");
   assert.match(alert.textContent ?? "", /Not enough free memory/u);
   assert.ok(within(panel).getByRole("button", { name: "Try again" }));
@@ -286,6 +296,7 @@ test("Float over chat moves the screen over the chat, and Escape or Dock brings 
     return element;
   };
   assert.equal(float.getAttribute("aria-roledescription"), "floating computer");
+  assert.equal(float.getAttribute("data-live-guard"), "you", "portaled floating computer preserves LiveGuard");
   assert.ok(within(float).getByText("Planner's computer"));
   assert.equal(labelled(float, "Take over").tagName, "BUTTON", "Take over travels with the screen");
   assert.ok(float.querySelector(`[data-bot-computer-screen="${VM}"]`), "the float streams the screen");
@@ -298,14 +309,14 @@ test("Float over chat moves the screen over the chat, and Escape or Dock brings 
 
   // Docking from the float reopens the panel on Computer.
   fireEvent.click(within(panel).getByRole("button", { name: "Float over chat" }));
-  fireEvent.click(within(panel).getByRole("tab", { name: "Activity" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Back to Planner" }));
   const again = await waitFor(() => {
     const element = document.querySelector<HTMLElement>("[data-bot-computer-float]");
     assert.ok(element);
     return element;
   });
   fireEvent.click(labelled(again, "Dock Planner's computer in the Bot panel"));
-  await waitFor(() => assert.equal(selectedTab(), "Computer"));
+  await waitFor(() => assert.equal(selectedView(), "Computer"));
   assert.equal(document.querySelector("[data-bot-computer-float]"), null);
 });
 
@@ -330,9 +341,9 @@ test("Open Planner's computer on a sign-in card moves the person into the Comput
   open.focus();
   await act(async () => fireEvent.click(open));
 
-  await waitFor(() => assert.equal(selectedTab(), "Computer"));
+  await waitFor(() => assert.equal(selectedView(), "Computer"));
   // The person asked for it, so focus follows them there.
-  await waitFor(() => assert.equal(document.activeElement?.textContent, "Computer"));
+  await waitFor(() => assert.equal(document.activeElement === within(botPanel()).getByRole("button", { name: "Back to Planner" }), true));
   assert.ok(botPanel().contains(document.activeElement));
   assert.deepEqual(
     calls.filter((call) => call.channel === "bots:openHandoff").map((call) => call.args),
@@ -361,15 +372,16 @@ test("Finish on your Mac from a phone brings Planner's computer forward here onc
     state.computers = [computer({ state: "running", controller: "person" })];
     emitBotTestNotification(BOT_COMPUTERS_CHANGED_CHANNEL, status(state.computers));
   });
-  await waitFor(() => assert.equal(selectedTab(), "Computer"));
+  await waitFor(() => assert.equal(selectedView(), "Computer"));
   assert.notEqual(botPanel().getAttribute("data-state"), "closed");
   assert.ok(await within(botPanel()).findByRole("button", { name: "Give back" }), "the person holds the computer");
   assert.equal(botPanel().contains(document.activeElement), false, "focus stays where the person left it");
   assert.equal(calls.some((call) => call.channel === "bots:openHandoff"), false);
 
   // Once shown, a later change for the same card never pulls the panel back to Computer.
-  fireEvent.click(within(botPanel()).getByRole("tab", { name: "Files" }));
-  await waitFor(() => assert.equal(selectedTab(), "Files"));
+  fireEvent.click(within(botPanel()).getByRole("button", { name: "Back to Planner" }));
+  fireEvent.click(within(botPanel()).getByRole("tab", { name: "Library" }));
+  await waitFor(() => assert.equal(selectedView(), "Library"));
   act(() => {
     state.computers = [computer({ state: "running", controller: "bot" })];
     emitBotTestNotification(BOT_COMPUTERS_CHANGED_CHANNEL, status(state.computers));
@@ -379,7 +391,7 @@ test("Finish on your Mac from a phone brings Planner's computer forward here onc
     emitBotTestNotification(BOT_COMPUTERS_CHANGED_CHANNEL, status(state.computers));
   });
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-  assert.equal(selectedTab(), "Files");
+  assert.equal(selectedView(), "Library");
 });
 
 test("Finish on your Mac for a step on Planner's computer brings the computer forward here too", async () => {
@@ -399,7 +411,7 @@ test("Finish on your Mac for a step on Planner's computer brings the computer fo
     state.computers = [computer({ state: "running", controller: "person" })];
     emitBotTestNotification(BOT_COMPUTERS_CHANGED_CHANNEL, status(state.computers));
   });
-  await waitFor(() => assert.equal(selectedTab(), "Computer"));
+  await waitFor(() => assert.equal(selectedView(), "Computer"));
   assert.ok(await within(botPanel()).findByRole("button", { name: "Give back" }));
   assert.equal(botPanel().contains(document.activeElement), false, "focus stays where the person left it");
 });

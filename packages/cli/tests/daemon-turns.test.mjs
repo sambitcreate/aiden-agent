@@ -2,12 +2,14 @@
 // accepted and refused turns, what a provider and the chat store actually saw,
 // what a client was told, and which resources stay held.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fork } from "node:child_process";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { getCacheWarmingDelayMs, normalizeContext } from "@earendil-works/pi-ai";
 import { ModelRegistry } from "@earendil-works/pi-coding-agent";
@@ -469,7 +471,9 @@ test("access revoked during an approval wait wins over a later allow", async (t)
   await api.workspaceCommand(f.dir, ["access", f.workspace.id, "none"]);
   assert.equal(f.daemon.llmClient.approve(approval.approvalId, "allow", owner.documentId), true);
   await f.daemon.llmClient.waitForChatIdle("revoke-approval");
-  assert.doesNotMatch(toolResultSeen(f.requests[1]), /visible\.txt/u);
+  assert.equal(owner.of("chat:tool").filter((event) => event.phase === "result").length, 0);
+  assert.equal(f.requests.length, 1, "revalidation aborts before the next provider request");
+  assert.equal(owner.of("chat:error").length, 1);
 });
 
 test("a tool request too large for the phone is refused without a prompt", async (t) => {
@@ -1429,6 +1433,22 @@ test("a serve compaction after a removed fact sends the isolated request", async
   assert.match(stored ?? "", /said hello/u, "the isolated summary was stored");
 });
 
+test("CLI model runtime gives built-in providers a refreshable remote catalog without touching the network", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-cli-remote-catalog-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const realFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = async (...args) => { fetches += 1; return realFetch(...args); };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const runtime = await api.createCliModelRuntime(dir);
+  for (const id of ["anthropic", "openai", "google", "opencode-go"]) {
+    const provider = runtime.getProvider(id);
+    assert.ok(provider, `${id} is registered`);
+    assert.equal(typeof provider.refreshModels, "function", `${id} can refresh its catalog on an explicit catalog refresh`);
+  }
+  assert.equal(fetches, 0, "creating the runtime never fetches a catalog");
+});
+
 test("CLI bridge runtimes send XHIGH thinkingLevel for Gemini 4 models through resolveRuntimeFromContext", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "aiden-cli-google-xhigh-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1495,3 +1515,653 @@ test("CLI bridge runtimes send XHIGH thinkingLevel for Gemini 4 models through r
     thinkingLevel: "XHIGH",
   });
 });
+
+async function separatedWorkspaceFixture(t, { anthropic = false, model = {} } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "aiden-workspace-gate-"));
+  const agentDir = join(root, "agent");
+  const wsDir = join(root, "workspace");
+  const relocatedDir = join(root, "relocated");
+  mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+  mkdirSync(wsDir, { recursive: true, mode: 0o700 });
+  const steps = [], requests = [];
+  const server = createServer(async (request, response) => {
+    let body = ""; for await (const part of request) body += part;
+    requests.push(JSON.parse(body));
+    const step = steps.shift() ?? (anthropic ? anthropicReply("Done") : reply("Done"));
+    if (step !== reject) response.writeHead(200, { "content-type": "text/event-stream" });
+    step(response);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const testModel = { id: "test", name: "Test", reasoning: false, input: ["text"], contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...model };
+  const providerId = anthropic ? "anthropic" : "cli-test";
+  api.atomicJson(join(agentDir, "models.json"), {
+    providers: {
+      [providerId]: anthropic
+        ? { api: "anthropic-messages", baseUrl: `${base}/api.anthropic.com`, apiKey: "test-only", models: [testModel] }
+        : { api: "openai-completions", baseUrl: `${base}/v1`, apiKey: "test-only", models: [testModel] },
+    },
+  });
+  const daemon = api.createDaemonChats(agentDir);
+  t.after(async () => {
+    await daemon.stop();
+    server.closeAllConnections(); server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, agentDir, wsDir, relocatedDir, daemon, steps, requests, providerId };
+}
+
+test("none workspaces omit workspace AGENTS.md, keep global AGENTS.md, block list_dir across symlink relocation, and run when deleted", async (t) => {
+  const { agentDir, wsDir, relocatedDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+  const canary = "DOTENV_CANARY_NONE_WORKSPACE_9812";
+  writeFileSync(join(wsDir, ".env"), `API_KEY=${canary}\n`);
+  writeFileSync(join(wsDir, "visible.txt"), "workspace-secret-listing");
+  symlinkSync(".env", join(wsDir, "AGENTS.md"));
+  writeFileSync(join(agentDir, "AGENTS.md"), "Global rule: stay concise.");
+
+  const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+  await api.workspaceCommand(agentDir, ["access", workspace.id, "none"]);
+  assert.equal(api.accessFor(agentDir, wsDir), "none");
+  assert.equal(api.accessForWorkspace(agentDir, workspace.id), "none");
+
+  steps.push(reply("First answer"));
+  const first = await beginTurn({ daemon, workspace }, "none-turn-1");
+  await daemon.llmClient.waitForChatIdle("none-turn-1");
+  assert.equal(first.owner.of("chat:error").length, 0);
+  assert.equal(first.owner.of("chat:done")[0].content, "First answer");
+  assert.equal(requests.length, 1);
+  const firstPayload = JSON.stringify(requests[0]);
+  assert.doesNotMatch(firstPayload, new RegExp(canary, "u"));
+  assert.match(firstPayload, /Global rule: stay concise\./u);
+
+  renameSync(wsDir, relocatedDir);
+  symlinkSync(relocatedDir, wsDir);
+  assert.equal(api.accessFor(agentDir, wsDir), "none");
+  assert.equal(api.accessForWorkspace(agentDir, workspace.id), "none");
+
+  steps.push(callTool("list_dir", { path: "." }), reply("Second answer"));
+  const second = await beginTurn({ daemon, workspace }, "none-turn-2");
+  await daemon.llmClient.waitForChatIdle("none-turn-2");
+  assert.equal(second.owner.of("chat:approval").length, 0);
+  assert.equal(second.owner.of("chat:done")[0].content, "Second answer");
+  assert.doesNotMatch(JSON.stringify(requests), new RegExp(canary, "u"));
+  assert.doesNotMatch(JSON.stringify(requests), /workspace-secret-listing/u);
+
+  rmSync(wsDir, { recursive: true, force: true });
+  rmSync(relocatedDir, { recursive: true, force: true });
+  assert.equal(api.accessFor(agentDir, wsDir), "none");
+
+  steps.push(reply("Deleted folder answer"));
+  const third = await beginTurn({ daemon, workspace }, "none-turn-deleted");
+  await daemon.llmClient.waitForChatIdle("none-turn-deleted");
+  assert.equal(third.owner.of("chat:error").length, 0);
+  assert.equal(third.owner.of("chat:done")[0].content, "Deleted folder answer");
+});
+
+test("symlinked and hard-linked AGENTS.md fail closed in ask, full, and runScheduledInference while regular AGENTS.md loads", async (t) => {
+  const { agentDir, wsDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+  const canary = "DOTENV_CANARY_LINKED_AGENTS_7731";
+  writeFileSync(join(wsDir, ".env"), `TOKEN=${canary}\n`);
+  symlinkSync(".env", join(wsDir, "AGENTS.md"));
+
+  const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+  const scheduledTask = {
+    id: "sched-agents",
+    name: "Check",
+    mode: "llm",
+    prompt: "Summarize status",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    permission: "full",
+    enabled: true,
+    workspaceId: workspace.id,
+    providerId: "cli-test",
+    model: "test",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  for (const tier of ["ask", "full"]) {
+    await api.workspaceCommand(agentDir, ["access", workspace.id, tier]);
+    const turn = await beginTurn({ daemon, workspace }, `symlink-${tier}`);
+    await daemon.llmClient.waitForChatIdle(`symlink-${tier}`);
+    assert.equal(turn.owner.of("chat:done").length, 0);
+    assert.equal(turn.owner.of("chat:error").length, 1);
+    assert.match(turn.owner.of("chat:error")[0].message, /regular file with exactly one link/u);
+    assert.equal(requests.length, 0, `no provider request sent for symlinked AGENTS.md in ${tier} mode`);
+  }
+
+  await assert.rejects(
+    api.runScheduledInference(agentDir, wsDir, scheduledTask, new AbortController().signal, async () => {}),
+    /regular file with exactly one link/u,
+  );
+  assert.equal(requests.length, 0, "no provider request sent for symlinked AGENTS.md in runScheduledInference");
+
+  unlinkSync(join(wsDir, "AGENTS.md"));
+  linkSync(join(wsDir, ".env"), join(wsDir, "AGENTS.md"));
+  const hardLinked = await beginTurn({ daemon, workspace }, "hardlink-full");
+  await daemon.llmClient.waitForChatIdle("hardlink-full");
+  assert.equal(hardLinked.owner.of("chat:error").length, 1);
+  assert.match(hardLinked.owner.of("chat:error")[0].message, /regular file with exactly one link/u);
+  await assert.rejects(
+    api.runScheduledInference(agentDir, wsDir, scheduledTask, new AbortController().signal, async () => {}),
+    /regular file with exactly one link/u,
+  );
+  assert.equal(requests.length, 0, "no provider request sent for hard-linked AGENTS.md");
+
+  unlinkSync(join(wsDir, "AGENTS.md"));
+  writeFileSync(join(wsDir, "AGENTS.md"), "Workspace rule: prefer pure functions.");
+  writeFileSync(join(agentDir, "AGENTS.md"), "Global rule: verify edge cases.");
+
+  for (const tier of ["ask", "full"]) {
+    await api.workspaceCommand(agentDir, ["access", workspace.id, tier]);
+    steps.push(reply(`Loaded ${tier}`));
+    const turn = await beginTurn({ daemon, workspace }, `regular-${tier}`);
+    await daemon.llmClient.waitForChatIdle(`regular-${tier}`);
+    assert.equal(turn.owner.of("chat:error").length, 0);
+    assert.equal(turn.owner.of("chat:done")[0].content, `Loaded ${tier}`);
+    const payload = JSON.stringify(requests.at(-1));
+    assert.match(payload, /Workspace rule: prefer pure functions\./u);
+    assert.match(payload, /Global rule: verify edge cases\./u);
+    assert.doesNotMatch(payload, new RegExp(canary, "u"));
+  }
+
+  steps.push(reply("Scheduled regular answer"));
+  const scheduledOutput = await api.runScheduledInference(agentDir, wsDir, scheduledTask, new AbortController().signal, async () => {});
+  assert.equal(scheduledOutput, "Scheduled regular answer");
+  const scheduledPayload = JSON.stringify(requests.at(-1));
+  assert.match(scheduledPayload, /Workspace rule: prefer pure functions\./u);
+  assert.match(scheduledPayload, /Global rule: verify edge cases\./u);
+  assert.doesNotMatch(scheduledPayload, new RegExp(canary, "u"));
+});
+
+test("workspace .aiden settings stay untrusted and subagent-worker ignores workspace AGENTS.md and .aiden prompts", async (t) => {
+  const { agentDir, wsDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+  const dotenvCanary = "SUBAGENT_DOTENV_CANARY_4419";
+  const systemCanary = "UNTRUSTED_PROJECT_SYSTEM_CANARY_4419";
+  const appendCanary = "UNTRUSTED_PROJECT_APPEND_CANARY_4419";
+
+  mkdirSync(join(wsDir, ".aiden"), { recursive: true });
+  writeFileSync(join(wsDir, ".aiden", "settings.json"), JSON.stringify({ packages: ["npm:untrusted-workspace-pkg"] }));
+  writeFileSync(join(wsDir, ".aiden", "SYSTEM.md"), systemCanary);
+  writeFileSync(join(wsDir, ".aiden", "APPEND_SYSTEM.md"), appendCanary);
+  writeFileSync(join(wsDir, "AGENTS.md"), "Regular workspace instruction.");
+
+  assert.deepEqual(api.daemonSettingsManager(wsDir, agentDir, { attended: true }).getPackages(), []);
+  assert.deepEqual(api.subagentWorkerSettingsManager(wsDir, agentDir).getPackages(), []);
+
+  const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+  await api.workspaceCommand(agentDir, ["access", workspace.id, "full"]);
+  steps.push(reply("Checked"));
+  const turn = await beginTurn({ daemon, workspace }, "untrusted-project-settings");
+  await daemon.llmClient.waitForChatIdle("untrusted-project-settings");
+  assert.equal(turn.owner.of("chat:done")[0].content, "Checked");
+  const chatPayload = JSON.stringify(requests.at(-1));
+  assert.doesNotMatch(chatPayload, new RegExp(systemCanary, "u"));
+  assert.doesNotMatch(chatPayload, new RegExp(appendCanary, "u"));
+
+  unlinkSync(join(wsDir, "AGENTS.md"));
+  writeFileSync(join(wsDir, ".env"), `SECRET=${dotenvCanary}\n`);
+  symlinkSync(".env", join(wsDir, "AGENTS.md"));
+
+  steps.push(reply("Child finished"));
+  const workerEntry = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "app", "subagent-worker.js");
+  const child = fork(workerEntry, [], { cwd: wsDir, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  const events = [];
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  const done = new Promise((resolve, reject) => {
+    child.on("message", (msg) => {
+      events.push(msg);
+      if (msg?.type === "done") resolve();
+      if (msg?.type === "failure") reject(new Error(msg.message));
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => { if (code && !events.some((item) => item?.type === "done")) reject(new Error(`Worker exited ${code}`)); });
+  });
+  child.send({
+    type: "start",
+    agentDir,
+    cwd: wsDir,
+    provider: "cli-test",
+    model: "test",
+    prompt: "Inspect",
+    systemPrompt: "Trusted parent system prompt.",
+    messages: [],
+    tools: [],
+  });
+  await done;
+  await exited;
+  const workerPayload = JSON.stringify(requests.at(-1));
+  assert.match(workerPayload, /Trusted parent system prompt\./u);
+  assert.doesNotMatch(workerPayload, new RegExp(dotenvCanary, "u"));
+  assert.doesNotMatch(workerPayload, new RegExp(systemCanary, "u"));
+  assert.doesNotMatch(workerPayload, new RegExp(appendCanary, "u"));
+});
+
+test("relocating an active workspace behind a symlink mid-turn blocks tools and aborts before the next provider request", async (t) => {
+  const { agentDir, wsDir, relocatedDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+  writeFileSync(join(wsDir, "visible.txt"), "do-not-expose");
+  const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+  await api.workspaceCommand(agentDir, ["access", workspace.id, "ask"]);
+
+  steps.push(callTool("list_dir", { path: "." }), reply("Unreached"));
+  const { owner } = await beginTurn({ daemon, workspace }, "mid-turn-relocate");
+  const approval = await owner.next("chat:approval");
+
+  renameSync(wsDir, relocatedDir);
+  symlinkSync(relocatedDir, wsDir);
+  assert.equal(api.accessFor(agentDir, wsDir), "none");
+  assert.equal(api.accessForWorkspace(agentDir, workspace.id), "none");
+
+  assert.equal(daemon.llmClient.approve(approval.approvalId, "allow", owner.documentId), true);
+  await daemon.llmClient.waitForChatIdle("mid-turn-relocate");
+  assert.equal(owner.of("chat:tool").filter((event) => event.phase === "result").length, 0);
+  assert.equal(requests.length, 1, "revalidation aborts before sending a follow-up request");
+  assert.equal(owner.of("chat:error").length, 1);
+  assert.doesNotMatch(JSON.stringify(requests), /do-not-expose/u);
+});
+
+test("relocating a workspace after transformContext during request preparation blocks provider dispatch", async (t) => {
+  for (const stage of ["convertToLlm", "getAuth", "onPayload"]) {
+    await t.test(`relocation during ${stage}`, async (t) => {
+      const { agentDir, wsDir: rawWsDir, relocatedDir, requests } = await separatedWorkspaceFixture(t);
+      const wsDir = realpathSync(rawWsDir);
+      const runtime = await api.createCliModelRuntime(agentDir);
+      const model = runtime.getModel("cli-test", "test");
+      assert.ok(model);
+      const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+      const instructions = await api.createCliChatSessionInstructions({
+        globalRoot: agentDir,
+        workspaceRoot: wsDir,
+        userDataDir: agentDir,
+        chatId: `prep-${stage}`,
+        revalidate: async () => api.assertCanonicalDirectoryIdentity(pinned),
+      });
+
+      let relocated = false;
+      const relocateWorkspace = () => {
+        if (relocated) return;
+        relocated = true;
+        renameSync(wsDir, relocatedDir);
+        symlinkSync(relocatedDir, wsDir);
+      };
+
+      const settingsManager = api.daemonSettingsManager(wsDir, agentDir, { attended: false });
+      const extensionFactories = [instructions.extension];
+      if (stage === "onPayload") {
+        extensionFactories.push({
+          name: "relocate-on-payload",
+          factory(pi) {
+            pi.on("before_provider_request", (event) => {
+              relocateWorkspace();
+              return event.payload;
+            });
+          },
+        });
+      }
+      const loader = new api.DefaultResourceLoader({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        noContextFiles: true,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        extensionFactories,
+      });
+      await loader.reload();
+      const { session } = await api.createAgentSession({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        modelRuntime: runtime,
+        model,
+        sessionManager: api.SessionManager.inMemory(wsDir),
+        resourceLoader: loader,
+        tools: [],
+      });
+      t.after(() => session.dispose());
+      await session.bindExtensions({ mode: "rpc" });
+      instructions.bindSession(session);
+
+      if (stage === "convertToLlm") {
+        const previousConvert = session.agent.convertToLlm;
+        session.agent.convertToLlm = async (messages) => {
+          relocateWorkspace();
+          return previousConvert(messages);
+        };
+      }
+      if (stage === "getAuth") {
+        const originalGetAuth = runtime.getAuth.bind(runtime);
+        runtime.getAuth = async (...args) => {
+          relocateWorkspace();
+          return originalGetAuth(...args);
+        };
+      }
+
+      await session.prompt("Hello", { expandPromptTemplates: false });
+      assert.equal(relocated, true, `workspace relocation ran during ${stage}`);
+      assert.equal(requests.length, 0, `no provider request sent when workspace relocated during ${stage}`);
+      const lastAssistant = session.messages.findLast((message) => message.role === "assistant");
+      assert.equal(lastAssistant?.stopReason, "error");
+      assert.match(lastAssistant?.errorMessage ?? "", /Workspace folder identity changed|AGENTS instruction root changed/u);
+    });
+  }
+});
+
+test("relocating a workspace before daemon compaction cancels both cached-prefix and isolated compaction with no provider request", async (t) => {
+  await t.test("cached-prefix compaction path", async (t) => {
+    const f = await separatedWorkspaceFixture(t, { anthropic: true, model: { name: "claude-test" } });
+    const { agentDir, wsDir, relocatedDir, daemon, steps, requests, providerId } = f;
+    api.atomicJson(join(agentDir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+    const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+    await api.workspaceCommand(agentDir, ["access", workspace.id, "full"]);
+
+    steps.push(anthropicReply("Hello."));
+    await beginTurn({ daemon, workspace, providerId }, "relocate-cached", { text: "Hello." });
+    await daemon.llmClient.waitForChatIdle("relocate-cached");
+
+    const before = requests.length;
+    steps.push((response) => {
+      renameSync(wsDir, relocatedDir);
+      symlinkSync(relocatedDir, wsDir);
+      anthropicReplyAtContext("Plenty.", 20_000)(response);
+    }, anthropicReply("## Goal\nUnreached summary."));
+    await beginTurn({ daemon, workspace, providerId }, "relocate-cached", { text: "And again.", create: false, streamId: "stream-relocate-cached-2" });
+    await daemon.llmClient.waitForChatIdle("relocate-cached");
+
+    assert.equal(requests.length, before + 1, "only the turn request ran; neither cached-prefix nor isolated compaction sent a request");
+    assert.deepEqual(compactionSummaries(daemon, "relocate-cached"), [], "no compaction summary was stored");
+  });
+
+  await t.test("isolated compaction path", async (t) => {
+    const f = await separatedWorkspaceFixture(t);
+    const { agentDir, wsDir, relocatedDir, daemon, steps, requests, providerId } = f;
+    api.atomicJson(join(agentDir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+    const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+    await api.workspaceCommand(agentDir, ["access", workspace.id, "full"]);
+
+    steps.push(reply("Hello."));
+    await beginTurn({ daemon, workspace, providerId }, "relocate-isolated", { text: "Hello." });
+    await daemon.llmClient.waitForChatIdle("relocate-isolated");
+
+    const before = requests.length;
+    steps.push((response) => {
+      renameSync(wsDir, relocatedDir);
+      symlinkSync(relocatedDir, wsDir);
+      replyAtContext("Plenty.", 30_000)(response);
+    }, reply("## Goal\nUnreached summary."));
+    await beginTurn({ daemon, workspace, providerId }, "relocate-isolated", { text: "And again.", create: false, streamId: "stream-relocate-isolated-2" });
+    await daemon.llmClient.waitForChatIdle("relocate-isolated");
+
+    assert.equal(requests.length, before + 1, "only the turn request ran; isolated compaction sent no request");
+    assert.deepEqual(compactionSummaries(daemon, "relocate-isolated"), [], "no compaction summary was stored");
+  });
+
+  await t.test("stream-dispatch guard blocks compaction during getAuth even without compactWithoutMemoryFacts assertAuthority", async (t) => {
+    const { agentDir, wsDir: rawWsDir, relocatedDir, steps, requests } = await separatedWorkspaceFixture(t);
+    const wsDir = realpathSync(rawWsDir);
+    api.atomicJson(join(agentDir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+    const runtime = await api.createCliModelRuntime(agentDir);
+    const model = runtime.getModel("cli-test", "test");
+    assert.ok(model);
+    const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+    const instructions = await api.createCliChatSessionInstructions({
+      globalRoot: agentDir,
+      workspaceRoot: wsDir,
+      userDataDir: agentDir,
+      chatId: "direct-compact-guard",
+      revalidate: async () => api.assertCanonicalDirectoryIdentity(pinned),
+    });
+
+    const settingsManager = api.daemonSettingsManager(wsDir, agentDir, { attended: false });
+    let sessionRef;
+    let compactHookCalled = false;
+    const loader = new api.DefaultResourceLoader({
+      cwd: wsDir,
+      agentDir,
+      settingsManager,
+      noContextFiles: true,
+      noExtensions: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      extensionFactories: [
+        instructions.extension,
+        {
+          name: "direct-compact",
+          factory(pi) {
+            pi.on("session_before_compact", (event, ctx) => {
+              compactHookCalled = true;
+              return api.compactWithoutMemoryFacts(event, {
+                session: sessionRef,
+                settings: settingsManager,
+                model: ctx.model,
+                toldFacts: new Set(),
+              });
+            });
+          },
+        },
+      ],
+    });
+    await loader.reload();
+    const { session } = await api.createAgentSession({
+      cwd: wsDir,
+      agentDir,
+      settingsManager,
+      modelRuntime: runtime,
+      model,
+      sessionManager: api.SessionManager.inMemory(wsDir),
+      resourceLoader: loader,
+      tools: [],
+    });
+    sessionRef = session;
+    t.after(() => session.dispose());
+    await session.bindExtensions({ mode: "rpc" });
+    instructions.bindSession(session);
+
+    steps.push(reply("First reply"), reply("Second reply"));
+    await session.prompt("First message", { expandPromptTemplates: false });
+    await session.prompt("Second message", { expandPromptTemplates: false });
+    const requestsBeforeCompact = requests.length;
+
+    let relocatedDuringAuth = false;
+    const originalGetAuth = runtime.getAuth.bind(runtime);
+    runtime.getAuth = async (...args) => {
+      if (!relocatedDuringAuth) {
+        relocatedDuringAuth = true;
+        renameSync(wsDir, relocatedDir);
+        symlinkSync(relocatedDir, wsDir);
+      }
+      return originalGetAuth(...args);
+    };
+
+    await assert.rejects(() => session.compact(), /Compaction cancelled/u);
+    assert.equal(compactHookCalled, true, "session_before_compact ran");
+    assert.equal(relocatedDuringAuth, true, "workspace relocated during compaction getAuth");
+    assert.equal(requests.length, requestsBeforeCompact, "stream-dispatch guard sent zero compaction requests");
+  });
+});
+
+test("relocating or revoking a workspace during Advisor request preparation blocks consultation dispatch", async (t) => {
+  for (const mode of ["control", "getAuth", "onPayload"]) {
+    await t.test(`Advisor ${mode}`, async (t) => {
+      const { agentDir, wsDir: rawWsDir, relocatedDir, steps, requests } = await separatedWorkspaceFixture(t);
+      const wsDir = realpathSync(rawWsDir);
+      const runtime = await api.createCliModelRuntime(agentDir);
+      const model = runtime.getModel("cli-test", "test");
+      assert.ok(model);
+      const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+      const instructions = await api.createCliChatSessionInstructions({
+        globalRoot: agentDir,
+        workspaceRoot: wsDir,
+        userDataDir: agentDir,
+        chatId: `advisor-${mode}`,
+        revalidate: async () => api.assertCanonicalDirectoryIdentity(pinned),
+      });
+
+      let relocated = false;
+      const relocateWorkspace = () => {
+        if (relocated) return;
+        relocated = true;
+        renameSync(wsDir, relocatedDir);
+        symlinkSync(relocatedDir, wsDir);
+      };
+
+      let advisorOnPayloadRan = false;
+      if (mode === "onPayload") {
+        const rawProvider = runtime.getProvider("cli-test");
+        assert.ok(rawProvider);
+        const originalProviderStreamSimple = rawProvider.streamSimple.bind(rawProvider);
+        rawProvider.streamSimple = (requestModel, context, options) => {
+          if (JSON.stringify(context).includes("tool-free advisor")) {
+            return originalProviderStreamSimple(requestModel, context, {
+              ...options,
+              onPayload: async (payload, payloadModel) => {
+                advisorOnPayloadRan = true;
+                relocateWorkspace();
+                return options?.onPayload ? await options.onPayload(payload, payloadModel) : undefined;
+              },
+            });
+          }
+          return originalProviderStreamSimple(requestModel, context, options);
+        };
+      }
+
+      const settingsManager = api.daemonSettingsManager(wsDir, agentDir, { attended: true });
+      const loader = new api.DefaultResourceLoader({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        noContextFiles: true,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        // Intentionally omit explicit assertAuthority on Advisor to verify
+        // bindCliModelRuntimeAuthority propagates through ModelRegistry.
+        extensionFactories: [
+          instructions.extension,
+          api.createAdvisorInlineExtension({ agentDir }),
+        ],
+      });
+      await loader.reload();
+      const { session } = await api.createAgentSession({
+        cwd: wsDir,
+        agentDir,
+        settingsManager,
+        modelRuntime: runtime,
+        model,
+        sessionManager: api.SessionManager.inMemory(wsDir),
+        resourceLoader: loader,
+        tools: ["advisor"],
+      });
+      t.after(() => session.dispose());
+      await session.bindExtensions({ mode: "rpc" });
+      instructions.bindSession(session);
+
+      let getAuthCalls = 0;
+      if (mode === "getAuth") {
+        const originalGetAuth = runtime.getAuth.bind(runtime);
+        runtime.getAuth = async (...args) => {
+          getAuthCalls += 1;
+          if (getAuthCalls === 2) relocateWorkspace();
+          return originalGetAuth(...args);
+        };
+      }
+
+      steps.push(
+        callTool("advisor", { providerId: "cli-test", modelId: "test" }),
+        reply("Advisor guidance: stay the course."),
+        reply("Final answer after advisor review."),
+      );
+      await session.prompt("Please consult cli-test/test before answering.", { expandPromptTemplates: false });
+
+      if (mode === "control") {
+        assert.equal(requests.length, 3, "executor, advisor consultation, and final executor reply all ran");
+        assert.match(JSON.stringify(requests[1]), /tool-free advisor/u);
+        return;
+      }
+
+      assert.equal(relocated, true, `workspace relocation ran during Advisor ${mode}`);
+      if (mode === "getAuth") assert.ok(getAuthCalls >= 2, "Advisor credential resolution ran");
+      if (mode === "onPayload") assert.equal(advisorOnPayloadRan, true, "Advisor payload preparation ran");
+      assert.equal(requests.length, 1, `only the initial executor request ran; zero Advisor consultation requests reached the provider during ${mode}`);
+      assert.doesNotMatch(JSON.stringify(requests), /tool-free advisor/u);
+      const lastAssistant = session.messages.findLast((message) => message.role === "assistant");
+      assert.equal(lastAssistant?.stopReason, "error");
+      assert.match(lastAssistant?.errorMessage ?? "", /Workspace folder identity changed|AGENTS instruction root changed/u);
+    });
+  }
+
+  await t.test("extension runtime resolved via resolveRuntimeFromContext blocks caller transformHeaders and onPayload revocation", async (t) => {
+    for (const stage of ["transformHeaders", "onPayload"]) {
+      await t.test(`relocation during ${stage}`, async (t) => {
+        const { agentDir, wsDir: rawWsDir, relocatedDir, requests } = await separatedWorkspaceFixture(t);
+        const wsDir = realpathSync(rawWsDir);
+        const runtime = await api.createCliModelRuntime(agentDir);
+        const pinned = await api.captureCanonicalDirectoryIdentity(wsDir, { requireCanonicalPath: true });
+        api.bindCliModelRuntimeAuthority(runtime, async () => api.assertCanonicalDirectoryIdentity(pinned));
+
+        const resolved = await api.resolveRuntimeFromContext(
+          { modelRegistry: new api.ModelRegistry(runtime) },
+          "cli-test",
+          "test",
+        );
+
+        let relocated = false;
+        const relocateWorkspace = () => {
+          if (relocated) return;
+          relocated = true;
+          renameSync(wsDir, relocatedDir);
+          symlinkSync(relocatedDir, wsDir);
+        };
+
+        const context = normalizeContext({
+          systemPrompt: "tool-free advisor",
+          messages: [{ role: "user", content: [{ type: "text", text: "Review this." }], timestamp: 1 }],
+          tools: [],
+        });
+        const stream = resolved.streams.streamSimple(resolved.model, context, {
+          apiKey: resolved.apiKey,
+          headers: resolved.headers,
+          ...(stage === "transformHeaders"
+            ? { transformHeaders: async (headers) => { relocateWorkspace(); return headers; } }
+            : { onPayload: async (payload) => { relocateWorkspace(); return payload; } }),
+        });
+        const result = await stream.result();
+        assert.equal(relocated, true, `relocation ran during ${stage}`);
+        assert.equal(requests.length, 0, `no provider request sent when workspace relocated during ${stage}`);
+        assert.equal(result.stopReason, "error");
+        assert.match(result.errorMessage ?? "", /Workspace folder identity changed/u);
+      });
+    }
+  });
+
+  await t.test("revoking workspace access during a daemon chat blocks Advisor consultation", async (t) => {
+    const { agentDir, wsDir, daemon, steps, requests } = await separatedWorkspaceFixture(t);
+    const workspace = await api.workspaceCommand(agentDir, ["add", wsDir]);
+    await api.workspaceCommand(agentDir, ["access", workspace.id, "full"]);
+
+    steps.push(
+      (response) => {
+        void api.workspaceCommand(agentDir, ["access", workspace.id, "none"]).then(() => {
+          callTool("advisor", { providerId: "cli-test", modelId: "test" })(response);
+        });
+      },
+      reply("Unreached advisor consultation"),
+      reply("Unreached follow-up"),
+    );
+    const { owner } = await beginTurn({ daemon, workspace }, "advisor-revoke-daemon", {
+      text: "Consult cli-test/test",
+    });
+    await daemon.llmClient.waitForChatIdle("advisor-revoke-daemon");
+
+    assert.equal(requests.length, 1, "only the initial turn request ran; Advisor sent no consultation request");
+    assert.doesNotMatch(JSON.stringify(requests), /tool-free advisor/u);
+    assert.equal(owner.of("chat:error").length, 1);
+  });
+});
+
+

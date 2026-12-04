@@ -20,7 +20,7 @@ computer, and the tools a Bot uses inside it.
   Computers & VMs → Bot computers explains why and offers nothing to set up.
 - **Not on Intel Macs or Linux hosts.** The `botComputers` platform capability
   (`main/services/host-platform-capabilities.ts`) is true only on darwin with
-  arm64. Elsewhere the Settings page, its search entry and the Bot Advanced tab's
+  arm64. Elsewhere the Settings page, its search entry and the Bot Settings tab's
   Computer section do not appear, the `botComputers:*` IPC handlers are not
   registered, and no Lume code runs. Computer Use, which controls the person's
   own Mac, is separate and keeps its own availability.
@@ -45,7 +45,7 @@ computers:
    *"Bot computers now run Linux. Your Mac computers were removed and freed N GB. Set up to continue."*
 
 Once you choose **Set up** in Settings, the next time any migrated Bot uses its
-computer (or you open its Computer tab), Aiden clones a fresh Linux computer
+computer (or you open its Computer view), Aiden clones a fresh Linux computer
 from the new base automatically.
 
 ## Setup
@@ -89,7 +89,7 @@ from the new base automatically.
      starts it as a `systemd --user` service, and probes element control,
    - Shuts the base down cleanly, deletes the temporary seed ISO, and deletes
      the verified Debian download. No manual permission prompts are needed.
-4. **Give a Bot a computer.** In the Bot's Advanced tab, **Computer → Give a
+4. **Give a Bot a computer.** In the Bot's Settings tab, **Computer → Give a
    computer** assigns the Bot according to Settings → Computers & VMs → **Default
    for new Bots**: by default **Shared computer** (`aiden-vm-shared`, lazily
    cloned once from the base and shared across Bots through a FIFO queue), or a
@@ -139,7 +139,7 @@ interrupted while it was being made is marked for **Reset**.
   or can be switched to **New computer for each Bot** (`"dedicated"`). Multiple
   Bots assigned to **Shared computer** share a single running Linux VM (so five
   Bots on the shared computer count as one running VM toward your running limit).
-- **Selecting or creating a computer.** In a Bot's Advanced tab → **Computer**,
+- **Selecting or creating a computer.** In a Bot's Settings tab → **Computer**,
   pick **Off**, **Shared computer**, any existing Linux VM, or **+ New computer**
   to clone a fresh dedicated VM from the base. Switching a Bot onto a VM that
   already has other Bots asks for confirmation first, and switching away from a
@@ -153,7 +153,7 @@ interrupted while it was being made is marked for **Reset**.
   (**Change computer?**) showing the computer name and any Bots already on it.
 - **FIFO turn queue & human takeover.** When two Bots share a Linux VM and both
   try to act at once, Aiden serializes their `computer` and `computer_shell`
-  calls through a FIFO queue. The Computer tab displays the assigned computer
+  calls through a FIFO queue. The Computer view displays the assigned computer
   name and a status banner when another Bot holds the VM or is waiting in line;
   cancelling a queued Bot removes it cleanly from the queue. Stopping a shared
   VM from a Bot's profile warns when other Bots use it or hold the lease. Taking
@@ -171,7 +171,7 @@ interrupted while it was being made is marked for **Reset**.
     per-Bot subfolders at `bots/<botDir>/` (`~/Bots/<botDir>` for `lume` and
     `~/bots/<botDir>` for `aiden-bot`). Note that this VM-level directory is
     separate from each Bot's `<botHome>/Computer/` folder and is not shown in
-    the Bot's Files panel.
+    the Bot's Library tab.
   - Legacy per-Bot VMs (`aiden-bot-*`) mount `<botHome>/Computer/` the same way.
   - `computer_shell` starts in the calling Bot's own `~/bots/<botDir>` folder by
     default while `~/Shared` sits right beside it. Deleting a Bot disconnects it
@@ -222,25 +222,26 @@ interrupted while it was being made is marked for **Reset**.
   Reset. It never stops a computer this launch is already starting or using, or
   the base while Set up builds it. A Mac that never chose Set up runs no Lume
   at startup.
-- **Shared starts:** when a Bot's tool call, a routine and the Computer tab all
-  need the same computer while it starts, they share one start. Closing the tab
-  gives up only the tab's wait; the start stops only when nobody needs it.
+- **Shared starts:** when a Bot's tool call, a routine and the Computer view all
+  need the same computer while it starts, they share one start. Closing the view
+  gives up only the view's wait; the start stops only when nobody needs it.
 - **Guests are Linux (Debian 13 + XFCE) only.** If a Bot needs a Mac-only app
   (Safari, Keynote, Xcode, Messages), use **Computer Use** on your Mac with
   your approval instead.
 
 ## Seeing and taking over
 
-While a Bot has a computer, its chat's Bot panel has a **Computer** tab. The
-tab never appears where Bot computers are unavailable (Intel Macs and Linux
-hosts), and it goes away when the computer is removed.
+While a Bot has a computer, its chat's Bot panel shows a **Computer** card in
+Activity that opens the **Computer** view. The card and view never appear where
+Bot computers are unavailable (Intel Macs and Linux hosts), and they go away
+when the computer is removed.
 
-- **Opening the tab.** Switching to Computer starts a stopped computer and
-  shows "Starting Ada's computer…" until its screen appears. A Computer tab
+- **Opening the view.** Clicking the Computer card starts a stopped computer and
+  shows "Starting Ada's computer…" until its screen appears. A Computer view
   that was open when Aiden last quit shows **Start** instead, so launching
   Aiden never starts a computer. A computer that is waiting for a place,
-  stopping, or was interrupted while it was being made says so in the tab.
-- **The screen.** The tab shows the computer's screen live, with the Bot's
+  stopping, or was interrupted while it was being made says so in the view.
+- **The screen.** The view shows the computer's screen live, with the Bot's
   avatar where it last pointed and a line saying what the Bot is doing. Frames
   are JPEG, at most about 10 a second and at most 2,560 pixels wide. A computer
   someone is watching counts as in use, so it is not stopped for being idle or
@@ -267,20 +268,20 @@ hosts), and it goes away when the computer is removed.
   the screen in plain text is in that capture, and captures use the screen
   even with element control on. Close or clear it before you give the
   computer back.
-- **The screen never starts it.** In the tab, only Start or switching to
+- **The screen never starts it.** In the view, only Start or switching to
   Computer starts a stopped computer. The live screen connects only to a
   computer that is running at that moment, so a stop that lands just as the
   screen opens leaves the computer off.
 - **Using it.** While you control it, clicks, drags, keys and scrolling on the
   focused screen go to the computer. Tab, Shift-Tab and Command shortcuts stay
   with Aiden, so the keyboard can always leave the screen. Giving it back, or
-  closing the tab, lets go of any key or button still held down.
+  closing the view, lets go of any key or button still held down.
 - **Float over chat** moves the screen into the floating player over the chat,
   with Take over or Give back in its header. Drag or resize it like the
   Simulator's player; **Dock** (or Escape anywhere but the screen) puts it back
-  in the tab.
-- **Only on this Mac.** The screen reaches the tab through a viewer that
-  listens on `127.0.0.1` only, from the first time a Computer tab asks for it,
+  in the view.
+- **Only on this Mac.** The screen reaches the view through a viewer that
+  listens on `127.0.0.1` only, from the first time a Computer view asks for it,
   behind short-lived grants like the Simulator viewer's. The screen-sharing
   password never leaves Aiden's main process, and the screen is not offered to
   Aiden Remote.
@@ -334,7 +335,7 @@ Aiden's data folder for owner-Mac debugging. Delete recordings afterwards.
 
 ## Removal
 
-- **Remove** in a Bot's Advanced tab disconnects the Bot from the shared
+- **Remove** in a Bot's Settings tab disconnects the Bot from the shared
   computer (leaving the shared VM intact for other Bots and removing that Bot's
   `bots/<botDir>/` subfolder on the shared computer) or stops and deletes a
   dedicated VM that only that Bot uses. Deleting a sole-assigned pool VM
@@ -368,7 +369,7 @@ Everything lives under `bot-computers/` in Aiden's data folder
 
 - **Offered when.** A Bot gets its computer's tools when its access includes
   **Bot computer** (Full access includes it once Bot computers are set up) and
-  it has been given a computer in its Advanced tab. Neither is offered on Linux
+  it has been given a computer in its Settings tab. Neither is offered on Linux
   or Intel Macs, or to a Bot without a computer of its own. The `computer` tool
   is separate from `computer_use`: Computer Use drives the person's Mac, while
   `computer` drives only the Bot's own Linux virtual machine.
@@ -472,7 +473,7 @@ Bot computers on this Mac, a computer given to the Bot, and an attended turn.
   separate shell user (`sudo -n /usr/bin/pkill -KILL -u aiden-bot`), stops the
   guest driver (`systemctl --user stop cua-driver.service`, removes
   `cua-driver.enabled` and the socket), opens the site in Chromium inside the
-  XFCE session (`DISPLAY=:0 chromium <origin>`), and brings the Computer tab
+  XFCE session (`DISPLAY=:0 chromium <origin>`), and brings the Computer view
   forward. If any of that fails, nothing opens and the Bot gets its computer
   back.
 - **Isolation during sign-in.** Because `computer_shell` runs as the separate

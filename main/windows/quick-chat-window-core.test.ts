@@ -12,6 +12,7 @@ import {
 } from "./quick-chat-window-core.js";
 import { isTrustedQuickChatSender } from "./quick-chat-window-security.js";
 import { canPositionFloatingWindow } from "./pill-window-platform.js";
+import { setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
 import {
   parseQuickChatExpandRequest,
   parseQuickChatWindowMode,
@@ -240,4 +241,29 @@ test("external hide resets starter-popover back to compact starter while preserv
     }),
     { mode: "starter", applyResize: true },
   );
+});
+
+test("setAuxiliaryBackgroundThrottling toggles throttling only on live windows and webContents", () => {
+  const writes: boolean[] = [];
+  let winDestroyed = false;
+  let wcDestroyed = false;
+  const win = {
+    isDestroyed: () => winDestroyed,
+    webContents: {
+      isDestroyed: () => wcDestroyed,
+      setBackgroundThrottling: (allowed: boolean) => {
+        writes.push(allowed);
+      },
+    },
+  };
+
+  assert.equal(setAuxiliaryBackgroundThrottling(null, true), false);
+  assert.equal(setAuxiliaryBackgroundThrottling(win, false), true);
+  assert.equal(setAuxiliaryBackgroundThrottling(win, true), true);
+  wcDestroyed = true;
+  assert.equal(setAuxiliaryBackgroundThrottling(win, false), false);
+  wcDestroyed = false;
+  winDestroyed = true;
+  assert.equal(setAuxiliaryBackgroundThrottling(win, false), false);
+  assert.deepEqual(writes, [false, true]);
 });

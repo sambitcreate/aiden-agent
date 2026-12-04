@@ -7,6 +7,7 @@
 // registers them under the same channels.
 import type { IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
+import { asString } from "../shared/guards.js";
 import {
   appendReconciliationFailureMessage,
   MAX_MODEL_ID_BYTES,
@@ -15,6 +16,7 @@ import {
   MAX_PROVIDER_ID_CHARS,
 } from "../../renderer/shared/chat-message-contract.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
+import { chatRunsDesignApps } from "../../renderer/shared/design-app.js";
 import {
   isGenerationThinkingLevel,
   type GenerationThinkingLevel,
@@ -36,13 +38,6 @@ import { countBucket } from "../services/analytics/analytics-sanitize.js";
 import { chatForRenderer } from "../services/visible-chat-projection.js";
 import type { WorkspaceMutationGate } from "../services/workspace-mutation-gate.js";
 import { parseChatAppend } from "./chat-append-params.js";
-
-export function asString(value: unknown, name: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`Expected non-empty string for "${name}".`);
-  }
-  return value;
-}
 
 function boundedId(value: unknown, name: string, maxChars: number, maxBytes: number): string {
   const text = asString(value, name);
@@ -78,7 +73,8 @@ export interface RendererChatMutationDeps {
   chatStore: Pick<
     ReturnType<typeof createChatStore>,
     "get" | "appendMessage" | "setComputerUsePendingContinue"
-  >;
+  > &
+    Partial<Pick<ReturnType<typeof createChatStore>, "getWithImageReferences">>;
   chatApplicationService: Pick<
     ReturnType<typeof createChatApplicationService>,
     "rename" | "setModelSelection" | "setDesignMode" | "remove"
@@ -108,6 +104,16 @@ export interface RendererChatMutationDeps {
   skillRegistry: { resolveFresh: Parameters<typeof commitSkillInvocationForAppend>[1]["resolveFresh"] };
   assertChatAccess?: (event: IpcMainInvokeEvent, chatId: string) => void;
   onChatRemoved?: (event: IpcMainInvokeEvent, chatId: string) => void;
+  /**
+   * Design mode's live apps (2b, D4): turning design mode on starts the
+   * workspace's app for the window that turned it on, which shows the run-app
+   * card first. Only while live apps are enabled, and only from that window's
+   * main frame; a failure here never fails the toggle.
+   */
+  designApp?: {
+    enabled(): boolean;
+    entered(input: { chatId: string; workspaceId: string; owner: RendererDocumentOwner }): void;
+  };
 }
 
 export function createRendererChatMutationHandlers(deps: RendererChatMutationDeps) {
@@ -128,6 +134,10 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
     designModeEnabled,
     broadcastDesignModeChanged,
   } = deps;
+  const getChatWithReferences = (chatId: string) =>
+    chatStore.getWithImageReferences
+      ? chatStore.getWithImageReferences(chatId)
+      : chatStore.get(chatId);
   return {
     rename: async (_event: IpcMainInvokeEvent, id: unknown, title: unknown) => {
       await chatApplicationService.rename(asString(id, "id"), asString(title, "title"), {
@@ -159,7 +169,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
       ),
 
     /** Turn design mode on or off for one chat, then tell every window. */
-    setDesignMode: async (_event: IpcMainInvokeEvent, id: unknown, enabled: unknown, source: unknown) => {
+    setDesignMode: async (event: IpcMainInvokeEvent, id: unknown, enabled: unknown, source: unknown) => {
       const chatId = asString(id, "id");
       if (typeof enabled !== "boolean") throw new Error('Expected a boolean for "enabled".');
       if (!designModeEnabled()) throw new Error("Design mode is not available.");
@@ -174,6 +184,15 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
       broadcastDesignModeChanged({ chatId, designMode: enabled });
       if (wasOn === false && enabled) reportAnalyticsEvent("design_mode_entered", { source: designModeEntrySource(source) });
       else if (wasOn === true && !enabled) reportAnalyticsEvent("design_mode_exited", {});
+      // The designApp:* channels' guard: a Bot's or a feature-owned chat never starts an app.
+      if (chatRunsDesignApps(chat) && wasOn === false && enabled && deps.designApp?.enabled()) {
+        try {
+          const owner = rendererDocumentOwner(event, () => new Error("Active renderer required."));
+          deps.designApp.entered({ chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId), owner });
+        } catch {
+          // A subframe or a window already gone starts nothing; the toggle itself succeeded.
+        }
+      }
       return chat;
     },
 
@@ -184,7 +203,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
     remove: async (event: IpcMainInvokeEvent, id: unknown) => {
       const chatId = asString(id, "id");
       deps.assertChatAccess?.(event, chatId);
-      const chat = await chatStore.get(chatId);
+      const chat = await getChatWithReferences(chatId);
       const result = chat?.botId && hostPlatformCapabilities().bots
         ? await botApplicationService.deleteChat({ botId: chat.botId, chatId })
         : await chatApplicationService.remove(chatId, { rejectFeatureOwned: true });
@@ -252,7 +271,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
             );
           }
           const authoritativeChat = skillReference
-            ? await chatStore.get(chatId)
+            ? await getChatWithReferences(chatId)
             : undefined;
           if (skillReference && !authoritativeChat) {
             throw new Error("This chat is no longer available.");
@@ -320,7 +339,7 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
                     rejectFeatureOwned: true,
                   },
                 ),
-              recover: () => chatStore.get(chatId),
+              recover: () => getChatWithReferences(chatId),
             });
           const chat = skillReference
             ? await commitSkillInvocationForAppend(

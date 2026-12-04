@@ -9,6 +9,11 @@ import { captureAnalyticsEvents } from "./analytics/test-support.js";
 import { compileAum } from "../../renderer/shared/aiden-ui/compile.js";
 import { AIDEN_UI_CATALOG_VERSION } from "../../renderer/shared/aiden-ui/types.js";
 import { DesignGrantRegistry } from "./design-canvas/grants.js";
+import { createDesignWorkspaceCleanup } from "./design-canvas/cleanup.js";
+import { createDesignCanvasLoader } from "./design-canvas/lazy-main.js";
+import { DesignCanvasStore } from "./design-canvas/store.js";
+import { DesignCanvasViews } from "./design-canvas/views.js";
+import { emptyDesignCanvas } from "../../renderer/shared/design-canvas/schema.js";
 import { createScratchWorkspaceDirectory } from "./scratch-workspace.js";
 import { WorkspaceArtifactStore } from "./workspace-artifacts/store.js";
 import { ApprovalRuleBook, memoryApprovalRuleStore } from "./approval-rules/store.js";
@@ -225,6 +230,66 @@ test("shared workspace removal never unregisters a managed worktree", async () =
   await assert.rejects(application.service.remove("workspace-1"), /Delete worktree/u);
 });
 
+test("shared workspace removal cancels and restores schedules only after passing the managed-worktree guard", async () => {
+  const application = fixture({ existing: workspace({ permission: "ask" }) });
+  const tracked: string[] = [];
+  const service = createWorkspaceApplicationService({
+    ...application.deps,
+    trackDesignOperation: async (work) => {
+      tracked.push("enter");
+      try {
+        return await work();
+      } finally {
+        tracked.push("exit");
+      }
+    },
+    configStore: {
+      ...application.deps.configStore,
+      removeWorkspace: async () => {
+        application.events.push("remove-record-fail");
+        throw new Error("disk error");
+      },
+    },
+  });
+
+  await assert.rejects(service.remove("workspace-1"), /disk error/u);
+  assert.deepEqual(application.events, [
+    "close-terminal",
+    "close-browser",
+    "cancel-generations",
+    "cancel-schedules",
+    "remove-record-fail",
+    "resume-schedules",
+  ]);
+  assert.deepEqual(tracked, ["enter", "exit"]);
+});
+
+test("shared workspace removal registers tracking synchronously before its first await", async () => {
+  const application = fixture({ existing: workspace({ permission: "ask" }) });
+  let loadCalls = 0;
+  const loader = createDesignCanvasLoader({
+    loadModule: async () => {
+      loadCalls += 1;
+      return { designCanvasViews: new DesignCanvasViews() };
+    },
+  });
+  const service = createWorkspaceApplicationService({
+    ...application.deps,
+    trackDesignOperation: (work) => loader.track(work),
+  });
+
+  // Call remove without awaiting and check beginShutdown in the same synchronous turn.
+  const removePromise = service.remove("workspace-1");
+  assert.equal(
+    loader.beginShutdown(),
+    true,
+    "workspace remove must start tracking synchronously on admission",
+  );
+  await removePromise;
+  assert.equal(await loader.flushForShutdown({ drainBudgetMs: 1_000 }), false);
+  assert.equal(loadCalls, 0);
+});
+
 test("scratch creation marks the workspace as scratch, and folder or named workspaces are not", async () => {
   const application = fixture({ existing: null });
   const scratch = await application.service.createScratch();
@@ -377,6 +442,60 @@ test("removing a workspace ends the design grants on its folder and no others", 
   assert.notEqual(designGrants.resolve(elsewhere), null);
 });
 
+test("removing a workspace forgets its design apps, and a failure there still deletes the canvas", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-workspace-remove-apps-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const canvases = path.join(root, "canvases");
+  const store = new DesignCanvasStore({ root: () => canvases });
+  const views = new DesignCanvasViews({ root: () => path.join(root, "views") });
+  await store.save("workspace-1", emptyDesignCanvas(), 0);
+  const forgotten: string[] = [];
+  const application = fixture();
+  (application.deps as { designCanvas?: unknown }).designCanvas = createDesignWorkspaceCleanup({
+    store,
+    views,
+    apps: { forgetWorkspace: async (workspaceId) => void forgotten.push(workspaceId) },
+  });
+  await application.service.remove("workspace-1");
+  assert.deepEqual(forgotten, ["workspace-1"]);
+
+  await store.save("workspace-1", emptyDesignCanvas(), 0);
+  const failing = fixture();
+  (failing.deps as { designCanvas?: unknown }).designCanvas = createDesignWorkspaceCleanup({
+    store,
+    views,
+    apps: { forgetWorkspace: async () => { throw new Error("stop failed"); } },
+  });
+  await failing.service.remove("workspace-1");
+  assert.ok(failing.events.includes("remove-record"));
+  assert.deepEqual((await fs.readdir(canvases)).filter((name) => name.startsWith("workspace")), []);
+});
+
+test("removing a workspace deletes its design canvas, the copies set aside as corrupt, and its chats' views", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-workspace-remove-canvas-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const canvases = path.join(root, "canvases");
+  const store = new DesignCanvasStore({ root: () => canvases });
+  const views = new DesignCanvasViews({ root: () => path.join(root, "views") });
+  await store.save("workspace-1", emptyDesignCanvas(), 0);
+  await store.save("workspace-2", emptyDesignCanvas(), 0);
+  await fs.writeFile(path.join(canvases, "workspace-1.json.corrupt-1"), "{");
+  await views.report("chat-1", "workspace-1", { pageId: "page-1", viewport: { x: 0, y: 0, zoom: 1 } }, 0);
+  await views.flush();
+  const application = fixture();
+  (application.deps as { designCanvas?: unknown }).designCanvas = createDesignWorkspaceCleanup({ store, views });
+  await application.service.remove("workspace-1");
+  assert.deepEqual((await fs.readdir(canvases)).filter((name) => name.startsWith("workspace")), ["workspace-2.json"]);
+  assert.deepEqual(await fs.readdir(path.join(root, "views")), []);
+  assert.equal(await views.get("chat-1", "workspace-1"), undefined);
+
+  // A cleanup that fails is logged; the workspace is still removed.
+  const failing = fixture();
+  (failing.deps as { designCanvas?: unknown }).designCanvas = { removeWorkspace: async () => { throw new Error("disk failed"); } };
+  await failing.service.remove("workspace-1");
+  assert.ok(failing.events.includes("remove-record"));
+});
+
 async function noWorkspaceFixture(t: { after(fn: () => Promise<void>): void }, initial: Workspace[]) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-no-workspace-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -514,6 +633,21 @@ test("a paired device's chat in a No workspace folder that holds another chat ge
   assert.equal(app.registry.has("released-home"), false);
 });
 
+test("a hidden folder made for a chat moving to No workspace is not handed to a phone's new chat before the move lands", async (t) => {
+  const app = await noWorkspaceFixture(t, []);
+  const held = await app.service.reserveNewNoWorkspace();
+  assert.equal(held.workspace.noWorkspace, true);
+  // Empty, so a phone lists it; its new chat still gets a folder of its own.
+  const phone = await app.service.reserveNoWorkspaceChat(held.workspace.id);
+  assert.notEqual(phone.workspaceId, held.workspace.id);
+  phone.release();
+  held.release();
+  // A move that never landed leaves it free again (and releasable).
+  const later = await app.service.reserveNoWorkspaceChat(held.workspace.id);
+  assert.equal(later.workspaceId, held.workspace.id);
+  later.release();
+});
+
 test("private workspace assignment excludes concurrent drafts and forks until commit settles", async (t) => {
   const app = await noWorkspaceFixture(t, [workspace({ id: "home", folderPath: "/data/chat-folders/home", noWorkspace: true, permission: "none" })]);
   const [first, second] = await Promise.all([
@@ -646,4 +780,171 @@ test("a grant and a settings change that cross never lose the grant", async () =
   };
   await assert.rejects(service.update("workspace-1", { name: "Mine" }), /changed/u);
   assert.deepEqual(current.macGrants, { files: true, shell: true });
+});
+
+test("a workspace whose folder went missing can point at another folder and keeps its id and settings", async () => {
+  const application = fixture({
+    existing: workspace({ folderPath: "/Users/me/old", permission: "full", memoryEnabled: false }),
+  });
+  const refreshed: Array<{ id: string; folderPath?: string; previous: string }> = [];
+  const revokedRoots: string[] = [];
+  const forgottenApps: Array<{ workspaceId: string; folderPath?: string }> = [];
+  const removedCanvases: string[] = [];
+  const forgottenToolApprovals: string[] = [];
+  Object.assign(application.deps, {
+    folderMissing: async (current: Workspace) => current.folderPath === "/Users/me/old",
+    realpath: async (value: string) => value.replace("/link/", "/Users/me/"),
+    designGrants: { revokeRoot: (root: string) => revokedRoots.push(root) },
+    designCanvas: {
+      removeWorkspace: async (workspaceId: string) => void removedCanvases.push(workspaceId),
+      forgetWorkspaceApps: async (workspaceId: string, folderPath?: string) =>
+        void forgottenApps.push({ workspaceId, folderPath }),
+    },
+    toolApprovalRules: {
+      forgetWorkspace: async (workspaceId: string) => {
+        forgottenToolApprovals.push(workspaceId);
+      },
+    },
+    afterFolderChanged: async (saved: Workspace, previous: string) => {
+      refreshed.push({ id: saved.id, folderPath: saved.folderPath, previous });
+    },
+    beginFolderMemoryMove: async (workspaceId: string, previous: string, next: string) => {
+      application.events.push(`memory-intent ${workspaceId} ${previous} -> ${next}`);
+      return { finish: async (savedRecord: boolean) => { application.events.push(`memory-finish saved=${savedRecord}`); } };
+    },
+  });
+
+  const saved = await application.service.changeMissingFolder("workspace-1", "/link/new");
+
+  // The canonical folder is saved; access and memory choices stay as they were.
+  assert.equal(saved.id, "workspace-1");
+  assert.equal(saved.folderPath, "/Users/me/new");
+  assert.equal(saved.permission, "full");
+  assert.equal(saved.memoryEnabled, false);
+  // Everything still aimed at the old folder stops before the record changes.
+  // The memory keyed by the folder is promised to the new one before the save
+  // and moved once it lands.
+  assert.deepEqual(application.events, [
+    "close-terminal",
+    "close-browser",
+    "cancel-generations",
+    "memory-intent workspace-1 /Users/me/old -> /Users/me/new",
+    "save",
+    "memory-finish saved=true",
+  ]);
+  assert.deepEqual(revokedRoots, ["/Users/me/old"]);
+  assert.deepEqual(forgottenApps, [{ workspaceId: "workspace-1", folderPath: "/Users/me/old" }]);
+  assert.deepEqual(removedCanvases, []);
+  assert.deepEqual(forgottenToolApprovals, ["workspace-1"]);
+  assert.deepEqual(refreshed, [{ id: "workspace-1", folderPath: "/Users/me/new", previous: "/Users/me/old" }]);
+
+  // Now present, so a second change is refused.
+  await assert.rejects(
+    () => application.service.changeMissingFolder("workspace-1", "/Users/me/other"),
+    /still there/u,
+  );
+});
+
+test("changing a missing folder clears remembered workspace tool approval rules while preserving peers and Bot rules", async () => {
+  const {
+    emptyToolApprovalRulesDocument,
+    ToolApprovalRuleBook,
+    toolApprovalRuleTarget,
+  } = await import("./tool-approval-rules.js");
+  let doc = emptyToolApprovalRulesDocument();
+  const book = new ToolApprovalRuleBook(
+    {
+      load: async () => structuredClone(doc),
+      update: async (mutation) => {
+        const draft = structuredClone(doc);
+        const result = await mutation(draft);
+        doc = draft;
+        return result;
+      },
+    },
+    () => new Date("2026-12-01T00:00:00.000Z"),
+    undefined,
+    { knownBot: async () => true },
+  );
+  const oldIdentity = { lexical: "/Users/me/old", canonical: "/Users/me/old", device: "1", inode: "10", birthtime: "100" };
+  const otherIdentity = { lexical: "/Users/me/other", canonical: "/Users/me/other", device: "1", inode: "20", birthtime: "200" };
+  const ws1Target = toolApprovalRuleTarget("run_command", { command: "npm test" }, "workspace-1", oldIdentity)!;
+  const ws1ChatTarget = toolApprovalRuleTarget("edit_file", { path: "src/app.ts" }, "workspace-1", oldIdentity)!;
+  const ws2Target = toolApprovalRuleTarget("run_command", { command: "npm test" }, "workspace-2", otherIdentity)!;
+  await book.grant("always", "chat-1", ws1Target, "Old");
+  await book.grant("chat", "chat-1", ws1ChatTarget);
+  await book.grant("always", "chat-2", ws2Target, "Other");
+  await book.grantBot("bot:ada", { kind: "connection", serverId: "gcal", tool: "create_event" }, "Calendar", "op-1");
+
+  const application = fixture({
+    existing: workspace({ id: "workspace-1", folderPath: "/Users/me/old", permission: "ask" }),
+  });
+  Object.assign(application.deps, {
+    folderMissing: async (current: Workspace) => current.folderPath === "/Users/me/old",
+    toolApprovalRules: book,
+  });
+
+  await application.service.changeMissingFolder("workspace-1", "/Users/me/new");
+
+  assert.equal(await book.match("chat-1", ws1Target), undefined);
+  assert.equal(await book.match("chat-1", ws1ChatTarget), undefined);
+  assert.deepEqual((await book.list()).map((rule) => rule.workspaceId), ["workspace-2"]);
+  assert.equal(await book.match("chat-2", ws2Target), "always");
+  assert.equal((await book.listBot()).length, 1);
+});
+
+test("a folder change whose memory move cannot be recorded leaves the workspace on its old folder", async () => {
+  const application = fixture({ existing: workspace({ folderPath: "/Users/me/old" }) });
+  Object.assign(application.deps, {
+    folderMissing: async () => true,
+    beginFolderMemoryMove: async () => {
+      throw new Error("disk full");
+    },
+  });
+  await assert.rejects(() => application.service.changeMissingFolder("workspace-1", "/Users/me/new"), /disk full/u);
+  assert.deepEqual(application.saved, []);
+});
+
+test("changing a missing folder refuses Aiden's own folders, a folder in use and a file", async () => {
+  const missingEverywhere = {
+    folderMissing: async () => true,
+    beginFolderMemoryMove: async () => {
+      throw new Error("a refused change must not touch memory");
+    },
+  };
+
+  for (const managed of [
+    workspace({ folderPath: "/hidden/chat", noWorkspace: true }),
+    workspace({
+      folderPath: "/repo-worktrees/feature",
+      managedWorktree: { worktreePath: "/repo-worktrees/feature" } as Workspace["managedWorktree"],
+    }),
+  ]) {
+    const application = fixture({ existing: managed });
+    Object.assign(application.deps, missingEverywhere);
+    await assert.rejects(() => application.service.changeMissingFolder("workspace-1", "/Users/me/new"), /Aiden manages/u);
+    assert.deepEqual(application.saved, []);
+    assert.deepEqual(application.events, []);
+  }
+
+  const taken = fixture({ existing: workspace({ folderPath: "/Users/me/old" }) });
+  Object.assign(taken.deps, missingEverywhere, {
+    configStore: {
+      ...taken.deps.configStore,
+      listWorkspaces: async () => [
+        workspace({ folderPath: "/Users/me/old" }),
+        workspace({ id: "workspace-2", folderPath: "/Users/me/other" }),
+      ],
+    },
+  });
+  await assert.rejects(() => taken.service.changeMissingFolder("workspace-1", "/Users/me/other"), /already registered/u);
+  assert.deepEqual(taken.saved, []);
+  // A refused change leaves the workspace's terminals, browser and replies running.
+  assert.deepEqual(taken.events, []);
+
+  const file = fixture({ existing: workspace({ folderPath: "/Users/me/old" }) });
+  Object.assign(file.deps, missingEverywhere, { stat: async () => ({ isDirectory: () => false }) });
+  await assert.rejects(() => file.service.changeMissingFolder("workspace-1", "/Users/me/notes.txt"), /Choose a folder/u);
+  assert.deepEqual(file.saved, []);
+  assert.deepEqual(file.events, []);
 });

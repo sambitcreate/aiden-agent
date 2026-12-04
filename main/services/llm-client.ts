@@ -20,7 +20,7 @@ import { usageLimits } from "./usage-limit-main.js";
 import { withUsageLimitWait } from "./usage-limit-stream.js";
 import { spending } from "./spending-main.js";
 import { createSpendingMeter, spendCounts } from "./spending-service.js";
-import { parseApprovalModel, type MacGrantClass } from "../../renderer/shared/approval-mode.js";
+import { parseApprovalModel, type ApprovalMode, type MacGrantClass } from "../../renderer/shared/approval-mode.js";
 import { currentWorkspaceApproval, generationApprovalPolicy, legacyAccessOf, runJudgeAvailable } from "./approval-gate/run-approval.js";
 import { CHAT_AUDIENCE_PROMPT_LIFETIME_MS } from "./chat-orchestration/audience.js";
 import { ownerRequestText, RunTaint, runTaintHistoryOfRun, runTaintPersonText, toolResultSaysOutside } from "./approval-gate/run-taint.js";
@@ -87,6 +87,7 @@ import { CHILD_CHATS_TOOL_NAME, SUBMIT_RESULT_TOOL_NAME, childChatsEnabled } fro
 import { webFetchService } from "./web-fetch-main.js";
 import { createVisionAnalysisTool, INSPECT_IMAGE_TOOL_NAME } from "./vision-analysis-tool.js";
 import {
+  APPROVAL_TOOL_NAMES,
   buildPinnedCodingTools,
   summarizeToolCall,
   writeWorkspaceBinaryFile,
@@ -277,9 +278,14 @@ import {
 } from "./tool-approval.js";
 import { botApprovals } from "./bot-runtime/bot-approvals-main.js";
 import {
-  SCOPED_APPROVAL_OFFER,
+  assertToolApprovalWorkspace,
+  assertWorkspaceApprovalIdentity,
+  captureWorkspaceApprovalIdentity,
   MAC_GRANT_OFFER,
+  sameWorkspaceApprovalIdentity,
+  SCOPED_APPROVAL_OFFER,
   type ToolApprovalRuleTarget,
+  type WorkspaceApprovalIdentity,
 } from "./tool-approval-rules.js";
 import { toolApprovalRules } from "./tool-approval-rules-main.js";
 import { chatMessageToPiMessage, chatUserTextWithAttachments } from "./generation-messages.js";
@@ -422,6 +428,7 @@ import {
 } from "./skill-invocation-turn.js";
 import { SLASH_LIMITS } from "../../renderer/shared/slash-commands.js";
 import { ChatDeletionGate } from "./chat-deletion-gate.js";
+import * as llmTurnGates from "./llm-turn-gates-main.js";
 import {
   authoritativeChatGenerationMode,
   authoritativeChatWorkspaceId,
@@ -440,6 +447,9 @@ import { createChatOwedTurns, type OwedTurnPlan } from "./chat-owed-turns.js";
 import { owedTurnStartRequest, type OwedTurnContext } from "./chat-owed-turn-start.js";
 import { goalTurnHooks } from "./goal/goal-turn-hooks.js";
 import { createOwedTurnPrompts, withPromptLifetime, type OwedTurnPromptLifetime } from "./chat-owed-turn-prompts.js";
+import { SubagentChatBatch } from "./subagents/subagent-chat-batch.js";
+import { loadHelperConversation } from "./subagents/subagent-follow-up.js";
+import { persistedChatReferencesSubagentRun } from "./chat-workspace-authority.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import { btwOperationRegistry, btwService } from "./rpiv-btw/service.js";
 import { createPiCodemodeTool } from "./pi-codemode.js";
@@ -583,20 +593,67 @@ import { DesktopLiveStreamAccumulator } from "./desktop-stream-handoff.js";
 import { desktopHandoffTickets } from "./desktop-stream-handoff-main.js";
 import type { DesktopHandoffLiveStreamSnapshot } from "../../renderer/shared/chat-handoff.js";
 import { randomUUID } from "node:crypto";
-import { designModeEnabled } from "./studio/feature-flags.js";
-import { designCanvasSnapshots, designCanvasStore, designGrants, designModeConsent, designSystemOffers, recentWrittenPages } from "./design-canvas/main.js";
+import { designLiveEnabled, designModeEnabled } from "./studio/feature-flags.js";
+import {
+  designCanvasSnapshots,
+  designCanvasStore,
+  designCanvasViews,
+  designGrants,
+  designModeExit,
+  designLiveChats,
+  designModeConsent,
+  designPendingEntries,
+  designAppRoots,
+  designAppFrameErrors,
+  designAppServers,
+  designBoardServers,
+  designAppSaveWatcher,
+  designComponentDiscovery,
+  designMdOffers,
+  designMdReader,
+  discoverWorkspaceComponents,
+  discoverWorkspaceComponentsForFile,
+  recentWrittenPages,
+} from "./design-canvas/main.js";
+import { createDesignMdTurn, withDesignModeSection, type DesignMdTurn } from "./design-canvas/design-md/turn.js";
+import {
+  createDesignNoteOffers,
+  designMdLive,
+  designMdTurnDeps,
+  designOfferable,
+  designStylesPlaceable,
+} from "./design-canvas/design-md/turn-wiring.js";
+import { placeDraftedStylesFrame } from "./design-canvas/styles-frames.js";
+import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
+import { deviceBucket } from "../../renderer/shared/design-canvas/app-devices.js";
+import { designCanvasLoader } from "./design-canvas/lazy-main.js";
+import { designTurnPages } from "./design-canvas/views.js";
 import {
   createDesignCanvasTools,
-  DESIGN_MODE_PROMPT_SECTION,
   designCanvasToolsAllowed,
+  designModePromptSection,
+  type DesignPromptMode,
   designModeToolAllowed,
 } from "./design-canvas/canvas-tools.js";
 import { createDesignModeTool, DESIGN_MODE_TOOL_NAME } from "./design-canvas/design-mode-tool.js";
+import { createDesignAppTool } from "./design-canvas/app-server/app-tool.js";
+import { installedAppNetwork } from "./design-canvas/app-frames/app-network-main.js";
+import { readAppTokensForDraft, runDesignInspect } from "./design-canvas/app-frames/app-inspect.js";
 import { chatSurface } from "../../renderer/shared/chat-visibility.js";
 import { CANVAS_STATUS_SECTION, canvasPromptLine, withCanvasStatusNote } from "../../renderer/shared/design-canvas/canvas-summary.js";
 import { withJournaledCanvasStatusNote } from "./design-canvas/status-note.js";
 import { placeArtifactsOnCanvas, placeImagesOnCanvas, type CanvasArtifact } from "./design-canvas/artifact-frames.js";
-import { createDesignPageScanner, placeWrittenPagesOnCanvas, writtenPagePath } from "./design-canvas/written-pages.js";
+import {
+  createWrittenRouteTurn,
+  EARLIER_PAGES_LIMIT,
+  placeWrittenComponentsOnCanvas,
+  placeWrittenPagesOnCanvas,
+  routeWrittenFile,
+  writtenFilePath,
+  writtenRouteData,
+} from "./design-canvas/written-pages.js";
+import { readCanvasConfig } from "./design-canvas/canvas-config.js";
+import { locateDesignMd } from "./design-canvas/design-md/locate.js";
 import { inspectDesignFrame } from "./design-canvas/frame-render.js";
 import { inspectDesignPage } from "./design-canvas/inspect.js";
 import {
@@ -623,12 +680,6 @@ type GenerationPermission = WorkspacePermission | "read-only";
 /** The inline visual tools, declared from the start on /visualize turns and in design mode. */
 const VISUAL_TOOL_NAMES: readonly string[] = [RENDER_UI_TOOL_NAME, GENERATIVE_UI_TOOL_NAME, VISUALIZE_GUIDE_TOOL_NAME];
 
-/** Tools whose writes are not reported file by file, so design/ is looked at after each one ends. */
-const DESIGN_PAGE_COMMAND_TOOLS: ReadonlySet<string> = new Set(["run_command", "codemode"]);
-
-/** Transcript section carrying the design-mode prompt once design mode is entered mid-reply. */
-const DESIGN_MODE_SECTION = "design-mode";
-
 /** Canvas tools held back until the person enters design mode during the turn. */
 interface EnteredCanvasTools {
   /**
@@ -645,9 +696,10 @@ interface EnteredCanvasTools {
   /** The held canvas tools once entered, for codemode's late deferred tools. */
   deferred(): readonly AgentTool[];
   /**
-   * Settles a design-system offer this turn's status note carried: logged as
-   * made once the turn ended normally, or offered again on a later turn when
-   * it failed or was stopped.
+   * Settles a design-system or DESIGN.md offer this turn's status note
+   * carried: logged as made once the turn ended normally, or offered again on
+   * a later turn when it failed or was stopped. A DESIGN.md draft the turn
+   * wrote is reported then too.
    */
   settleDesignSystemOffer(delivered: boolean): void;
 }
@@ -842,8 +894,9 @@ interface InitializingGeneration {
 
 const initializing = new Map<string, InitializingGeneration>();
 const computerUseGenerationGate = new ComputerUseGenerationGate();
-const chatDeletionGate = new ChatDeletionGate();
-const chatWorkspaceMutationGate = new ChatWorkspaceMutationGate();
+const chatDeletionGate = llmTurnGates.chatDeletionGate ?? new ChatDeletionGate();
+const chatWorkspaceMutationGate =
+  llmTurnGates.chatWorkspaceMutationGate ?? new ChatWorkspaceMutationGate();
 /** The person steered or queued input into a chat: if another chat started it, it is theirs now. */
 async function personSteeredStartedChat(chatId: string): Promise<void> {
   const { chatLinks } = await import("./chat-orchestration/links-main.js");
@@ -868,8 +921,8 @@ const runInputAdmission = createChatRunInputAdmission({
     });
   },
 });
-const chatCopyGate = new ChatWorkspaceMutationGate();
-const chatTurnAdmission = new ChatTurnAdmission();
+const chatCopyGate = llmTurnGates.chatCopyGate ?? new ChatWorkspaceMutationGate();
+const chatTurnAdmission = llmTurnGates.chatTurnAdmission ?? new ChatTurnAdmission();
 
 /**
  * Saved input a run ended without answering: Pi closed its queue while the
@@ -1437,6 +1490,17 @@ function workspaceCodemodeEnabled(input: {
     input.permission !== "none" && !input.excludeToolNames?.has("codemode");
 }
 
+/**
+ * Phase 4b (S151, S175): a turn's completed write or edit names the next save
+ * a running app's watcher sees, so the canvas's toast can say which file Aiden
+ * saved. Flag on and a workspace only.
+ */
+function noteOwnAppWrite(designLive: boolean, workspaceId: string | undefined, toolName: string, details: unknown): void {
+  if (!designLive || !workspaceId) return;
+  const written = writtenFilePath(toolName, details);
+  if (written !== undefined) designAppSaveWatcher.noteOwnWrite(workspaceId, written);
+}
+
 async function prepareGeneration(
   streamId: string,
   params: ChatStartParams & { workspaceId: string },
@@ -1542,17 +1606,17 @@ async function prepareGeneration(
   const declaresWindow = declaresWindowTools(ownerScope);
   /** Window-dependent tools this windowless turn declared; their calls are refused. */
   const windowOnlyToolNames = new Set<string>();
-  if (
-    shouldEnableAskUserQuestionExtension({
-      usageSource: options.usageSource,
-      interactionSurface: options.interactionSurface,
-      assistantMode,
-      botBound,
-      rendererOwner: declaresWindow,
-      remoteOwner: initialOwner.kind === "remote",
-      excluded: options.excludeToolNames?.has(ASK_USER_QUESTION_TOOL_NAME) ?? false,
-    })
-  ) {
+  /** ask_user_question is offered this turn; the DESIGN.md draft offer asks with it. */
+  const askOffered = shouldEnableAskUserQuestionExtension({
+    usageSource: options.usageSource,
+    interactionSurface: options.interactionSurface,
+    assistantMode,
+    botBound,
+    rendererOwner: declaresWindow,
+    remoteOwner: initialOwner.kind === "remote",
+    excluded: options.excludeToolNames?.has(ASK_USER_QUESTION_TOOL_NAME) ?? false,
+  });
+  if (askOffered) {
     generationExtensions.push(
       createAskUserQuestionExtension({
         request: (toolCallId, questions, requestSignal, timeoutSeconds) => {
@@ -1610,6 +1674,10 @@ async function prepareGeneration(
     options.permission ?? (approvalPolicy ? legacyAccessOf(approvalPolicy) : workspace?.permission ?? "ask");
   approvalModes.set(streamId, approvalPolicy ? approvalPolicy.mode : approvalAnalyticsMode(permission));
   const folderPath = workspace?.folderPath;
+  const parentWorkspaceIdentity =
+    !botBound && !assistantMode && permission === "ask" && folderPath
+      ? await captureWorkspaceApprovalIdentity(folderPath)
+      : undefined;
   // Connectors this workspace switched off. Bots keep their own grants.
   const workspaceDisabledMcpServerIds = botBound ? undefined : workspace?.disabledMcpServerIds;
   // Bot and Assistant prompts retain their exact, separately granted sources.
@@ -1974,6 +2042,18 @@ async function prepareGeneration(
   const subagentModelOptions = subagentModelPolicy
     ? subagentModelToolOptions(subagentModelPolicy)
     : undefined;
+  const helperHistory = allowSubagents && declaresWindow && initialOwner.kind !== "remote" && workspace && !botBound && !assistantMode && !windowless &&
+    subagentRunStore.selection === "v2" ? async () => {
+      const [saved, runs] = await Promise.all([chatStore.get(params.chatId), subagentRunStore.listByChat(params.chatId)]);
+      if (!saved || persistedChatWorkspaceId(saved.workspaceId) !== workspace.id || getOwner().isDestroyed()) {
+        throw new Error("This helper conversation is no longer available in this workspace.");
+      }
+      const tracked = new Set(subagentProjector?.snapshot().map((item) => item.runId));
+      return runs.filter((run) => run.chatId === saved.id && run.workspaceId === workspace.id &&
+        run.finishedAt !== undefined && (persistedChatReferencesSubagentRun(saved.messages, run.runId, run.generationId) ||
+          (run.generationId === streamId && tracked.has(run.runId))));
+    } : undefined;
+  const chatBatch = helperHistory ? new SubagentChatBatch() : undefined;
   const subagentSupervisor =
     allowSubagents && folderPath && workspace?.id
       ? new SubagentSupervisor({
@@ -1991,6 +2071,12 @@ async function prepareGeneration(
           workspaceRoot: folderPath,
           permission: toolPermission,
           inheritedCeiling: subagentReadCeiling,
+          loadHelperContext: helperHistory ? async (id, childSignal) => {
+            const capture = await loadHelperConversation(params.chatId, id, await helperHistory(),
+              (sourceId) => subagentTranscriptStore.read(params.chatId, sourceId), childSignal);
+            if (getOwner().isDestroyed()) throw new Error("The helper owner is no longer available.");
+            return capture;
+          } : undefined,
           loadPersistedChatForFork: async (forkSignal) => {
             if (subagentRunStore.selection !== "v2") {
               throw new Error("Forked subagent context is unavailable during V1 rollback.");
@@ -2057,6 +2143,39 @@ async function prepareGeneration(
   // Desktop-only: the Artifacts tab is a Mac and Linux surface, so phone,
   // Telegram and Bot turns get neither the tool nor its skill.
   // Design mode: the canvas tools and the aiden-design skill go together.
+  /**
+   * The canvas page this turn works on, one resolver for the whole turn: the
+   * canvas tools, pages and images placed by themselves, and the canvas status
+   * line all read the page the same way (a page Aiden showed this turn, the
+   * page the message came from, the chat's kept page, the chat's own page,
+   * the first page).
+   */
+  const designPages = designTurnPages({
+    views: {
+      get: (chatId, workspaceId) => designCanvasViews.get(chatId, workspaceId),
+      viewports: (chatId, workspaceId) => designCanvasViews.viewports(chatId, workspaceId),
+      showPage: ((
+        chatId: string,
+        workspaceId: string,
+        pageId: string,
+        stillOwned?: () => Promise<boolean>,
+      ) =>
+        designCanvasLoader.track(() =>
+          stillOwned
+            ? designCanvasViews.showPage(chatId, workspaceId, pageId, stillOwned)
+            : designCanvasViews.showPage(chatId, workspaceId, pageId),
+        )) as typeof designCanvasViews.showPage,
+    },
+    chatId: params.chatId,
+    ...(params.designView ? { message: params.designView } : {}),
+  });
+  /** The turn's canvas writes wait for a design-mode entry still claiming this chat's page. */
+  const designPendingEntry = () => designPendingEntries.wait(params.chatId);
+  /** Asks the window showing the chat's canvas to show a page and fit these frames. */
+  const focusDesignCanvas = (request: { pageId: string; frameIds: readonly string[]; focusId?: number }) => {
+    const liveOwner = getOwner();
+    if (!liveOwner.isDestroyed()) liveOwner.send("designCanvas:focus", { chatId: params.chatId, ...request });
+  };
   const designTurn = {
     flagEnabled: designModeEnabled(),
     localRenderer: declaresWindow && initialOwner.kind !== "remote",
@@ -2188,7 +2307,7 @@ async function prepareGeneration(
     workspace &&
     canUseBrowserTools({ permission, rendererOwner: declaresWindow, assistantMode, bot: Boolean(botContext) });
   const browserState = browserEligible
-    ? await (await import("./browser/service.js")).browserService.getState(workspace.id)
+    ? await (await import("./browser/service.js")).browserService.getState(workspace.id, params.chatId)
     : undefined;
   const browserEnabled =
     browserState &&
@@ -2217,7 +2336,7 @@ async function prepareGeneration(
           },
           port: {
             getState: async () =>
-              (await import("./browser/service.js")).browserService.getState(workspace.id),
+              (await import("./browser/service.js")).browserService.getState(workspace.id, params.chatId),
             command: async (command, browserSignal, callId) => {
               const { browserService } = await import("./browser/service.js");
               const approvedAction = callId ? browserActionApprovals.get(callId) : undefined;
@@ -2230,12 +2349,14 @@ async function prepareGeneration(
                       browserService.getApprovalTarget(
                         workspace.id,
                         approvedAction.approval.target.tabId,
+                        params.chatId,
                       ),
                     )
                 : undefined;
               beforeEffect?.();
               const liveBrowserOwner = getOwner();
               return browserService.command(workspace.id, command, {
+                presentationChatId: params.chatId,
                 source: "agent",
                 signal: browserSignal,
                 supportsImages,
@@ -2257,7 +2378,7 @@ async function prepareGeneration(
       if (!active.has(streamId) || !workspace) throw new Error("This browser generation is no longer active.");
       const current = await configStore.getWorkspace(workspace.id);
       if (!current || current.permission !== workspace.permission || current.folderPath !== workspace.folderPath) throw new Error("Browser workspace access changed. Start a new response.");
-      const state = await (await import("./browser/service.js")).browserService.getState(workspace.id);
+      const state = await (await import("./browser/service.js")).browserService.getState(workspace.id, params.chatId);
       if (!resolveBrowserAgentAccess(state.defaults.agentAccess, state.agentAccessOverride)) throw new Error("Browser agent access is disabled for this workspace.");
     },
   ) : undefined;
@@ -2363,6 +2484,7 @@ async function prepareGeneration(
       allowMcpProviderAuth: canUseProviderAuthenticatedMcp({ rendererOwner, permission, workspace: Boolean(workspace?.folderPath), assistant: assistantMode, bot: Boolean(botContext), usageSource: options.usageSource, interactionSurface: options.interactionSurface }),
       workspaceId: workspace?.id,
       workspaceRoot: folderPath,
+      pinnedWorkspaceIdentity: parentWorkspaceIdentity,
       skillSnapshot,
       permission: toolPermission,
       computerUse,
@@ -2405,6 +2527,10 @@ async function prepareGeneration(
               // Settings, not inventories, decide what the declaration
               // carries; the live lists come from the `list` action.
               {
+                chatBatch,
+                listHelpers: helperHistory ? async () => (await helperHistory())
+                  .sort((a, b) => b.startedAt - a.startedAt).slice(0, 64)
+                  .map(({ runId, label, role }) => ({ runId, label, role })) : undefined,
                 mcpMutationsDeclared: childMcpMutationsRollout,
                 modelChoiceDeclared: subagentModelPolicy?.overridesAllowed === true,
               },
@@ -2780,21 +2906,20 @@ async function prepareGeneration(
                   placeImages: async (images: readonly { path: string; width: number; height: number }[]) => {
                     const allowed = async () => (await designModeOn()) && (await imageWorkspaceUnchanged());
                     if (!(await allowed())) return null;
-                    const frameIds = await placeImagesOnCanvas({
+                    const placed = await placeImagesOnCanvas({
                       chatId: params.chatId,
                       images,
-                      ...(params.designView?.viewSize ? { viewSize: params.designView.viewSize } : {}),
                       shouldSave: allowed,
                       store: designCanvasStore,
+                      pages: designPages,
                       broadcast: announceCanvasChange,
                       newId: randomUUID,
+                      pendingEntry: designPendingEntry,
+                      isLive: designLiveChats,
                     });
-                    if (frameIds === null) return null;
-                    const liveOwner = getOwner();
-                    if (frameIds.length > 0 && !liveOwner.isDestroyed()) {
-                      liveOwner.send("designCanvas:focus", { chatId: params.chatId, frameIds });
-                    }
-                    return { frameIds };
+                    if (placed === null) return null;
+                    if (placed.frameIds.length > 0) focusDesignCanvas(placed);
+                    return { frameIds: placed.frameIds };
                   },
                 }
               : {}),
@@ -3022,7 +3147,7 @@ async function prepareGeneration(
    * canvas undoes all of one reply's canvas changes as one step.
    */
   const aidenCanvasTurn = randomUUID();
-  const announceCanvasChange = (update: { chatId: string; revision: number }) =>
+  const announceCanvasChange = (update: DesignCanvasUpdated) =>
     ipcMain.broadcast(DESIGN_CANVAS_UPDATED_CHANNEL, { ...update, aidenTurn: aidenCanvasTurn } satisfies DesignCanvasUpdated);
   /** Set while this turn may use the canvas: puts its committed visuals there. */
   let placeCanvasArtifacts: ((artifacts: readonly CanvasArtifact[]) => Promise<void>) | undefined;
@@ -3038,51 +3163,218 @@ async function prepareGeneration(
   // Aiden may not offer the design_mode card, since the person can switch
   // design mode on themselves.
   const designModeOn = async () => (await chatStore.getMeta(params.chatId))?.designMode === true;
+  /** Live apps and DESIGN.md support (spec §6.9), on by default unless AIDEN_DESIGN_LIVE=0; 2b reuses this read. */
+  const designLive = designLiveEnabled();
+  // DESIGN.md (S33) when live apps are enabled and this turn doesn't exclude design_system.
+  const designMdOn = designMdLive(designLive, options.excludeToolNames);
+  /** 3b (S86): this turn offers design_app, so the design-mode section teaches the live app. */
+  let liveAppsOn = false;
+  /** 3d (S114), Phase 7 (S381): live when design_app is offered, else limited. */
+  const designPromptMode = (): DesignPromptMode => (liveAppsOn ? "live" : "limited");
+  // When live apps are enabled, the note carries the DESIGN.md sentence, and its
+  // draft offer only where this chat could write the file; Aiden writes it
+  // only once the person says yes in chat. (3d, S114: v1's tokens offer is gone.)
+  const designSystemOfferable = designOfferable({
+    bot: botContext !== undefined,
+    assistantMode: Boolean(assistantMode),
+    windowless,
+    permission,
+    writeFileExcluded: options.excludeToolNames?.has("write_file") ?? false,
+  });
+  /** This turn's DESIGN.md glue, when live apps are enabled and the canvas tools are built. */
+  let designMdTurn: DesignMdTurn | undefined;
   if (folderPath && (designCanvasOffered || designModeToolOffered || canvasHoldable)) {
     const canvasRoot = folderPath;
-    const canvasTools = createDesignCanvasTools({
-      chatId: params.chatId,
+    // Turning design mode off, deleting the chat or moving its workspace mid-turn ends the canvas tools.
+    const canvasStillAvailable = async () => {
+      if (signal.aborted) return false;
+      const current = workspace ? await configStore.getWorkspace(workspace.id) : undefined;
+      return (await designModeOn()) && current?.folderPath === canvasRoot && current.permission !== "none";
+    };
+    const mdTurnDeps = designMdTurnDeps({
+      live: designMdOn,
       workspaceRoot: canvasRoot,
-      store: designCanvasStore,
-      broadcast: announceCanvasChange,
-      focus: (frameIds) => {
-        const liveOwner = getOwner();
-        if (!liveOwner.isDestroyed()) liveOwner.send("designCanvas:focus", { chatId: params.chatId, frameIds });
+      offerable: designSystemOfferable,
+      askOffered,
+      stillAvailable: canvasStillAvailable,
+      services: {
+        reader: designMdReader,
+        offers: designMdOffers,
+        appRoots: designAppRoots,
+        report: reportAnalyticsEvent,
+        log: (message, error) => logger.warn("design", message, error),
+        // 5b (S240): a draft also reads the running app's root variables, by a token-only probe of its own
+        // dev server under design_inspect's slot; live apps enabled and attended desktop workspace chats only.
+        ...(designLive && followThroughAvailable && workspace && !windowless
+          ? {
+              liveTokens: (appRoot: string, liveSignal?: AbortSignal) =>
+                readAppTokensForDraft(
+                  {
+                    servers: {
+                      apps: designAppServers,
+                      clearSettled: async (origin) => {
+                        await installedAppNetwork()?.clearSettled(origin);
+                      },
+                    },
+                    registry: () => installedAppNetwork()?.registry ?? null,
+                  },
+                  { workspaceId: workspace.id, appRoot, signal: liveSignal ?? signal },
+                ),
+            }
+          : {}),
+        // 5b (S241): the first written draft lands as a Styles frame on the turn's page at the
+        // turn's normal end, with the written-page guards; attended desktop workspace turns only.
+        ...(workspace &&
+        designStylesPlaceable({
+          designLive,
+          workspace: true,
+          bot: botContext !== undefined,
+          assistantMode: Boolean(assistantMode),
+          windowless,
+          canvasHoldable: designCanvasToolsAllowed({ ...designTurn, designMode: true }),
+          placeFrameExcluded: options.excludeToolNames?.has("canvas_place_frame") ?? false,
+        })
+          ? {
+              placeStyles: async (appRoot: string) => {
+                const outcome = await placeDraftedStylesFrame({
+                  chatId: params.chatId,
+                  // The turn's workspace: a chat that moved since places nothing.
+                  workspaceId: workspace.id,
+                  appRoot,
+                  store: designCanvasStore,
+                  pages: designPages,
+                  apps: designAppServers,
+                  // The written-page check: design mode still on, the same folder, access kept.
+                  shouldSave: async () => {
+                    if ((await chatStore.getMeta(params.chatId))?.designMode !== true) return false;
+                    const current = await configStore.getWorkspace(workspace.id);
+                    return current?.folderPath === canvasRoot && current.permission !== "none";
+                  },
+                  pendingEntry: designPendingEntry,
+                  isLive: designLiveChats,
+                  broadcast: announceCanvasChange,
+                  focus: focusDesignCanvas,
+                  newId: randomUUID,
+                });
+                if ("skipped" in outcome && outcome.skipped === "full") {
+                  logger.warn("design", "The canvas page is full, so the drafted DESIGN.md's Styles frame wasn't placed.");
+                }
+              },
+            }
+          : {}),
       },
-      snapshot: async (toolSignal) =>
-        supportsImages
-          ? designCanvasSnapshots.request({ chatId: params.chatId, owner: getOwner(), signal: toolSignal ?? signal })
-          : null,
-      seesImages: supportsImages,
-      ...(params.designView ? { viewState: params.designView } : {}),
-      // Drawn offline in a hidden window, through the same scheme and grant the canvas uses.
-      inspect: (frame, inspectOptions, toolSignal) =>
-        inspectDesignPage({
-          workspaceRoot: canvasRoot,
-          frame,
-          pageUrl: (relativePath) => designUrl(designGrants.issue(params.chatId, canvasRoot), relativePath),
-          render: inspectDesignFrame,
-          picture: inspectOptions.picture ? { top: inspectOptions.top } : null,
-          seesImages: supportsImages,
-          signal: toolSignal ?? signal,
-        }),
-      // Turning design mode off, deleting the chat or moving its workspace mid-turn ends the canvas tools.
-      stillAvailable: async () => {
-        if (signal.aborted) return false;
-        const current = workspace ? await configStore.getWorkspace(workspace.id) : undefined;
-        return (await designModeOn()) && current?.folderPath === canvasRoot && current.permission !== "none";
-      },
-    }).filter((tool) => !options.excludeToolNames?.has(tool.name));
+    });
+    const mdTurn = mdTurnDeps ? createDesignMdTurn(mdTurnDeps) : undefined;
+    designMdTurn = mdTurn;
+    const canvasTools = [
+      ...createDesignCanvasTools({
+        chatId: params.chatId,
+        workspaceRoot: canvasRoot,
+        store: designCanvasStore,
+        broadcast: announceCanvasChange,
+        pages: designPages,
+        isLive: designLiveChats,
+        pendingEntry: designPendingEntry,
+        focus: focusDesignCanvas,
+        snapshot: async (toolSignal) =>
+          supportsImages
+            ? designCanvasSnapshots.request({ chatId: params.chatId, owner: getOwner(), signal: toolSignal ?? signal })
+            : null,
+        seesImages: supportsImages,
+        ...(params.designView ? { viewState: params.designView } : {}),
+        // Drawn offline in a hidden window, through the same scheme and grant the canvas uses.
+        inspect: (frame, inspectOptions, toolSignal) =>
+          inspectDesignPage({
+            workspaceRoot: canvasRoot,
+            frame,
+            pageUrl: (relativePath) => designUrl(designGrants.issue(params.chatId, canvasRoot), relativePath),
+            render: inspectDesignFrame,
+            picture: inspectOptions.picture ? { top: inspectOptions.top } : null,
+            seesImages: supportsImages,
+            signal: toolSignal ?? signal,
+          }),
+        stillAvailable: canvasStillAvailable,
+        ...(mdTurn ? { designMdLine: (toolSignal?: AbortSignal) => mdTurn.canvasReadLine(toolSignal ?? signal) } : {}),
+        // Live app frames (design mode v2 Phase 3a, D17): kind app, read from the workspace's app servers.
+        ...(designLive
+          ? {
+              designLive: true,
+              apps: { snapshot: (workspaceId: string) => designAppServers.snapshot(workspaceId) },
+              boards: { snapshot: (workspaceId: string) => designBoardServers.snapshot(workspaceId) },
+              discoverComponents: (appRoot?: string) => discoverWorkspaceComponents(canvasRoot, appRoot),
+              // 3b (S85): what each live frame's guard blocked, summed over its mounts.
+              blockedFor: (frameId: string) => installedAppNetwork()?.registry.blockedForFrame(frameId) ?? 0,
+              // 4b (S162): each live frame's page or load error.
+              frameErrors: designAppFrameErrors,
+              // 3b (S88, call site 1): Aiden's own app frames, once saved.
+              onAppFrameAdded: (viewportWidth: number) =>
+                reportAnalyticsEvent("design_app_frame_added", { source: "aiden", device_bucket: deviceBucket(viewportWidth) }),
+            }
+          : {}),
+        // 4a (S126, S147): design_inspect, wherever design_app is offered. A fresh hidden load on the default
+        // session as an export window; the queue is per workspace across chats, so it lives in app-inspect.ts.
+        ...(designLive && followThroughAvailable && workspace
+          ? {
+              inspectApp: (input) =>
+                runDesignInspect(
+                  { ...input, workspaceRoot: canvasRoot, signal: input.signal ?? signal },
+                  {
+                    servers: {
+                      apps: designAppServers,
+                      boards: designBoardServers,
+                      clearSettled: async (origin) => {
+                        await installedAppNetwork()?.clearSettled(origin);
+                      },
+                    },
+                    registry: () => installedAppNetwork()?.registry ?? null,
+                    // 5a (S265): the app root's DESIGN.md tokens, through the same pinned reader, with no event.
+                    designMdTokens: async (root, appRoot, readSignal) => {
+                      const config = await readCanvasConfig(root);
+                      const state = await designMdReader.read(root, await locateDesignMd(root, appRoot, config), {
+                        report: false,
+                        ...(readSignal ? { signal: readSignal } : {}),
+                      });
+                      return state.status === "ok" ? state.tokens : undefined;
+                    },
+                  },
+                ),
+            }
+          : {}),
+      }),
+      // The design_system tool joins the canvas tools, so it is declared, held and refused with them.
+      ...(mdTurn ? [mdTurn.tool] : []),
+      // design_app (2b) does too: the workspace's dev server, where background jobs run.
+      ...(designLive && followThroughAvailable && workspace
+        ? [
+            createDesignAppTool({
+              workspaceId: workspace.id,
+              chatId: params.chatId,
+              permission,
+              owner: () => getOwner(),
+              stillAvailable: async () => designLiveEnabled() && (await canvasStillAvailable()),
+              servers: designAppServers,
+              boards: designBoardServers,
+              discoverComponents: (appRoot?: string) => discoverWorkspaceComponents(canvasRoot, appRoot),
+              // 3d (S113): the design app's `/` goes on the turn's page.
+              scaffoldPage: () => ({ pages: designPages }),
+              onScaffolded: () => resetWrittenRoutes?.(),
+            }),
+          ]
+        : []),
+    ].filter((tool) => !options.excludeToolNames?.has(tool.name));
+    liveAppsOn = canvasTools.some((tool) => tool.name === "design_app");
     if (canvasTools.length > 0 && !windowless) {
       placeCanvasArtifacts = async (artifacts) => {
         if (!(await designModeOn())) return;
         await placeArtifactsOnCanvas({
           chatId: params.chatId,
           artifacts,
-          ...(params.designView?.viewSize ? { viewSize: params.designView.viewSize } : {}),
           store: designCanvasStore,
+          pages: designPages,
           broadcast: announceCanvasChange,
           newId: randomUUID,
+          pendingEntry: designPendingEntry,
+          isLive: designLiveChats,
         });
       };
     }
@@ -3101,11 +3393,8 @@ async function prepareGeneration(
               if (answer === "entered") enteredDesignModeThisTurn = true;
               return answer;
             },
-            exit: async () => {
-              await chatStore.setDesignMode(params.chatId, false);
-              designGrants.revokeChat(params.chatId);
-              ipcMain.broadcast("chats:design-mode-changed", { chatId: params.chatId, designMode: false });
-            },
+            // The person's switch-off steps, and the chat's DESIGN.md watches (5b, S238).
+            exit: () => designModeExit(params.chatId),
           }),
         ]
       : [];
@@ -3116,7 +3405,7 @@ async function prepareGeneration(
       canvasStatusOffered = true;
       generationExtensions.push({
         id: "aiden.design-canvas",
-        systemPrompt: DESIGN_MODE_PROMPT_SECTION,
+        systemPrompt: designModePromptSection(designMdOn, designPromptMode()),
         tools: [...canvasTools, ...designModeTool],
       });
     } else {
@@ -3125,16 +3414,21 @@ async function prepareGeneration(
     }
   }
   /**
-   * Set when this turn could use the canvas: puts an HTML page Aiden just wrote
-   * or edited on it while design mode is on, so the person watches the design
-   * take shape. Design mode is checked at each write, so turning it on
-   * mid-reply works too. Writes are placed one after another.
+   * 3b (S83), live app frames on: a written file that is one of the workspace's
+   * app routes lands as an `app` frame, at most 12 a turn. Never inspected.
    */
-  let placeWrittenPage: ((relativePath: string) => void) | undefined;
-  /** Inspects each page `placeWrittenPage` placed; its reports join the next request (see `withDesignInspectNote`). */
+  let placeWrittenRoute: ((relativePath: string) => void) | undefined;
+  /** 6a (S399): a written `*.canvas.{tsx,jsx}` file lands its newly exported cards on this chat's page (cap 12/turn). */
+  let placeWrittenComponent: ((relativePath: string) => void) | undefined;
+  /** 3d: forgets the turn's route read after design_app scaffold wrote a design app. */
+  let resetWrittenRoutes: (() => void) | undefined;
+  /** Inspects written design/ HTML pages that a manually placed file frame shows (`withDesignInspectNote`). */
   let writtenPageInspector: WrittenPageInspector | undefined;
-  /** Puts the design/ pages a terminal command made or changed on the canvas, as `placeWrittenPage` does for file tools. */
-  let commandPages: { started(): void; finished(): void } | undefined;
+  /**
+   * 3d (S114), Phase 7 (S382): design/ pages don't land by themselves, but a
+   * written one a manually placed file frame shows is still checked in both flag states.
+   */
+  let inspectWrittenPage: ((relativePath: string) => void) | undefined;
   if (
     folderPath &&
     !windowless &&
@@ -3153,8 +3447,8 @@ async function prepareGeneration(
       // as text only: the report is short and costs no picture.
       inspect: async (relativePath) => {
         if (signal.aborted || !(await canSaveWrittenPage())) return null;
-        const doc = await designCanvasStore.get(params.chatId);
-        const frame = frameShowingDesignPage(doc, relativePath);
+        const { doc, workspaceId } = await designCanvasStore.get(params.chatId);
+        const frame = frameShowingDesignPage(doc, relativePath, (await designPages.view(doc, workspaceId)).pageId);
         if (!frame) return null;
         const inspected = await inspectDesignPage({
           workspaceRoot: pageRoot,
@@ -3172,52 +3466,104 @@ async function prepareGeneration(
       },
     });
     writtenPageInspector = inspector;
-    placeWrittenPage = (relativePath) => {
-      recentWrittenPages.note(params.chatId, relativePath);
-      pagesPlaced = pagesPlaced.then(async () => {
-        // The write already happened, so Stop does not drop it; design mode
-        // and the chat's workspace folder are checked as they are now.
-        if (!(await canSaveWrittenPage())) return;
-        let leftOff = false;
-        const placedIds = await placeWrittenPagesOnCanvas({
-          chatId: params.chatId,
-          workspaceRoot: pageRoot,
-          paths: [relativePath],
-          ...(params.designView?.viewSize ? { viewSize: params.designView.viewSize } : {}),
-          shouldSave: canSaveWrittenPage,
-          store: designCanvasStore,
-          broadcast: announceCanvasChange,
-          newId: randomUUID,
-          onRemoved: () => {
-            leftOff = true;
-          },
-        });
-        const liveCanvasOwner = getOwner();
-        if (placedIds.length > 0 && !liveCanvasOwner.isDestroyed()) {
-          liveCanvasOwner.send("designCanvas:focus", { chatId: params.chatId, frameIds: placedIds });
-        }
-        if (leftOff) inspector.removed(relativePath);
-        else inspector.written(relativePath);
-      }).catch((error) => {
-        logger.warn("pi", "Could not put a written page on the design canvas.", error);
+    inspectWrittenPage = (relativePath) => inspector.written(relativePath);
+    if (designLive && workspace) {
+      const routeWorkspaceId = workspace.id;
+      // One snapshot and one canvas.json read per turn, shared by every write; never a walk.
+      const routeTurn = createWrittenRouteTurn({
+        load: async () => {
+          const [snapshot, config] = await Promise.all([
+            designAppServers.snapshot(routeWorkspaceId).catch(() => null),
+            readCanvasConfig(pageRoot).catch(() => null),
+          ]);
+          return writtenRouteData(snapshot, config);
+        },
       });
-    };
-    // A design turn notes design/ before its first command; a turn that
-    // enters design mode later notes it when its next command starts.
-    let pageScanner = canvasStatusOffered ? createDesignPageScanner(pageRoot) : undefined;
-    commandPages = {
-      started: () => {
-        if (!pageScanner && canvasToolsEntered) pageScanner = createDesignPageScanner(pageRoot);
-      },
-      finished: () => {
-        pageScanner?.changedSinceLastLook().then(
-          (pages) => {
-            for (const page of pages) placeWrittenPage?.(page);
-          },
-          (error) => logger.warn("pi", "Could not look for pages a command wrote in design/.", error),
-        );
-      },
-    };
+      resetWrittenRoutes = () => routeTurn.reset();
+      placeWrittenRoute = (relativePath) => {
+        pagesPlaced = pagesPlaced
+          .then(async () => {
+            const route = await routeTurn.routeFor(relativePath);
+            if (!route) return;
+            recentWrittenPages.note(params.chatId, relativePath);
+            if (routeTurn.room() === 0 || !(await canSaveWrittenPage())) return;
+            const placed = await placeWrittenPagesOnCanvas({
+              chatId: params.chatId,
+              routes: [route],
+              // The turn's routes came from this workspace's apps.
+              workspaceId: routeWorkspaceId,
+              shouldSave: canSaveWrittenPage,
+              store: designCanvasStore,
+              pages: designPages,
+              broadcast: announceCanvasChange,
+              newId: randomUUID,
+              pendingEntry: designPendingEntry,
+              isLive: designLiveChats,
+            });
+            routeTurn.placed(placed.added.length);
+            if (placed.frameIds.length > 0 && placed.pageId) {
+              focusDesignCanvas({ pageId: placed.pageId, frameIds: placed.frameIds });
+            }
+            // S88, call site 2: each app frame kept.
+            for (const width of placed.added) {
+              reportAnalyticsEvent("design_app_frame_added", { source: "aiden", device_bucket: deviceBucket(width) });
+            }
+          })
+          .catch((error) => {
+            logger.warn("pi", "Could not put a written route on the design canvas.", error);
+          });
+      };
+      let writtenComponentCardsPlaced = 0;
+      placeWrittenComponent = (relativePath) => {
+        pagesPlaced = pagesPlaced
+          .then(async () => {
+            if (writtenComponentCardsPlaced >= EARLIER_PAGES_LIMIT || !(await canSaveWrittenPage())) return;
+            designComponentDiscovery.invalidate(pageRoot);
+            const discovered = await discoverWorkspaceComponentsForFile(pageRoot, relativePath);
+            if (discovered.status !== "ok") return;
+            const appPrefix = discovered.appRoot === "." ? "" : `${discovered.appRoot}/`;
+            if (appPrefix && !relativePath.startsWith(appPrefix)) return;
+            const componentFile = appPrefix ? relativePath.slice(appPrefix.length) : relativePath;
+            const entry = discovered.files.find((f) => f.file === componentFile);
+            if (!entry || entry.problem || entry.cards.length === 0) return;
+            const room = EARLIER_PAGES_LIMIT - writtenComponentCardsPlaced;
+            const cards = entry.cards.slice(0, room).map((c) => ({
+              appRoot: discovered.appRoot,
+              componentFile: entry.file,
+              exportName: c.exportName,
+              ...(c.title ? { title: c.title } : {}),
+              groupTitle: entry.title,
+              ...(c.width !== undefined ? { width: c.width } : {}),
+              ...(c.height !== undefined ? { height: c.height } : {}),
+            }));
+            const placed = await placeWrittenComponentsOnCanvas({
+              chatId: params.chatId,
+              cards,
+              workspaceId: routeWorkspaceId,
+              shouldSave: canSaveWrittenPage,
+              store: designCanvasStore,
+              pages: designPages,
+              broadcast: announceCanvasChange,
+              newId: randomUUID,
+              pendingEntry: designPendingEntry,
+              isLive: designLiveChats,
+            });
+            writtenComponentCardsPlaced += placed.frameIds.length;
+            if (placed.truncated) {
+              logger.info("pi", "Some written component cards were skipped because the canvas frame cap was reached.", {
+                placed: placed.frameIds.length,
+                requested: cards.length,
+              });
+            }
+            if (placed.frameIds.length > 0 && placed.pageId) {
+              focusDesignCanvas({ pageId: placed.pageId, frameIds: placed.frameIds });
+            }
+          })
+          .catch((error) => {
+            logger.warn("pi", "Could not put written component cards on the design canvas.", error);
+          });
+      };
+    }
   }
   /**
    * Declares the held canvas tools, and the design-mode prompt section, from
@@ -3241,25 +3587,19 @@ async function prepareGeneration(
    * the next turn's transcript holds it and an unchanged count adds nothing.
    */
   let canvasStatusNoted = false;
-  // The first time design mode is on in a workspace with no design/tokens.css,
-  // the note also offers a tokens file and a specimen page built from the
-  // workspace's own colours and fonts (see `DesignSystemOffers`): only where
-  // this chat could write them, and Aiden writes them only once the person
-  // says yes in chat.
-  const designSystemOfferable =
-    !botContext && !assistantMode && !windowless && permission !== "none" && permission !== "read-only" && !options.excludeToolNames?.has("write_file");
-  let offeredDesignSystemFolder: string | undefined;
+  const designNoteOffers = createDesignNoteOffers({
+    live: designMdOn,
+    mdTurn: designMdTurn,
+    signal,
+    log: (message, error) => logger.warn("design", message, error),
+  });
   const canvasStatusLine = async (): Promise<string> => {
-    const line = canvasPromptLine(await designCanvasStore.get(params.chatId), params.designView?.selection);
-    if (!folderPath || !designSystemOfferable) return line;
-    try {
-      const offer = await designSystemOffers.offerFor(folderPath, signal);
-      if (offer) offeredDesignSystemFolder = folderPath;
-      return offer ? `${line} ${offer}` : line;
-    } catch (error) {
-      if (!signal.aborted) logger.warn("pi", "Could not read the workspace's colours and fonts for a design-system offer.", error);
-      return line;
-    }
+    const { doc, workspaceId } = await designCanvasStore.get(params.chatId);
+    // The canvas is shared by the workspace's chats; the comment count is this chat's own.
+    const own = { ...doc, comments: doc.comments.filter((comment) => comment.chatId === params.chatId) };
+    const line = canvasPromptLine(own, await designPages.view(doc, workspaceId), params.designView?.selection);
+    // When live apps are enabled, the line carries the DESIGN.md sentence (and its draft offer).
+    return designNoteOffers.statusLine(line);
   };
   const withCanvasStatus = async (context: AgentContext): Promise<AgentContext> => {
     if (canvasStatusNoted || !(canvasStatusOffered || canvasToolsEntered)) return context;
@@ -3281,28 +3621,11 @@ async function prepareGeneration(
     const present = new Set(context.tools?.map((tool) => tool.name) ?? []);
     const additions = heldCanvasTools.filter((tool) => !present.has(tool.name));
     // The prompt is read-only here: the section is patched into the
-    // transcript once, as browser discovery and MCP servers do.
-    const sectionPresent = context.messages.some(
-      (message) =>
-        message.role === "system" &&
-        typeof (message as { sections?: Record<string, unknown> }).sections?.[DESIGN_MODE_SECTION] === "string",
-    );
-    if (additions.length === 0 && sectionPresent) return withCanvasStatus(context);
-    return withCanvasStatus({
-      ...context,
-      messages: sectionPresent
-        ? context.messages
-        : [
-            ...context.messages,
-            {
-              role: "system",
-              content: "",
-              sections: { [DESIGN_MODE_SECTION]: DESIGN_MODE_PROMPT_SECTION },
-              timestamp: Date.now(),
-            },
-          ],
-      tools: [...(context.tools ?? []), ...additions],
-    });
+    // transcript once, as browser discovery and MCP servers do, and again
+    // only if the section text changed since (S381).
+    const messages = withDesignModeSection(context.messages, designModePromptSection(designMdOn, designPromptMode()), Date.now());
+    if (additions.length === 0 && messages === context.messages) return withCanvasStatus(context);
+    return withCanvasStatus({ ...context, messages, tools: [...(context.tools ?? []), ...additions] });
   };
   const enteredCanvasTools: EnteredCanvasTools = {
     prepare: async (context, requestSignal) => withWrittenPageReports(await prepareCanvasTools(context), requestSignal),
@@ -3317,12 +3640,7 @@ async function prepareGeneration(
       }
     },
     deferred: () => (canvasToolsEntered ? heldCanvasTools : []),
-    settleDesignSystemOffer: (delivered) => {
-      if (offeredDesignSystemFolder === undefined) return;
-      const folder = offeredDesignSystemFolder;
-      offeredDesignSystemFolder = undefined;
-      void designSystemOffers.settle(folder, delivered);
-    },
+    settleDesignSystemOffer: (delivered) => designNoteOffers.settle(delivered),
   };
   return {
     runtime: { ...runtime, model },
@@ -3337,6 +3655,7 @@ async function prepareGeneration(
     usesApprovalModes: approvalPolicy !== undefined,
     approvalCeiling,
     folderPath,
+    parentWorkspaceIdentity,
     git,
     tools,
     generationExtensions,
@@ -3346,8 +3665,9 @@ async function prepareGeneration(
     displayedImages,
     displayedHtmlArtifacts,
     placeCanvasArtifacts,
-    placeWrittenPage,
-    commandPages,
+    placeWrittenRoute,
+    placeWrittenComponent,
+    inspectWrittenPage,
     enteredCanvasTools,
     // On a /visualize turn and in design mode the visual tools are declared
     // from the start, so the first visual needs no load step. Design mode
@@ -3367,6 +3687,7 @@ async function prepareGeneration(
     /** The folder is the hidden one behind a No workspace chat. */
     noWorkspace: workspace?.noWorkspace === true,
     subagentSupervisor,
+    chatBatch,
     showLocalModelReasoning: settings.showLocalModelReasoning,
     compactionEngine: compactionEngineFrom(settings.compactionEngine),
     compactionModelOverrides: settings.compactionModelOverrides,
@@ -3387,10 +3708,12 @@ async function prepareGeneration(
   };
 }
 
-const acpScratch = createAcpScratchDirectories({
-  root: () => join(app.getPath("userData"), "acp", "scratch"),
-  onPrepareError: (error) => logger.warn("acp", "Could not prepare the agent scratch directory.", error),
-});
+const acpScratch =
+  llmTurnGates.acpScratch ??
+  createAcpScratchDirectories({
+    root: () => join(app.getPath("userData"), "acp", "scratch"),
+    onPrepareError: (error) => logger.warn("acp", "Could not prepare the agent scratch directory.", error),
+  });
 
 /** Keeps the admitted half of `start` out of reach of anything but `start`. */
 const runAdmittedStart = Symbol("runAdmittedStart");
@@ -3756,6 +4079,7 @@ export const llmClient = {
       browserActionApprovals,
       permission,
       folderPath,
+      parentWorkspaceIdentity,
       git,
       tools: setupTools,
       generationExtensions,
@@ -3765,8 +4089,9 @@ export const llmClient = {
       displayedImages,
       displayedHtmlArtifacts,
       placeCanvasArtifacts,
-      placeWrittenPage,
-      commandPages,
+      placeWrittenRoute,
+      placeWrittenComponent,
+      inspectWrittenPage,
       enteredCanvasTools,
       preloadedOnDemandTools,
       appPanels,
@@ -3782,6 +4107,7 @@ export const llmClient = {
       workspaceId,
       noWorkspace,
       subagentSupervisor,
+      chatBatch,
       showLocalModelReasoning,
       compactionEngine,
       compactionModelOverrides,
@@ -4016,6 +4342,8 @@ export const llmClient = {
     const authorizeComputerUseAccess = async (
       toolCallId: string,
       accessSignal?: AbortSignal,
+      /** The run's approval mode now: Never ask needs no access card. */
+      mode?: ApprovalMode,
     ): Promise<ComputerUseAccessDecision> => {
       if (!computerUseAccess) {
         return { allowed: false, reason: "Computer Use is not enabled for this response." };
@@ -4032,7 +4360,7 @@ export const llmClient = {
           reason: "Computer Use was turned off during this response. Ask again to use it.",
         };
       }
-      return computerUseAccess.authorize(toolCallId, accessSignal);
+      return computerUseAccess.authorize(toolCallId, accessSignal, mode);
     };
     if (formFill) {
       formFill.progressSink = (toolCallId, completed, total) =>
@@ -4231,6 +4559,7 @@ export const llmClient = {
     let full = "";
     let reasoning = "";
     let lastAssistantMessage: AssistantMessage | undefined;
+    const pendingToolCalls = new Set<string>();
     let currentAssistantTurnHadVisibleText = false;
     let currentAssistantTurnHadReasoningDelta = false;
     let currentAssistantTurnStart = { full: 0, reasoning: 0, steps: 0 };
@@ -5280,9 +5609,12 @@ export const llmClient = {
           tools: [...runtimeTools],
           messages: initialMessages,
         },
+        // Durable compaction can replace the prepared transcript before dispatch.
+        // Reconcile deferred tool results against the actual provider request.
+        prepareRequest: chatBatch ? async ({ context }) => ({ context: chatBatch.context(context) }) : undefined,
         finishTurn: attendedAssistant
           ? endRunAfterIgnoredToolRecovery(() => attendedToolRecoveryRequested)
-          : undefined,
+          : chatBatch?.finishTurn,
         spendingLimitReached: harnessProvider ? undefined : async () => {
           await spendingMeter.settled();
           return Boolean(await spending.block(spendingOwner).catch(() => undefined));
@@ -5327,6 +5659,8 @@ export const llmClient = {
           let browserFileApproval: PreparedBrowserFile | undefined;
           let browserActionApproval: BrowserToolApproval | undefined;
           let scopedRuleTarget: ToolApprovalRuleTarget | undefined;
+          let callWorkspaceIdentity: WorkspaceApprovalIdentity | undefined;
+          let matchedRememberedTarget: ToolApprovalRuleTarget | undefined;
           /** A Mac card's "Allow in this workspace" grant, when the card offers it. */
           let macGrantOffer: MacGrantClass | undefined;
           /** In Ask, Auto would hand this call to the judge: the card may offer Auto. */
@@ -5347,7 +5681,7 @@ export const llmClient = {
             args: context.args,
             ...(calledMcp ? { connectorId: calledMcp.serverId } : {}),
           };
-          // PreToolUse hooks (docs/plans/aiden-hooks-plan.md §5): deny blocks,
+          // PreToolUse hooks (docs/hooks.md): deny blocks,
           // ask forces a card without a remember offer, and allow may only skip
           // a card a remembered approval scope could already skip.
           let hookAsk: string | undefined;
@@ -5436,7 +5770,7 @@ export const llmClient = {
             if (!computerUse) {
               return blockComputerUse("Computer Use is not enabled for this response.");
             }
-            const access = await authorizeComputerUseAccess(context.toolCall.id, signal);
+            const access = await authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode);
             if (!access.allowed) return blockComputerUse(access.reason);
             const hookBlock = await runPreToolUseHooks();
             if (hookBlock) return hookBlock;
@@ -5495,7 +5829,7 @@ export const llmClient = {
               };
             }
             // Form Fill drives the computer, so it needs the same chat access.
-            const access = await authorizeComputerUseAccess(context.toolCall.id, signal);
+            const access = await authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode);
             if (!access.allowed) {
               if (!signal?.aborted) {
                 deniedToolCalls.add(context.toolCall.id);
@@ -5559,8 +5893,8 @@ export const llmClient = {
               const { browserService } = await import("./browser/service.js");
               const args = context.args as Record<string, unknown>;
               const tabId = typeof args.tabId === "string" ? args.tabId
-                : browserSelection.initialized ? browserSelection.tabId : (await browserService.getState(workspaceId)).activeTabId ?? undefined;
-              return tabId ? browserService.getApprovalTarget(workspaceId, tabId).url : undefined;
+                : browserSelection.initialized ? browserSelection.tabId : (await browserService.getState(workspaceId, params.chatId)).activeTabId ?? undefined;
+              return tabId ? browserService.getApprovalTarget(workspaceId, tabId, params.chatId).url : undefined;
             });
             const pageRuleOwner = {
               ...(workspaceId ? { workspaceId } : {}),
@@ -5579,6 +5913,37 @@ export const llmClient = {
             const pageRule = fileWriteTool
               ? stricterPageRule(ownPageRule, await pageRuleFor({ tool: fileWriteTool, ...pageRuleOwner }))
               : ownPageRule;
+            if (
+              !preparedBotContext &&
+              APPROVAL_TOOL_NAMES.has(context.toolCall.name) &&
+              workspaceId &&
+              folderPath &&
+              (parentWorkspaceIdentity !== undefined ||
+                permission === "ask" ||
+                (runApproval !== undefined && runApproval.mode !== "never"))
+            ) {
+              try {
+                const current = await configStore.getWorkspace(workspaceId);
+                if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                  throw new Error("The approved workspace changed. Start a new response.");
+                }
+                await assertManagedWorktreeAdmission(current);
+                callWorkspaceIdentity = await captureWorkspaceApprovalIdentity(current.folderPath);
+                if (
+                  parentWorkspaceIdentity &&
+                  !sameWorkspaceApprovalIdentity(callWorkspaceIdentity, parentWorkspaceIdentity)
+                ) {
+                  throw new Error("The generation's approved workspace folder changed.");
+                }
+              } catch {
+                deniedToolCalls.add(context.toolCall.id);
+                timeline.toolFinished(context.toolCall.id, "blocked");
+                return {
+                  block: true,
+                  reason: "The approved workspace folder changed. Start a new response and review it again.",
+                };
+              }
+            }
             const workspaceGateInput = {
               toolName: context.toolCall.name,
               args: context.args,
@@ -5589,6 +5954,7 @@ export const llmClient = {
               artifactRequired: artifactApproval?.required === true,
               browserFileRequired: browserFileApproval?.requiresApproval === true,
               workspaceId,
+              ...(callWorkspaceIdentity ? { workspaceIdentity: callWorkspaceIdentity } : {}),
               ...(runApproval
                 ? {
                     approval: { mode: runApproval.mode, macGrants: runApproval.macGrants },
@@ -5619,7 +5985,10 @@ export const llmClient = {
               } catch (error) {
                 logger.warn("pi", "Could not read remembered tool approvals; asking instead.", error);
               }
-              if (remembered) workspaceGate = workspaceToolApproval({ ...workspaceGateInput, remembered });
+              if (remembered) {
+                matchedRememberedTarget = workspaceGate.readsRemembered;
+                workspaceGate = workspaceToolApproval({ ...workspaceGateInput, remembered });
+              }
             }
             if (workspaceGate.readsJudge) {
               // Auto: one short call on the chat's model. It passes or defers;
@@ -5646,6 +6015,7 @@ export const llmClient = {
                 } catch (error) {
                   logger.warn("pi", "Could not read remembered tool approvals; asking instead.", error);
                 }
+                if (remembered) matchedRememberedTarget = workspaceGate.readsRemembered;
                 workspaceGate = workspaceToolApproval({ ...workspaceGateInput, judge: verdict.verdict, ...(remembered ? { remembered } : {}) });
               }
             }
@@ -5656,6 +6026,23 @@ export const llmClient = {
               return { block: true, reason: "A Block rule in Settings → Approvals stops this. Do not try it another way." };
             }
             if (workspaceDecision.outcome === "allow") {
+              if (workspaceDecision.via === "remembered" && matchedRememberedTarget && !signal?.aborted) {
+                try {
+                  const current = await configStore.getWorkspace(matchedRememberedTarget.workspaceId);
+                  if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                    throw new Error("Workspace access changed.");
+                  }
+                  await assertManagedWorktreeAdmission(current);
+                  await assertToolApprovalWorkspace(matchedRememberedTarget, current.folderPath);
+                } catch {
+                  deniedToolCalls.add(context.toolCall.id);
+                  timeline.toolFinished(context.toolCall.id, "blocked");
+                  return {
+                    block: true,
+                    reason: "The approved workspace folder changed. Start a new response and review it again.",
+                  };
+                }
+              }
               runTaint?.observeRunning(taintCall);
               if (!workspaceDecision.via) {
                 // The question card itself is the wait; hooks hear about it.
@@ -5854,7 +6241,7 @@ export const llmClient = {
             try {
               const { browserService } = await import("./browser/service.js");
               if (!browserSelection.initialized) {
-                const state = await browserService.getState(workspaceId);
+                const state = await browserService.getState(workspaceId, params.chatId);
                 browserSelection.tabId = state.activeTabId ?? undefined;
                 browserSelection.initialized = true;
               }
@@ -5865,7 +6252,7 @@ export const llmClient = {
               browserActionApproval = prepareBrowserToolApproval(
                 context.toolCall.name,
                 args,
-                browserService.getApprovalTarget(workspaceId, tabId),
+                browserService.getApprovalTarget(workspaceId, tabId, params.chatId),
               );
               args.tabId = browserActionApproval.target.tabId;
               summary = browserActionApproval.summary;
@@ -5933,6 +6320,23 @@ export const llmClient = {
             calls.set(context.toolCall.id, artifactApprovalDigest);
             approvedWorkspaceArtifactCalls.set(streamId, calls);
           }
+          if (allowed && callWorkspaceIdentity && workspaceId) {
+            try {
+              const current = await configStore.getWorkspace(workspaceId);
+              if (!current || current.folderPath !== folderPath || current.permission === "none") {
+                throw new Error("Workspace access changed.");
+              }
+              await assertManagedWorktreeAdmission(current);
+              await assertWorkspaceApprovalIdentity(callWorkspaceIdentity, current.folderPath);
+            } catch {
+              deniedToolCalls.add(context.toolCall.id);
+              timeline.toolFinished(context.toolCall.id, "blocked");
+              return {
+                block: true,
+                reason: "The approved workspace folder changed while approval was open. Start a new response and review it again.",
+              };
+            }
+          }
           if (allowed && scopedRuleTarget) {
             const toolCallId = timeline.publicToolCallId(context.toolCall.id);
             const scope = toolCallId
@@ -5985,7 +6389,7 @@ export const llmClient = {
                   browserActionApproval,
                   context.toolCall.name,
                   args,
-                  browserService.getApprovalTarget(workspaceId, browserActionApproval.target.tabId),
+                  browserService.getApprovalTarget(workspaceId, browserActionApproval.target.tabId, params.chatId),
                 );
                 browserActionApprovals.set(context.toolCall.id, {
                   approval: browserActionApproval,
@@ -6046,6 +6450,7 @@ export const llmClient = {
           case "message_start":
             if (event.message.role === "assistant") {
               requestUsage.started();
+              pendingToolCalls.clear();
               currentAssistantTurnHadVisibleText = false;
               currentAssistantTurnHadReasoningDelta = false;
               currentAssistantTurnContinuesCutOff = continuingCutOffReply;
@@ -6066,30 +6471,18 @@ export const llmClient = {
               timeline.thinkingStarted();
               noteModelBecameReady();
             } else if (e.type === "thinking_end") timeline.thinkingEnded();
-            if (e.type === "toolcall_start") {
-              // Tool-call arguments can stream for a long while (a full HTML
-              // artifact for render_artifact) before execution begins. Open the
-              // pending step now so the transcript shows live activity through
-              // that window for every provider; execution events upgrade it.
-              // Some OpenAI-compatible backends stream an empty id first and
-              // backfill it later, so wait for a usable one.
-              const block = e.partial.content[e.contentIndex];
-              if (
-                block?.type === "toolCall" &&
-                typeof block.id === "string" &&
-                block.id &&
-                typeof block.name === "string"
-              ) {
-                timeline.toolStarted(block.id, block.name, {});
-              }
-            }
-            if (e.type === "toolcall_delta" || e.type === "toolcall_end") {
-              // Stream a render_artifact call's partial HTML to a draft preview.
-              const block = e.partial.content[e.contentIndex];
-              if (block?.type === "toolCall" && typeof block.id === "string" && block.id) {
+            if (e.type === "toolcall_start" || e.type === "toolcall_delta" || e.type === "toolcall_end") {
+              const block = e.type === "toolcall_end" ? e.toolCall : e.partial.content[e.contentIndex];
+              if (block?.type === "toolCall" && typeof block.id === "string" && block.id && typeof block.name === "string" && block.name) {
+                // Compatible providers may supply the call identity after the
+                // first chunk. Publish it once while arguments are still arriving.
+                if (!pendingToolCalls.has(block.id)) {
+                  pendingToolCalls.add(block.id);
+                  timeline.toolStarted(block.id, block.name, {});
+                }
                 if (e.type === "toolcall_delta") {
                   visualDrafts.delta(block.id, block.name, block.arguments);
-                } else {
+                } else if (e.type === "toolcall_end") {
                   visualDrafts.end(block.id);
                 }
               }
@@ -6214,7 +6607,6 @@ export const llmClient = {
           }
           case "tool_execution_start":
             timeline.toolStarted(event.toolCallId, event.toolName, event.args);
-            if (DESIGN_PAGE_COMMAND_TOOLS.has(event.toolName)) commandPages?.started();
             sendGeneration(streamId, "chat:tool", {
               streamId,
               phase: "call",
@@ -6274,12 +6666,14 @@ export const llmClient = {
             // A failed command may still have written files, so only a denied call is skipped.
             if (!denied) notifyWorkspaceFilesTouched(workspaceId, event.toolName);
             // A write or edit that finished before Stop took effect already changed the file on disk.
-            if (placeWrittenPage && !denied && !event.isError) {
-              const page = writtenPagePath(event.toolName, event.result?.details);
-              if (page) placeWrittenPage(page);
+            if (!denied && !event.isError) {
+              noteOwnAppWrite(designLiveEnabled(), workspaceId, event.toolName, event.result?.details);
+              routeWrittenFile(event.toolName, event.result?.details, {
+                ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
+                ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
+                ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
+              });
             }
-            // A command, even a failed one, may have written or copied pages into design/.
-            if (!denied && DESIGN_PAGE_COMMAND_TOOLS.has(event.toolName)) commandPages?.finished();
             break;
           }
           default:
@@ -6492,7 +6886,8 @@ export const llmClient = {
         }
       }
     };
-    subagentSupervisor?.observePendingUserGuidance(() => agent.hasUndeliveredSteer());
+    if (chatBatch) chatBatch.hasQueuedInput = () => agent.hasUndeliveredSteer();
+    else subagentSupervisor?.observePendingUserGuidance(() => agent.hasUndeliveredSteer());
     const activeGeneration: ActiveGeneration = {
       agent,
       chatId: params.chatId,
@@ -6552,7 +6947,8 @@ export const llmClient = {
       ...(subagentSupervisor
         ? {
             stopSubagentsForGuidance: () => {
-              subagentSupervisor.stopLiveChildrenForGuidance();
+              if (chatBatch) chatBatch.userInput();
+              else subagentSupervisor.stopLiveChildrenForGuidance();
             },
           }
         : {}),
@@ -6756,10 +7152,12 @@ export const llmClient = {
               onFileWrite: (producedFile) => {
                 const toolName = producedFile.operation === "written" ? "write_file" : "edit_file";
                 notifyWorkspaceFilesTouched(workspaceId, toolName);
-                if (placeWrittenPage) {
-                  const page = writtenPagePath(toolName, { producedFile });
-                  if (page) placeWrittenPage(page);
-                }
+                noteOwnAppWrite(designLiveEnabled(), workspaceId, toolName, { producedFile });
+                routeWrittenFile(toolName, { producedFile }, {
+                  ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
+                  ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
+                  ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
+                });
               },
             }),
           )
@@ -6979,6 +7377,7 @@ export const llmClient = {
         }));
       } finally {
         try {
+          await chatBatch?.close();
           enteredCanvasTools.settleDesignSystemOffer(designSystemOfferDelivered);
           endLoadMonitor(activeGeneration, streamId, false);
           await settleReplyCacheWarmer(cacheWarmer, {
@@ -7572,3 +7971,6 @@ export const llmClient = {
     return activeSettled && parentStateCleared;
   },
 };
+
+import * as loadedSubsystems from "../loaded-subsystems.js";
+loadedSubsystems.registerLoadedSubsystem?.("llmClient", llmClient);

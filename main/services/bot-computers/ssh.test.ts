@@ -20,6 +20,7 @@ import {
   scanGuestHostKey,
   writeKnownHost,
 } from "./ssh.js";
+import { aidenLoopbackPorts } from "../loopback-ports.js";
 import { BotComputerError } from "./types.js";
 import { vncReachableBeyondLoopback } from "./vnc-exposure.js";
 
@@ -240,9 +241,11 @@ test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopbac
     assert.equal(tunnel.host, "127.0.0.1");
     assert.ok(tunnel.port > 0);
     assert.equal(await vncReachableBeyondLoopback(tunnel.port), false, "loopback SSH tunnel is never reachable beyond loopback");
+    assert.equal(aidenLoopbackPorts.has(tunnel.port), true, "the open tunnel's port is registered as Aiden's own");
   } finally {
     await tunnel.close();
   }
+  assert.equal(aidenLoopbackPorts.has(tunnel.port), false, "closing the tunnel releases its port");
   const pid = Number(readFileSync(pidFile, "utf8").trim());
   assert.ok(pid > 0);
   let alive = true;
@@ -275,6 +278,7 @@ test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopbac
     ),
     /tunnel/iu,
   );
+  assert.equal(aidenLoopbackPorts.snapshot().size, 0, "a tunnel that never opened leaves no port registered");
 
   // A pre-auth loopback RFB impostor listening before SSH emits AIDEN_TUNNEL_READY is rejected.
   const impostorSsh = path.join(dir, "impostor-ssh.mjs");
@@ -324,6 +328,7 @@ test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopbac
   process.kill(droppedPid, "SIGKILL");
   await exited;
   assert.equal(unexpectedExits, 1, "unexpected post-start SSH child exit notifies owner once");
+  assert.equal(aidenLoopbackPorts.has(droppedTunnel.port), false, "a tunnel whose ssh exited releases its port");
   await droppedTunnel.close();
   assert.equal(unexpectedExits, 1);
 

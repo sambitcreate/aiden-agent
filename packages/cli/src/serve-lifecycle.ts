@@ -15,7 +15,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join, relative, resolve } from "node:path";
-import { daemonSocket } from "./daemon-control.ts";
+import { assertDaemonSocketPathFits, daemonSocket } from "./daemon-control.ts";
 import { acquireLease, atomicJson, cliLeaseHelperPath, leaseGuardPath, readJson } from "./state.ts";
 import { tryAcquireProcessLifetimeLock } from "../../../main/services/process-lifetime-lock.ts";
 import { watchMcpProcessGroupRecords } from "../../../main/services/mcp-stdio-transport.js";
@@ -43,7 +43,8 @@ export const DETACHED_SERVE_ENV = "AIDEN_SERVE_DETACHED";
 
 function processGroupId(pid: number): number | undefined {
   try {
-    const out = spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" });
+    const out = spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
+    // A hung ps times out with a null status: the group is unknown.
     const pgid = out.status === 0 ? Number(out.stdout.trim()) : NaN;
     return Number.isSafeInteger(pgid) && pgid > 0 ? pgid : undefined;
   } catch { return undefined; }
@@ -291,7 +292,7 @@ function processCommandLine(pid: number): string | undefined {
     if (existsSync(proc)) return readFileSync(proc, "utf8").replaceAll("\0", " ");
   } catch { /* fall through to ps */ }
   try {
-    const out = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" });
+    const out = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
     if (out.status === 0 && out.stdout) return out.stdout;
   } catch { /* ps unavailable */ }
   return undefined;
@@ -466,6 +467,7 @@ export async function startDaemon(agentDir: string, options: { remote?: boolean;
   if (process.platform === "win32") {
     throw new Error("`aiden serve --daemon` is not supported on Windows; run `aiden serve` in the foreground instead.");
   }
+  assertDaemonSocketPathFits(agentDir);
   ensurePrivateDirectory(agentDir, "reject");
   const releaseStart = acquireStartLease(agentDir);
   try {

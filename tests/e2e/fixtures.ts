@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describeStuckShutdown } from "../../scripts/e2e-shutdown-diagnostics.mjs";
+import { patchElectronEvaluate } from "./electron-evaluate";
 import { startFakeOpenRouter, type FakeOpenRouter } from "./fake-openrouter";
 
 export const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -179,8 +180,9 @@ export type CutOffCompletionPart = { text: string; end: "length" | "drop" | "sto
 export type StreamedReplyController = {
   /** Sends one content delta, or buffers it until the completion request arrives. */
   push: (text: string) => void;
-  /** Ends the reply with a stop reason. */
-  finish: () => void;
+  pushDelta: (delta: Record<string, unknown>) => void;
+  /** Completes this model message so the agent can settle or execute its tool call. */
+  finish: (reason?: "stop" | "tool_calls") => void;
 };
 
 export type DeterministicToolScenario = {
@@ -217,6 +219,8 @@ type AidenE2eOptions = {
   workspaceSeed: boolean;
   /** Extra variables for the app process, such as experimental feature flags. */
   appEnvironment: Record<string, string>;
+  /** Extra test-only Chromium switches for the app process, before the app path. */
+  appArgs: string[];
   /**
    * Routes OpenRouter to a loopback fake and provides a test-only image-generation
    * key via env (the image registry never reads the chat OPENROUTER_API_KEY).
@@ -323,8 +327,8 @@ function writeCompletion(
 
 type StreamedReply = {
   prompt: string;
-  pending: string[];
-  finished: boolean;
+  pending: Record<string, unknown>[];
+  finishReason?: "stop" | "tool_calls";
   response?: import("node:http").ServerResponse;
 };
 
@@ -341,9 +345,9 @@ function streamedChunk(delta: Record<string, unknown>, finishReason: string | nu
 function flushStreamedReply(reply: StreamedReply): void {
   const response = reply.response;
   if (!response || response.writableEnded) return;
-  for (const text of reply.pending.splice(0)) response.write(streamedChunk({ content: text }, null));
-  if (reply.finished) {
-    response.write(streamedChunk({}, "stop"));
+  for (const delta of reply.pending.splice(0)) response.write(streamedChunk(delta, null));
+  if (reply.finishReason) {
+    response.write(streamedChunk({}, reply.finishReason));
     response.end("data: [DONE]\n\n");
   }
 }
@@ -356,15 +360,17 @@ async function startMockLmStudio(): Promise<MockLmStudio> {
     if (!prompt.trim() || streamedReplies.some((reply) => reply.prompt === prompt)) {
       throw new Error("A streamed reply needs a unique, non-empty prompt.");
     }
-    const reply: StreamedReply = { prompt, pending: [], finished: false };
+    const reply: StreamedReply = { prompt, pending: [] };
     streamedReplies.push(reply);
+    const pushDelta = (delta: Record<string, unknown>) => {
+      reply.pending.push(delta);
+      flushStreamedReply(reply);
+    };
     return {
-      push: (text) => {
-        reply.pending.push(text);
-        flushStreamedReply(reply);
-      },
-      finish: () => {
-        reply.finished = true;
+      push: (text) => pushDelta({ content: text }),
+      pushDelta,
+      finish: (reason = "stop") => {
+        reply.finishReason = reason;
         flushStreamedReply(reply);
       },
     };
@@ -678,17 +684,31 @@ async function seedWorkspace(userDataDir: string, workspaceDir: string): Promise
 }
 
 /** Wait for the one main window without assuming its initial route or title. */
-export async function firstAidenWindow(app: ElectronApplication): Promise<Page> {
+export async function firstAidenWindow(
+  app: ElectronApplication,
+  rawEvaluate?: ElectronApplication["evaluate"],
+): Promise<Page> {
   let page = app.windows()[0];
   if (!page) {
     try {
       page = await app.firstWindow();
     } catch (error) {
-      throw await withStartupMilestones(app, error);
+      throw await withStartupMilestones(app, error, rawEvaluate);
     }
   }
   await page.waitForLoadState("domcontentloaded");
   await expect(page.locator("body")).toBeVisible();
+  // Wait for main-process startup reconciliation (openProcessStartupIpcAdmission)
+  // via a zero-side-effect IPC read so tests never mutate workspaces or invoke
+  // ElectronApplication.evaluate while main is still dynamically importing
+  // startup ESM chunks (which triggers V8's "Promise was collected" inspector
+  // failure on macOS).
+  await page.evaluate(async () => {
+    const api = (window as { aidenAPI?: { nativeTheme?: { getInfo?: () => Promise<unknown> } } }).aidenAPI;
+    if (api?.nativeTheme?.getInfo) {
+      await api.nativeTheme.getInfo();
+    }
+  });
   return page;
 }
 
@@ -700,12 +720,17 @@ type StartupMilestones = Record<"willFinishLaunching" | "nativeReady" | "playwri
  * will-finish-launching and ready events arrived, and when Playwright released
  * the held "ready" to Aiden.
  */
-async function withStartupMilestones(app: ElectronApplication, error: unknown): Promise<unknown> {
+async function withStartupMilestones(
+  app: ElectronApplication,
+  error: unknown,
+  rawEvaluate?: ElectronApplication["evaluate"],
+): Promise<unknown> {
   if (!(error instanceof Error)) return error;
   let detail: string;
+  const evaluate = rawEvaluate ?? app.evaluate.bind(app);
   try {
     const milestones = await withTimeout(
-      app.evaluate(() => ({
+      evaluate(() => ({
         ...(globalThis as unknown as { __aidenE2eStartupMilestones: StartupMilestones }).__aidenE2eStartupMilestones,
         now: Math.round(process.uptime() * 1000),
       })),
@@ -1118,10 +1143,11 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
   portableConfigSeed: ["lmstudio", { option: true }],
   workspaceSeed: [false, { option: true }],
   appEnvironment: [{}, { option: true }],
+  appArgs: [[], { option: true }],
   fakeOpenRouter: [false, { option: true }],
   isolatedKeychain: [false, { option: true }],
   aiden: async (
-    { browserName: _browserName, portableConfigSeed, workspaceSeed, appEnvironment, fakeOpenRouter, isolatedKeychain },
+    { browserName: _browserName, portableConfigSeed, workspaceSeed, appEnvironment, appArgs, fakeOpenRouter, isolatedKeychain },
     use,
     testInfo,
   ) => {
@@ -1187,6 +1213,8 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
           // retain Playwright's worker transport after Electron main exits.
           // E2E still verifies the owned main PID directly during teardown.
           AIDEN_E2E_DISABLE_CRASH_REPORTER: "1",
+          // The default session's webRequest has one owner; observers subscribe through it.
+          AIDEN_E2E_WEB_REQUEST_OBSERVER: "1",
           // The production candidate stays acceptance-gated. E2E opts in only
           // to exercise its local setup/UI contract; it never connects Google.
           AIDEN_EXPERIMENTAL_GEMINI_LIVE: "1",
@@ -1197,6 +1225,9 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
           XDG_DATA_HOME: testXdgDataDir,
           ...(redirectOrigin ? { [LM_STUDIO_REDIRECT_ENV]: redirectOrigin } : {}),
           ...fakeOpenRouterEnvironment,
+          // Kill-switch runs (design mode v2 Phase 7): every launch gets live apps off,
+          // and a test's own environment still decides.
+          ...(process.env.AIDEN_E2E_DESIGN_LIVE_OFF_ALL === "1" ? { AIDEN_DESIGN_LIVE: "0" } : {}),
           ...extraAppEnvironment,
         };
         const launchArgs = [
@@ -1210,6 +1241,7 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
           "--force-renderer-accessibility",
           "--force-prefers-reduced-motion=reduce",
           `--user-data-dir=${testUserDataDir}`,
+          ...appArgs,
           REPOSITORY_ROOT,
         ];
         const launchedApp = await electron.launch({
@@ -1217,6 +1249,7 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
           cwd: REPOSITORY_ROOT,
           env: launchEnvironment,
         });
+        const rawEvaluate = patchElectronEvaluate(launchedApp);
         app = launchedApp;
         await assertRuntimeIsolation(launchedApp, {
           userDataDir: testUserDataDir,
@@ -1229,7 +1262,7 @@ export const test = base.extend<AidenE2eOptions & { aiden: AidenE2e }>({
           runtimeProfile,
           allowedCredentialKeys: openRouter ? ["AIDEN_IMAGE_OPENROUTER_API_KEY"] : [],
         });
-        const page = await firstAidenWindow(launchedApp);
+        const page = await firstAidenWindow(launchedApp, rawEvaluate);
         if (state) {
           state.app = launchedApp;
           state.page = page;

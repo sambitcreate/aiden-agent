@@ -7,6 +7,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
 import { botFixture } from "../main/bots/test-fixtures";
 import { invalidateBotCanonicalPhotos } from "../lib/bot-canonical-photo-cache";
+import { resetOffscreenPauseForTests } from "../lib/offscreen-pause";
 import { BOT_SIDEBAR_PREFERENCES_KEY } from "../lib/bot-sidebar-preferences";
 import { EMPTY_BOT_BUBBLE_STATE, type BotBubble, type BotBubbleState } from "../shared/bot-bubbles";
 import type { BotLiveSnapshot, BotLiveSummary } from "../shared/bot-live";
@@ -318,8 +319,31 @@ test("a head closed elsewhere mid-drag ends the drag: the × goes and the overla
   await waitFor(() => assert.equal(document.querySelector("[data-bubble-close-target]"), null));
   assert.equal(dragging[dragging.length - 1], false);
   assert.equal(interactive[interactive.length - 1], false);
-  fireEvent.mouseMove(document.body);
+  fireEvent.pointerMove(document.body);
   assert.equal(interactive[interactive.length - 1], false, "moving over empty overlay keeps it click-through");
+});
+
+test("while a head's menu is open, the whole overlay takes clicks; once it closes, empty space passes them through", async () => {
+  installBotTestIpc(LAYER_IPC);
+  const interactive: boolean[] = [];
+  renderLayer({ onInteractiveChange: (value) => interactive.push(value) });
+  const button = await head(/^Penny/u);
+  fireEvent.pointerMove(button);
+  assert.equal(interactive[interactive.length - 1], true, "over a head the overlay takes clicks");
+  fireEvent.pointerMove(document.body);
+  assert.equal(interactive[interactive.length - 1], false, "empty overlay is click-through");
+
+  fireEvent.contextMenu(button, { clientX: 960, clientY: 400 });
+  const menu = await screen.findByRole("menu");
+  await act(async () => {});
+  fireEvent.pointerMove(document.body);
+  assert.equal(interactive[interactive.length - 1], true, "beside an open menu the overlay still takes clicks");
+
+  fireEvent.keyDown(menu, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("menu"), null));
+  await act(async () => {});
+  fireEvent.pointerMove(document.body);
+  assert.equal(interactive[interactive.length - 1], false, "with the menu closed, empty overlay is click-through again");
 });
 
 test("losing pointer capture mid-drag ends the drag without moving the head", async () => {
@@ -463,4 +487,65 @@ test("a head keeps its photo while the photo cache reloads for a new head", asyn
   assert.ok(button.querySelector("img"), "the photo stays on the head while it is read again");
   await act(async () => finishReload?.());
   assert.ok(button.querySelector("img"));
+});
+
+test("working bubble ring attaches offscreen observer and tracks document visibility", async () => {
+  const originalObserver = globalThis.IntersectionObserver;
+  const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  let visibility: DocumentVisibilityState = "visible";
+  const instances: Array<{ targets: Set<Element>; scroll(target: Element, isIntersecting: boolean): void }> = [];
+
+  class FakeObserver {
+    readonly targets = new Set<Element>();
+    constructor(private readonly callback: IntersectionObserverCallback) {
+      instances.push(this);
+    }
+    observe(target: Element) {
+      this.targets.add(target);
+    }
+    unobserve(target: Element) {
+      this.targets.delete(target);
+    }
+    disconnect() {
+      this.targets.clear();
+    }
+    scroll(target: Element, isIntersecting: boolean) {
+      this.callback([{ target, isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    }
+  }
+
+  resetOffscreenPauseForTests();
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeObserver;
+  try {
+    mount({
+      "bots:live:summary": () => summary({ state: { kind: "running" } as BotLiveSummary["state"] }),
+      "bots:live:subscribe": () => snapshot({ state: { kind: "running" } as BotLiveSnapshot["state"] }),
+    });
+    const working = await head(/^Penny, working\./u);
+    const ring = await waitFor(() => {
+      const node = working.querySelector(".bot-bubble-ring");
+      assert.ok(node);
+      return node;
+    });
+    const observer = instances.find((entry) => entry.targets.has(ring));
+    assert.ok(observer, "ring is registered with IntersectionObserver");
+
+    observer.scroll(ring, false);
+    assert.equal(ring.hasAttribute("data-offscreen"), true);
+    observer.scroll(ring, true);
+    assert.equal(ring.hasAttribute("data-offscreen"), false);
+
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(document.documentElement.hasAttribute("data-document-hidden"), true);
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(document.documentElement.hasAttribute("data-document-hidden"), false);
+  } finally {
+    resetOffscreenPauseForTests();
+    (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = originalObserver;
+    if (visibilityDescriptor) Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+    else delete (document as { visibilityState?: unknown }).visibilityState;
+  }
 });

@@ -9,15 +9,17 @@ import {
   createChatApplicationService,
   type ChatApplicationDependencies,
 } from "../services/chat-application-service.js";
-import { ChatReadMarkerStore } from "../services/chat-read-markers.js";
+import { createChatImageStore, imageSha256 } from "../services/chat-image-store.js";
+import { ChatReadMarkerStore, markChatReadThrough } from "../services/chat-read-markers.js";
 import { createChatStore } from "../services/chat-store-core.js";
 import { ChatTriageStore } from "../services/chat-triage.js";
 import { assertRenameAllowedFromChat } from "../services/chat-title-policy.js";
 import type { ChatTurnLease } from "../services/chat-turn-admission.js";
 import { WorkspaceMutationGate } from "../services/workspace-mutation-gate.js";
 import { WorkspaceOperationRegistry } from "../services/workspace-operation-registry.js";
-import { createRendererChatMutationHandlers, type ChatDesignModeChange } from "./chat-renderer-mutations.js";
+import { createRendererChatMutationHandlers, type ChatDesignModeChange, type RendererChatMutationDeps } from "./chat-renderer-mutations.js";
 import type { Workspace } from "../services/types.js";
+import { registerDesignAppHandlers, type DesignAppHandlerDeps } from "./design-app.js";
 
 type Handler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 
@@ -57,11 +59,23 @@ async function fixture(
     designModeEnabled?: boolean;
     assertChatAccess?: (event: IpcMainInvokeEvent, chatId: string) => void;
     onChatRemoved?: (event: IpcMainInvokeEvent, chatId: string) => void;
+    designApp?: RendererChatMutationDeps["designApp"];
+    rendererDocumentOwner?: RendererChatMutationDeps["rendererDocumentOwner"];
   } = {},
 ) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-renderer-chat-mutations-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const chatStore = createChatStore(async () => root);
+  const rawImages = createChatImageStore(async () => root);
+  let imageReads = 0;
+  const chatStore = createChatStore(async () => root, undefined, {
+    images: {
+      ...rawImages,
+      read: async (sha256, size) => {
+        imageReads += 1;
+        return rawImages.read(sha256, size);
+      },
+    },
+  });
   // The real Inbox stores, as main wires them. Their writes after a send or a
   // delete are fire-and-forget, so each is tracked for a test to await.
   const inboxWrites: Promise<unknown>[] = [];
@@ -128,7 +142,7 @@ async function fixture(
     chatTitleService: {
       // The title service applies the same rename policy before any model call.
       renameWithFoundationModels: async (chatId, options) => {
-        const chat = await chatStore.get(chatId);
+        const chat = await chatStore.getWithImageReferences(chatId);
         if (!chat) throw new Error("This chat is no longer available.");
         assertRenameAllowedFromChat(chat, options);
         return chatStore.rename(chatId, "Titled by model");
@@ -138,7 +152,7 @@ async function fixture(
     hostPlatformCapabilities: () => ({ bots: false }),
     closeDeviceSessionsForChat: () => undefined,
     chatTriage: { wake: (chatId) => track(triage.wake(chatId)) },
-    rendererDocumentOwner: () => owner,
+    rendererDocumentOwner: options.rendererDocumentOwner ?? (() => owner),
     llmClient: {
       requiresAppendReconciliation: () => false,
       beginChatTurn: lease,
@@ -153,6 +167,7 @@ async function fixture(
     broadcastDesignModeChanged: (change) => broadcasts.push(change),
     ...(options.assertChatAccess ? { assertChatAccess: options.assertChatAccess } : {}),
     ...(options.onChatRemoved ? { onChatRemoved: options.onChatRemoved } : {}),
+    ...(options.designApp ? { designApp: options.designApp } : {}),
   });
   const handlers = new Map<string, Handler>([
     ["chats:rename", rendererChats.rename as Handler],
@@ -166,10 +181,12 @@ async function fixture(
   const invoke = async (channel: string, ...args: unknown[]) => handlers.get(channel)!(event, ...args);
   return {
     chatStore,
+    chatApplicationService,
     invoke,
     broadcasts,
     triage,
     readMarkers,
+    imageReads: () => imageReads,
     triageWrites: () => triageWrites,
     inboxSettled: () => Promise.all(inboxWrites),
   };
@@ -382,6 +399,98 @@ const projectWorkspaces = {
   empty: {},
 };
 
+test("turning design mode on calls designModeEntered once with the sender's document owner; turning it on again or off does not", async (t) => {
+  const entered: Array<{ chatId: string; workspaceId: string; owner: unknown }> = [];
+  const f = await fixture(t, {
+    workspaces: projectWorkspaces,
+    designApp: { enabled: () => true, entered: (input) => entered.push(input) },
+  });
+  await f.chatStore.create({ id: "site-chat", title: "Landing hero", workspaceId: "site" });
+  await f.invoke("chats:setDesignMode", "site-chat", true);
+  assert.deepEqual(entered, [{ chatId: "site-chat", workspaceId: "site", owner }]);
+  await f.invoke("chats:setDesignMode", "site-chat", true);
+  await f.invoke("chats:setDesignMode", "site-chat", false);
+  assert.equal(entered.length, 1);
+});
+
+test("with the live flag off, or from a subframe, designModeEntered is never called, and the toggle still succeeds", async (t) => {
+  const entered: unknown[] = [];
+  const off = await fixture(t, {
+    workspaces: projectWorkspaces,
+    designApp: { enabled: () => false, entered: (input) => entered.push(input) },
+  });
+  await off.chatStore.create({ id: "site-chat", workspaceId: "site" });
+  assert.equal(((await off.invoke("chats:setDesignMode", "site-chat", true)) as { designMode?: true }).designMode, true);
+
+  const subframe = await fixture(t, {
+    workspaces: projectWorkspaces,
+    designApp: { enabled: () => true, entered: (input) => entered.push(input) },
+    rendererDocumentOwner: (_event, invalidRequest) => {
+      throw invalidRequest();
+    },
+  });
+  await subframe.chatStore.create({ id: "site-chat", workspaceId: "site" });
+  assert.equal(((await subframe.invoke("chats:setDesignMode", "site-chat", true)) as { designMode?: true }).designMode, true);
+  assert.deepEqual(subframe.broadcasts, [{ chatId: "site-chat", designMode: true }]);
+  assert.deepEqual(entered, []);
+});
+
+test("the Design toggle starts no app for a chat the designApp:* channels refuse, even when the chat service lets design mode on", async () => {
+  // The chat store refuses design mode for a Bot's or a feature-owned chat
+  // today; this pins that the toggle's own guard matches the channels' if a
+  // later service lets one through.
+  const chats: Record<string, { id: string; workspaceId: string; botId?: string; owner?: unknown; designMode?: true }> = {
+    "site-chat": { id: "site-chat", workspaceId: "site" },
+    "bot-chat": { id: "bot-chat", workspaceId: "site", botId: "bot-1" },
+    "owned-chat": { id: "owned-chat", workspaceId: "site", owner: { kind: "design-project", projectId: "project-1" } },
+  };
+  const ipc = new Map<string, Handler>();
+  const started: string[] = [];
+  registerDesignAppHandlers<IpcMainInvokeEvent>({
+    enabled: () => true,
+    handle: (channel, handler) => ipc.set(channel, handler as Handler),
+    owner: () => owner,
+    getChat: async (chatId) => chats[chatId] ?? null,
+    workspace: async (workspaceId) => ({ id: workspaceId, folderPath: "/Users/person/site", permission: "ask" }),
+    servers: {
+      start: async (input: { chatId: string }) => {
+        started.push(input.chatId);
+        return undefined;
+      },
+    } as unknown as DesignAppHandlerDeps<IpcMainInvokeEvent>["servers"],
+    pageOnScreen: async () => false,
+    saveWatchOff: () => [],
+    consent: { answer: () => false },
+  });
+  const entered: string[] = [];
+  const toggle = createRendererChatMutationHandlers({
+    chatApplicationService: {
+      // A service that lets design mode on for any chat it finds.
+      setDesignMode: async (chatId: string, enabled: boolean, options: { assertCurrent?: (chat: object) => void }) => {
+        const chat = chats[chatId]!;
+        options.assertCurrent?.(chat);
+        if (enabled) chat.designMode = true;
+        return { ...chat };
+      },
+    },
+    designModeEnabled: () => true,
+    broadcastDesignModeChanged: () => undefined,
+    rendererDocumentOwner: () => owner,
+    designApp: { enabled: () => true, entered: (input: { chatId: string }) => entered.push(input.chatId) },
+  } as unknown as RendererChatMutationDeps).setDesignMode;
+
+  for (const chatId of Object.keys(chats)) {
+    const refused = await Promise.resolve(ipc.get("designApp:start")!(event, chatId)).then(
+      () => false,
+      (error: Error) => /can't run apps/u.test(error.message),
+    );
+    await toggle(event, chatId, true, "toggle");
+    assert.equal(entered.includes(chatId), !refused, `${chatId}: the toggle starts an app exactly when the channel would`);
+  }
+  assert.deepEqual(started, ["site-chat"]);
+  assert.deepEqual(entered, ["site-chat"]);
+});
+
 test("design mode turns on for a project chat, tells every window, and turns off again", async (t) => {
   const events = captureAnalyticsEvents(t);
   const f = await fixture(t, { workspaces: projectWorkspaces });
@@ -480,4 +589,63 @@ test("assertChatAccess blocks unauthorized remove and appendMessage and onChatRe
   await f.invoke("chats:remove", "owned-chat");
   assert.equal(await f.chatStore.get("owned-chat"), null);
   assert.deepEqual(removed, ["owned-chat"]);
+});
+
+test("renderer sends, model changes, renames, opens, read markers and deletes read zero stored image files", async (t) => {
+  const pngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
+  const pngBytes = Buffer.from(pngBase64, "base64");
+  const sha = imageSha256(pngBytes);
+
+  const f = await fixture(t);
+  const firstAppend = (await f.invoke(
+    "chats:appendMessage",
+    "regular-chat",
+    {
+      role: "user",
+      content: "Check this element",
+      attachments: [
+        {
+          id: "grab-thumb_1",
+          name: "grab-thumb_1.png",
+          mimeType: "image/png",
+          kind: "image",
+          size: pngBytes.length,
+          data: pngBase64,
+        },
+      ],
+    },
+    { providerId: "openrouter", model: "model-a", turnId: "turn-img-1" },
+  )) as { messages: Array<{ attachments?: Array<{ url?: string; data?: string; width?: number; height?: number }> }> };
+
+  const secondAppend = (await f.invoke(
+    "chats:appendMessage",
+    "regular-chat",
+    { role: "user", content: "Follow-up prompt without images" },
+    { providerId: "openrouter", model: "model-a", turnId: "turn-img-2" },
+  )) as typeof firstAppend;
+
+  const modelChanged = (await f.invoke(
+    "chats:setModel",
+    "regular-chat",
+    "openrouter",
+    "model-b",
+    "high",
+  )) as typeof firstAppend;
+
+  await f.invoke("chats:rename", "regular-chat", "Image thread");
+  await f.invoke("chats:renameWithFoundationModels", "regular-chat");
+  const opened = await f.chatApplicationService.get("regular-chat");
+  await markChatReadThrough(f.readMarkers, await f.chatStore.getWithImageReferences("regular-chat"));
+  await f.invoke("chats:remove", "regular-chat");
+  await f.inboxSettled();
+
+  assert.equal(f.imageReads(), 0, "renderer mutations and metadata reads never hydrate stored image bytes");
+  const expectedUrl = `aiden-attachment://image/regular-chat/${sha}`;
+  for (const chat of [firstAppend, secondAppend, modelChanged, opened.chat!]) {
+    const attachment = chat.messages[0]!.attachments![0]!;
+    assert.equal(attachment.data, undefined);
+    assert.equal(attachment.url, expectedUrl);
+    assert.deepEqual([attachment.width, attachment.height], [1, 1]);
+  }
 });
