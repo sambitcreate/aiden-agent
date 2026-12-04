@@ -754,3 +754,12 @@ test("clearRoot immediately closes watches bound to that workspace root without 
     "cleared root reports no further changes",
   );
 });
+
+test("clearAll cancels an in-flight set before its filesystem lookup resolves", async (t) => {
+  const root = await workspace(t, { "design/hero.html": "<p>pending</p>" });
+  const { instance, open } = watcher(t);
+  const pending = instance.set("chat-pending", root, ["design/hero.html"]);
+  instance.clearAll();
+  await pending;
+  assert.equal(open(), 0, "in-flight registration must not open handles after clearAll");
+});

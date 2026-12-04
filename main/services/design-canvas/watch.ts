@@ -320,7 +320,8 @@ export class DesignFileWatcher {
   }
 
   clearAll(): void {
-    for (const chatId of [...this.chats.keys()]) this.clear(chatId);
+    const affected = new Set<string>([...this.chats.keys(), ...this.pendingRoots.keys()]);
+    for (const chatId of affected) this.clear(chatId);
   }
 
   /** Real folder → the watched paths inside it, or null when the root itself is gone. */
