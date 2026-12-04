@@ -37,8 +37,10 @@ function labelInRow(chatId: string, chip: DesignChip): string {
   return index === -1 ? designChipLabel(chip) : designChipLabels(chips)[index]!;
 }
 
-function unresolvedCommentsFor(doc: DesignCanvas, frameId: string): DesignHandoffComment[] {
-  const entries = (doc.comments ?? []).filter((comment) => comment.frameId === frameId && comment.state !== "resolved");
+function unresolvedCommentsFor(doc: DesignCanvas, frameId: string, chatId: string): DesignHandoffComment[] {
+  const entries = (doc.comments ?? []).filter(
+    (comment) => comment.frameId === frameId && comment.chatId === chatId && comment.state !== "resolved",
+  );
   const sorted = [...entries].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   return sorted.slice(0, DESIGN_HANDOFF_CHIP_LIMITS.comments).map((comment) => ({
     commentId: comment.id,
@@ -80,8 +82,10 @@ export function addHandoffChip(target: AddHandoffChipTarget): "added" | "replace
   if (!frame || !canMarkReadyForDev(frame.kind)) return "not-found";
   const location = handoffLocationOf(frame);
   if (!location) return "not-found";
-  const unresolvedCount = (target.doc.comments ?? []).filter((comment) => comment.frameId === frame.id && comment.state !== "resolved").length;
-  const comments = unresolvedCommentsFor(target.doc, frame.id);
+  const unresolvedCount = (target.doc.comments ?? []).filter(
+    (comment) => comment.frameId === frame.id && comment.chatId === target.chatId && comment.state !== "resolved",
+  ).length;
+  const comments = unresolvedCommentsFor(target.doc, frame.id, target.chatId);
   const status = readyForDevStatus(frame, {
     ...(target.lastSavedAtMs !== undefined ? { lastSavedAtMs: target.lastSavedAtMs } : {}),
     openComments: unresolvedCount,

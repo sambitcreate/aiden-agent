@@ -2293,8 +2293,12 @@ export function createDesignCanvasTools(deps: DesignCanvasToolDeps): AgentTool[]
                 else if (layer === "forward" || layer === "backward") updatedDoc = stepLayer(updatedDoc, frame.id, layer);
               }
               const updated = updatedDoc.frames.find((entry) => entry.id === frame.id)!;
-              const open = (updatedDoc.comments ?? []).filter((comment) => comment.frameId === updated.id && comment.state === "open").length;
-              const unresolved = (updatedDoc.comments ?? []).filter((comment) => comment.frameId === updated.id && comment.state !== "resolved").length;
+              const open = (updatedDoc.comments ?? []).filter(
+                (comment) => comment.frameId === updated.id && comment.chatId === deps.chatId && comment.state === "open",
+              ).length;
+              const unresolved = (updatedDoc.comments ?? []).filter(
+                (comment) => comment.frameId === updated.id && comment.chatId === deps.chatId && comment.state !== "resolved",
+              ).length;
               return { doc: updatedDoc, value: { status: "updated", units: "canvas", frame: summarizeFrame(updated, open, unresolved) } };
             });
           }),

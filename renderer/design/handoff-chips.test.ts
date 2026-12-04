@@ -92,12 +92,19 @@ function file(id: string, extra: Partial<DesignFrame> = {}): DesignFrame {
   };
 }
 
-function comment(id: string, frameId: string, state: DesignComment["state"], createdAt: string, note: string): DesignComment {
+function comment(
+  id: string,
+  frameId: string,
+  state: DesignComment["state"],
+  createdAt: string,
+  note: string,
+  ownerChatId: string = chatId,
+): DesignComment {
   return {
     id,
     pageId: DESIGN_FIRST_PAGE_ID,
     frameId,
-    chatId: "chat-1",
+    chatId: ownerChatId,
     x: 0.5,
     y: 0.5,
     note,
@@ -267,4 +274,58 @@ test("addHandoffChip refuses ineligible frames, preserves true unresolved count 
   ];
   assert.equal(entry.unresolvedComments, 14);
   assert.equal(entry.comments?.length, 10);
+});
+
+test("H8: handoff comments strictly follow per-chat ownership when two chats share a frame", () => {
+  const baseApp = app("a1", "/pricing");
+  const stampedApp = app("a1", "/pricing", {
+    readyForDev: createReadyForDev(baseApp, "person", new Date("2026-12-04T12:00:00.000Z")),
+  });
+  const otherChatId = `${chatId}-other`;
+  const doc: DesignCanvas = {
+    ...emptyDesignCanvas(),
+    frames: [stampedApp],
+    comments: [
+      comment("c-a1", "a1", "open", "2026-12-04T12:01:00.000Z", "Chat A secret note", chatId),
+      comment("c-a2", "a1", "sent", "2026-12-04T12:02:00.000Z", "Chat A sent note", chatId),
+      comment("c-b1", "a1", "open", "2026-12-04T12:03:00.000Z", "Chat B private note", otherChatId),
+    ],
+  };
+
+  // Chat A sees only Chat A's 2 unresolved comments.
+  assert.equal(addHandoffChip({ chatId, workspaceId: "ws", doc, frameId: "a1", announce }), "added");
+  const chipA = chips()[0] as DesignHandoffChip;
+  assert.equal(chipA.readyState, "stale");
+  assert.deepEqual(chipA.staleReasons, ["open-comments"]);
+  assert.equal(chipA.unresolvedComments, 2);
+  assert.deepEqual(
+    chipA.comments?.map((entry) => entry.commentId),
+    ["c-a2", "c-a1"],
+  );
+
+  // Chat B sees only Chat B's 1 unresolved comment, never Chat A's.
+  try {
+    assert.equal(addHandoffChip({ chatId: otherChatId, workspaceId: "ws", doc, frameId: "a1", announce }), "added");
+    const chipB = (peekDesignElementChips(otherChatId)?.chips ?? [])[0] as DesignHandoffChip;
+    assert.equal(chipB.unresolvedComments, 1);
+    assert.deepEqual(
+      chipB.comments?.map((entry) => entry.commentId),
+      ["c-b1"],
+    );
+
+    // A third chat with no comments on the shared frame sees clean Ready and zero comments.
+    const cleanChatId = `${chatId}-clean`;
+    try {
+      assert.equal(addHandoffChip({ chatId: cleanChatId, workspaceId: "ws", doc, frameId: "a1", announce }), "added");
+      const chipC = (peekDesignElementChips(cleanChatId)?.chips ?? [])[0] as DesignHandoffChip;
+      assert.equal(chipC.readyState, "ready");
+      assert.equal(chipC.staleReasons, undefined);
+      assert.equal(chipC.unresolvedComments, undefined);
+      assert.equal(chipC.comments, undefined);
+    } finally {
+      clearDesignElementChips(cleanChatId);
+    }
+  } finally {
+    clearDesignElementChips(otherChatId);
+  }
 });

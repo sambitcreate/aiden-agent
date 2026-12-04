@@ -3253,6 +3253,27 @@ test("H7: canvas_update_frame sets and clears readyForDev on eligible frames, re
   // Clearing readyForDev removes it.
   const cleared = await call("canvas_update_frame", { id: placed.frame.id, readyForDev: false });
   assert.equal(cleared.frame.readyForDev, undefined);
+
+  // Another chat's unresolved comment does not mark this chat's canvas_update_frame summary stale.
+  await store.update("chat-1", (doc) => ({
+    ...doc,
+    comments: [
+      {
+        id: "cm-other-chat",
+        chatId: "chat-other",
+        pageId: doc.pages[0]!.id,
+        frameId: placed.frame.id,
+        x: 10,
+        y: 10,
+        note: "Private to another chat",
+        state: "open",
+        anchorState: "anchored",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  }));
+  const reMarked = await call("canvas_update_frame", { id: placed.frame.id, readyForDev: true });
+  assert.equal(reMarked.frame.readyForDev.stale, undefined);
 });
 
 test("H7: canvas_duplicate with variants strips readyForDev from variants while preserving it on the original", async (t) => {

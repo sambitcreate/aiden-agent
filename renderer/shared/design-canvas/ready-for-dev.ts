@@ -183,6 +183,15 @@ export function readyForDevStatus(
   };
 }
 
+/** Returns the latest finite epoch ms among optional per-frame and per-app save timestamps. */
+export function latestSaveEpochMs(a?: number | null, b?: number | null): number | null {
+  const validA = typeof a === "number" && Number.isFinite(a) && a > 0 ? a : null;
+  const validB = typeof b === "number" && Number.isFinite(b) && b > 0 ? b : null;
+  if (validA === null) return validB;
+  if (validB === null) return validA;
+  return Math.max(validA, validB);
+}
+
 /** Human-readable explanation of why a Ready for Dev frame needs re-review. */
 export function readyForDevStaleSummary(reasons: readonly ReadyForDevStaleReason[], openComments = 0): string {
   const parts: string[] = [];

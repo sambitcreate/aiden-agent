@@ -31,7 +31,7 @@ import { toastAdoptLocked } from "../app-adopt";
 import { ADOPT_LOCKED_REASON, AppDeviceMenu, AppMoreMenu } from "../app-frame-menus";
 import { useFrameFeedback } from "../app-frame-feedback";
 import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
-import { readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
+import { latestSaveEpochMs, readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
 import type { DesignFrame, DesignPaper, DesignPrintMode } from "../../shared/design-canvas/schema";
 import { useDesignNodeContext } from "./design-node-context";
 
@@ -49,7 +49,7 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
   const app = frame.kind === "app";
   const readyStatus = app
     ? readyForDevStatus(frame, {
-        lastSavedAtMs: feedback.lastChangedEpochMs,
+        lastSavedAtMs: latestSaveEpochMs(feedback.lastChangedEpochMs, canvas.appLastSavedAt?.(frame.appRoot)),
         openComments: canvas.unresolvedCommentCount?.(frame.id) ?? 0,
       })
     : undefined;

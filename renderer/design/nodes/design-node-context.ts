@@ -162,6 +162,8 @@ export type DesignNodeContextValue = {
   unresolvedCommentCount?(frameId: string): number;
   /** H7: wall-clock epoch ms when a watched workspace file last changed on disk. */
   fileLastChangedAt?(path: string | undefined): number | null;
+  /** H7: session-level wall-clock epoch ms when an app root last saved (survives canvas unmount). */
+  appLastSavedAt?(appRoot: string | undefined): number | null;
   /**
    * Saves the canvas's pending edits now. A live app frame waits for it before
    * asking main for its origin, since main finds the frame on the saved canvas:

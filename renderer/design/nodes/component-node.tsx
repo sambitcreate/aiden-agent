@@ -46,7 +46,7 @@ import {
   componentCardPath,
 } from "../../shared/design-canvas/component-frame";
 import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
-import { readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
+import { latestSaveEpochMs, readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
 import { designMinSize, type DesignFrame } from "../../shared/design-canvas/schema";
 import { designAppProblemMessage, type DesignBoardSnapshot, type DesignBoardStatus } from "../../shared/design-app";
 import type { DesignNode } from "../canvas-adapter-core";
@@ -557,7 +557,8 @@ export function ComponentNodeView({
   const compact = frame.w < 460;
   const toggleDark = () => ctx.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
   const openComments = ctx.unresolvedCommentCount?.(frame.id) ?? 0;
-  const readyStatus = readyForDevStatus(frame, { lastSavedAtMs: feedback.lastChangedEpochMs, openComments });
+  const effectiveSavedAtMs = latestSaveEpochMs(feedback.lastChangedEpochMs, ctx.appLastSavedAt?.(frame.appRoot));
+  const readyStatus = readyForDevStatus(frame, { lastSavedAtMs: effectiveSavedAtMs, openComments });
   const toComposer = React.useRef(false);
 
   const toolbar = (
@@ -741,7 +742,7 @@ export function ComponentNodeView({
         titleSlot={titleSlot}
         selected={selected}
         flush
-        status={<ReadyForDevBadge frame={frame} lastSavedAtMs={feedback.lastChangedEpochMs} openComments={openComments} />}
+        status={<ReadyForDevBadge frame={frame} lastSavedAtMs={effectiveSavedAtMs} openComments={openComments} />}
         toolbar={toolbar}
       >
         {customOpen ? (

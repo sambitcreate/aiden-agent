@@ -65,7 +65,7 @@ import { designLayers, type DesignLayer, type DesignLayerPlace } from "./layers-
 import { designColorVar, designFillVar, DESIGN_COLOR_NAMES } from "./nodes/draw-style";
 import { DESIGN_DEFAULT_WIDTH, type DesignFramePatch } from "./nodes/design-node-context";
 import { ReadyForDevBadge } from "./nodes/ready-for-dev-badge";
-import { canMarkReadyForDev, readyForDevStaleSummary, readyForDevStatus } from "../shared/design-canvas/ready-for-dev";
+import { canMarkReadyForDev, latestSaveEpochMs, readyForDevStaleSummary, readyForDevStatus } from "../shared/design-canvas/ready-for-dev";
 import { isEscapeKey } from "../lib/dismiss-key";
 import { hasOpenLayer, isOverlayLayer } from "../lib/layer-stack";
 import { isEditableTarget } from "../canvas/canvas-keys";
@@ -412,7 +412,7 @@ function HandoffSection({
   const lastSavedAtMs =
     frame.kind === "file"
       ? (handoff.lastSavedAtMs?.(frame) ?? null)
-      : (feedback.lastChangedEpochMs ?? handoff.lastSavedAtMs?.(frame) ?? null);
+      : latestSaveEpochMs(feedback.lastChangedEpochMs, handoff.lastSavedAtMs?.(frame));
   const openComments =
     handoff.unresolvedComments?.(frame.id) ??
     (doc.comments ?? []).filter((comment) => comment.frameId === frame.id && comment.state !== "resolved").length;

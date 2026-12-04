@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { emptyDesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { createReadyForDev } from "../shared/design-canvas/ready-for-dev";
 import { markFrameUpdated, resetFrameFeedbackForTests } from "./app-frame-feedback";
+import { recordBoardSaveForTests, resetBoardSaveGenerationsForTests, useBoardSaveGenerations } from "./component-snapshots";
 import { DesignSidePanel, type DesignSidePanelProps } from "./design-side-panel";
 import type { DesignTweakOps } from "./design-tweaks-panel";
 
@@ -160,5 +161,80 @@ test("H7 + H8: Properties Handoff section toggles Ready for Dev, detects live-sa
   assert.match(staleSection.textContent ?? "", /code updated since approval/u);
   fireEvent.click(within(staleSection).getByRole("button", { name: "Re-confirm ready" }));
   assert.deepEqual(actions, ["reconfirm:app-1"]);
+  resetFrameFeedbackForTests();
+});
+
+test("H7: live app saves occurring while the canvas is unmounted mark a Ready frame stale on remount", () => {
+  resetFrameFeedbackForTests();
+  resetBoardSaveGenerationsForTests();
+  const approvedAt = new Date("2026-12-04T12:00:00.000Z");
+  const baseApp: DesignFrame = {
+    id: "app-unmount",
+    kind: "app",
+    title: "Pricing",
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    appRoot: "web",
+    route: "/pricing",
+    viewport: { width: 1280, height: 800 },
+    scale: 0.5,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
+  const readyApp: DesignFrame = {
+    ...baseApp,
+    readyForDev: createReadyForDev(baseApp, "person", approvedAt),
+  };
+
+  function Harness() {
+    const boardSaves = useBoardSaveGenerations("ws-unmount", true);
+    return (
+      <DesignSidePanel
+        doc={{ ...emptyDesignCanvas(), frames: [readyApp] }}
+        pageId="page-1"
+        selection={new Set(["app-unmount"])}
+        tab="properties"
+        tweaks={noTweaks}
+        onTab={() => {}}
+        onClose={() => {}}
+        readSource={async () => ({ error: "unavailable" })}
+        versionOf={() => 0}
+        onSelect={() => {}}
+        update={() => {}}
+        moveTo={() => {}}
+        resizeTo={() => {}}
+        reorder={() => {}}
+        step={() => {}}
+        handoff={{
+          onToggleReady: () => {},
+          onReconfirmReady: () => {},
+          onHandoffPr: () => {},
+          lastSavedAtMs: (frame) => {
+            const last = boardSaves.saveStateOf(frame.appRoot ?? ".").lastSavedAt;
+            return last > 0 ? last : null;
+          },
+          unresolvedComments: () => 0,
+        }}
+      />
+    );
+  }
+
+  // Initially cleanly Ready.
+  const firstMount = render(<Harness />);
+  assert.ok(within(screen.getByRole("region", { name: "Handoff" })).getByText("Ready for dev"));
+
+  // Unmount (e.g., user switches to another chat), then a save lands in appRoot "web".
+  firstMount.unmount();
+  recordBoardSaveForTests({ workspaceId: "ws-unmount", appRoot: "web" }, approvedAt.getTime() + 60_000);
+
+  // Remount: frame must show Needs re-review with code-saved reason.
+  render(<Harness />);
+  const afterRemount = screen.getByRole("region", { name: "Handoff" });
+  assert.ok(within(afterRemount).getByText("Needs re-review"));
+  assert.match(afterRemount.textContent ?? "", /code updated since approval/u);
+
+  resetBoardSaveGenerationsForTests();
   resetFrameFeedbackForTests();
 });

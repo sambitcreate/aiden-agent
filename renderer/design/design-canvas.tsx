@@ -79,7 +79,7 @@ import { useAppPageActions } from "./app-page-actions";
 import { useAppAdopt } from "./app-adopt";
 import { addExploreChip } from "./direction-chips";
 import { addHandoffChip } from "./handoff-chips";
-import { canMarkReadyForDev, createReadyForDev } from "../shared/design-canvas/ready-for-dev";
+import { canMarkReadyForDev, createReadyForDev, latestSaveEpochMs } from "../shared/design-canvas/ready-for-dev";
 import type { AppDirectionInfo } from "./app-frame-menus";
 import { adoptLockedFrames, directionOf, setDirections } from "../shared/design-canvas/app-directions";
 import { useAppCapabilities } from "../lib/app-capabilities";
@@ -859,23 +859,32 @@ function LoadedDesignCanvas({
     },
     [chatId, workspaceId, announce],
   );
-  // H7: unresolved comments per frame for Ready for Dev staleness.
+  // H7: unresolved comments owned by this chat per frame for Ready for Dev staleness.
   const unresolvedCommentsByFrame = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const comment of doc.comments ?? []) {
-      if (!comment.frameId || comment.state === "resolved") continue;
+      if (!comment.frameId || comment.chatId !== chatId || comment.state === "resolved") continue;
       counts.set(comment.frameId, (counts.get(comment.frameId) ?? 0) + 1);
     }
     return counts;
-  }, [doc.comments]);
+  }, [doc.comments, chatId]);
   const unresolvedCommentCount = React.useCallback(
     (frameId: string) => unresolvedCommentsByFrame.get(frameId) ?? 0,
     [unresolvedCommentsByFrame],
   );
+  const appLastSavedAt = React.useCallback(
+    (appRoot: string | undefined): number | null => {
+      const last = boardSaves.saveStateOf(appRoot ?? ".").lastSavedAt;
+      return last > 0 ? last : null;
+    },
+    [boardSaves],
+  );
   const lastSavedAtForFrame = React.useCallback(
     (frame: DesignFrame): number | null =>
-      frame.kind === "file" ? fileLastChangedAt(frame.path) : frameFeedback(frame.id).lastChangedEpochMs,
-    [fileLastChangedAt],
+      frame.kind === "file"
+        ? fileLastChangedAt(frame.path)
+        : latestSaveEpochMs(frameFeedback(frame.id).lastChangedEpochMs, appLastSavedAt(frame.appRoot)),
+    [fileLastChangedAt, appLastSavedAt],
   );
   // H8: one-click Implement & Open PR adds/refreshes a handoff chip; never auto-sends or pushes.
   const handoffToPr = React.useCallback(
@@ -2108,6 +2117,7 @@ function LoadedDesignCanvas({
       handoffToPr,
       unresolvedCommentCount,
       fileLastChangedAt,
+      appLastSavedAt,
       directionInfo,
       adoptState: adopt.adoptState,
       adoptActions,
@@ -2157,6 +2167,7 @@ function LoadedDesignCanvas({
       handoffToPr,
       unresolvedCommentCount,
       fileLastChangedAt,
+      appLastSavedAt,
       adopt.openAdopt,
       directionInfo,
       adopt.adoptState,
