@@ -820,6 +820,8 @@ export const scheduleApi = {
   preview: (cron: string, timezone: string, count = 3) =>
     invoke<number[]>("schedule:preview", cron, timezone, count),
   scripts: (workspaceId?: string) => invoke<string[]>("schedule:scripts", workspaceId),
+  prepareScript: (script: string, workspaceId?: string) =>
+    invoke<{ selection: string; label: string }>("schedule:prepareScript", script, workspaceId),
   settings: (patch?: Partial<ScheduledTaskSettings>) =>
     invoke<ScheduledTaskSettings>("schedule:settings", patch),
   /** What keeps this computer awake right now (Settings → Scheduled tasks → While you're away). */

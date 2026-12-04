@@ -529,6 +529,8 @@ export function ScheduledTaskEditor({
   postsIn?: { chatTitle: string; onUseOwnChat: () => Promise<void> };
 }) {
   const [reviewing, setReviewing] = React.useState(false);
+  const [scriptLabel, setScriptLabel] = React.useState<string | null>(null);
+  const [preparingScript, setPreparingScript] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState(initial);
   const [scheduleDraft, setScheduleDraft] = React.useState(() =>
@@ -541,10 +543,13 @@ export function ScheduledTaskEditor({
   React.useEffect(() => {
     if (open) {
       setReviewing(false);
+      setScriptLabel(null);
+      setPreparingScript(false);
       setSaveError(null);
       setScheduleDraft(scheduleDraftFromCron(initial.cron));
       setDraft({
         ...initial,
+        scriptSelection: undefined,
         permission: initial.mode === "script" ? "full" : initial.permission,
         mcpServerIds: initial.mode === "llm" ? (initial.mcpServerIds ?? []) : [],
       });
@@ -719,6 +724,13 @@ export function ScheduledTaskEditor({
   };
   const chooseModel = (model: string) => setDraft((current) => ({ ...current, model }));
 
+  const scriptToPrepare =
+    draft.mode === "script"
+      ? (draft.script ?? "")
+      : trigger?.kind === "watch" && trigger.source.type === "script"
+        ? trigger.source.script
+        : undefined;
+
   return (
     <Dialog
       submitOnEnter
@@ -729,27 +741,62 @@ export function ScheduledTaskEditor({
       size="large"
       busy={busy}
       confirmLabel={reviewing ? (draft.id ? "Save task" : "Create task") : "Review task"}
-      confirmDisabled={!valid}
+      confirmDisabled={!valid || preparingScript}
       onConfirm={async () => {
-        if (!reviewing) { setReviewing(true); return; }
+        if (!reviewing) {
+          setSaveError(null);
+          if (scriptToPrepare !== undefined) {
+            setPreparingScript(true);
+            try {
+              const selected = await scheduleApi.prepareScript(scriptToPrepare, draft.workspaceId);
+              setDraft((current) => ({ ...current, scriptSelection: selected.selection }));
+              setScriptLabel(selected.label);
+            } catch (error) {
+              setSaveError(error instanceof Error ? error.message : "Could not prepare this script for review.");
+              return;
+            } finally {
+              setPreparingScript(false);
+            }
+          } else {
+            setScriptLabel(null);
+            setDraft((current) => (current.scriptSelection ? { ...current, scriptSelection: undefined } : current));
+          }
+          setReviewing(true);
+          return;
+        }
         try { setSaveError(null); await onSave(draft); }
         catch (error) { setSaveError(error instanceof Error ? error.message : "Couldn’t save this task. Your choices are still here."); }
       }}
     >
       {reviewing ? (
         <FieldSet title="Review your task">
-          <Field label={draft.name} description={trigger ? formatScheduledTaskTriggerLabel(trigger) : formatSchedule(draft.cron, draft.timezone ?? localTimezone)}>
+          <Field
+            label={draft.name}
+            description={
+              trigger
+                ? trigger.kind === "watch" && trigger.source.type === "script" && scriptLabel
+                  ? `${formatScheduledTaskTriggerLabel(trigger)} (${scriptLabel})`
+                  : formatScheduledTaskTriggerLabel(trigger)
+                : formatSchedule(draft.cron, draft.timezone ?? localTimezone)
+            }
+          >
             <Button variant="transparent" size="small" onClick={() => setReviewing(false)}>Edit choices</Button>
           </Field>
-          <Field label="What Aiden will do" orientation="vertical"><Text as="p">{draft.mode === "script" ? draft.script : draft.prompt}</Text></Field>
+          <Field label="What Aiden will do" orientation="vertical"><Text as="p">{draft.mode === "script" ? (scriptLabel ?? draft.script) : draft.prompt}</Text></Field>
           <Field label="Access" orientation="vertical">
             <Text as="p">{draft.permission === "full" ? "Full access · Runs without asking you each time." : "Read-only · Can inspect information without making changes."}</Text>
             <Text as="p" color="secondary">{workspaces.find((workspace) => workspace.id === draft.workspaceId)?.name ?? "No selected workspace"} · {selectedMcpIds.length ? selectedMcpIds.map((id) => visibleMcpServers.find((server) => server.id === id)?.name ?? "Unavailable connection").join(", ") : "No connections"} · Web search {draft.webSearchEnabled ? "on" : "off"}</Text>
           </Field>
+          {scriptToPrepare !== undefined ? (
+            <Text as="p" color="secondary">
+              Edits to this file take effect on the next run. Replacing the file requires review again. Aiden credentials are withheld; tooling environment variables remain available.
+            </Text>
+          ) : null}
           <Field label="Keep this device awake" orientation="vertical"><Text as="p" color="secondary">Aiden must be open on this device for the task to run. {postsIn ? `Results appear in “${postsIn.chatTitle}”.` : "Results appear in the task’s chat."}</Text></Field>
           {saveError ? <Callout color="red" role="alert">{saveError}</Callout> : null}
         </FieldSet>
       ) : <>
+      {saveError ? <Callout color="red" role="alert">{saveError}</Callout> : null}
       <FieldSet title="What should Aiden do?">
         <Field label="Name" description="A short label for the task and its dedicated chat.">
           <Input
@@ -1296,8 +1343,8 @@ export function ScheduledTaskEditor({
             <Callout className="flex-row gap-2" color="red">
               <ShieldAlert className="mt-0.5 size-4 shrink-0" />
               <Text variant="small" color="secondary">
-                {draft.mode === "script"
-                  ? "Scripts run unattended with Full access. Only select a script you trust."
+                {draft.mode === "script" || (trigger?.kind === "watch" && trigger.source.type === "script")
+                  ? "Scripts run unattended with Full access. Review binds this file and location. Edits take effect automatically; replacing the file requires review again."
                   : selectedMcpIds.length > 0
                     ? `This task may call ${selectedMcpIds.length} selected ${
                         selectedMcpIds.length === 1 ? "connector" : "connectors"

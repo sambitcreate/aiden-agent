@@ -283,6 +283,8 @@ export interface ScheduledTaskInput {
   model?: string;
   prompt?: string;
   script?: string;
+  /** Short-lived main-owned foreground script review receipt. */
+  scriptSelection?: string;
   permission?: ScheduledTaskPermission;
   /** Exact configured MCP servers this task may invoke unattended. */
   mcpServerIds?: string[];
