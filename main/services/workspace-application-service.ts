@@ -64,6 +64,8 @@ export interface WorkspaceApplicationDependencies {
   workspaceArtifacts?: { removeWorkspace(workspaceId: string): Promise<void> };
   /** Drops the workspace's own rules on the rules page once its record is gone. */
   approvalRules?: { forgetWorkspace(workspaceId: string): Promise<void> };
+  /** Drops remembered workspace tool approvals bound to the workspace's folder incarnation. */
+  toolApprovalRules?: { forgetWorkspace(workspaceId: string): Promise<number | void> };
   /** Ends aiden-design grants that serve the removed workspace's folder. */
   designGrants?: { revokeRoot(workspaceRoot: string): void };
   /** Deletes the workspace's design canvas and its chats' views of it once its record is gone, or drops live-app state when its folder changes. */
@@ -631,6 +633,13 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
         await deps.designCanvas?.forgetWorkspaceApps?.(id, previousFolderPath).catch((error: unknown) => {
           deps.logError("design", "Could not stop design-mode apps after replacing a missing folder.", error);
         });
+        await deps.toolApprovalRules?.forgetWorkspace(id).catch((error: unknown) => {
+          deps.logError(
+            "workspace",
+            "Could not clear remembered tool approval rules after changing a workspace folder.",
+            error,
+          );
+        });
         deps.onChanged?.();
         await deps.afterFolderChanged?.(saved, previousFolderPath).catch((error: unknown) => {
           deps.logError("workspace", "Could not refresh chats after replacing a missing folder.", error);
@@ -708,6 +717,13 @@ export function createWorkspaceApplicationService(deps: WorkspaceApplicationDepe
               });
               await deps.approvalRules?.forgetWorkspace(id).catch((error: unknown) => {
                 deps.logError("workspace", "Could not remove the workspace's approval rules.", error);
+              });
+              await deps.toolApprovalRules?.forgetWorkspace(id).catch((error: unknown) => {
+                deps.logError(
+                  "workspace",
+                  "Could not remove the workspace's remembered tool approval rules.",
+                  error,
+                );
               });
               deps.onChanged?.();
               keepPaused();

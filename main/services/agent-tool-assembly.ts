@@ -7,7 +7,12 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { McpProviderExecutionScope } from "./mcp-provider-auth-core.js";
 import type { McpLateDiscovery } from "./mcp-tool-discovery-core.js";
-import { buildCodingTools, type RunCommandLeftovers } from "./coding-tools.js";
+import {
+  buildCodingTools,
+  buildPinnedCodingTools,
+  type PinnedWorkspaceRootIdentity,
+  type RunCommandLeftovers,
+} from "./coding-tools.js";
 import type { Attachment, ScheduledMcpServerBinding, WorkspacePermission } from "./types.js";
 import type { SkillRegistrySnapshot } from "./skill-registry.js";
 import { buildSkillTools } from "./skill-tools.js";
@@ -33,6 +38,8 @@ export interface ToolContext {
   workspaceId?: string;
   /** Absolute path to the workspace folder, if one is bound. */
   workspaceRoot?: string;
+  /** Main-captured folder incarnation for ordinary Ask-mode parent tools. */
+  pinnedWorkspaceIdentity?: PinnedWorkspaceRootIdentity;
   /** Generation-scoped skill snapshot shared with prompt disclosure. */
   skillSnapshot?: SkillRegistrySnapshot;
   /** Workspace permission level; "none" withholds all folder-scoped tools. */
@@ -204,11 +211,19 @@ export async function assembleAgentTools(
   // Folder-scoped coding tools (read/write/edit/list/glob/grep/run_command).
   // Withheld entirely when permission is "none" or no folder is bound.
   if (ctx.includeCodingTools !== false && ctx.workspaceRoot && ctx.permission !== "none") {
+    const codingToolOptions = {
+      ...(ctx.shellPathPrefix ? { pathPrefix: ctx.shellPathPrefix } : {}),
+      ...(ctx.shellLeftovers ? { leftovers: ctx.shellLeftovers } : {}),
+    };
     tools.push(
-      ...buildCodingTools(ctx.workspaceRoot, undefined, {
-        ...(ctx.shellPathPrefix ? { pathPrefix: ctx.shellPathPrefix } : {}),
-        ...(ctx.shellLeftovers ? { leftovers: ctx.shellLeftovers } : {}),
-      }),
+      ...(ctx.pinnedWorkspaceIdentity
+        ? buildPinnedCodingTools(
+            ctx.workspaceRoot,
+            undefined,
+            ctx.pinnedWorkspaceIdentity,
+            codingToolOptions,
+          )
+        : buildCodingTools(ctx.workspaceRoot, undefined, codingToolOptions)),
     );
     if (ctx.shareImage) {
       tools.push(createShareImageTool({ workspaceRoot: ctx.workspaceRoot, share: ctx.shareImage }));

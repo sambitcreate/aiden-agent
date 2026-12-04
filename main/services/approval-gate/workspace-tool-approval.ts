@@ -15,7 +15,11 @@ import {
   SCHEDULE_TOOL_NAME,
   scheduleToolRequiresApproval,
 } from "../schedule-tool.js";
-import { toolApprovalRuleTarget, type ToolApprovalRuleTarget } from "../tool-approval-rules.js";
+import {
+  toolApprovalRuleTarget,
+  type ToolApprovalRuleTarget,
+  type WorkspaceApprovalIdentity,
+} from "../tool-approval-rules.js";
 import type { ApprovalMode, MacGrantClass } from "../../../renderer/shared/approval-mode.js";
 import { approvalRuleHostOf } from "../../../renderer/shared/approval-rules.js";
 import { ASK_USER_QUESTION_TOOL_NAME } from "../../../renderer/shared/ask-user-question.js";
@@ -92,6 +96,8 @@ export interface WorkspaceToolApprovalInput {
   /** The browser's local-file review said this document needs a card. */
   browserFileRequired?: boolean;
   workspaceId?: string;
+  /** Verified folder incarnation binding any remembered workspace approval rule. */
+  workspaceIdentity?: WorkspaceApprovalIdentity;
   /**
    * A remembered approval for this exact target, read only when
    * `workspaceToolApproval(...).readsRemembered` said so.
@@ -197,7 +203,7 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
   // Only the parent's plain workspace tools can be remembered, and never for
   // Bot-bound turns whose authority is policy-owned.
   const ruleTarget = !input.botBound && APPROVAL_TOOL_NAMES.has(toolName)
-    ? toolApprovalRuleTarget(toolName, args, input.workspaceId)
+    ? toolApprovalRuleTarget(toolName, args, input.workspaceId, input.workspaceIdentity)
     : undefined;
   // A rules file that can't be read may hide a Block on any tool.
   const unreadableAsks = input.pageRule === "unreadable" && toolName !== ASK_USER_QUESTION_TOOL_NAME;
@@ -236,7 +242,7 @@ export function workspaceToolApproval(input: WorkspaceToolApprovalInput): Worksp
   const action = workspaceGateAction(input);
   const decision = planActionGate(context, action);
   const ruleTarget = action.rememberable
-    ? toolApprovalRuleTarget(input.toolName, input.args, input.workspaceId)
+    ? toolApprovalRuleTarget(input.toolName, input.args, input.workspaceId, input.workspaceIdentity)
     : undefined;
   switch (decision.outcome) {
     case "block":

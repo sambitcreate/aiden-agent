@@ -790,6 +790,7 @@ test("a workspace whose folder went missing can point at another folder and keep
   const revokedRoots: string[] = [];
   const forgottenApps: Array<{ workspaceId: string; folderPath?: string }> = [];
   const removedCanvases: string[] = [];
+  const forgottenToolApprovals: string[] = [];
   Object.assign(application.deps, {
     folderMissing: async (current: Workspace) => current.folderPath === "/Users/me/old",
     realpath: async (value: string) => value.replace("/link/", "/Users/me/"),
@@ -798,6 +799,11 @@ test("a workspace whose folder went missing can point at another folder and keep
       removeWorkspace: async (workspaceId: string) => void removedCanvases.push(workspaceId),
       forgetWorkspaceApps: async (workspaceId: string, folderPath?: string) =>
         void forgottenApps.push({ workspaceId, folderPath }),
+    },
+    toolApprovalRules: {
+      forgetWorkspace: async (workspaceId: string) => {
+        forgottenToolApprovals.push(workspaceId);
+      },
     },
     afterFolderChanged: async (saved: Workspace, previous: string) => {
       refreshed.push({ id: saved.id, folderPath: saved.folderPath, previous });
@@ -829,6 +835,7 @@ test("a workspace whose folder went missing can point at another folder and keep
   assert.deepEqual(revokedRoots, ["/Users/me/old"]);
   assert.deepEqual(forgottenApps, [{ workspaceId: "workspace-1", folderPath: "/Users/me/old" }]);
   assert.deepEqual(removedCanvases, []);
+  assert.deepEqual(forgottenToolApprovals, ["workspace-1"]);
   assert.deepEqual(refreshed, [{ id: "workspace-1", folderPath: "/Users/me/new", previous: "/Users/me/old" }]);
 
   // Now present, so a second change is refused.
@@ -836,6 +843,54 @@ test("a workspace whose folder went missing can point at another folder and keep
     () => application.service.changeMissingFolder("workspace-1", "/Users/me/other"),
     /still there/u,
   );
+});
+
+test("changing a missing folder clears remembered workspace tool approval rules while preserving peers and Bot rules", async () => {
+  const {
+    emptyToolApprovalRulesDocument,
+    ToolApprovalRuleBook,
+    toolApprovalRuleTarget,
+  } = await import("./tool-approval-rules.js");
+  let doc = emptyToolApprovalRulesDocument();
+  const book = new ToolApprovalRuleBook(
+    {
+      load: async () => structuredClone(doc),
+      update: async (mutation) => {
+        const draft = structuredClone(doc);
+        const result = await mutation(draft);
+        doc = draft;
+        return result;
+      },
+    },
+    () => new Date("2026-12-01T00:00:00.000Z"),
+    undefined,
+    { knownBot: async () => true },
+  );
+  const oldIdentity = { lexical: "/Users/me/old", canonical: "/Users/me/old", device: "1", inode: "10", birthtime: "100" };
+  const otherIdentity = { lexical: "/Users/me/other", canonical: "/Users/me/other", device: "1", inode: "20", birthtime: "200" };
+  const ws1Target = toolApprovalRuleTarget("run_command", { command: "npm test" }, "workspace-1", oldIdentity)!;
+  const ws1ChatTarget = toolApprovalRuleTarget("edit_file", { path: "src/app.ts" }, "workspace-1", oldIdentity)!;
+  const ws2Target = toolApprovalRuleTarget("run_command", { command: "npm test" }, "workspace-2", otherIdentity)!;
+  await book.grant("always", "chat-1", ws1Target, "Old");
+  await book.grant("chat", "chat-1", ws1ChatTarget);
+  await book.grant("always", "chat-2", ws2Target, "Other");
+  await book.grantBot("bot:ada", { kind: "connection", serverId: "gcal", tool: "create_event" }, "Calendar", "op-1");
+
+  const application = fixture({
+    existing: workspace({ id: "workspace-1", folderPath: "/Users/me/old", permission: "ask" }),
+  });
+  Object.assign(application.deps, {
+    folderMissing: async (current: Workspace) => current.folderPath === "/Users/me/old",
+    toolApprovalRules: book,
+  });
+
+  await application.service.changeMissingFolder("workspace-1", "/Users/me/new");
+
+  assert.equal(await book.match("chat-1", ws1Target), undefined);
+  assert.equal(await book.match("chat-1", ws1ChatTarget), undefined);
+  assert.deepEqual((await book.list()).map((rule) => rule.workspaceId), ["workspace-2"]);
+  assert.equal(await book.match("chat-2", ws2Target), "always");
+  assert.equal((await book.listBot()).length, 1);
 });
 
 test("a folder change whose memory move cannot be recorded leaves the workspace on its old folder", async () => {

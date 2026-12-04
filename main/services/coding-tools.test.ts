@@ -3782,3 +3782,48 @@ test("the global scheduled-scripts folder is protected even under an overridden 
     await fs.rm(parent, { recursive: true, force: true });
   }
 });
+
+test("buildPinnedCodingTools enforces expected canonical path, inode, and birthtime at build and execution time", async () => {
+  const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-pinned-incarnation-")));
+  const targetA = path.join(parent, "target-a");
+  const targetB = path.join(parent, "target-b");
+  const link = path.join(parent, "workspace-link");
+  try {
+    await fs.mkdir(targetA);
+    await fs.mkdir(targetB);
+    await fs.symlink(targetA, link);
+    const statA = await fs.stat(targetA, { bigint: true });
+    const identityA = {
+      device: statA.dev.toString(),
+      inode: statA.ino.toString(),
+      canonical: targetA,
+      birthtime: statA.birthtimeNs.toString(),
+    };
+    assert.throws(
+      () => buildPinnedCodingTools(link, undefined, { ...identityA, canonical: targetB }),
+      /changed before this generation started/u,
+    );
+    assert.throws(
+      () => buildPinnedCodingTools(link, undefined, { ...identityA, birthtime: `${statA.birthtimeNs + 1n}` }),
+      /changed before this generation started/u,
+    );
+    const tools = buildPinnedCodingTools(link, undefined, identityA);
+    const read = tools.find((tool) => tool.name === "read_file")!;
+    const run = tools.find((tool) => tool.name === "run_command")!;
+    await fs.writeFile(path.join(targetA, "hello.txt"), "hello\n");
+    const ok = await read.execute("r1", { path: "hello.txt" });
+    assert.deepEqual(ok.content, [{ type: "text", text: "hello\n" }]);
+
+    // Repointing the symlink to another directory fails pinned root verification.
+    await fs.unlink(link);
+    await fs.symlink(targetB, link);
+    await fs.writeFile(path.join(targetB, "hello.txt"), "swapped\n");
+    await assert.rejects(read.execute("r2", { path: "hello.txt" }), /workspace root changed/u);
+    await assert.rejects(
+      run.execute("c1", { command: "echo hi", description: "Print hi" }),
+      /workspace root changed/u,
+    );
+  } finally {
+    await fs.rm(parent, { recursive: true, force: true });
+  }
+});

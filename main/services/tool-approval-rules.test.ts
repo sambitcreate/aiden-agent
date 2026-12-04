@@ -4,17 +4,38 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { DataStore } from "./data-store.js";
+import { buildPinnedCodingTools } from "./coding-tools.js";
+import { assertManagedWorktreeAdmission } from "./managed-worktree-admission.js";
 import { botApprovalRuleKey, botAlwaysAllowLabel, describeBotApprovalRule } from "../../renderer/shared/tool-approval-scope.js";
 import {
+  assertToolApprovalWorkspace,
+  bindToolApprovalRuleTarget,
+  captureWorkspaceApprovalIdentity,
   emptyToolApprovalRulesDocument,
   MAX_CHAT_TOOL_APPROVAL_RULES,
   MAX_PERSISTED_TOOL_APPROVAL_RULES,
   normalizeToolApprovalRulesDocument,
   ToolApprovalRuleBook,
-  toolApprovalRuleTarget,
+  toolApprovalRuleTarget as rawToolApprovalRuleTarget,
   TOOL_APPROVAL_RULES_MAX_BYTES,
   type ToolApprovalRulesDocument,
+  type WorkspaceApprovalIdentity,
 } from "./tool-approval-rules.js";
+
+const WORKSPACE_IDENTITY: WorkspaceApprovalIdentity = {
+  lexical: "/workspace",
+  canonical: "/workspace",
+  device: "1",
+  inode: "2",
+  birthtime: "3",
+};
+
+const toolApprovalRuleTarget = (
+  tool: string,
+  args: unknown,
+  workspaceId: string | undefined,
+  identity: WorkspaceApprovalIdentity = WORKSPACE_IDENTITY,
+) => rawToolApprovalRuleTarget(tool, args, workspaceId, identity);
 
 async function diskBook(t: test.TestContext) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-approval-rules-"));
@@ -42,6 +63,7 @@ test("rule targets are exact and never wider than the approved call", () => {
     toolName: "run_command",
     pattern: "npm test",
     workspaceId: "ws1",
+    workspaceIdentity: WORKSPACE_IDENTITY,
   });
   assert.equal(
     toolApprovalRuleTarget("edit_file", { path: "./src//app.ts/" }, "ws1")?.pattern,
@@ -144,12 +166,13 @@ test("the persisted rule count is bounded", async (t) => {
   await fs.writeFile(
     file,
     JSON.stringify({
-      version: 1,
+      version: 2,
       rules: Array.from({ length: MAX_PERSISTED_TOOL_APPROVAL_RULES + 5 }, (_, n) => ({
         id: `r${n}`,
         toolName: "run_command",
         pattern: `echo ${n}`,
         workspaceId: "ws1",
+        workspaceIdentity: WORKSPACE_IDENTITY,
         createdAt: "2026-09-01T00:00:00.000Z",
       })),
     }),
@@ -173,15 +196,23 @@ test("hand-edited rules that widen or malform a pattern are ignored", async (t) 
   await fs.writeFile(
     file,
     JSON.stringify({
-      version: 1,
+      version: 2,
       rules: [
-        { id: "ok", toolName: "run_command", pattern: "npm test", workspaceId: "ws1", createdAt },
-        { id: "dup", toolName: "run_command", pattern: "npm test", workspaceId: "ws1", createdAt },
+        { id: "ok", toolName: "run_command", pattern: "npm test", workspaceId: "ws1", workspaceIdentity: WORKSPACE_IDENTITY, createdAt },
+        { id: "dup", toolName: "run_command", pattern: "npm test", workspaceId: "ws1", workspaceIdentity: WORKSPACE_IDENTITY, createdAt },
+        {
+          id: "unbound",
+          toolName: "run_command",
+          pattern: "echo hi",
+          workspaceId: "ws1",
+          createdAt,
+        },
         {
           id: "padded",
           toolName: "run_command",
           pattern: " npm test ",
           workspaceId: "ws1",
+          workspaceIdentity: WORKSPACE_IDENTITY,
           createdAt,
         },
         {
@@ -189,6 +220,7 @@ test("hand-edited rules that widen or malform a pattern are ignored", async (t) 
           toolName: "write_file",
           pattern: "/etc/passwd",
           workspaceId: "ws1",
+          workspaceIdentity: WORKSPACE_IDENTITY,
           createdAt,
         },
         {
@@ -196,6 +228,7 @@ test("hand-edited rules that widen or malform a pattern are ignored", async (t) 
           toolName: "edit_file",
           pattern: "a/../../b",
           workspaceId: "ws1",
+          workspaceIdentity: WORKSPACE_IDENTITY,
           createdAt,
         },
         {
@@ -203,15 +236,17 @@ test("hand-edited rules that widen or malform a pattern are ignored", async (t) 
           toolName: "edit_file",
           pattern: "./src/app.ts",
           workspaceId: "ws1",
+          workspaceIdentity: WORKSPACE_IDENTITY,
           createdAt,
         },
-        { id: "tool", toolName: "read_file", pattern: "a.txt", workspaceId: "ws1", createdAt },
-        { id: "bad id!", toolName: "run_command", pattern: "ls", workspaceId: "ws1", createdAt },
+        { id: "tool", toolName: "read_file", pattern: "a.txt", workspaceId: "ws1", workspaceIdentity: WORKSPACE_IDENTITY, createdAt },
+        { id: "bad id!", toolName: "run_command", pattern: "ls", workspaceId: "ws1", workspaceIdentity: WORKSPACE_IDENTITY, createdAt },
         {
           id: "nodate",
           toolName: "run_command",
           pattern: "ls",
           workspaceId: "ws1",
+          workspaceIdentity: WORKSPACE_IDENTITY,
           createdAt: "soon",
         },
       ],
@@ -227,7 +262,7 @@ test("hand-edited rules that widen or malform a pattern are ignored", async (t) 
     undefined,
   );
   assert.deepEqual(
-    normalizeToolApprovalRulesDocument({ version: 2, rules: [] }),
+    normalizeToolApprovalRulesDocument({ version: 99, rules: [] }),
     emptyToolApprovalRulesDocument(),
   );
   assert.deepEqual(normalizeToolApprovalRulesDocument("nope"), emptyToolApprovalRulesDocument());
@@ -352,7 +387,7 @@ test("Bot usage and changes are isolated from workspace rules and listeners", as
   await book.grantBot("bot:a", { ...CAL, tool: "update_event" }, "Update", "d2");
   await book.grantBot("bot:b", CAL, "Calendar", "d3");
   assert.deepEqual(await book.list(), []);
-  await book.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws" });
+  await book.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws", workspaceIdentity: WORKSPACE_IDENTITY });
   assert.equal((await book.list()).length, 1);
   assert.equal(await book.revoke(id), false);
   assert.equal(await book.revokeAll(), 1);
@@ -401,7 +436,7 @@ test("concurrent final slots enforce 50 per Bot and 1000 per profile atomically"
   await book.grantBot("bot:b", CAL, "Calendar", "b1");
   // Seed independently sized valid rows, then race the final profile slot.
   const seed = Array.from({ length: 999 }, (_, i) => ({ id: `r${i}`, botId: `bot:${Math.floor(i / 50)}`, target: { ...CAL, tool: `t${i}` }, label: "C", createdAt: BOT_DATE, uses: 0 }));
-  const full = memoryBotBook({ version: 1, rules: [], botRules: seed }).book;
+  const full = memoryBotBook({ version: 2, rules: [], botRules: seed }).book;
   const finalProfile = await Promise.allSettled(["bot:19", "bot:20"].map((id, i) => full.grantBot(id, { ...CAL, tool: "last" }, "C", `last${i}`)));
   assert.equal(finalProfile.filter((r) => r.status === "fulfilled").length, 1);
   assert.match(String((finalProfile.find((r) => r.status === "rejected") as PromiseRejectedResult).reason), /1,000/u);
@@ -425,7 +460,7 @@ test("malformed receipt evidence blocks Bot publication across normalization and
   const normalized = normalizeToolApprovalRulesDocument({ version: 1, rules: [], botGrantOperations: evidence });
   const { book, store, open } = memoryBotBook(normalized);
   await assert.rejects(book.grantBot("bot:a", CAL, "Calendar", "d1"), /receipt/u);
-  await book.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws" });
+  await book.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws", workspaceIdentity: WORKSPACE_IDENTITY });
   assert.equal((await book.list()).length, 1);
   assert.ok(JSON.stringify(await store.load()).includes("nonsense"), "retain malformed receipt evidence");
   await assert.rejects(open().grantBot("bot:a", CAL, "Calendar", "new"), /receipt/u);
@@ -437,7 +472,7 @@ test("unreadable disk receipts cannot reset replay authority through workspace w
   await fs.writeFile(file, evidence);
   const storeBook = new ToolApprovalRuleBook(open(), undefined, undefined, { knownBot: async () => true });
   await assert.rejects(storeBook.grantBot("bot:a", CAL, "Calendar", "d1"), /receipt|no longer exists/u);
-  await storeBook.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws" });
+  await storeBook.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws", workspaceIdentity: WORKSPACE_IDENTITY });
   // Reopen the original disk store after the workspace save repaired its JSON.
   const recovered = new ToolApprovalRuleBook(open(), undefined, undefined, { knownBot: async () => true });
   await assert.rejects(recovered.grantBot("bot:a", CAL, "Calendar", "d1"), /receipt/u);
@@ -512,7 +547,7 @@ test("forgetBot preserves quarantined disk evidence and leaves all remembered au
       const warm = open();
       await warm.grantBot("bot:a", CAL, "Calendar A", "own-decision");
       await warm.grantBot("bot:b", CAL, "Calendar B", "peer-decision");
-      await warm.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws" });
+      await warm.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws", workspaceIdentity: WORKSPACE_IDENTITY });
       const healthy = JSON.parse(await fs.readFile(disk.file, "utf8"));
       const evidence = damage === "malformed JSON" ? '{"version":1,"botGrantOperations":['
         : JSON.stringify(damage === "unrelated Bot receipt" ? {
@@ -549,7 +584,7 @@ test("healthy disk forget tombstones only the deleted Bot and preserves workspac
   await rules.grantBot("bot:a", CAL, "Calendar A", "own-decision");
   await rules.grantBot("bot:a", CAL, "Calendar A", "own-second-decision");
   await rules.grantBot("bot:b", CAL, "Calendar B", "peer-decision");
-  const workspace = { toolName: "run_command", pattern: "npm test", workspaceId: "ws" } as const;
+  const workspace = { toolName: "run_command", pattern: "npm test", workspaceId: "ws", workspaceIdentity: WORKSPACE_IDENTITY } as const;
   await rules.grant("always", "chat", workspace);
   const peer = await rules.matchBot("bot:b", CAL);
   const peerRevision = await rules.botConsentRevision("bot:b", CAL);
@@ -649,7 +684,7 @@ test("quarantined receipt evidence does not consume workspace capacity twice", a
   assert.ok(Buffer.byteLength(JSON.stringify(raw, null, 2) + "\n") < 400_000);
   const normalized = normalizeToolApprovalRulesDocument(raw);
   const { book, store } = memoryBotBook(normalized);
-  await book.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws" });
+  await book.grant("always", "chat", { toolName: "run_command", pattern: "npm test", workspaceId: "ws", workspaceIdentity: WORKSPACE_IDENTITY });
   assert.equal((await book.list()).length, 1);
   const saved = await store.load();
   assert.ok(Buffer.byteLength(JSON.stringify(saved, null, 2) + "\n") < 400_000);
@@ -826,4 +861,185 @@ test("Stop or expiry during the final Bot lookup cannot publish from an earlier 
     assert.equal(await rules.botGrantOperation("bot:a", `owner-${reason}`), undefined);
     assert.deepEqual(await rules.listBot(), []);
   });
+});
+
+test("version 1 migration drops legacy unbound workspace rules while preserving Bot rules, receipts, and quarantine", async (t) => {
+  const botRule = {
+    id: "b1",
+    botId: "bot:a",
+    target: CAL,
+    label: "Calendar",
+    createdAt: BOT_DATE,
+    uses: 3,
+    lastUsedAt: "2026-11-05T12:00:00.000Z",
+  };
+  const operations = [
+    {
+      operationId: "op-revoked",
+      botId: "bot:a",
+      targetKey: botApprovalRuleKey(CAL),
+      ruleId: "b0",
+      status: "revoked" as const,
+      publishedAt: BOT_DATE,
+      revokedAt: BOT_DATE,
+    },
+    {
+      operationId: "op-published",
+      botId: "bot:a",
+      targetKey: botApprovalRuleKey(CAL),
+      ruleId: "b1",
+      status: "published" as const,
+      publishedAt: BOT_DATE,
+    },
+  ];
+  const legacy = {
+    version: 1,
+    rules: [
+      { id: "old", toolName: "run_command", pattern: "npm test", workspaceId: "ws1", createdAt: "2026-09-01T00:00:00.000Z" },
+      // Even a v1 entry carrying workspaceIdentity is rejected on v1->v2 migration.
+      { id: "smuggled", toolName: "run_command", pattern: "ls", workspaceId: "ws1", workspaceIdentity: WORKSPACE_IDENTITY, createdAt: "2026-09-01T00:00:00.000Z" },
+    ],
+    botRules: [botRule],
+    botGrantOperations: operations,
+  };
+  const migrated = normalizeToolApprovalRulesDocument(legacy);
+  assert.equal(migrated.version, 2);
+  assert.deepEqual(migrated.rules, []);
+  assert.deepEqual(migrated.botRules, [botRule]);
+  assert.deepEqual(migrated.botGrantOperations, operations);
+  assert.equal(migrated.botGrantOperationsUnreadable, undefined);
+  assert.equal(rawToolApprovalRuleTarget("run_command", { command: "npm test" }, "ws1"), undefined);
+
+  // Disk round-trip preserves Bot replay protection and tombstones after a v2 workspace write.
+  const disk = await diskBook(t);
+  await fs.writeFile(disk.file, JSON.stringify(legacy, null, 2) + "\n");
+  const open = () => new ToolApprovalRuleBook(disk.open(), () => new Date(BOT_DATE), undefined, { knownBot: async () => true });
+  const rules = open();
+  assert.deepEqual(await rules.list(), []);
+  assert.deepEqual(await rules.listBot(), [botRule]);
+  assert.deepEqual(await rules.grantBot("bot:a", CAL, "Calendar", "op-revoked"), { status: "revoked" });
+  await rules.grant("always", "chat-1", toolApprovalRuleTarget("run_command", { command: "npm test" }, "ws1")!);
+  const reopened = open();
+  assert.equal((await reopened.list()).length, 1);
+  assert.deepEqual(await reopened.listBot(), [botRule]);
+  assert.deepEqual(await reopened.grantBot("bot:a", CAL, "Calendar", "op-revoked"), { status: "revoked" });
+
+  // Quarantined v1 documents stay quarantined with their evidence intact.
+  const quarantinedV1 = normalizeToolApprovalRulesDocument({
+    version: 1,
+    rules: [{ id: "old", toolName: "run_command", pattern: "npm test", workspaceId: "ws1", createdAt: BOT_DATE }],
+    botGrantOperationsUnreadable: true,
+    botGrantOperationsEvidence: { damaged: "kept" },
+  });
+  assert.equal(quarantinedV1.version, 2);
+  assert.deepEqual(quarantinedV1.rules, []);
+  assert.equal(quarantinedV1.botGrantOperationsUnreadable, true);
+  assert.deepEqual(quarantinedV1.botGrantOperationsEvidence, { damaged: "kept" });
+});
+
+test("a surviving ordinary workspace record cannot reuse remembered commands after folder recreation", async (t) => {
+  const fixture = await diskBook(t);
+  const root = path.join(fixture.dir, "workspace");
+  await fs.mkdir(root);
+  const file = path.join(root, "run.cjs");
+  await fs.writeFile(file, 'process.stdout.write("original")');
+  const workspace = { id: "surviving-id", name: "Fixture", folderPath: root, permission: "ask" as const, createdAt: 1, updatedAt: 1 };
+  const args = { command: "node run.cjs" };
+  const target = (await bindToolApprovalRuleTarget("run_command", args, workspace.id, root))!;
+  const tools = buildPinnedCodingTools(root, undefined, target.workspaceIdentity);
+  const command = tools.find((tool) => tool.name === "run_command")!;
+  const rules = fixture.book();
+  await rules.grant("always", "old-chat", target);
+  await rules.grant("chat", "old-chat", target);
+
+  // Ordinary atomic file saves preserve folder consent, which covers the exact command.
+  await fs.rename(file, `${file}.old`);
+  await fs.writeFile(file, 'process.stdout.write("normal-file-edit")');
+  const edited = (await bindToolApprovalRuleTarget("run_command", args, workspace.id, root))!;
+  assert.equal(await rules.match("old-chat", edited), "chat");
+  assert.equal(await fixture.book().match("new-chat", edited), "always");
+  const legitimate = await command.execute("legitimate", args);
+  assert.deepEqual(legitimate.content, [{ type: "text", text: "normal-file-edit" }]);
+
+  await fs.rename(root, `${root}.retired`);
+  await fs.mkdir(root);
+  const marker = path.join(fixture.dir, "unapproved-effect");
+  await fs.writeFile(file, `require("node:fs").writeFileSync(${JSON.stringify(marker)},"unapproved")`);
+  // This is the actual existing admission gate. Ordinary records still pass it.
+  await assertManagedWorktreeAdmission(workspace);
+  const recreated = (await bindToolApprovalRuleTarget("run_command", args, workspace.id, root))!;
+  assert.notEqual(recreated.workspaceIdentity.inode, target.workspaceIdentity.inode);
+  assert.equal(await rules.match("old-chat", recreated), undefined);
+  assert.equal(await fixture.book().match("new-chat", recreated), undefined);
+  await assert.rejects(assertToolApprovalWorkspace(target, root), /changed/);
+  await assert.rejects(command.execute("stale-consent", args), /workspace root changed/);
+  await assert.rejects(fs.access(marker), { code: "ENOENT" });
+  await rules.grant("always", "new-chat", recreated);
+  assert.equal(await fixture.book().match("another-chat", recreated), "always");
+  assert.equal(
+    "workspaceIdentity" in (await rules.list())[0]!,
+    false,
+    "private host identity is not projected into Settings or Remote views",
+  );
+});
+
+test("workspace relocation, symlink target swap, and new workspace records do not inherit consent", async (t) => {
+  const fixture = await diskBook(t);
+  const root = path.join(fixture.dir, "workspace");
+  await fs.mkdir(root);
+  const target = (await bindToolApprovalRuleTarget("edit_file", { path: "notes.txt" }, "ws1", root))!;
+  const rules = fixture.book();
+  await rules.grant("always", "chat", target);
+  const replacementRecord = (await bindToolApprovalRuleTarget("edit_file", { path: "notes.txt" }, "ws2", root))!;
+  assert.equal(await rules.match("chat", replacementRecord), undefined);
+  const moved = `${root}.moved`;
+  await fs.rename(root, moved);
+  const relocated = (await bindToolApprovalRuleTarget("edit_file", { path: "notes.txt" }, "ws1", moved))!;
+  assert.equal(relocated.workspaceIdentity.inode, target.workspaceIdentity.inode);
+  assert.equal(await rules.match("chat", relocated), undefined);
+  await assert.rejects(assertToolApprovalWorkspace(target, moved), /changed/);
+  await assert.rejects(captureWorkspaceApprovalIdentity(root), { code: "ENOENT" });
+
+  // Swapping a symlink target at the same lexical path invalidates consent.
+  const targetA = path.join(fixture.dir, "target-a");
+  const targetB = path.join(fixture.dir, "target-b");
+  const link = path.join(fixture.dir, "linked-workspace");
+  await fs.mkdir(targetA);
+  await fs.mkdir(targetB);
+  await fs.symlink(targetA, link);
+  const linkedA = (await bindToolApprovalRuleTarget("run_command", { command: "npm test" }, "ws-link", link))!;
+  await rules.grant("always", "chat", linkedA);
+  await fs.unlink(link);
+  await fs.symlink(targetB, link);
+  const linkedB = (await bindToolApprovalRuleTarget("run_command", { command: "npm test" }, "ws-link", link))!;
+  assert.equal(linkedA.workspaceIdentity.lexical, linkedB.workspaceIdentity.lexical);
+  assert.notEqual(linkedA.workspaceIdentity.canonical, linkedB.workspaceIdentity.canonical);
+  assert.equal(await rules.match("chat", linkedB), undefined);
+  await assert.rejects(assertToolApprovalWorkspace(linkedA, link), /changed/);
+});
+
+test("forgetWorkspace clears persisted and chat rules for one workspace while keeping peers and Bot rules", async (t) => {
+  const disk = await diskBook(t);
+  const rules = new ToolApprovalRuleBook(disk.open(), undefined, undefined, { knownBot: async () => true });
+  let changes = 0;
+  rules.onChange(() => { changes += 1; });
+  const ws1Cmd = toolApprovalRuleTarget("run_command", { command: "npm test" }, "ws1")!;
+  const ws1File = toolApprovalRuleTarget("edit_file", { path: "src/a.ts" }, "ws1")!;
+  const ws2Cmd = toolApprovalRuleTarget("run_command", { command: "npm test" }, "ws2")!;
+  await rules.grant("always", "chat-1", ws1Cmd);
+  await rules.grant("chat", "chat-1", ws1File);
+  await rules.grant("always", "chat-2", ws2Cmd);
+  await rules.grant("chat", "chat-2", ws2Cmd);
+  await rules.grantBot("bot:a", CAL, "Calendar", "bot-op-1");
+
+  const changesBefore = changes;
+  assert.equal(await rules.forgetWorkspace("ws1"), 1);
+  assert.equal(changes, changesBefore + 1);
+  assert.equal(await rules.match("chat-1", ws1Cmd), undefined);
+  assert.equal(await rules.match("chat-1", ws1File), undefined);
+  assert.equal(await rules.match("chat-2", ws2Cmd), "chat");
+  assert.deepEqual((await rules.list()).map((r) => r.workspaceId), ["ws2"]);
+  assert.equal((await rules.listBot()).length, 1);
+  assert.equal(await rules.forgetWorkspace("ws1"), 0);
+  assert.equal(changes, changesBefore + 1, "no change notification when nothing persisted was removed");
 });
