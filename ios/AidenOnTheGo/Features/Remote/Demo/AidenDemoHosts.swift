@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import Synchronization
 
 // Fake machines for the real shell. Nothing here is compiled into Release.
 //
@@ -69,6 +70,9 @@ final class AidenDemoResponder: @unchecked Sendable {
         case computed(status: Int, json: @Sendable (URL) -> Data)
         /// An answer that reads the request's body, such as a turn.
         case answered(status: Int, json: @Sendable (URL, Data) -> Data)
+        /// An answer whose status depends on the request too: its URL, its
+        /// body (nil when it has none) and its `Idempotency-Key` (a retried edit).
+        case keyed(@Sendable (_ url: URL, _ body: Data?, _ idempotencyKey: String?) -> (status: Int, json: Data))
         /// A `text/html` document built from the request's URL, such as a
         /// page drawn for the phone's scheme and theme.
         case html(status: Int, body: @Sendable (URL) -> Data)
@@ -111,6 +115,8 @@ final class AidenDemoResponder: @unchecked Sendable {
     private var probeFailures: [String: URLError.Code] = [:]
     private var log: [String: [String]] = [:]
     private var keyLog: [String: [String]] = [:]
+    /// `"METHOD /path If-Match"` for every request that carried a revision.
+    private var ifMatchLog: [String: [String]] = [:]
     /// Every `If-Match` revision, by machine and path, oldest first.
     private var revisionLog: [String: [String: [String]]] = [:]
     /// Every POST body, by machine and path, oldest first.
@@ -168,6 +174,30 @@ final class AidenDemoResponder: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         outcomes[Route(instanceId: instanceId, method: method, path: path)] = .computed(status: status, json: json)
+    }
+
+    /// Answers `path` from the whole request, for a route whose answer, status
+    /// included, depends on what was sent.
+    func reply(
+        instanceId: String,
+        method: String = "GET",
+        path: String,
+        answering answer: @escaping @Sendable (_ url: URL, _ body: Data?) -> (status: Int, json: Data)
+    ) {
+        reply(instanceId: instanceId, method: method, path: path) { url, body, _ in answer(url, body) }
+    }
+
+    /// Answers `path` from the whole request and its `Idempotency-Key`, for a
+    /// route that replays a retried request's first answer.
+    func reply(
+        instanceId: String,
+        method: String = "GET",
+        path: String,
+        answeringKeyed answer: @escaping @Sendable (_ url: URL, _ body: Data?, _ idempotencyKey: String?) -> (status: Int, json: Data)
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        outcomes[Route(instanceId: instanceId, method: method, path: path)] = .keyed(answer)
     }
 
     /// Answers `path` with a `text/html` document built from the request's URL.
@@ -282,6 +312,14 @@ final class AidenDemoResponder: @unchecked Sendable {
         return keyLog[instanceId] ?? []
     }
 
+    /// `"METHOD /path If-Match"` for every request that carried a revision,
+    /// oldest first.
+    func revisionsSent(instanceId: String) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return ifMatchLog[instanceId] ?? []
+    }
+
     /// Every `If-Match` revision sent to `path` on the machine, oldest first.
     func revisions(instanceId: String, path: String) -> [String] {
         lock.lock()
@@ -313,11 +351,13 @@ final class AidenDemoResponder: @unchecked Sendable {
         } else if method == "PATCH" {
             patchLog[instanceId, default: [:]][path, default: []].append(body)
         }
-        if let key = request.value(forHTTPHeaderField: "Idempotency-Key") {
-            keyLog[instanceId, default: []].append(key)
+        let idempotencyKey = request.value(forHTTPHeaderField: "Idempotency-Key")
+        if let idempotencyKey {
+            keyLog[instanceId, default: []].append(idempotencyKey)
         }
         if let revision = request.value(forHTTPHeaderField: "If-Match") {
             revisionLog[instanceId, default: [:]][path, default: []].append(revision)
+            ifMatchLog[instanceId, default: []].append("\(method) \(path) \(revision)")
         }
         let isProbe = request.value(forHTTPHeaderField: Self.probeHeader) != nil
         if isProbe, let code = probeFailures[instanceId] {
@@ -342,7 +382,7 @@ final class AidenDemoResponder: @unchecked Sendable {
             // Weak, so a parked request never keeps the responder alive.
             parked[ticket] = { [weak self] in
                 guard let self else { return deliver(.failure(URLError(.cancelled))) }
-                deliver(self.resolve(instanceId: instanceId, method: method, path: path, url: url, body: body))
+                deliver(self.resolve(instanceId: instanceId, method: method, path: path, url: url, body: body, idempotencyKey: idempotencyKey))
             }
             lock.unlock()
             return { [weak self] in self?.unpark(ticket) }
@@ -351,11 +391,11 @@ final class AidenDemoResponder: @unchecked Sendable {
         lock.unlock()
         if let wait = delay?(), wait > 0 {
             DispatchQueue.global().asyncAfter(deadline: .now() + wait) { [self] in
-                deliver(resolve(instanceId: instanceId, method: method, path: path, url: url, body: body))
+                deliver(resolve(instanceId: instanceId, method: method, path: path, url: url, body: body, idempotencyKey: idempotencyKey))
             }
             return {}
         }
-        deliver(resolve(instanceId: instanceId, method: method, path: path, url: url, body: body))
+        deliver(resolve(instanceId: instanceId, method: method, path: path, url: url, body: body, idempotencyKey: idempotencyKey))
         return {}
     }
 
@@ -364,7 +404,8 @@ final class AidenDemoResponder: @unchecked Sendable {
         method: String,
         path: String,
         url: URL,
-        body: Data
+        body: Data,
+        idempotencyKey: String?
     ) -> Result<Answer, URLError> {
         if AidenDemoLongChat.isRequested, method == "GET", instanceId == "studio",
            path == "/chats/\(AidenDemoLongChat.chatId)/messages",
@@ -391,6 +432,9 @@ final class AidenDemoResponder: @unchecked Sendable {
             return .success(Answer(response: Self.response(url: url, status: status), data: json(url)))
         case .answered(let status, let json):
             return .success(Answer(response: Self.response(url: url, status: status), data: json(url, body)))
+        case .keyed(let answer):
+            let (status, json) = answer(url, body.isEmpty ? nil : body, idempotencyKey)
+            return .success(Answer(response: Self.response(url: url, status: status), data: json))
         case .html(let status, let body):
             return .success(Answer(
                 response: Self.response(url: url, status: status, contentType: "text/html; charset=utf-8"),
@@ -947,6 +991,13 @@ enum AidenDemoHosts {
             // Delete takes the Bot off the Mac; the demo just agrees.
             responder.reply(instanceId: id, method: "DELETE", path: botPath, status: 204, json: Data())
             responder.reply(instanceId: id, path: "\(botPath)/session", status: 200, json: AidenDemoContent.botSessionJSON())
+            // `bot-memory-v1` is advertised, so the Memory page has something to
+            // read, and each edit changes only what it names.
+            let memory = AidenDemoBotMemory()
+            responder.reply(instanceId: id, path: "\(botPath)/memory", status: 200) { _ in memory.viewJSON() }
+            responder.reply(instanceId: id, method: "POST", path: "\(botPath)/memory/edits") { _, body, key in
+                memory.apply(body, idempotencyKey: key)
+            }
             if AidenDemoBotUX.isRequested {
                 AidenDemoBotUX.register(instanceId: id, botId: AidenDemoContent.botId, responder: responder)
             }
@@ -1291,6 +1342,55 @@ private enum AidenDemoContent {
         data(botSessionObject())
     }
 
+    /// The longest entry the wire allows is 500 characters; this one is close.
+    static let nearLimitMemoryEntry = "Weekly planning notes: keep Monday mornings for deep work, batch "
+        + "meetings on Tuesday and Thursday afternoons, leave Friday after 3 PM free, flag anything that "
+        + "moves a deadline, and ask before booking travel. Mia has swimming on Wednesdays at 5 PM and "
+        + "Leo's school pickup is at 3:15 PM, so nothing goes in those slots. Prefer one summary on "
+        + "Sunday evening over several small reminders, and keep it under ten lines with the three most "
+        + "important items first."
+
+    /// `GET /bots/{botId}/memory`, in the shape of the contract fixture's
+    /// `botMemory`: both groups, one entry near the length limit.
+    private static func botMemoryObject() -> [String: Any] {
+        func group(_ entries: [(id: String, text: String)], limit: Int) -> [String: Any] {
+            [
+                "entries": entries.map { ["id": $0.id, "text": $0.text] },
+                "usedChars": entries.reduce(0) { $0 + $1.text.count },
+                "limitChars": limit,
+                "overBudget": false,
+            ]
+        }
+        return [
+            "botId": botId,
+            "revision": "d3e0a1b2c3d40001",
+            "readable": true,
+            "memory": group([
+                ("a1b2c3d4e5f60718", "Weekly meal plan is vegetarian except Fridays."),
+                ("b2c3d4e5f6071829", nearLimitMemoryEntry),
+            ], limit: 2_200),
+            "user": group([
+                ("0f1e2d3c4b5a6978", "Prefers short answers."),
+                ("1122334455667788", "Has two kids, Mia (8) and Leo (5)."),
+            ], limit: 1_375),
+            "updatedAt": timestamp(Date().addingTimeInterval(-3_600)),
+        ]
+    }
+
+    static func botMemoryJSON() -> Data {
+        data(botMemoryObject())
+    }
+
+    /// A Mac's error body with `code`, as the edit route answers a rejected edit.
+    static func errorJSON(code: String, message: String) -> Data {
+        data(["error": [
+            "code": code,
+            "message": message,
+            "requestId": "request_demo_\(code)",
+            "retryable": false,
+        ]])
+    }
+
     /// One connection of `GET …/session/events`: a snapshot frame, then the end,
     /// so the client reconnects and reads the next one.
     static func botSessionEventsBody(withApproval: Bool) -> Data {
@@ -1471,7 +1571,7 @@ private enum AidenDemoContent {
         }])
     }
 
-    private static func timestamp(_ date: Date) -> String {
+    static func timestamp(_ date: Date) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.string(from: date)
@@ -1480,6 +1580,94 @@ private enum AidenDemoContent {
     private static func data(_ object: Any) -> Data {
         // Every value here is built above from literals, so serialization cannot fail.
         try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+}
+
+/// One demo Bot's memory, which edits change the way a Mac's would: a delete
+/// touches only the entry it names, a rewrite gives that entry a new id, and
+/// Forget all empties both groups. A retried edit (the same `Idempotency-Key`)
+/// gets its first answer again instead of being applied twice. It starts from
+/// the contract-shaped view each launch.
+private final class AidenDemoBotMemory: Sendable {
+    private struct State {
+        var view: AidenBotMemory
+        var edits = 0
+        /// Each successful edit's answer, by `Idempotency-Key`.
+        var answered: [String: Data] = [:]
+    }
+
+    /// `{ok: true, view}`.
+    private struct Answer: Encodable {
+        let ok = true
+        let view: AidenBotMemory
+    }
+
+    private let state: Mutex<State>
+
+    init() {
+        let view = try! JSONDecoder().decode(AidenBotMemory.self, from: AidenDemoContent.botMemoryJSON())
+        state = Mutex(State(view: view))
+    }
+
+    func viewJSON() -> Data {
+        state.withLock { (try? JSONEncoder().encode($0.view)) ?? Data() }
+    }
+
+    /// `POST /bots/{botId}/memory/edits`: `{ok, view}` after the edit, 404
+    /// `memory_entry_not_found` for an entry this view no longer holds, or 422
+    /// for a body that is not an edit. A key that already succeeded replays
+    /// that answer.
+    func apply(_ body: Data?, idempotencyKey: String?) -> (status: Int, json: Data) {
+        state.withLock { state in
+            if let idempotencyKey, let earlier = state.answered[idempotencyKey] {
+                return (200, earlier)
+            }
+            guard let body, let request = try? JSONDecoder().decode(AidenBotMemoryEditRequest.self, from: body) else {
+                return (422, AidenDemoContent.errorJSON(code: "invalid_request", message: "That is not a memory edit."))
+            }
+            guard let edited = state.view.applying(request.edit) else {
+                return (404, AidenDemoContent.errorJSON(
+                    code: "memory_entry_not_found",
+                    message: "That memory changed since it was read."
+                ))
+            }
+            state.edits += 1
+            state.view = AidenBotMemory(
+                botId: edited.botId,
+                // A new revision per edit, still 16 lowercase hex characters.
+                revision: String(format: "d3e0a1b2%08x", state.edits),
+                readable: edited.readable,
+                memory: Self.renumbering(request.edit, in: edited.memory, target: .memory, edits: state.edits),
+                user: Self.renumbering(request.edit, in: edited.user, target: .user, edits: state.edits),
+                updatedAt: AidenRemoteTimestamp(rawValue: AidenDemoContent.timestamp(Date())) ?? edited.updatedAt
+            )
+            let answer = (try? JSONEncoder().encode(Answer(view: state.view))) ?? Data()
+            if let idempotencyKey { state.answered[idempotencyKey] = answer }
+            return (200, answer)
+        }
+    }
+
+    /// A Mac's entry id hashes the entry's text, so a rewritten entry comes
+    /// back under a new id; the others keep theirs.
+    private static func renumbering(
+        _ edit: AidenBotMemoryEdit,
+        in group: AidenBotMemoryGroup,
+        target: AidenBotMemoryTarget,
+        edits: Int
+    ) -> AidenBotMemoryGroup {
+        guard case let .replace(editTarget, entryId, _) = edit, editTarget == target else { return group }
+        let entries = group.entries.map { entry in
+            guard entry.id == entryId,
+                  let renamed = try? AidenBotMemoryEntry(id: String(format: "e1d17ed0%08x", edits), text: entry.text)
+            else { return entry }
+            return renamed
+        }
+        return (try? AidenBotMemoryGroup(
+            entries: entries,
+            usedChars: group.usedChars,
+            limitChars: group.limitChars,
+            overBudget: group.overBudget
+        )) ?? group
     }
 }
 

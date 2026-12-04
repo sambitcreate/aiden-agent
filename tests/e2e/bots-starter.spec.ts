@@ -91,7 +91,7 @@ test("New bot makes a Bot from just a name and opens its chat, which sends and a
   await name.fill("Chief of Staff");
   await name.press("Enter");
 
-  const composer = page.getByPlaceholder("Ask Chief of Staff");
+  const composer = page.getByPlaceholder("Message Chief of Staff");
   await expect(composer).toBeVisible();
   await expect(create).toBeHidden();
   const made = await aiden.app.evaluate(() => {
@@ -353,7 +353,7 @@ test("post-onboarding Try a Bot opens Templates, creates the preset Bot, and ope
   await detailDialog.getByRole("button", { name: "Create bot", exact: true }).click();
   await expect(detailDialog).toBeHidden();
 
-  const composer = page.getByPlaceholder("Ask Meal Planner");
+  const composer = page.getByPlaceholder("Message Meal Planner");
   await expect(composer).toBeVisible();
   await expect(page.getByText(hello)).toBeVisible();
   // Ready to type the answer in the Bot's chat straight away.

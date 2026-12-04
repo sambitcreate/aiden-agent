@@ -23,7 +23,7 @@ test("Try a Bot creates a template Bot on its first message, and a Bot made with
   const templates = page.getByRole("dialog", { name: "Templates" });
   await templates.getByRole("button", { name: /^Meal Planner:/u }).click();
   await page.getByRole("dialog", { name: "Meal Planner" }).getByRole("button", { name: "Create bot", exact: true }).click();
-  await expect(page.getByPlaceholder("Ask Meal Planner")).toBeVisible();
+  await expect(page.getByPlaceholder("Message Meal Planner")).toBeVisible();
   await expect(transcript().getByText(E2E_ASSISTANT_RESPONSE, { exact: true })).toBeVisible();
 
   // New bot takes only a name.
@@ -34,7 +34,7 @@ test("Try a Bot creates a template Bot on its first message, and a Bot made with
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
 
   // The create flow's self-intro is the Bot's first real turn.
-  const composer = page.getByPlaceholder("Ask Errand Planner");
+  const composer = page.getByPlaceholder("Message Errand Planner");
   await expect(composer).toBeVisible();
   await expect(transcript().getByText(E2E_ASSISTANT_RESPONSE, { exact: true })).toBeVisible();
 
@@ -50,7 +50,7 @@ test("Try a Bot creates a template Bot on its first message, and a Bot made with
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   const bots = page.getByRole("navigation", { name: "Bots" });
   await bots.getByRole("button", { name: /^Errand Planner\b/u }).click();
-  await expect(page.getByPlaceholder("Ask Errand Planner")).toBeVisible();
+  await expect(page.getByPlaceholder("Message Errand Planner")).toBeVisible();
   await expect(transcript().getByText(E2E_ASSISTANT_RESPONSE, { exact: true })).toBeVisible();
   await expect(transcript().getByText(question, { exact: true })).toBeVisible();
   await expect(transcript().getByText(answer, { exact: true })).toBeVisible();
