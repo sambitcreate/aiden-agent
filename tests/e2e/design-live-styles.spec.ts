@@ -323,10 +323,29 @@ live(
     const darkPrimary = item(region, "colors.dark.primary");
     await expect(lightPrimary).toHaveAccessibleName(/#1a1c1e/iu);
     await expect(darkPrimary).toHaveAccessibleName(/#f5f5f5/iu);
-    const [lightBox, darkBox] = [
-      (await lightPrimary.boundingBox())!,
-      (await darkPrimary.boundingBox())!,
-    ];
+    const [lightHandle, darkHandle] = await Promise.all([
+      lightPrimary.elementHandle(),
+      darkPrimary.elementHandle(),
+    ]);
+    expect(lightHandle).not.toBeNull();
+    expect(darkHandle).not.toBeNull();
+    let lightBox: { x: number; y: number };
+    let darkBox: { x: number; y: number };
+    try {
+      [lightBox, darkBox] = await page.evaluate(
+        ([lightEl, darkEl]) => {
+          const l = lightEl!.getBoundingClientRect();
+          const d = darkEl!.getBoundingClientRect();
+          return [
+            { x: l.x, y: l.y },
+            { x: d.x, y: d.y },
+          ] as const;
+        },
+        [lightHandle, darkHandle],
+      );
+    } finally {
+      await Promise.all([lightHandle!.dispose(), darkHandle!.dispose()]);
+    }
     expect(Math.abs(lightBox.y - darkBox.y), "Light and Dark primary sit on one row").toBeLessThan(
       4,
     );
