@@ -88,10 +88,17 @@ async function reviewAndSave() {
 }
 
 test("script review shows its selected location and saves the same main-owned selection", async () => {
-  const saved = mountEditor({ mode: "script", script: "report.sh", permission: "full", workspaceId: workspace.id }, {}, {
-    "schedule:scripts": () => ["report.sh"],
-    "schedule:prepareScript": () => ({ selection: "reviewed-global-script", label: "report.sh · Global .aiden/scripts" }),
-  });
+  const saved = mountEditor(
+    { mode: "script", script: "report.sh", permission: "full", workspaceId: workspace.id },
+    {},
+    {
+      "schedule:scripts": () => ["report.sh"],
+      "schedule:prepareScript": () => ({
+        selection: "reviewed-global-script",
+        label: "report.sh · Global .aiden/scripts",
+      }),
+    },
+  );
   await reviewAndSave();
   assert.ok(screen.getByText("report.sh · Global .aiden/scripts"));
   assert.ok(screen.getByText(/Replacing the file requires review again/));
@@ -101,17 +108,24 @@ test("script review shows its selected location and saves the same main-owned se
 });
 
 test("script watch review prepares and saves the main-owned script selection", async () => {
-  const saved = mountEditor({
-    mode: "llm",
-    cron: "",
-    prompt: "Report findings",
-    permission: "full",
-    workspaceId: workspace.id,
-    trigger: { kind: "watch", source: { type: "script", script: "check.sh" }, everyMinutes: 15 },
-  }, {}, {
-    "schedule:scripts": () => ["check.sh"],
-    "schedule:prepareScript": () => ({ selection: "reviewed-watch-script", label: "check.sh · Workspace .aiden/scripts" }),
-  });
+  const saved = mountEditor(
+    {
+      mode: "llm",
+      cron: "",
+      prompt: "Report findings",
+      permission: "full",
+      workspaceId: workspace.id,
+      trigger: { kind: "watch", source: { type: "script", script: "check.sh" }, everyMinutes: 15 },
+    },
+    {},
+    {
+      "schedule:scripts": () => ["check.sh"],
+      "schedule:prepareScript": () => ({
+        selection: "reviewed-watch-script",
+        label: "check.sh · Workspace .aiden/scripts",
+      }),
+    },
+  );
   await reviewAndSave();
   assert.ok(screen.getByText(/check\.sh · Workspace \.aiden\/scripts/));
   await waitFor(() => assert.equal(saved.length, 1));
@@ -120,10 +134,16 @@ test("script watch review prepares and saves the main-owned script selection", a
 });
 
 test("failed script preparation keeps the person in editable choices and cannot save", async () => {
-  const saved = mountEditor({ mode: "script", script: "report.sh", permission: "full" }, {}, {
-    "schedule:scripts": () => ["report.sh"],
-    "schedule:prepareScript": () => { throw new Error("The selected script changed. Review it again."); },
-  });
+  const saved = mountEditor(
+    { mode: "script", script: "report.sh", permission: "full" },
+    {},
+    {
+      "schedule:scripts": () => ["report.sh"],
+      "schedule:prepareScript": () => {
+        throw new Error("The selected script changed. Review it again.");
+      },
+    },
+  );
   await waitFor(() => assert.equal(confirm("Review task").disabled, false));
   fireEvent.click(confirm("Review task"));
   assert.ok(await screen.findByRole("alert"));

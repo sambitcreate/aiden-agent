@@ -102,8 +102,14 @@ function fixture() {
     preview: (_cron: string, _timezone: string, count = 3) =>
       Array.from({ length: count }, (_, index) => 1_000 + index),
     scripts: async () => ["safe.sh"],
-    prepareScript: async (script: string) => ({ selection: "prepared-script", label: `${script} · Workspace .aiden/scripts` }),
-    existingScriptSelection: (_task: ScheduledTask) => ({ selection: "existing-script", label: "Existing" }),
+    prepareScript: async (script: string) => ({
+      selection: "prepared-script",
+      label: `${script} · Workspace .aiden/scripts`,
+    }),
+    existingScriptSelection: (_task: ScheduledTask) => ({
+      selection: "existing-script",
+      label: "Existing",
+    }),
     mcpServers: async () => [{ id: "mcp-1", name: "GitHub" }],
     settings: async () => settingsValue,
     updateSettings: async (_revision: string, patch: Record<string, unknown>) => {

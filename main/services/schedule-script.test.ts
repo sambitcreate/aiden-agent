@@ -61,7 +61,10 @@ test("same-file edits take effect but atomic replacement and retargeted symlinks
       homeDirectory: files.home,
     });
     await fs.writeFile(selected, "printf edited");
-    assert.equal((await runBoundScheduledScript(binding, { cwd: files.workspace })).stdout, "edited");
+    assert.equal(
+      (await runBoundScheduledScript(binding, { cwd: files.workspace })).stdout,
+      "edited",
+    );
     await fs.rename(selected, `${selected}.old`);
     await fs.writeFile(selected, "printf replaced");
     await assert.rejects(runBoundScheduledScript(binding, { cwd: files.workspace }), /review/i);
@@ -110,7 +113,10 @@ test("script root, workspace reincarnation, and script/workspace mismatches fail
       homeDirectory: files.home,
     });
     await assert.rejects(assertScheduledScriptBinding(binding, null, "report.sh"), /review/i);
-    await assert.rejects(assertScheduledScriptBinding(binding, files.workspace, "other.sh"), /review/i);
+    await assert.rejects(
+      assertScheduledScriptBinding(binding, files.workspace, "other.sh"),
+      /review/i,
+    );
     await fs.rename(root, `${root}.old`);
     await fs.mkdir(root);
     await fs.link(path.join(`${root}.old`, "report.sh"), selected);
@@ -124,8 +130,18 @@ test("script root, workspace reincarnation, and script/workspace mismatches fail
 for (const [extension, source, dependencyName, dependency] of [
   ["sh", 'source "$(dirname "$0")/helper.sh"; printf "$value"', "helper.sh", "value=relative-bash"],
   ["py", 'import helper\nprint(helper.value, end="")', "helper.py", 'value="relative-python"'],
-  ["cjs", 'process.stdout.write(require("./helper.cjs"))', "helper.cjs", 'module.exports="relative-cjs"'],
-  ["mjs", 'import value from "../helper.mjs"; process.stdout.write(value)', "../helper.mjs", 'export default "relative-esm"'],
+  [
+    "cjs",
+    'process.stdout.write(require("./helper.cjs"))',
+    "helper.cjs",
+    'module.exports="relative-cjs"',
+  ],
+  [
+    "mjs",
+    'import value from "../helper.mjs"; process.stdout.write(value)',
+    "../helper.mjs",
+    'export default "relative-esm"',
+  ],
 ] as const) {
   test(`private entry handoff preserves ordinary ${extension} relative imports`, async () => {
     const files = await fixture();
@@ -185,7 +201,10 @@ test("entry size limits fail before starting a child and listing filters invalid
       workspaceRoot: files.workspace,
       homeDirectory: files.home,
     });
-    await assert.rejects(runBoundScheduledScript(binding, { cwd: files.workspace }), /at most 2 MB/);
+    await assert.rejects(
+      runBoundScheduledScript(binding, { cwd: files.workspace }),
+      /at most 2 MB/,
+    );
   } finally {
     await files.cleanup();
   }

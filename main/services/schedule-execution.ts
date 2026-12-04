@@ -222,7 +222,11 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       );
     }
     const workspace = await assertTaskWorkspaceReady(task);
-    await assertScheduledScriptBinding(task.scriptBinding, workspace ? workspace.folderPath : null, task.script);
+    await assertScheduledScriptBinding(
+      task.scriptBinding,
+      workspace ? workspace.folderPath : null,
+      task.script,
+    );
     const processResult = await runBoundScheduledScript(task.scriptBinding, {
       cwd: workspace?.folderPath ?? path.dirname(task.scriptBinding!.file.path),
       signal,

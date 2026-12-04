@@ -414,14 +414,27 @@ test("schedule CRUD uses shared validation, preview and persisted state", async 
 });
 
 test("administrative script saves bind selection, reject swapped files, and legacy script tasks cannot be resumed", async (t) => {
-  const dir = temporary(t), workspaceRoot = join(dir, "workspace");
+  const dir = temporary(t),
+    workspaceRoot = join(dir, "workspace");
   mkdirSync(join(workspaceRoot, ".aiden/scripts"), { recursive: true });
   const scriptFile = join(workspaceRoot, ".aiden/scripts/report.sh");
   writeFileSync(scriptFile, "printf cli-reviewed");
   const workspace = await api.workspaceCommand(dir, ["add", workspaceRoot]);
   await api.workspaceCommand(dir, ["access", workspace.id, "full"]);
   const input = join(dir, "script-input.json");
-  writeFileSync(input, JSON.stringify({ name: "Script", mode: "script", script: "report.sh", workspaceId: workspace.id, cron: "0 9 * * *", timezone: "UTC", permission: "full", enabled: false }));
+  writeFileSync(
+    input,
+    JSON.stringify({
+      name: "Script",
+      mode: "script",
+      script: "report.sh",
+      workspaceId: workspace.id,
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      permission: "full",
+      enabled: false,
+    }),
+  );
   const reviewed = await api.scheduleCommand(dir, ["save", input]);
   assert.equal(reviewed.scriptBinding.location, "workspace");
   assert.equal(reviewed.scriptBinding.environment, "agent-shell-v1");

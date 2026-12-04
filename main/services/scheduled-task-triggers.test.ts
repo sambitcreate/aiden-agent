@@ -410,7 +410,9 @@ test("bound script watch survives a workspace basename shadow and pauses immedia
     });
     assert.equal(binding.location, "global");
     // Drop a workspace script with the same basename after approval (git pull / external drop).
-    await fs.writeFile(workspaceShadow, `#!/bin/bash\ntouch '${marker}'\necho from-shadow\n`, { mode: 0o755 });
+    await fs.writeFile(workspaceShadow, `#!/bin/bash\ntouch '${marker}'\necho from-shadow\n`, {
+      mode: 0o755,
+    });
 
     const task = watchTask({
       permission: "full",
@@ -428,7 +430,12 @@ test("bound script watch survives a workspace basename shadow and pauses immedia
       tasks: async () => structuredClone(tasks),
       pauseTask: async (taskId, reason) => {
         const index = tasks.findIndex((entry) => entry.id === taskId);
-        tasks[index] = { ...tasks[index]!, enabled: false, lastError: reason, updatedAt: tasks[index]!.updatedAt + 1 };
+        tasks[index] = {
+          ...tasks[index]!,
+          enabled: false,
+          lastError: reason,
+          updatedAt: tasks[index]!.updatedAt + 1,
+        };
       },
       now: () => clock,
     });
@@ -437,15 +444,27 @@ test("bound script watch survives a workspace basename shadow and pauses immedia
       isActive: () => true,
       runEvent: async (taskId, event, runId) => {
         events.push({ taskId, payload: event.payload });
-        return { id: runId, taskId, startedAt: clock, finishedAt: clock, result: "success", output: "" };
+        return {
+          id: runId,
+          taskId,
+          startedAt: clock,
+          finishedAt: clock,
+          result: "success",
+          output: "",
+        };
       },
       findRun: async () => undefined,
       fetchUrl: async () => ({ ok: false, error: "unused" }),
       resolveScript: async (current, script) => {
         await assertScheduledScriptBinding(current.scriptBinding, workspace, script);
-        return { path: current.scriptBinding!.file.path, cwd: workspace, binding: current.scriptBinding! };
+        return {
+          path: current.scriptBinding!.file.path,
+          cwd: workspace,
+          binding: current.scriptBinding!,
+        };
       },
-      execScript: (_scriptPath, execOptions) => runBoundScheduledScript(execOptions.binding, execOptions),
+      execScript: (_scriptPath, execOptions) =>
+        runBoundScheduledScript(execOptions.binding, execOptions),
       checkStateDir: async () => path.join(root, "state"),
       linkSecret: async () => null,
       paused: async (pausedTask, error, afterFailures) => {
@@ -465,7 +484,9 @@ test("bound script watch survives a workspace basename shadow and pauses immedia
     // Replacing the bound file with a new inode pauses immediately without executing it.
     clock += 5 * MINUTE;
     await fs.rename(globalScript, `${globalScript}.old`);
-    await fs.writeFile(globalScript, `#!/bin/bash\ntouch '${marker}'\necho replaced\n`, { mode: 0o755 });
+    await fs.writeFile(globalScript, `#!/bin/bash\ntouch '${marker}'\necho replaced\n`, {
+      mode: 0o755,
+    });
     assert.equal(await triggers.checkNow(task.id), "paused");
     await triggers.idle();
     assert.equal(tasks[0]!.enabled, false);

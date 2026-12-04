@@ -184,15 +184,17 @@ function fakeDependencies() {
     listMcpServers: async () => [GMAIL_SERVER],
     validateScript: async (input) => {
       calls.validatedScripts.push({ script: input.script, workspaceRoot: input.workspaceRoot });
-      return input.binding ?? {
-        version: 1,
-        environment: "agent-shell-v1",
-        location: "workspace",
-        selection: `/project/.aiden/scripts/${input.script}`,
-        root: { path: "/project/.aiden/scripts", device: "1", inode: "2" },
-        file: { path: `/project/.aiden/scripts/${input.script}`, device: "1", inode: "3" },
-        workspace: { path: "/project", device: "1", inode: "1" },
-      };
+      return (
+        input.binding ?? {
+          version: 1,
+          environment: "agent-shell-v1",
+          location: "workspace",
+          selection: `/project/.aiden/scripts/${input.script}`,
+          root: { path: "/project/.aiden/scripts", device: "1", inode: "2" },
+          file: { path: `/project/.aiden/scripts/${input.script}`, device: "1", inode: "3" },
+          workspace: { path: "/project", device: "1", inode: "1" },
+        }
+      );
     },
     isSchedulingEnabled: async () => true,
     getSettings: async () => structuredClone(settings),
@@ -271,7 +273,11 @@ test("model script and script-watch consent bind the reviewed selection and reje
     workspaceId: "workspace-1",
     trigger: { kind: "watch", source: { type: "script", script: "report.sh" }, everyMinutes: 15 },
   };
-  const watchReview = await prepareStandardScheduleApproval(watchArgs, undefined, fake.dependencies);
+  const watchReview = await prepareStandardScheduleApproval(
+    watchArgs,
+    undefined,
+    fake.dependencies,
+  );
   assert.match(watchReview.details.whenLabel ?? "", /Workspace \.aiden\/scripts/);
   await fs.rename(file, `${file}.old2`);
   await fs.writeFile(file, "printf swapped-watch");

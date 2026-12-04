@@ -405,11 +405,15 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
       if (!task || task.botId !== undefined || !task.enabled) return;
       if (run.error === SCRIPT_REVIEW_REQUIRED) {
         if (!isCurrent()) return;
-        await store.updateRuntime(taskId, {
-          enabled: false,
-          nextRunAt: undefined,
-          lastError: SCRIPT_REVIEW_REQUIRED,
-        }, isCurrent);
+        await store.updateRuntime(
+          taskId,
+          {
+            enabled: false,
+            nextRunAt: undefined,
+            lastError: SCRIPT_REVIEW_REQUIRED,
+          },
+          isCurrent,
+        );
         stopJob(taskId);
         dependencies.broadcast({ taskId });
         return;

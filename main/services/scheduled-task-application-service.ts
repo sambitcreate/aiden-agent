@@ -138,7 +138,9 @@ export function createScheduledTaskApplicationService(
     });
     return {
       selection,
-      label: binding ? `${script} · ${scriptLocationLabel(binding)}` : `${script} · Review required`,
+      label: binding
+        ? `${script} · ${scriptLocationLabel(binding)}`
+        : `${script} · Review required`,
     };
   };
   const prepareScript = async (script: string, workspaceId?: string) => {
@@ -153,7 +155,10 @@ export function createScheduledTaskApplicationService(
     );
   };
 
-  const validateInput = async (input: ScheduledTaskInput, scriptName: string | undefined): Promise<void> => {
+  const validateInput = async (
+    input: ScheduledTaskInput,
+    scriptName: string | undefined,
+  ): Promise<void> => {
     if (input.workspaceId) {
       const workspace = await dependencies.getWorkspace(input.workspaceId);
       if (!workspace) throw new Error(`Workspace ${input.workspaceId} not found.`);
@@ -192,7 +197,8 @@ export function createScheduledTaskApplicationService(
   ): Promise<ScheduledTask> => {
     input = structuredClone(input);
     const existing = input.id ? await get(input.id) : undefined;
-    const effectiveTrigger = input.trigger === null ? undefined : input.trigger ?? existing?.trigger;
+    const effectiveTrigger =
+      input.trigger === null ? undefined : (input.trigger ?? existing?.trigger);
     const scriptName = scheduledTaskScriptName({
       mode: input.mode,
       script: input.script,
@@ -200,7 +206,9 @@ export function createScheduledTaskApplicationService(
     });
     await validateInput(input, scriptName);
     if (scriptName !== undefined) {
-      const selected = input.scriptSelection ? scriptSelections.get(input.scriptSelection) : undefined;
+      const selected = input.scriptSelection
+        ? scriptSelections.get(input.scriptSelection)
+        : undefined;
       if (
         !selected?.binding ||
         selected.expiresAt <= Date.now() ||
@@ -209,8 +217,14 @@ export function createScheduledTaskApplicationService(
       ) {
         throw new Error(SCRIPT_REVIEW_REQUIRED);
       }
-      const workspace = input.workspaceId ? await dependencies.getWorkspace(input.workspaceId) : undefined;
-      await assertScheduledScriptBinding(selected.binding, workspace ? workspace.folderPath : null, scriptName);
+      const workspace = input.workspaceId
+        ? await dependencies.getWorkspace(input.workspaceId)
+        : undefined;
+      await assertScheduledScriptBinding(
+        selected.binding,
+        workspace ? workspace.folderPath : null,
+        scriptName,
+      );
       input.scriptBinding = structuredClone(selected.binding);
       delete input.scriptSelection;
     } else {

@@ -58,7 +58,11 @@ export function createScheduleService(
       // Same checks as a run: the task's project folder, then the reviewed root, file and workspace identities.
       const folder = await execution.taskWorkspaceFolder(task);
       const { assertScheduledScriptBinding } = await import("./schedule-script.js");
-      await assertScheduledScriptBinding(task.scriptBinding, folder ?? null, scheduledTaskScriptName(task));
+      await assertScheduledScriptBinding(
+        task.scriptBinding,
+        folder ?? null,
+        scheduledTaskScriptName(task),
+      );
     },
     warn: (message) => logger.warn("schedule", message),
     error: (message, cause) => logger.error("schedule", message, cause),

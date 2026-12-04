@@ -115,7 +115,8 @@ export function registerScheduledTaskHandlers(): void {
     scheduledTaskApplicationService.prepareScript(
       requiredString(script, "script"),
       optionalString(workspaceId),
-    ));
+    ),
+  );
   ipcMain.handle("schedule:scripts", (_event, workspaceId?: unknown) =>
     scheduledTaskApplicationService.scripts(optionalString(workspaceId)),
   );

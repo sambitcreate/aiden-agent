@@ -93,7 +93,10 @@ export async function resolveScheduledScript(input: {
   );
 }
 
-async function captureIdentity(value: string, directory: boolean): Promise<ScheduledScriptIdentity> {
+async function captureIdentity(
+  value: string,
+  directory: boolean,
+): Promise<ScheduledScriptIdentity> {
   let canonical: string;
   let stat: Awaited<ReturnType<typeof fs.stat>> & { dev: bigint; ino: bigint };
   try {
@@ -106,7 +109,10 @@ async function captureIdentity(value: string, directory: boolean): Promise<Sched
   return { path: canonical, device: stat.dev.toString(), inode: stat.ino.toString() };
 }
 
-async function assertIdentity(expected: ScheduledScriptIdentity, directory: boolean): Promise<void> {
+async function assertIdentity(
+  expected: ScheduledScriptIdentity,
+  directory: boolean,
+): Promise<void> {
   const current = await captureIdentity(expected.path, directory);
   if (
     current.path !== expected.path ||
@@ -135,7 +141,9 @@ export async function bindScheduledScript(input: {
       selection: path.resolve(roots[index]!, name),
       root: await captureIdentity(roots[index]!, true),
       file: await captureIdentity(selected, false),
-      ...(input.workspaceRoot ? { workspace: await captureIdentity(input.workspaceRoot, true) } : {}),
+      ...(input.workspaceRoot
+        ? { workspace: await captureIdentity(input.workspaceRoot, true) }
+        : {}),
     };
     await assertScheduledScriptBinding(binding, input.workspaceRoot ?? null, name);
     return binding;
@@ -162,7 +170,9 @@ export async function assertScheduledScriptBinding(
       throw new Error(SCRIPT_REVIEW_REQUIRED);
     }
   }
-  const realSelectionDir = await fs.realpath(path.dirname(binding.selection)).catch(() => undefined);
+  const realSelectionDir = await fs
+    .realpath(path.dirname(binding.selection))
+    .catch(() => undefined);
   const realSelection = await fs.realpath(binding.selection).catch(() => undefined);
   if (realSelectionDir !== binding.root.path || realSelection !== binding.file.path) {
     throw new Error(SCRIPT_REVIEW_REQUIRED);
@@ -181,11 +191,16 @@ export async function assertScheduledScriptBinding(
  * retain ordinary relative imports without reopening the selected entry.
  * Dependencies remain mutable. The entry's filename identifies the run copy.
  */
-async function snapshotEntry(binding: ScheduledScriptBinding): Promise<{ file: string; cleanup(): Promise<void> }> {
+async function snapshotEntry(
+  binding: ScheduledScriptBinding,
+): Promise<{ file: string; cleanup(): Promise<void> }> {
   await assertScheduledScriptBinding(binding);
   let handle: fs.FileHandle;
   try {
-    handle = await fs.open(binding.file.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    handle = await fs.open(
+      binding.file.path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
   } catch {
     throw new Error(SCRIPT_REVIEW_REQUIRED);
   }
@@ -216,9 +231,10 @@ async function snapshotEntry(binding: ScheduledScriptBinding): Promise<{ file: s
     const directory = path.dirname(binding.file.path);
     // Keep the mirror within the approved workspace or global config tree.
     // Enumerating system ancestors such as /tmp is both unnecessary and unbounded.
-    const anchor = binding.workspace && isPathInside(binding.workspace.path, binding.file.path)
-      ? binding.workspace.path
-      : path.dirname(binding.root.path);
+    const anchor =
+      binding.workspace && isPathInside(binding.workspace.path, binding.file.path)
+        ? binding.workspace.path
+        : path.dirname(binding.root.path);
     const parts = path.relative(anchor, directory).split(path.sep).filter(Boolean);
     if (parts.length > 64) throw new Error("The script path exceeds the safe run-directory depth.");
     let source = anchor;
@@ -229,7 +245,9 @@ async function snapshotEntry(binding: ScheduledScriptBinding): Promise<{ file: s
       const listing = await fs.opendir(source);
       for await (const entry of listing) {
         if (++entries > 8192) {
-          throw new Error("The script's relative-import layout exceeds the safe run-directory budget.");
+          throw new Error(
+            "The script's relative-import layout exceeds the safe run-directory budget.",
+          );
         }
         if (entry.name !== child) {
           await fs.symlink(path.join(source, entry.name), path.join(target, entry.name));
