@@ -1083,6 +1083,32 @@ test("Step 3 names no Bot access until the notice is read, and finishing before 
   assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
   assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), []);
 });
+
+test("a failed Bot notice read fails closed: no Full access claim, a neutral line, and finishing accepts nothing", async () => {
+  const store = noticeStore("customize_first");
+  const { calls } = renderGate({
+    ...RESUMED_AT_STEP_3,
+    ...store.handlers,
+    "bots:getAccessNotice": () => {
+      throw new Error("store unavailable");
+    },
+  });
+  await flush();
+  await flush();
+
+  assert.equal(channelCalls(calls, "bots:getAccessNotice").length, 1);
+  assert.equal(screen.queryByText(/Full access/u), null);
+  assert.equal(screen.queryByText(/review a Bot’s access first/u), null);
+  assert.ok(screen.getByText("You can choose what a Bot may reach any time in its Settings tab."));
+
+  fireEvent.click(screen.getByRole("button", { name: /Start using Aiden/u }));
+  await flush();
+  await flush();
+  assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
+  assert.deepEqual(channelCalls(calls, "bots:acceptFirstBotAccess"), []);
+  assert.equal(store.decision(), "customize_first");
+});
+
 // Every Bot turn, a paired phone's included, is admitted under this Mac's Full
 // access notice, and a phone can't accept it: a Bot made from a phone's
 // Templates right after setup could not act unless finishing setup accepted it.

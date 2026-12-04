@@ -126,8 +126,11 @@ type ThemePreset = (typeof THEME_PRESETS)[number];
 type ChatReadinessSettings = Pick<AppSettings, "hiddenModelsByProvider" | "geminiUsageScope">;
 const EMPTY_READINESS_SETTINGS: ChatReadinessSettings = {};
 
-/** What Step 3 says new Bots start with: Full access, or the review-first choice made earlier. */
-type BotAccessDisclosure = "full" | "review-first";
+/**
+ * What Step 3 says new Bots start with: Full access, the review-first choice
+ * made earlier, or (when this Mac's choice couldn't be read) no claim at all.
+ */
+type BotAccessDisclosure = "full" | "review-first" | "unknown";
 const BOT_REVIEW_FIRST_KEPT =
   "You chose earlier to review a Bot’s access first, and Start using Aiden keeps that choice. You can give a Bot more access any time in its Settings tab.";
 
@@ -798,7 +801,8 @@ export function OnboardingFlow({
   // Step 3 names the Bot access finishing leaves in place, so it reads this
   // Mac's notice each time it shows (onboarding can be reopened from Settings).
   // An earlier choice to review a Bot's access first stands: the step says so
-  // and finishing accepts nothing. Until the read answers it names neither.
+  // and finishing accepts nothing. Until the read answers it names neither,
+  // and a failed read fails closed: a neutral line, and nothing is accepted.
   const botAccessNotice = useQuery({
     queryKey: ["bot-access-notice"],
     queryFn: () => botsApi.getAccessNotice(),
@@ -810,9 +814,11 @@ export function OnboardingFlow({
     ? null
     : botAccessNotice.data?.acceptedDecision === "customize_first"
       ? "review-first"
-      : botAccessNotice.data || botAccessNotice.isError
+      : botAccessNotice.data
         ? "full"
-        : null;
+        : botAccessNotice.isError
+          ? "unknown"
+          : null;
   const profileStepActiveRef = React.useRef(false);
   profileStepActiveRef.current = open && stateReady && step === "profile";
 
@@ -3198,6 +3204,10 @@ export function OnboardingFlow({
                     ) : botAccessDisclosure === "review-first" ? (
                       <Text as="p" variant="small" color="tertiary" className="leading-5">
                         {BOT_REVIEW_FIRST_KEPT}
+                      </Text>
+                    ) : botAccessDisclosure === "unknown" ? (
+                      <Text as="p" variant="small" color="tertiary" className="leading-5">
+                        You can choose what a Bot may reach any time in its Settings tab.
                       </Text>
                     ) : null}
                   </div>
