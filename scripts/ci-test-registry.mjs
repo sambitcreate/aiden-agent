@@ -1943,7 +1943,12 @@ function validateSwiftPackages({
         const helperSource =
           helperScriptSources?.[helperRelPath] ??
           (existsSync(path.join(root, helperRelPath)) ? readFileSync(path.join(root, helperRelPath), "utf8") : null);
-        if (typeof helperSource === "string" && (helperSource.includes('"swift"') || helperSource.includes("'swift'"))) {
+        if (
+          typeof helperSource === "string" &&
+          (helperSource.includes('"swift"') ||
+            helperSource.includes("'swift'") ||
+            helperSource.includes("buildSwiftHelperApp("))
+        ) {
           const parsed = parseSwiftHelperBuildScript(helperSource, helperRelPath);
           if (parsed.product) recordBuiltProduct(parsed.packagePath, parsed.product);
           if (parsed.target) recordBuiltTarget(parsed.packagePath, parsed.target);
