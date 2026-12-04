@@ -303,9 +303,10 @@ test("Bot messaging is a spot on Approvals, which shows its Approvals tab", () =
   assert.equal(settingsTabFor(page, "bots"), "approvals");
   assert.equal(settingsTabFor(page, "appControls"), "appControls");
   assert.equal(resolveSettingsSection("bots", LINUX), "bots");
-  // Asking for the spot again scrolls again; a tab carries no scroll request.
-  assert.equal(typeof (settingsLocation("bots") as { state?: { aidenSettingsAnchor?: number } }).state?.aidenSettingsAnchor, "number");
-  assert.equal((settingsLocation("approvals") as { state?: unknown }).state, undefined);
+  // Asking for the spot again scrolls again; a tab carries no scroll request, only a fresh open.
+  assert.equal(typeof settingsLocation("bots").state.aidenSettingsAnchor, "number");
+  assert.equal("aidenSettingsAnchor" in settingsLocation("approvals").state, false);
+  assert.equal(typeof settingsLocation("approvals").state.aidenSettingsOpen, "number");
 });
 
 test("Connections names its tabs for what they do", () => {

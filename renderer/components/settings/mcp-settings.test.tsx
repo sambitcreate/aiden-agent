@@ -11,6 +11,7 @@ import type { McpPresetState, McpServer, Provider } from "../../lib/types";
 import { Toaster } from "../ui";
 import { useMcpPresets, useMcpServers } from "../../lib/queries";
 import { McpSettings } from "./mcp-settings";
+import { SettingsOpenContext } from "./settings-page";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../../lib/app-capabilities";
 import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpOAuthMetadataField, mcpOAuthMetadataFieldError } from "./mcp-oauth-metadata-field";
@@ -40,6 +41,19 @@ function catalogPresetStates(patch: Record<string, Partial<McpPresetState>> = {}
   }));
 }
 
+/** Opens Connectors again, as choosing it in the Settings sidebar does. */
+let reopenSettings: () => void = () => {};
+
+function ReopenableSettings() {
+  const [request, setRequest] = React.useState(1);
+  reopenSettings = () => setRequest((value) => value + 1);
+  return (
+    <SettingsOpenContext.Provider value={request}>
+      <McpSettings />
+    </SettingsOpenContext.Provider>
+  );
+}
+
 const localServer: McpServer = {
   id: "mcp-files",
   name: "Files",
@@ -65,7 +79,7 @@ function mount(handlers: Record<string, (...args: unknown[]) => unknown> = {}, {
   render(
     <QueryClientProvider client={createBotTestQueryClient()}>
       <AppCapabilitiesProvider capabilities={capabilities}>
-        <McpSettings />
+        <ReopenableSettings />
         <Toaster />
       </AppCapabilitiesProvider>
     </QueryClientProvider>,
@@ -981,6 +995,15 @@ test("a tile opens its connector's page, and going back returns focus to that ti
   fireEvent.click(back);
   const tile = await findTile("Files");
   await waitFor(() => assert.equal(document.activeElement, tile));
+});
+
+test("choosing Connectors again in the sidebar returns from a connector's page to the overview", async () => {
+  mount();
+  await openConnector("Files");
+  act(() => reopenSettings());
+  assert.ok(await screen.findByRole("heading", { level: 1, name: "Connectors" }));
+  assert.ok(await findTile("Files"));
+  assert.equal(screen.queryByRole("button", { name: "Back to Connectors" }), null);
 });
 
 test("removing a connector from its page returns to the overview without its tile", async () => {

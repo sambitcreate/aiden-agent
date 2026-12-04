@@ -5,6 +5,9 @@ import { Tabs, tabIds } from "../ui-primitives";
 /** The spot on the page to scroll into view, such as `links` on Appearance or `bots` on Approvals. A new `request` scrolls again. */
 export const SettingsAnchorContext = React.createContext<{ section: SettingsSection; request: number } | null>(null);
 
+/** Changes each time the person opens the section, choosing it again in the sidebar included. A page with its own subpage returns to its overview. */
+export const SettingsOpenContext = React.createContext<number>(0);
+
 /** Shared Settings page hierarchy. FieldSet and Field supply its grouped cards and rows. */
 export function SettingsPage({
   title,

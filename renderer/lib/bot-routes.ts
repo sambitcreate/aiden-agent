@@ -61,6 +61,8 @@ declare module "@tanstack/history" {
     aidenBotList?: boolean;
     /** Set when someone asks for a spot on a Settings page; a new value is a new request. Lives here, not in `settings-section.ts`, because the CLI compiles that file without TanStack. */
     aidenSettingsAnchor?: number;
+    /** Set each time someone opens a Settings section, choosing it again included; a new value asks a page to show its overview. */
+    aidenSettingsOpen?: number;
   }
 }
 

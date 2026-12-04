@@ -64,6 +64,7 @@ import { McpPresetIcon } from "./mcp-preset-icons";
 import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpSignInControls } from "./mcp-sign-in-controls";
 import { McpConnectorDetail } from "./mcp-connector-detail";
+import { SettingsOpenContext } from "./settings-page";
 import type { McpAccessPatch } from "./mcp-exposure-controls";
 import { McpSecretFields, mcpSecretFieldDrafts, mcpSecretFieldRecord } from "./mcp-secret-fields";
 import { McpProviderAuthFields, mcpShareableProviders } from "./mcp-provider-auth-fields";
@@ -197,6 +198,13 @@ export function McpSettings() {
   const [showAllDirectory, setShowAllDirectory] = React.useState(false);
   /** The saved connector whose page is open, or null for the overview. */
   const [detailId, setDetailId] = React.useState<string | null>(null);
+  // Choosing Connectors again in the sidebar returns from a connector's page to the overview.
+  const openRequest = React.useContext(SettingsOpenContext);
+  const [seenOpenRequest, setSeenOpenRequest] = React.useState(openRequest);
+  if (openRequest !== seenOpenRequest) {
+    setSeenOpenRequest(openRequest);
+    setDetailId(null);
+  }
   /** A tile to focus as soon as it is on screen: after leaving its page, or once a new connector is set up. */
   const [focusTile, setFocusTile] = React.useState<string | null>(null);
   /** Focus the page heading once the overview is back, when the control that had focus is gone. */
