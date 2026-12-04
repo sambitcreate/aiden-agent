@@ -31,8 +31,8 @@ export function useFrameSource(
   frame: DesignFrame | null,
   versionOf: (path: string | undefined) => number,
 ): DesignLoadedSource | null {
-  const identity = frame ? `${frame.id}:${frame.mediaId ?? frame.path}` : null;
-  const key = frame ? `${identity}:${versionOf(frame.path)}` : null;
+  const identity = frame ? `${frame.id}:${frame.mediaId ?? frame.componentFile ?? frame.path}` : null;
+  const key = frame ? `${identity}:${versionOf(frame.componentFile ?? frame.path)}` : null;
   const [loaded, setLoaded] = React.useState<DesignLoadedSource | null>(null);
   React.useEffect(() => {
     if (!frame || !key) return;

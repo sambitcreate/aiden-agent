@@ -3,7 +3,14 @@ import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import * as React from "react";
 import { afterEach, beforeEach, test } from "node:test";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { emptyDesignCanvas } from "../shared/design-canvas/schema";
+import {
+  DESIGN_CANVAS_SAVE_DELAY_MS,
+  resetClosedRefusedCanvasesForTests,
+  useDesignCanvas,
+} from "../design/use-design-canvas";
+import { hasRefusedDesignCanvas } from "../design/design-refused-store";
 import { mountWithBotRouter } from "../main/bots/test-providers";
 import { NewChatActionsProvider } from "../lib/new-chat-actions";
 import { queryKeys } from "../lib/queries";
@@ -49,7 +56,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetClosedRefusedCanvasesForTests();
+});
 
 /**
  * The layout's side of the scope: only the person's ‹ All workspaces clears it,
@@ -194,4 +204,84 @@ test("an unscoped sidebar shows no back row and nothing to restore", async () =>
   assert.equal(screen.queryByRole("button", { name: "All workspaces" }), null);
   assert.equal(restoreRow(), null);
   assert.equal(clears, 0);
+});
+
+test("deleting the only chat of a hidden No workspace warns and discards its refused Design canvas and close guard", async () => {
+  const hiddenWs: Workspace = {
+    id: "nows-solo",
+    name: "No workspace",
+    folderPath: "/tmp/nows-solo",
+    permission: "full",
+    noWorkspace: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  workspaces = [workspace("site", "/Users/person/site"), hiddenWs];
+  chats = [chat("solo", "nows-solo", 40), chat("hero", "site", 30)];
+  const deletedChats: string[] = [];
+  const doc = { ...emptyDesignCanvas(), revision: 1 };
+  installBotTestIpc({
+    "workspaces:list": () => workspaces,
+    "chats:list": () => chats,
+    "chats:remove": (id: unknown) => {
+      deletedChats.push(String(id));
+      chats = chats.filter((entry) => entry.id !== id);
+      return true;
+    },
+    "designCanvas:get": () => doc,
+    "designCanvas:save": () => ({ ok: false, reason: "invalid", issues: ["too large"] }),
+    "shortcut:get": () => null,
+    "settings:get": () => null,
+    "browser:link-preference": () => "ask",
+  });
+
+  // Trigger save_refused on the hidden No-workspace chat and unmount so it sits in the closed refusal registry.
+  let canvas!: ReturnType<typeof useDesignCanvas>;
+  function Harness() {
+    canvas = useDesignCanvas("nows-solo", "solo");
+    return null;
+  }
+  const mountedCanvas = render(<Harness />);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  await act(async () => {
+    canvas.change((current) => ({
+      ...current,
+      frames: [
+        ...current.frames,
+        { id: "oversized", kind: "note", title: "oversized", x: 0, y: 0, w: 200, h: 120, text: "x", pageId: "page-1", createdBy: "person" },
+      ],
+    }));
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DESIGN_CANVAS_SAVE_DELAY_MS + 30));
+  });
+  assert.equal(canvas.saveError, "refused");
+  mountedCanvas.unmount();
+  assert.equal(hasRefusedDesignCanvas("nows-solo"), true);
+  assert.equal(document.documentElement.dataset.aidenDirty, "1");
+
+  await mountScoped(null);
+  if (typeof globalThis.CSS === "undefined") {
+    (globalThis as unknown as { CSS: typeof window.CSS }).CSS = window.CSS;
+  }
+  const expandChats = screen.queryByRole("button", { name: /Expand Chats/u });
+  if (expandChats) fireEvent.click(expandChats);
+  const soloRow = await screen.findByRole("button", { name: /^Chat solo/u });
+  fireEvent.contextMenu(soloRow);
+  const deleteItem = await screen.findByRole("menuitem", { name: "Delete" });
+  fireEvent.click(deleteItem);
+
+  const dialog = await screen.findByRole("alertdialog");
+  assert.ok(
+    within(dialog).getByText(/Unsaved Design canvas edits that couldn't be saved will be discarded\./u),
+    "delete confirmation warns about discarding refused Design edits",
+  );
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+  });
+  await waitFor(() => assert.deepEqual(deletedChats, ["solo"]));
+  assert.equal(hasRefusedDesignCanvas("nows-solo"), false, "refused Design entry is discarded on delete");
+  assert.equal(document.documentElement.dataset.aidenDirty, "0", "Design close guard clears after delete");
 });

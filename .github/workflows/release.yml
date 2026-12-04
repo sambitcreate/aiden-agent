@@ -230,6 +230,10 @@ jobs:
         if: ${{ steps.version.outputs.publish == 'true' }}
         run: npm run test:e2e:diagnostics:packaged
 
+      - name: Verify the DESIGN.md linter in the signed packaged app
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        run: npm run test:design-md:packaged
+
       # Source maps are excluded from app.asar; archive them after packaged checks pass.
       - name: Keep source maps for crash symbolication
         if: ${{ steps.version.outputs.publish == 'true' }}

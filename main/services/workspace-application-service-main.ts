@@ -11,6 +11,7 @@ import { createScratchWorkspaceDirectory } from "./scratch-workspace.js";
 import { workspaceGitWatcher } from "./workspace-git-watcher-main.js";
 import { workspaceArtifactStore } from "./workspace-artifacts/main.js";
 import { designGrants } from "./design-canvas/grants-main.js";
+import { designCanvasLoader } from "./design-canvas/lazy-main.js";
 import { closeWorkspaceFollowThrough } from "./follow-through/follow-through-main.js";
 import { workspaceMutationGate } from "./workspace-mutation-gate.js";
 import { workspaceOperationRegistry } from "./workspace-operation-registry.js";
@@ -50,6 +51,17 @@ export const workspaceApplicationService = createWorkspaceApplicationService({
     },
   },
   designGrants,
+  designCanvas: {
+    removeWorkspace: (workspaceId, folderPath) =>
+      designCanvasLoader.run(({ designCanvasWorkspaceCleanup }) =>
+        designCanvasWorkspaceCleanup.removeWorkspace(workspaceId, folderPath),
+      ),
+    forgetWorkspaceApps: (workspaceId, folderPath) =>
+      designCanvasLoader.run(({ designCanvasWorkspaceCleanup }) =>
+        designCanvasWorkspaceCleanup.forgetWorkspaceApps(workspaceId, folderPath),
+      ),
+  },
+  trackDesignOperation: (work) => designCanvasLoader.track(work),
   followThrough: { closeForWorkspace: closeWorkspaceFollowThrough },
   workspaceMutationGate,
   workspaceOperationRegistry,

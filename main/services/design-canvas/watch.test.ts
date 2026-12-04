@@ -731,3 +731,35 @@ test("a chat that may no longer frame its workspace stops being watched", async 
   await sleep(40);
   assert.equal(inflight.updates.length, 0, "revoked permission during async flush suppresses the report");
 });
+
+test("clearRoot immediately closes watches bound to that workspace root without disturbing other roots", async (t) => {
+  const oldRoot = await workspace(t, { "design/hero.html": "<p>old</p>" });
+  const otherRoot = await workspace(t, { "design/other.html": "<p>other</p>" });
+  const { instance, updates, open } = watcher(t);
+  await instance.set("chat-old", oldRoot, ["design/hero.html"]);
+  await instance.set("chat-other", otherRoot, ["design/other.html"]);
+  assert.equal(open(), 2);
+
+  instance.clearRoot(oldRoot);
+  assert.equal(open(), 1, "old-root watcher closes immediately without waiting for a filesystem event");
+
+  await streamStarted();
+  await fsp.writeFile(path.join(oldRoot, "design/hero.html"), "<p>changed old</p>");
+  await fsp.writeFile(path.join(otherRoot, "design/other.html"), "<p>changed other</p>");
+  await eventually(() => updates.some((update) => update.chatId === "chat-other"));
+  await sleep(DESIGN_WATCH_DEBOUNCE_MS + 100);
+  assert.equal(
+    updates.some((update) => update.chatId === "chat-old"),
+    false,
+    "cleared root reports no further changes",
+  );
+});
+
+test("clearAll cancels an in-flight set before its filesystem lookup resolves", async (t) => {
+  const root = await workspace(t, { "design/hero.html": "<p>pending</p>" });
+  const { instance, open } = watcher(t);
+  const pending = instance.set("chat-pending", root, ["design/hero.html"]);
+  instance.clearAll();
+  await pending;
+  assert.equal(open(), 0, "in-flight registration must not open handles after clearAll");
+});

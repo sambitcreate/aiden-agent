@@ -44,6 +44,7 @@ export {
   DESIGN_CHAT_WIDTH_STORAGE_KEY,
   DesignChatBody,
   DesignModeBannerSlot,
+  DesignPaneContext,
   useDesignChatBodyHidden,
   useDesignChatState,
   useDesignPane,
@@ -100,7 +101,7 @@ export function DesignWorkbench({
   return (
     <DesignModeControlsContext.Provider value={controls}>
       <EnvironmentWorkbench suppressed={suppressed} design={design.state} chatId={chatId}>
-        <DesignLayout chatId={chatId} state={design.state}>
+        <DesignLayout chatId={chatId} workspaceId={design.workspaceId} state={design.state}>
           {children}
         </DesignLayout>
       </EnvironmentWorkbench>
@@ -110,10 +111,11 @@ export function DesignWorkbench({
 
 function useDesignLayoutController(
   chatId: string | undefined,
+  workspaceId: string | undefined,
   state: WorkbenchDesignState,
   containerRef: React.RefObject<HTMLDivElement | null>,
 ) {
-  const on = state === "active" && Boolean(chatId);
+  const on = state === "active" && Boolean(chatId) && workspaceId !== undefined;
   const [containerWidth, setContainerWidth] = React.useState(() => window.innerWidth);
   const chatWidth = useWorkbenchWidth(DESIGN_CHAT_WIDTH_STORAGE_KEY, DESIGN_CHAT_WIDTH_BOUNDS);
   const layout = resolveDesignCanvasLayout(chatWidth.preferredWidth, containerWidth);
@@ -173,7 +175,7 @@ function useDesignLayoutController(
   }, [containerRef]);
 
   const canvasSibling =
-    on && chatId ? (
+    on && chatId && workspaceId !== undefined ? (
       <>
         {stacked ? null : (
           <DesignChatDivider
@@ -187,6 +189,7 @@ function useDesignLayoutController(
         )}
         <DesignCanvasRegion
           chatId={chatId}
+          workspaceId={workspaceId}
           width={layout.canvasWidth}
           placement={stacked ? "stacked" : "split"}
           hidden={canvasHidden}
@@ -213,17 +216,20 @@ function useDesignLayoutController(
  */
 export function DesignWorkbenchSurface({
   chatId,
+  workspaceId,
   state,
   containerRef,
   onSnapshotChange,
 }: {
   chatId: string | undefined;
+  /** The open chat's workspace while design mode is active, whose canvas is shown. */
+  workspaceId: string | undefined;
   state: WorkbenchDesignState;
   containerRef: React.RefObject<HTMLDivElement | null>;
   onSnapshotChange: (snapshot: ActiveDesignShellSnapshot | null) => void;
 }) {
   const { on, stacked, layout, paneState, expand, bannerState, canvasSibling } =
-    useDesignLayoutController(chatId, state, containerRef);
+    useDesignLayoutController(chatId, workspaceId, state, containerRef);
   const layoutMode: "off" | "split" | "stacked" = on ? layout.mode : "off";
 
   React.useLayoutEffect(() => {
@@ -252,12 +258,18 @@ export function DesignWorkbenchSurface({
  */
 export function DesignLayout({
   chatId,
+  workspaceId,
   state,
   children,
-}: React.PropsWithChildren<{ chatId: string | undefined; state: WorkbenchDesignState }>) {
+}: React.PropsWithChildren<{
+  chatId: string | undefined;
+  /** The open chat's workspace while design mode is active, whose canvas is shown. */
+  workspaceId: string | undefined;
+  state: WorkbenchDesignState;
+}>) {
   const containerRef = React.useRef<HTMLDivElement>(null);
   const { on, stacked, layout, paneState, expand, bannerState, canvasSibling } =
-    useDesignLayoutController(chatId, state, containerRef);
+    useDesignLayoutController(chatId, workspaceId, state, containerRef);
 
   return (
     <DesignPaneContext.Provider value={paneState}>

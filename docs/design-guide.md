@@ -616,8 +616,9 @@ CSS `:focus` outlines, a `className` passed in through a variable, or a
 focus shadow ring that does not name the accent (`focus:shadow-[…]` with a
 literal color). It also
 misses source-grep tests that use `indexOf` or `split` instead of `match` or
-`includes`, and an OpenRouter base URL that is joined with a catalog path in
-another file.
+`includes`, an OpenRouter base URL that is joined with a catalog path in
+another file, and a default session reached dynamically (unpackaged builds
+replace its setters with throwing stubs after the dispatchers claim them).
 
 An exception needs a reason. For one line, put
 `// check-aiden-rules: allow <rule> <why>` (or `/* … */` in CSS) on that line or

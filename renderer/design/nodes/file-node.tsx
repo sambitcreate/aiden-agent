@@ -10,13 +10,15 @@ import { FrameActions } from "./frame-actions";
 import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
 import { cn } from "../../lib/ui-utils";
-import { parseDesignBridgeMessage, postToDesignPage, type DesignBridgeMessage } from "../../shared/design-canvas/bridge-messages";
+import { parseDesignBridgeMessage, postToDesignPage, type DesignBridgeCommand, type DesignBridgeMessage } from "../../shared/design-canvas/bridge-messages";
 import { PageTextBar } from "./page-text-bar";
 import { designTweakState, withDesignTweakQuery, type DesignTweakState } from "../../shared/design-canvas/tweaks";
 import type { DesignFrame } from "../../shared/design-canvas/schema";
 import { designUrl } from "../../shared/design-canvas/url";
 import type { DesignNode } from "../canvas-adapter-core";
 import { useFrameSnapshot } from "../frame-snapshots";
+import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
+import { pageGeometry } from "../frame-geometry";
 import {
   DESIGN_DEFAULT_WIDTH,
   DESIGN_FRAME_HEADER_PX,
@@ -119,6 +121,11 @@ export function FileFrame({
     missingTimer.current = null;
   };
 
+  // 4a (S122, S128): which load of the page is on screen; every "ready" is a new one.
+  const pageLoads = React.useRef(0);
+  const frameId = frame.id;
+  const designWidthRef = React.useRef(designWidth);
+  designWidthRef.current = designWidth;
   React.useEffect(() => {
     if (!showIframe) return;
     const receive = (event: MessageEvent) => {
@@ -130,7 +137,19 @@ export function FileFrame({
         editRef.current.onEditMessage?.(message);
         return;
       }
+      if (message?.type === "scroll") {
+        deliverFrameEvent(frameId, { type: "scroll", x: message.x, y: message.y });
+        return;
+      }
+      if (message && (message.type === "inspected" || message.type === "measured" || message.type === "picked" || message.type === "anchors")) {
+        deliverFrameReply(frameId, `${iframeRef.current?.getAttribute("src") ?? ""}#${pageLoads.current}`, message);
+        return;
+      }
       if (!message || (message.type !== "ready" && message.type !== "resize")) return;
+      if (message.type === "ready") {
+        pageLoads.current += 1;
+        deliverFrameEvent(frameId, { type: "ready", pageKey: `${iframeRef.current?.getAttribute("src") ?? ""}#${pageLoads.current}` });
+      }
       reportedFor.current = iframeRef.current?.getAttribute("src") ?? null;
       clearMissingTimer();
       if (message.type === "ready") {
@@ -141,7 +160,28 @@ export function FileFrame({
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [showIframe]);
+  }, [showIframe, frameId]);
+
+  // 4a: the canvas's line to this page, while it is on screen.
+  React.useLayoutEffect(() => {
+    if (!showIframe) return;
+    const geometry = () => pageGeometry(iframeRef.current, designWidthRef.current);
+    const probe: FrameProbe = {
+      frameId,
+      kind: "file",
+      get pageKey() {
+        return `${iframeRef.current?.getAttribute("src") ?? ""}#${pageLoads.current}`;
+      },
+      post: (command) => {
+        // The app bridge's own commands (4b, S184) mean nothing to a design page.
+        if (command.type === "expect-update" || command.type === "edit-begin") return;
+        postToDesignPage(iframeRef.current?.contentWindow, command as DesignBridgeCommand);
+      },
+      pagePoint: (clientX, clientY) => geometry()?.pagePoint(clientX, clientY) ?? null,
+      screenRect: (page) => geometry()?.screenRect(page, frameId) ?? null,
+    };
+    return registerFrameProbe(probe);
+  }, [showIframe, frameId]);
 
   React.useEffect(() => {
     if (!showIframe) return;
