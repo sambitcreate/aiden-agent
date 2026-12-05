@@ -1,6 +1,12 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { E2E_ASSISTANT_RESPONSE, expect, finishLmStudioOnboarding, connectOnboardingLmStudio, test } from "./fixtures";
+import {
+  connectOnboardingLmStudio,
+  E2E_ASSISTANT_RESPONSE,
+  expect,
+  finishLmStudioOnboarding,
+  test,
+} from "./fixtures";
 
 test.use({ workspaceSeed: true });
 
@@ -549,11 +555,11 @@ test("paid cache warming stays off until explicitly enabled and can be disabled 
   let page = aiden.page;
   const onboarding = page.locator('section[aria-label="Set up Aiden"]');
   await onboarding.getByPlaceholder("Your name").fill("E2E Local User");
-  await onboarding.getByRole("button", { name: /^Next/u }).click();
-  await connectOnboardingLmStudio(onboarding);
-  await onboarding.getByText("Other features and privacy", { exact: true }).click();
+  await onboarding.getByRole("button", { name: /^Continue/u }).click();
+  await onboarding.getByRole("button", { name: "Privacy & billing notes" }).click();
   await expect(onboarding.getByText(/optional prompt cache warming/u)).toContainText("off by default");
-  await onboarding.getByRole("button", { name: "Start using Aiden" }).click();
+  await connectOnboardingLmStudio(onboarding);
+  await onboarding.getByRole("button", { name: /^Start using Aiden/u }).click();
   await expect(onboarding).toBeHidden();
   const openContextAndLimits = async () => {
     await page.getByRole("button", { name: "Settings", exact: true }).click();

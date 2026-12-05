@@ -347,7 +347,7 @@ async function runAcceptance() {
     const deadline = Date.now() + ACCEPTANCE_TIMEOUT_MS;
 
     console.log(`\nPackaged Bot computers acceptance is running in ${temporary} (Aiden's log: ${log}).`);
-    console.log("1. If onboarding opens, check that its feature tour shows Bot computers, then finish onboarding.");
+    console.log("1. If onboarding opens, finish onboarding, then open Explore capabilities (Capabilities) on the Get started strip and check that it shows Bot computers.");
     console.log(`2. Settings → Computers & VMs → Bot computers → Set up${linuxImage ? " (the Debian Linux image is pre-seeded; Set up verifies it)" : " (downloads about 3 GB plus desktop packages)"}. Wait for Ready.`);
     console.log(`3. Create a Bot with Full access whose AI model is ${ACCEPTANCE_PROVIDER_LABEL}.`);
     console.log("4. In the Bot's profile, give the Bot a computer.");

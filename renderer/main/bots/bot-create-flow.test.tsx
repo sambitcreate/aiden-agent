@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { BotCreateInput } from "../../shared/bots";
-import type { BotAccessUpdate } from "../../shared/bot-capabilities";
+import { BOT_FULL_ACCESS_NOTICE_VERSION, type BotAccessUpdate } from "../../shared/bot-capabilities";
 import { BOT_PRESETS, BOT_STARTER_INSTRUCTIONS, BOT_TEMPLATE_STALE_MESSAGE } from "../../shared/bot-presets";
 import { BotsView } from "../bots-view";
 import { BotTemplatesDialog } from "./bot-templates-dialog";
@@ -146,9 +146,39 @@ test("a template's detail shows what it adds, paused, and the apps it works with
   within(adds).getByRole("button", { name: /paused until you turn it on$/u });
   const works = within(detail).getByRole("region", { name: "Works with" });
   within(works).getByText("Not connected");
+  within(detail).getByText(/Starts with Full access/u);
   fireEvent.click(within(detail).getByRole("button", { name: "Create bot" }));
   await waitFor(() => assert.equal(router.state.location.pathname, "/bots/bot-mp/chat"));
   assert.deepEqual(createdWith, { presetId: "meal-planner", version: BOT_PRESETS.find((preset) => preset.id === "meal-planner")!.version });
+});
+
+test("after a review-first choice, a template's detail says its Bot starts with only its model", async () => {
+  installBotTestIpc({
+    "bots:list": () => [],
+    "bots:presetBots": () => ({}),
+    "bots:getCapabilityCatalog": () => ({
+      revision: "bot_catalog_review",
+      providers: [],
+      fileScopes: [],
+      shellAvailable: false,
+      connections: [],
+      skills: [],
+      otherCapabilities: [],
+      notice: {
+        version: BOT_FULL_ACCESS_NOTICE_VERSION,
+        requiresAcknowledgement: false,
+        acceptedAt: "2026-12-01T00:00:00.000Z",
+        acceptedDecision: "customize_first",
+      },
+    }),
+  });
+  await mountWithBotRouter(<BotsView />, { initialPath: "/bots" });
+  fireEvent.click(await screen.findByRole("button", { name: "Templates" }));
+  const templates = await screen.findByRole("dialog", { name: "Templates" });
+  fireEvent.click(within(templates).getByRole("button", { name: /^Meal Planner:/u }));
+  const detail = await screen.findByRole("dialog", { name: "Meal Planner" });
+  await within(detail).findByText(/review a Bot’s access first, so it starts with only its model/u);
+  assert.equal(within(detail).queryByText(/Starts with Full access/u), null);
 });
 
 test("a template whose Bot exists offers Open, which opens that Bot without making another", async () => {
@@ -162,7 +192,9 @@ test("a template whose Bot exists offers Open, which opens that Bot without maki
   const templates = await screen.findByRole("dialog", { name: "Templates" });
   fireEvent.click(within(templates).getByRole("button", { name: /^Researcher:/u }));
   const detail = await screen.findByRole("dialog", { name: "Researcher" });
-  fireEvent.click(await within(detail).findByRole("button", { name: "Open" }));
+  const openButton = await within(detail).findByRole("button", { name: "Open" });
+  assert.equal(within(detail).queryByText(/Starts with Full access/u), null);
+  fireEvent.click(openButton);
   await waitFor(() => assert.equal(router.state.location.pathname, "/bots/bot-r/chat"));
   assert.equal(calls.filter((call) => call.channel === "bots:createFromPreset").length, 0);
 });

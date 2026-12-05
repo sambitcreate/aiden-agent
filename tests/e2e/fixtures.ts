@@ -877,31 +877,44 @@ async function assertRuntimeIsolation(
 
 /** Connect through the same local discovery and checkpoint as a first-run user. */
 export async function connectOnboardingLmStudio(onboarding: Locator): Promise<void> {
-  await onboarding.getByRole("button", { name: /I run a local model/u }).click();
-  await onboarding.getByRole("button", { name: "LM Studio", exact: true }).click();
-  await onboarding.page().getByRole("dialog", { name: "Connect LM Studio" }).getByRole("button", { name: "Check for models" }).click();
-  await onboarding.getByRole("button", { name: "Continue setup" }).click();
-  await expect(onboarding.getByRole("heading", { name: "Finish setup" })).toBeVisible();
+  await expect(onboarding.getByRole("heading", { name: "Connect your AI" })).toBeVisible();
+  const lmStudio = onboarding.getByRole("button", {
+    name: /LM Studio.*Use models running in LM Studio/u,
+  });
+  await lmStudio.click();
+  await expect(lmStudio).toHaveAttribute("aria-pressed", "true");
+  await onboarding.getByRole("button", { name: /^Continue/u }).click();
+  await expect(onboarding.getByRole("heading", { name: "Project folder & safety" })).toBeVisible();
 }
 
-/** Complete first-run setup with the disposable keyless LM Studio connection. */
+/** Complete the 3-step first-run setup gate with the disposable keyless LM Studio connection. */
 export async function finishLmStudioOnboarding(page: Page): Promise<void> {
   const onboarding = page.locator('section[aria-label="Set up Aiden"]');
   await expect(onboarding).toBeVisible();
-  const next = onboarding.getByRole("button", { name: /^Next/u });
-  await expect(next).toBeDisabled();
+  const continueButton = onboarding.getByRole("button", { name: /^Continue/u });
+  await expect(continueButton).toBeDisabled();
   await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-  await next.click();
+  await continueButton.click();
 
-  await expect(onboarding.getByRole("heading", { name: "Connect your AI" })).toBeVisible();
   await connectOnboardingLmStudio(onboarding);
-  await onboarding.getByRole("button", { name: "Start using Aiden" }).click();
+  await onboarding.getByRole("button", { name: /^Start using Aiden/u }).click();
   await expect(onboarding).toBeHidden();
   await expect(
     page.getByRole("button", {
       name: /^Selected model: .+\. Choose a model\.$/u,
     }),
   ).toBeVisible();
+}
+
+/** Finish onboarding and open the post-onboarding Capability Studio dialog from Get started. */
+export async function openCapabilityStudio(page: Page): Promise<Locator> {
+  await finishLmStudioOnboarding(page);
+  const getStarted = page.getByRole("region", { name: "Get started" });
+  await expect(getStarted).toBeVisible();
+  await getStarted.getByRole("button", { name: "Explore capabilities" }).click();
+  const studio = page.getByRole("dialog", { name: "Capabilities" });
+  await expect(studio).toBeVisible();
+  return studio;
 }
 
 /**

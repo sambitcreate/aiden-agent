@@ -7,30 +7,30 @@ import {
   expect,
   finishLmStudioOnboarding,
   LM_STUDIO_PROVIDER_ID,
+  openCapabilityStudio,
   readJsonFile,
-  connectOnboardingLmStudio,
   test,
   type AidenE2e,
 } from "./fixtures";
 
 const DEFAULT_LM_STUDIO_BASE_URL = "http://127.0.0.1:1234/v1";
 
-test("the feature tour explains Calendar watches on supported desktop hosts", async ({ aiden }) => {
+test("Capability Studio explains Calendar watches on supported desktop hosts", async ({ aiden }) => {
   const { page } = aiden;
-  const onboarding = page.locator('section[aria-label="Set up Aiden"]');
-  await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-  const next = onboarding.getByRole("button", { name: /^Next/u });
-  await next.click();
-  await connectOnboardingLmStudio(onboarding);
-  await onboarding.getByText("Explore Aiden’s features", { exact: true }).click();
-  const tile = onboarding.getByRole("article", { name: /^Connected-app watches\. Watch upcoming Calendar events on Mac or Linux/u });
+  const studio = await openCapabilityStudio(page);
+  const tile = studio.getByRole("article", {
+    name: /^Connected-app watches\. Watch upcoming Calendar events on Mac or Linux/u,
+  });
+  await tile.scrollIntoViewIfNeeded();
   await expect(tile).toBeVisible();
   await expect(tile.getByText("Calendar · Team events", { exact: true })).toBeVisible();
   await expect(tile.getByText("Next 2 hours", { exact: true })).toBeVisible();
   await tile.focus();
   await expect(tile.locator("[data-onboarding-feature-description]")).toBeVisible();
-  await expect(tile.locator("[data-onboarding-feature-description]")).toContainText("Mail mailbox on Mac");
-  await onboarding.getByRole("button", { name: "Start using Aiden" }).focus();
+  await expect(tile.locator("[data-onboarding-feature-description]")).toContainText(
+    "Mail mailbox on Mac",
+  );
+  await studio.getByRole("textbox", { name: "Search capabilities" }).focus();
   await page.mouse.move(1, 1);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await tile.scrollIntoViewIfNeeded();
@@ -74,17 +74,20 @@ async function persistedProviderState(aiden: AidenE2e) {
 test.describe("fresh portable config", () => {
   test.use({ portableConfigSeed: "empty" });
 
-  test("onboarding opens API-key setup for an additional provider", async ({ aiden }) => {
+  test("onboarding expands inline API-key setup for Google without opening a secondary modal", async ({ aiden }) => {
     const onboarding = aiden.page.locator('section[aria-label="Set up Aiden"]');
     await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-    await onboarding.getByRole("button", { name: /^Next/u }).click();
+    await onboarding.getByRole("button", { name: /^Continue/u }).click();
 
-    await onboarding.getByRole("button", { name: /I have an API key/u }).click();
-    await onboarding.getByRole("button", { name: "Google", exact: true }).click();
-    const setup = aiden.page.getByRole("dialog", { name: "Set up Google" });
-    await expect(setup).toBeVisible();
-    await setup.getByRole("button", { name: "Gemini API key" }).click();
-    await expect(setup.locator('input[type="password"]')).toBeVisible();
+    const google = onboarding.getByRole("button", { name: "Google Add your API key" });
+    await expect(google).toBeEnabled();
+    await google.click();
+    // Setup expands inline inside the onboarding card without a secondary modal dialog.
+    await expect(google).toHaveAttribute("aria-pressed", "true");
+    await expect(aiden.page.getByRole("dialog", { name: "Set up Google" })).toHaveCount(0);
+
+    await onboarding.getByRole("button", { name: "Gemini API key" }).click();
+    await expect(onboarding.locator('input[type="password"]')).toBeVisible();
   });
 
   test("onboarding creates the canonical LM Studio provider and survives relaunch", async ({

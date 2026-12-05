@@ -1,7 +1,6 @@
-import { connectOnboardingLmStudio } from "./fixtures";
 import { botFixture } from "../../renderer/main/bots/test-fixtures";
 import type { BotPlanView } from "../../renderer/shared/bot-plans";
-import { E2E_PROFILE_NAME, expect, finishLmStudioOnboarding, test } from "./fixtures";
+import { expect, finishLmStudioOnboarding, openCapabilityStudio, test } from "./fixtures";
 
 interface PlanE2eState {
   answers: unknown[];
@@ -155,15 +154,10 @@ test("plan approval waits for the host, then becomes a stoppable checklist", asy
 });
 
 
-test("onboarding's Bots tile draws the first Bot's chat and explains plan approvals", async ({ aiden }, testInfo) => {
+test("Capability Studio's Bots tile draws the first Bot's chat and explains plan approvals", async ({ aiden }, testInfo) => {
   const { page } = aiden;
-  const onboarding = page.locator('section[aria-label="Set up Aiden"]');
-  await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-  const next = onboarding.getByRole("button", { name: /^Next/u });
-  await next.click();
-  await connectOnboardingLmStudio(onboarding);
-  await onboarding.getByText("Explore Aiden’s features", { exact: true }).click();
-  const botsTile = onboarding.locator('article[data-onboarding-feature="bots"]');
+  const studio = await openCapabilityStudio(page);
+  const botsTile = studio.locator('article[data-onboarding-feature="bots"]');
   for (const [mode, width] of [["light", 1280], ["dark", 600]] as const) {
     await page.evaluate(async scheme => {
       const appearance = await window.aidenAPI.ipc.invoke("settings:getAppearance") as Record<string, unknown>;

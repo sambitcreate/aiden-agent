@@ -72,7 +72,6 @@ import {
 import { telegramService } from "../services/telegram/telegram-service.js";
 import { telegramProfileMutationFence } from "../services/telegram/telegram-profile-mutation-fence.js";
 import {
-  parseBotCreateFromPreset,
   parseConnectionPluginId,
   parseBotId,
   parseBotSend,
@@ -146,6 +145,7 @@ export function registerBotHandlers(): void {
         event,
         () => new Error("Bot access notice requires the active application document."),
       ),
+    starter: () => botStarter(),
     warn: (message, error) => logger.warn("bots", message, error),
   });
   // Bots are deleted, never archived; a legacy include-archived flag is ignored.
@@ -190,26 +190,6 @@ export function registerBotHandlers(): void {
     const botId = parseBotId(id);
     // "Stopping" in every open chat, on the Mac and on phones; taken back if the Stop fails.
     return stopWithIntents(botTurnIntents, botId, async () => (await botSessionRuntime()).stop(botId));
-  });
-  handle("bots:createFromPreset", async (_event, input: unknown) => {
-    const { presetId, version, access } = parseBotCreateFromPreset(input);
-    // The chat opens as soon as the Bot exists; its self-intro arrives in that chat.
-    const starter = botStarter();
-    const { bot, created } = await starter.startFromPreset(presetId, {
-      ...(access === undefined ? {} : { access }),
-      ...(version === undefined ? {} : { version }),
-      introduce: false,
-    });
-    if (created) void starter.introduce(bot.id);
-    return { bot, created };
-  });
-  // Onboarding's silent first Bot (plan §4.1): made once, a repeat returns it.
-  // It introduces itself only after the person presses Start using Aiden,
-  // which accepts its Full access (`bots:introduce`).
-  handle("bots:createFirst", async (_event, input: unknown) => {
-    if (input !== undefined) throw new Error("Invalid first Bot request.");
-    const { bot, created } = await botStarter().startFirst({ introduce: false });
-    return { bot, created };
   });
   // Templates: which ones already made a Bot, so their detail offers Open.
   handle("bots:presetBots", async () => botStarter().presetBots());

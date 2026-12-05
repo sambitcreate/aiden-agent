@@ -1,6 +1,5 @@
-import { connectOnboardingLmStudio } from "./fixtures";
 import { botFixture, catalogFixture } from "../../renderer/main/bots/test-fixtures";
-import { E2E_PROFILE_NAME, expect, finishLmStudioOnboarding, test } from "./fixtures";
+import { expect, finishLmStudioOnboarding, test } from "./fixtures";
 
 // The e2e profile has no macOS Keychain authority, so the real Bot store cannot
 // open (bots:list fails with "Bot bootstrap marker could not be updated"). Only
@@ -296,20 +295,20 @@ test("New bot makes a Bot from just a name and opens its chat, which sends and a
     ]);
 });
 
-// Onboarding decides whether to make the first Bot when it loads, so the Bot
-// IPC is substituted first and the window reloaded. The Bot's first message
-// is the snapshot its chat subscribes to once it exists.
-test("onboarding makes the first Bot by itself and its chat opens on its first message when setup finishes", async ({ aiden }) => {
+// Post-onboarding Get started strip offers "Try a Bot" on empty new chats,
+// opening the Templates dialog and jumping straight into the new Bot's chat with focus on its composer.
+test("post-onboarding Try a Bot opens Templates, creates the preset Bot, and opens its chat focused", async ({ aiden }) => {
   const { page } = aiden;
-  const bot = botFixture({ id: "bot-chief", name: "Chief", description: undefined });
-  const hello = "Hi, I’m Chief. What would you like help with?";
+  const bot = botFixture({ id: "bot-meal", name: "Meal Planner", description: "Plans meals and grocery lists" });
+  const hello = "Hi, I’m Meal Planner. What are we cooking this week?";
   await aiden.app.evaluate(({ ipcMain }, { fixture, hello }) => {
     const state = { created: 0 };
     (globalThis as unknown as { botOnboardingE2e: typeof state }).botOnboardingE2e = state;
     for (const channel of [
       "bots:list",
       "bots:get",
-      "bots:createFirst",
+      "bots:presetBots",
+      "bots:createFromPreset",
       "bots:live:subscribe",
       "bots:live:summary",
       "bots:getCanonicalPhoto",
@@ -318,7 +317,8 @@ test("onboarding makes the first Bot by itself and its chat opens on its first m
     const idle = { botId: fixture.id, preview: null, updatedAt: null, state: { kind: "idle" } };
     ipcMain.handle("bots:list", () => (state.created > 0 ? [fixture] : []));
     ipcMain.handle("bots:get", () => fixture);
-    ipcMain.handle("bots:createFirst", () => {
+    ipcMain.handle("bots:presetBots", () => (state.created > 0 ? { "meal-planner": fixture.id } : {}));
+    ipcMain.handle("bots:createFromPreset", () => {
       state.created += 1;
       return { bot: fixture, created: state.created === 1 };
     });
@@ -338,25 +338,27 @@ test("onboarding makes the first Bot by itself and its chat opens on its first m
   }, { fixture: bot, hello });
   await page.reload();
 
-  const onboarding = page.locator('section[aria-label="Set up Aiden"]');
-  await expect(onboarding).toBeVisible();
-  const next = onboarding.getByRole("button", { name: /^Next/u });
-  await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-  await next.click();
-  await connectOnboardingLmStudio(onboarding);
+  await finishLmStudioOnboarding(page);
 
-  // No choice to make: the last step already holds the first Bot.
-  const firstBot = onboarding.getByRole("region", { name: "Your first Bot" });
-  await expect(firstBot.getByRole("status")).toHaveText("Chief is ready");
-  await onboarding.getByRole("button", { name: "Start using Aiden" }).click();
-  await expect(onboarding).toBeHidden();
+  const getStarted = page.getByRole("region", { name: "Get started" });
+  await expect(getStarted).toBeVisible();
+  await getStarted.getByRole("button", { name: "Try a Bot" }).click();
 
-  const composer = page.getByPlaceholder("Message Chief");
+  const templatesDialog = page.getByRole("dialog", { name: "Templates" });
+  await expect(templatesDialog).toBeVisible();
+  await templatesDialog.getByRole("button", { name: /^Meal Planner:/u }).click();
+
+  const detailDialog = page.getByRole("dialog", { name: "Meal Planner" });
+  await expect(detailDialog).toBeVisible();
+  await detailDialog.getByRole("button", { name: "Create bot", exact: true }).click();
+  await expect(detailDialog).toBeHidden();
+
+  const composer = page.getByPlaceholder("Message Meal Planner");
   await expect(composer).toBeVisible();
   await expect(page.getByText(hello)).toBeVisible();
   // Ready to type the answer in the Bot's chat straight away.
   await expect(composer).toBeFocused();
-  await expect(page.getByRole("button", { name: "Chief settings" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Meal Planner settings" })).toBeVisible();
   expect(
     await aiden.app.evaluate(() => (globalThis as unknown as { botOnboardingE2e: { created: number } }).botOnboardingE2e.created),
   ).toBe(1);

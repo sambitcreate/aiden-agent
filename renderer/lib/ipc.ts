@@ -2067,6 +2067,7 @@ export const botsApi = {
   startedChats: async (botId: string): Promise<StartedChatView[]> =>
     parseStartedChatViews(await invoke<unknown>("bots:startedChats", botId)),
   stopStartedChat: (botId: string, chatId: string) => invoke<unknown>("bots:stopStartedChat", { botId, chatId }),
+  /** This Mac's Bot Full access notice: unanswered, accepted, or a choice to review access first. */
   getAccessNotice: () => invoke<BotNoticeStatus>("bots:getAccessNotice"),
   acknowledgeAccessNotice: (acknowledgement: BotNoticeAcknowledgement) =>
     invoke<BotNoticeStatus>("bots:acknowledgeAccessNotice", acknowledgement),
@@ -2172,8 +2173,6 @@ export const botsApi = {
   /** A Template's Create bot; `version` is the template version on screen, and another version is refused. */
   createFromPreset: (input: { presetId: string; version?: number; access?: BotAccessUpdate }) =>
     invoke<{ bot: BotDefinition; created: boolean }>("bots:createFromPreset", input),
-  /** Onboarding's silent first Bot: made once; a repeat returns the same Bot. */
-  createFirst: () => invoke<{ bot: BotDefinition; created: boolean }>("bots:createFirst"),
   /** Template id → the Bot it already made, so Templates offers Open. */
   presetBots: () => invoke<Record<string, string>>("bots:presetBots"),
   /** The one-time self-intro of a Bot made with the create flow. */

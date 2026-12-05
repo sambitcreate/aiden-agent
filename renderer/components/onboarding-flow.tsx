@@ -1,58 +1,674 @@
 import {
-  LoaderCircle,
+  Blocks,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
+  FolderOpen,
+  LoaderCircle,
   Lock,
+  Monitor,
+  Moon,
   Network,
-  UserRound,
+  ShieldAlert,
+  Sun,
 } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
-import { Dialog as DialogPrimitive } from "radix-ui";
-import { Button, Input, Text, toast } from "./ui";
+import {
+  markOnboardingCheckPending,
+  OnboardingDialogShell,
+  settleOnboardingCheck,
+} from "./onboarding-gate";
+import { ProviderIcon } from "./provider-icon";
+import { handleRadioNavigation } from "./settings/radio-navigation";
+import { Badge, Button, Input, Text, toast } from "./ui";
 import { UsageDataNotice, UsageDataOnboardingRow } from "./usage-data";
-import { analyticsApi, appApi, botsApi, profileApi, providersApi, settingsApi } from "../lib/ipc";
+import {
+  analyticsApi,
+  appApi,
+  botsApi,
+  profileApi,
+  providersApi,
+  settingsApi,
+  workspacesApi,
+} from "../lib/ipc";
+import { useAppCapabilities } from "../lib/app-capabilities";
+import {
+  APPEARANCE_CHANGE_EVENT,
+  announceAppearanceIntentFailure,
+  applyAppearanceConfig,
+  beginAppearanceIntent,
+  createNativeAppearanceRevisionTracker,
+  readAppearanceIntentRevision,
+  readCachedAppearance,
+  reconcileNativeThemeChange,
+  reconcileRuntimeAppearanceEvent,
+  runAppearanceIntent,
+  type AppliedAppearance,
+} from "../lib/appearance-runtime";
 import { useBrowserSurfaceBlocker } from "../lib/link-opener";
+import { useOptionalNewChatActions } from "../lib/new-chat-actions";
 import {
   clearLegacyOnboardingCompletion,
   markOnboardingComplete,
   shouldShowOnboarding,
 } from "../lib/onboarding-state";
 import {
-  localProviderDraft,
-  visibleOnboardingFeatures,
+  discoveredDefaultModel,
+  fieldsAfterProviderChoiceChange,
+  makeOnboardingProvider,
+  type OnboardingProviderChoice,
 } from "../lib/onboarding-provider";
-import type { ConnectionRoute } from "./guided-provider-chooser";
+import {
+  canConfigureOnboardingBuiltinProvider,
+  getOnboardingMoreProviders,
+  isOnboardingBuiltinProviderReady,
+  onboardingBuiltinProviderSetupLabel,
+  onboardingChatGptSelection,
+} from "../lib/pi-provider-display";
+import {
+  createProviderAuthSession,
+  type PiAuthMethod,
+  type ProviderAuthSession,
+} from "../lib/provider-auth-session";
 import { availableChatModel } from "../lib/provider-chat-readiness";
 import { queryKeys, useCodexProviderStatus, useProviders, useSettings } from "../lib/queries";
 import { persistModelSelection } from "../lib/use-model-selection";
 import { seedAgentSliderForModel } from "../lib/agent-slider-seed";
-import type { Provider, GeminiUsageScope } from "../lib/types";
+import type { LayerHandle } from "../lib/layer-stack";
+import type {
+  AppSettings,
+  GeminiUsageScope,
+  Provider,
+  ProviderAuthEvent,
+  ProviderAuthPrompt,
+  Workspace,
+} from "../lib/types";
+import type { NativeThemeInfo } from "../preload";
+import {
+  leadingClusterOffset,
+  useWindowChrome,
+  useWindowControlsInset,
+} from "../lib/window-chrome";
+import { useActiveWorkspace } from "../lib/workspace-context";
+import { harnessSignInHint, isAcpHarnessProvider } from "../shared/acp-harness";
+import {
+  THEME_PRESETS,
+  createDefaultAppearanceConfig,
+  getPresetVariant,
+  normalizeAppearanceConfig,
+  type AppearanceConfig,
+  type AppearanceMode,
+  type AppearanceScheme,
+  type ThemePresetId,
+} from "../shared/appearance";
+import { approvalModeHelp, parseApprovalMode, type ApprovalMode } from "../shared/approval-mode";
+import { BOT_FULL_ACCESS_NOTICE_VERSION } from "../shared/bot-capabilities";
+import { localComputerNoun, type LocalComputerNoun } from "../shared/computer-noun";
 import {
   onboardingStepIndex,
   shouldOpenOnboarding,
   type OnboardingSnapshot,
 } from "../shared/onboarding";
-import { localComputerNoun } from "../shared/computer-noun";
-import { useAppCapabilities } from "../lib/app-capabilities";
 import { focusRegionWhenShown } from "../lib/focus-regions";
-import { useLayer } from "../lib/layer-stack";
-import type { FirstBotAccess } from "./onboarding-bots-step";
+
+type Step = "profile" | "provider" | "workspace";
+const steps: readonly Step[] = ["profile", "provider", "workspace"];
+const stepLabels: Readonly<Record<Step, string>> = {
+  profile: "Identity & Theme",
+  provider: "Connect AI",
+  workspace: "Project & Safety",
+};
+
+type ThemePreset = (typeof THEME_PRESETS)[number];
+type ChatReadinessSettings = Pick<AppSettings, "hiddenModelsByProvider" | "geminiUsageScope">;
+const EMPTY_READINESS_SETTINGS: ChatReadinessSettings = {};
+
+/**
+ * What Step 3 says new Bots start with: Full access, the review-first choice
+ * made earlier, or (when this Mac's choice couldn't be read) no claim at all.
+ */
+type BotAccessDisclosure = "full" | "review-first" | "unknown";
+const BOT_REVIEW_FIRST_KEPT =
+  "You chose earlier to review a Bot’s access first, and Start using Aiden keeps that choice. You can give a Bot more access any time in its Settings tab.";
+
+/** The scheme that visually defines each preset on its tile. */
+const TILE_SIGNATURE_SCHEME: Record<ThemePresetId, AppearanceScheme> = {
+  aiden: "light",
+  slate: "light",
+  berry: "light",
+  moss: "light",
+  paper: "light",
+  calm: "light",
+  graphite: "dark",
+  dusk: "dark",
+  midnight: "dark",
+  monochrome: "light",
+};
+
+const APPEARANCE_MODES: ReadonlyArray<{
+  value: AppearanceMode;
+  label: string;
+  icon: React.ReactNode;
+}> = [
+  { value: "system", label: "System", icon: <Monitor className="size-3.5" aria-hidden="true" /> },
+  { value: "light", label: "Light", icon: <Sun className="size-3.5" aria-hidden="true" /> },
+  { value: "dark", label: "Dark", icon: <Moon className="size-3.5" aria-hidden="true" /> },
+];
+
+export type StarterWorkspaceSafetyChoice = ApprovalMode | "chat-only";
+
+function starterSafetyOptions(computer: LocalComputerNoun): ReadonlyArray<{
+  value: StarterWorkspaceSafetyChoice;
+  label: string;
+  description: string;
+  recommended?: boolean;
+}> {
+  return [
+    {
+      value: "auto",
+      label: "Auto",
+      description: approvalModeHelp("auto", computer),
+      recommended: true,
+    },
+    {
+      value: "ask",
+      label: "Ask",
+      description: approvalModeHelp("ask", computer),
+    },
+    {
+      value: "never",
+      label: "Never ask",
+      description: approvalModeHelp("never", computer),
+    },
+    {
+      value: "chat-only",
+      label: "Chat only",
+      description: "Chat without reading files or running commands in this workspace.",
+    },
+  ];
+}
+
+export function starterWorkspaceApprovalPatch(choice: StarterWorkspaceSafetyChoice): {
+  approvalMode: ApprovalMode | null;
+  permission: "ask" | "none";
+} {
+  if (choice === "chat-only") {
+    return { approvalMode: null, permission: "none" };
+  }
+  return { approvalMode: choice, permission: "ask" };
+}
+
+function initialStarterSafetyChoice(workspace: Workspace | null | undefined): {
+  choice: StarterWorkspaceSafetyChoice;
+  customized: boolean;
+} {
+  if (!workspace) return { choice: "auto", customized: false };
+  if (workspace.permission === "none") return { choice: "chat-only", customized: true };
+  const ownMode = parseApprovalMode(workspace.approvalMode);
+  if (ownMode) return { choice: ownMode, customized: true };
+  if (workspace.permission === "full") return { choice: "never", customized: true };
+  return { choice: "auto", customized: false };
+}
+
+function useOptionalActiveWorkspace() {
+  try {
+    return useActiveWorkspace();
+  } catch {
+    return null;
+  }
+}
+
+function authEventCopy(event: ProviderAuthEvent): string {
+  if (event.type === "device_code") {
+    return `Use code ${event.userCode} in the browser that just opened.`;
+  }
+  if (event.type === "auth_url") {
+    return event.instructions ?? "Continue setup in your browser.";
+  }
+  return event.message;
+}
+
+interface InlineAuthState {
+  providerId: string | null;
+  prompt: ProviderAuthPrompt | null;
+  value: string;
+  message: string | null;
+  starting: boolean;
+  responding: boolean;
+  authLink: string | null;
+}
+
+const EMPTY_INLINE_AUTH_STATE: InlineAuthState = {
+  providerId: null,
+  prompt: null,
+  value: "",
+  message: null,
+  starting: false,
+  responding: false,
+  authLink: null,
+};
+
+export function OnboardingOpenAiLogin({
+  available,
+  disabled,
+  onConnect,
+}: {
+  available: boolean;
+  disabled: boolean;
+  onConnect: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 max-[520px]:flex-col max-[520px]:items-start">
+      <Text as="p" variant="small" color="secondary" className="min-w-0 flex-1 leading-4.5">
+        Connect your ChatGPT subscription. Sign-in shares a random installation ID with OpenAI,
+        never your chats or workspace details.
+      </Text>
+      <Button
+        size="small"
+        variant="filled"
+        className="shrink-0"
+        disabled={disabled || !available}
+        onClick={onConnect}
+      >
+        Sign in with OpenAI
+      </Button>
+    </div>
+  );
+}
+
+function OnboardingThemeModePicker({
+  value,
+  onChange,
+}: {
+  value: AppearanceMode;
+  onChange: (mode: AppearanceMode) => void;
+}) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Appearance mode"
+      className="grid grid-cols-3 gap-1 rounded-control bg-well p-1"
+    >
+      {APPEARANCE_MODES.map((option, optionIndex) => {
+        const selected = value === option.value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            tabIndex={selected ? 0 : -1}
+            className={`flex h-8 items-center justify-center gap-1.5 rounded-menu px-2.5 text-small font-medium outline-none transition-colors duration-(--motion-duration) ease-standard ${
+              selected
+                ? "bg-popover text-primary shadow-control"
+                : "text-secondary hover:text-primary"
+            }`}
+            onClick={() => onChange(option.value)}
+            onKeyDown={(event) =>
+              handleRadioNavigation(event, optionIndex, APPEARANCE_MODES, onChange)
+            }
+          >
+            {option.icon}
+            <span>{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function OnboardingThemePresetGrid({
+  value,
+  onChange,
+}: {
+  value: ThemePresetId | null;
+  onChange: (preset: ThemePresetId) => void;
+}) {
+  const selectedIndex = THEME_PRESETS.findIndex((preset) => preset.id === value);
+  const focusIndex = selectedIndex >= 0 ? selectedIndex : 0;
+  return (
+    <div
+      className="appearance-theme-grid max-[460px]:!grid-cols-2"
+      role="radiogroup"
+      aria-label="Themes"
+    >
+      {THEME_PRESETS.map((preset: ThemePreset, presetIndex: number) => {
+        const selected = preset.id === value;
+        const palette = preset[TILE_SIGNATURE_SCHEME[preset.id]];
+        return (
+          <button
+            key={preset.id}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            tabIndex={presetIndex === focusIndex ? 0 : -1}
+            className="appearance-tile"
+            onClick={() => onChange(preset.id)}
+            onKeyDown={(event) =>
+              handleRadioNavigation(
+                event,
+                presetIndex,
+                THEME_PRESETS.map((entry) => ({ value: entry.id })),
+                onChange,
+              )
+            }
+          >
+            <span
+              className="appearance-tile-swatch"
+              aria-hidden="true"
+              style={{ backgroundColor: palette.canvas, color: palette.foreground }}
+            >
+              Aa
+              <span
+                className="appearance-tile-accent"
+                style={{ backgroundColor: palette.accent }}
+              />
+              {selected ? (
+                <span className="appearance-tile-check">
+                  <Check strokeWidth={3} />
+                </span>
+              ) : null}
+            </span>
+            <span className="appearance-tile-label">{preset.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function InlineBuiltinAuthBody({
+  provider,
+  settings,
+  authState,
+  onStart,
+  onValueChange,
+  onRespond,
+  onReviewGoogleChatAccess,
+  hideMethodList = false,
+  modules,
+}: {
+  provider: Provider;
+  settings: ChatReadinessSettings;
+  authState: InlineAuthState;
+  onStart: (provider: Provider, method: PiAuthMethod) => void;
+  onValueChange: (value: string) => void;
+  onRespond: (response: string) => void;
+  onReviewGoogleChatAccess?: (trigger: HTMLButtonElement) => void;
+  hideMethodList?: boolean;
+  modules: OnboardingModules;
+}) {
+  const harness = isAcpHarnessProvider(provider.id);
+  const harnessState = modules.useHarnessStatus(harness ? provider.id : undefined);
+  const harnessStatus = harnessState.status;
+  const harnessReady = !harness || harnessStatus?.runtime.status === "installed";
+  const signInHint = harness ? harnessSignInHint(harnessStatus?.runtime) : undefined;
+  const isReady = isOnboardingBuiltinProviderReady(provider, settings);
+  const needsGoogleAccess =
+    provider.id === "google" &&
+    provider.hasKey &&
+    settings.geminiUsageScope === "transcription_only";
+  const allModelsHidden =
+    !isReady && !needsGoogleAccess && provider.hasKey && provider.models.length > 0;
+  const isCurrentAuth = authState.providerId === provider.id;
+  const prompt = isCurrentAuth ? authState.prompt : null;
+  const starting = isCurrentAuth && authState.starting;
+  const responding = isCurrentAuth && authState.responding;
+  const message = isCurrentAuth ? authState.message : null;
+  const authLink = isCurrentAuth ? authState.authLink : null;
+  const value = isCurrentAuth ? authState.value : "";
+
+  const interactiveMethods = (provider.authMethods ?? []).filter(
+    (method): method is { type: PiAuthMethod; label: string; canLogin: true } => method.canLogin,
+  );
+
+  return (
+    <div className="space-y-3">
+      {harness ? (
+        <>
+          <Text variant="small" color="secondary" className="block">
+            {provider.label} runs{" "}
+            {harnessStatus?.publisher ? `${harnessStatus.publisher}'s` : "its own"} agent on this
+            computer and follows each folder&apos;s approval setting.
+          </Text>
+          <modules.HarnessRuntimeSection
+            providerId={provider.id}
+            label={provider.label}
+            status={harnessStatus}
+            loadError={harnessState.error}
+            onRetry={harnessState.retry}
+          />
+        </>
+      ) : null}
+
+      {isReady && !prompt && !starting ? (
+        <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2 text-status-green">
+          <Check className="size-3.5 shrink-0" aria-hidden="true" />
+          <Text variant="small" className="text-status-green">
+            Connected — {provider.models.length} model
+            {provider.models.length === 1 ? "" : "s"} available.
+          </Text>
+        </div>
+      ) : null}
+
+      {needsGoogleAccess && !prompt && !starting ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-popover px-3 py-2.5">
+          <Text variant="small" color="secondary" className="min-w-0 flex-1">
+            Your saved Google key is limited to voice transcription. Allow Gemini chat models to
+            use it here.
+          </Text>
+          <Button
+            size="small"
+            variant="filled"
+            onClick={(event) => onReviewGoogleChatAccess?.(event.currentTarget)}
+          >
+            Review chat access
+          </Button>
+        </div>
+      ) : null}
+
+      {allModelsHidden && !prompt && !starting ? (
+        <details className="rounded-control bg-popover p-3">
+          <summary className="text-small-strong">Model visibility</summary>
+          <div className="mt-2">
+            <modules.ProviderModelVisibility provider={provider} />
+          </div>
+        </details>
+      ) : null}
+
+      {prompt?.type === "select" ? (
+        <div className="grid gap-1.5" aria-label={prompt.message}>
+          <Text variant="small" color="secondary" className="block">
+            {prompt.message}
+          </Text>
+          {prompt.options?.map((option) => (
+            <Button
+              key={option.id}
+              variant="muted"
+              className="h-auto justify-start px-3 py-2 text-left"
+              disabled={responding}
+              onClick={() => onRespond(option.id)}
+            >
+              <span className="flex flex-col items-start gap-0.5">
+                <span>{option.label}</span>
+                {option.description ? (
+                  <span className="text-small font-normal text-tertiary">{option.description}</span>
+                ) : null}
+              </span>
+            </Button>
+          ))}
+        </div>
+      ) : prompt ? (
+        <div className="space-y-2">
+          <label className="block">
+            <Text variant="small-strong" className="block">
+              {prompt.message}
+            </Text>
+            <Input
+              autoFocus
+              className="mt-1.5"
+              type={prompt.type === "secret" ? "password" : "text"}
+              value={value}
+              placeholder={prompt.placeholder}
+              onChange={(event) => onValueChange(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && value.trim() && !responding) {
+                  event.preventDefault();
+                  onRespond(value);
+                }
+              }}
+            />
+          </label>
+          <div className="flex justify-end">
+            <Button
+              size="small"
+              variant="filled"
+              disabled={responding || !value.trim()}
+              onClick={() => onRespond(value)}
+            >
+              {responding ? "Submitting…" : "Submit"}
+            </Button>
+          </div>
+        </div>
+      ) : !hideMethodList && interactiveMethods.length > 0 ? (
+        <div className="space-y-2">
+          {!isReady && !needsGoogleAccess ? (
+            <Text variant="small" color="secondary" className="block">
+              Choose how you want to connect {provider.label}. Credentials stay encrypted on this
+              computer.
+            </Text>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
+            {interactiveMethods.map((method) => (
+              <Button
+                key={method.type}
+                size="small"
+                variant="muted"
+                disabled={starting || !harnessReady}
+                onClick={() => onStart(provider, method.type)}
+              >
+                {starting ? (
+                  <>
+                    <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                    Connecting…
+                  </>
+                ) : (
+                  method.label
+                )}
+              </Button>
+            ))}
+          </div>
+          {signInHint ? (
+            <Text variant="small" color="tertiary" className="block">
+              {signInHint}
+            </Text>
+          ) : null}
+        </div>
+      ) : !hideMethodList && !isReady ? (
+        <Text variant="small" color="secondary" className="block">
+          {provider.label} uses credentials from your local environment. Set them up and reopen
+          Providers in Settings anytime.
+        </Text>
+      ) : null}
+
+      {message ? (
+        <Text variant="small" color="secondary" aria-live="polite" className="block">
+          {message}
+        </Text>
+      ) : null}
+
+      {authLink ? (
+        <Button asChild variant="filled" size="small">
+          <a href={authLink} target="_blank" rel="noopener noreferrer" data-link-target="external">
+            Open sign-in page <ExternalLink className="size-3.5" aria-hidden="true" />
+          </a>
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function ProviderChoiceCard({
+  selected,
+  ready = false,
+  disabled,
+  iconProviderId,
+  title,
+  description,
+  onSelect,
+  children,
+}: {
+  selected: boolean;
+  ready?: boolean;
+  disabled?: boolean;
+  iconProviderId?: string;
+  title: string;
+  description: string;
+  onSelect: () => void;
+  children?: React.ReactNode;
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        disabled={disabled}
+        aria-pressed={selected}
+        className={`flex min-w-0 w-full items-center gap-2.5 rounded-button px-3 py-2 text-left outline-none transition-colors duration-(--motion-duration) ease-standard disabled:cursor-not-allowed disabled:opacity-50 ${
+          selected ? "bg-control" : "bg-well hover:bg-control"
+        }`}
+        onClick={onSelect}
+      >
+        <span
+          aria-hidden="true"
+          className="grid size-7 shrink-0 place-items-center rounded-menu bg-popover text-primary shadow-control"
+        >
+          {iconProviderId ? (
+            <ProviderIcon providerId={iconProviderId} providerLabel={title} className="size-4" />
+          ) : (
+            <Network className="size-4" aria-hidden="true" />
+          )}
+        </span>
+        <span className="min-w-0 flex-1">
+          <Text variant="small-strong" truncate className="block">
+            {title}
+          </Text>
+          <Text variant="small" color="secondary" truncate className="block">
+            {description}
+          </Text>
+        </span>
+        {ready && !selected ? (
+          <span
+            aria-hidden="true"
+            className="grid size-5 shrink-0 place-items-center rounded-pill bg-status-green-surface text-status-green"
+          >
+            <Check className="size-3" />
+          </span>
+        ) : (
+          <Check
+            aria-hidden="true"
+            className={`size-4 shrink-0 text-accent-text transition-opacity duration-(--motion-duration) ease-standard ${
+              selected ? "opacity-100" : "opacity-0"
+            }`}
+          />
+        )}
+      </button>
+      {selected && children ? (
+        <div className="col-span-full rounded-card bg-well p-3">{children}</div>
+      ) : null}
+    </>
+  );
+}
 
 type OnboardingModules = {
   ProviderEditor: typeof import("./settings/provider-editor").ProviderEditor;
-  BuiltinProviderEditor: typeof import("./settings/builtin-provider-editor").BuiltinProviderEditor;
   CodexProviderSettings: typeof import("./settings/codex-provider-settings").CodexProviderSettings;
-  GuidedProviderChooser: typeof import("./guided-provider-chooser").GuidedProviderChooser;
-  ProviderKeyDialog: typeof import("./provider-key-dialog").ProviderKeyDialog;
   GeminiVoiceSetupDialog: typeof import("./settings/gemini-voice-setup-dialog").GeminiVoiceSetupDialog;
+  HarnessRuntimeSection: typeof import("./settings/harness-runtime-section").HarnessRuntimeSection;
+  useHarnessStatus: typeof import("./settings/harness-runtime-section").useHarnessStatus;
   ProviderModelVisibility: typeof import("./settings/provider-model-visibility").ProviderModelVisibility;
-  LocalProviderDialog: typeof import("./local-provider-dialog").LocalProviderDialog;
-  OnboardingBotsStep: typeof import("./onboarding-bots-step").OnboardingBotsStep;
-  acceptFirstBotAccess: typeof import("./onboarding-bots-step").acceptFirstBotAccess;
-  OnboardingFeatureGallery: typeof import("./onboarding-feature-gallery").OnboardingFeatureGallery;
-  onboardingFeatures: typeof import("./onboarding-feature-gallery").onboardingFeatures;
 };
 
 let onboardingModulesPromise: Promise<OnboardingModules> | null = null;
@@ -60,217 +676,440 @@ let onboardingModulesPromise: Promise<OnboardingModules> | null = null;
 function loadOnboardingModules(): Promise<OnboardingModules> {
   onboardingModulesPromise ??= Promise.all([
     import("./settings/provider-editor"),
-    import("./settings/builtin-provider-editor"),
     import("./settings/codex-provider-settings"),
-    import("./guided-provider-chooser"),
-    import("./provider-key-dialog"),
     import("./settings/gemini-voice-setup-dialog"),
+    import("./settings/harness-runtime-section"),
     import("./settings/provider-model-visibility"),
-    import("./local-provider-dialog"),
-    import("./onboarding-bots-step"),
-    import("./onboarding-feature-gallery"),
-  ]).then(
-    ([
-      { ProviderEditor },
-      { BuiltinProviderEditor },
-      { CodexProviderSettings },
-      { GuidedProviderChooser },
-      { ProviderKeyDialog },
-      { GeminiVoiceSetupDialog },
-      { ProviderModelVisibility },
-      { LocalProviderDialog },
-      { OnboardingBotsStep, acceptFirstBotAccess },
-      { OnboardingFeatureGallery, onboardingFeatures },
-    ]) => ({
-      ProviderEditor,
-      BuiltinProviderEditor,
-      CodexProviderSettings,
-      GuidedProviderChooser,
-      ProviderKeyDialog,
-      GeminiVoiceSetupDialog,
-      ProviderModelVisibility,
-      LocalProviderDialog,
-      OnboardingBotsStep,
-      acceptFirstBotAccess,
-      OnboardingFeatureGallery,
-      onboardingFeatures,
-    }),
-  ).catch((error) => {
-    onboardingModulesPromise = null;
-    throw error;
-  });
+  ])
+    .then(
+      ([
+        { ProviderEditor },
+        { CodexProviderSettings },
+        { GeminiVoiceSetupDialog },
+        { HarnessRuntimeSection, useHarnessStatus },
+        { ProviderModelVisibility },
+      ]) => ({
+        ProviderEditor,
+        CodexProviderSettings,
+        GeminiVoiceSetupDialog,
+        HarnessRuntimeSection,
+        useHarnessStatus,
+        ProviderModelVisibility,
+      }),
+    )
+    .catch((error) => {
+      onboardingModulesPromise = null;
+      throw error;
+    });
   return onboardingModulesPromise;
 }
 
-const visibleSteps = ["profile", "provider", "tour"] as const;
-const stepLabels = { profile: "Your name", provider: "Connect AI", tour: "Finish setup" };
-const APP_ICON_URL = new URL("../../resources/app-icon.png", import.meta.url).href;
-
-let onboardingCheckDone = false;
-let onboardingActive = true;
-const onboardingCheckWaiters = new Set<(active: boolean) => void>();
-
-function markOnboardingCheckPending(): void {
-  onboardingCheckDone = false;
-  onboardingActive = true;
-}
-
-function settleOnboardingCheck(active: boolean): void {
-  onboardingCheckDone = true;
-  onboardingActive = active;
-  for (const resolve of onboardingCheckWaiters) resolve(active);
-  onboardingCheckWaiters.clear();
-}
-
-/**
- * Resolves whether onboarding is actually active once the initial authoritative
- * main-process check finishes, preventing early navigation handoffs from
- * mistaking the fail-closed loading gate for an active onboarding flow.
- */
-export function waitForOnboardingActiveCheck(timeoutMs = 3000): Promise<boolean> {
-  if (onboardingCheckDone) return Promise.resolve(onboardingActive);
-  return new Promise<boolean>((resolve) => {
-    const finish = (active: boolean) => {
-      clearTimeout(timer);
-      resolve(active);
-    };
-    const timer = setTimeout(() => {
-      onboardingCheckWaiters.delete(finish);
-      resolve(onboardingActive);
-    }, timeoutMs);
-    onboardingCheckWaiters.add(finish);
-  });
-}
-
-function OnboardingDialogShell({
-  children,
-  checking = false,
-}: React.PropsWithChildren<{ checking?: boolean }>) {
-  useLayer(true, "modal");
-  return (
-    <DialogPrimitive.Root open>
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-60 bg-background" />
-        <DialogPrimitive.Content
-          data-slot="dialog-content"
-          data-onboarding-active="true"
-          data-onboarding-checking={checking ? "true" : undefined}
-          onEscapeKeyDown={(event) => event.preventDefault()}
-          onPointerDownOutside={(event) => event.preventDefault()}
-          className="fixed inset-0 z-60 grid place-items-center bg-background px-4 pb-4 pt-11 outline-none max-[520px]:px-3 max-[520px]:pb-3"
-        >
-          <DialogPrimitive.Title className="sr-only">Set up Aiden</DialogPrimitive.Title>
-          <DialogPrimitive.Description className="sr-only">
-            Add your profile and a model connection, then review Aiden's core features.
-          </DialogPrimitive.Description>
-          {children}
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
-  );
-}
-
 export function OnboardingFlow({
-  onOpenBotChat,
+  onOpenBotChat: _onOpenBotChat,
+  initiallyOpen = true,
 }: {
-  /** Opens a Bot's chat; called once onboarding finishes after Start Chat. */
+  /** Retained for root-view compatibility while post-onboarding surfaces own Bot onboarding. */
   onOpenBotChat?(botId: string): void;
+  /**
+   * False when the gate already found setup finished: the flow starts closed,
+   * so its own recheck never puts the blocking shell back over the workbench.
+   */
+  initiallyOpen?: boolean;
 } = {}) {
   const queryClient = useQueryClient();
-  const capabilities = useAppCapabilities();
+  const onboardingLayerRef = React.useRef<Pick<LayerHandle, "isTop"> | null>(null);
   const [onboardingModules, setOnboardingModules] = React.useState<OnboardingModules | null>(null);
-  const visibleFeatureBentos = React.useMemo(
-    () =>
-      visibleOnboardingFeatures(onboardingModules?.onboardingFeatures ?? [], {
-        bots: capabilities.bots,
-        botComputers: capabilities.botComputers,
-        computerUse: capabilities.computerUse,
-        designMode: capabilities.designMode,
-        designLive: capabilities.designLive,
-        mcpServer: capabilities.mcpServer,
-        childChats: capabilities.childChats,
-        platform: capabilities.platform,
-      }),
-    [onboardingModules, capabilities.bots, capabilities.botComputers, capabilities.computerUse, capabilities.designMode, capabilities.designLive, capabilities.mcpServer, capabilities.childChats, capabilities.platform],
+  const persistAndSeedModel = React.useCallback(
+    (providerId: string, model: string) => {
+      persistModelSelection(providerId, model);
+      void seedAgentSliderForModel(providerId, model, queryClient).catch(() => undefined);
+    },
+    [queryClient],
   );
+  const capabilities = useAppCapabilities();
+  const computerNoun = localComputerNoun(capabilities.platform);
+  const windowChrome = useWindowChrome();
+  const windowControlsInset = useWindowControlsInset();
+  const newChatActions = useOptionalNewChatActions();
+  const workspaceCtx = useOptionalActiveWorkspace();
   const providers = useProviders();
   const settings = useSettings();
-  const attempt = React.useRef(0);
-  const triggerRef = React.useRef<HTMLButtonElement>(null);
-  const continueRef = React.useRef<HTMLButtonElement>(null);
-  const returnFocus = () => triggerRef.current?.isConnected ? triggerRef.current : continueRef.current;
   const codexStatus = useCodexProviderStatus();
+
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const continueRef = React.useRef<HTMLButtonElement | null>(null);
+  const returnFocus = React.useCallback(
+    () => (triggerRef.current?.isConnected ? triggerRef.current : continueRef.current),
+    [],
+  );
+
   // Main-owned state is authoritative. Block the workbench until it has been
-  // checked so a stale legacy renderer marker cannot expose a bypass window.
-  const [open, setOpen] = React.useState(true);
+  // checked so a stale legacy renderer marker cannot expose a bypass window
+  // (the gate has already checked when it passes initiallyOpen=false).
+  const [open, setOpen] = React.useState(initiallyOpen);
+  const startsClosedRef = React.useRef(!initiallyOpen);
   const [stateReady, setStateReady] = React.useState(false);
   const [onboardingLoadError, setOnboardingLoadError] = React.useState<string | null>(null);
   const [index, setIndex] = React.useState(0);
-  // The first Bot's step; its hand-off stays on show after the step is saved.
-  const [firstBotShown, setFirstBotShown] = React.useState(false);
-  // Finish waits while the first Bot is being made, so its chat can open.
-  const [creatingBot, setCreatingBot] = React.useState(false);
-  const capabilitiesRef = React.useRef(capabilities);
-  capabilitiesRef.current = capabilities;
   const [name, setName] = React.useState("");
-  const [route, setRoute] = React.useState<ConnectionRoute | null>(null);
+
+  // Step 1 live appearance state
+  const [appearance, setAppearance] = React.useState<AppearanceConfig>(
+    () => readCachedAppearance() ?? createDefaultAppearanceConfig(),
+  );
+  const appearanceRef = React.useRef(appearance);
+  appearanceRef.current = appearance;
+  const nativeInfoRef = React.useRef<NativeThemeInfo | null>(null);
+  const pendingAppearanceRevisionRef = React.useRef<number | null>(null);
+
+  // Step 2 provider state
+  const [choice, setChoice] = React.useState<OnboardingProviderChoice | null>(null);
+  const [builtinChoiceId, setBuiltinChoiceId] = React.useState<string | null>(null);
+  const [showPrivacyNotes, setShowPrivacyNotes] = React.useState(false);
+  const [showMoreProviders, setShowMoreProviders] = React.useState(false);
+  const [providerSearch, setProviderSearch] = React.useState("");
   const [customProvider, setCustomProvider] = React.useState<Provider | null>(null);
-  const [connected, setConnected] = React.useState<{ id: string; label: string; model: string } | null>(null);
+  const [savedCustomProvider, setSavedCustomProvider] = React.useState<Provider | null>(null);
   const [googleScope, setGoogleScope] = React.useState<GeminiUsageScope | null>(null);
+  const [apiKey, setApiKey] = React.useState("");
+  const [baseUrl, setBaseUrl] = React.useState("");
+  const [validatedHosted, setValidatedHosted] = React.useState<{
+    choice: "openai-key" | "anthropic";
+    provider: Provider;
+  } | null>(null);
+  const [checkingServer, setCheckingServer] = React.useState(false);
+  const [localServerModels, setLocalServerModels] = React.useState<number | null>(null);
+  const [inlineAuth, setInlineAuth] = React.useState<InlineAuthState>(EMPTY_INLINE_AUTH_STATE);
+  const authSessionRef = React.useRef<ProviderAuthSession | null>(null);
+
+  // Step 3 workspace & starter safety state
+  const [pickedWorkspace, setPickedWorkspace] = React.useState<Workspace | null>(null);
+  const [safetyChoice, setSafetyChoice] = React.useState<StarterWorkspaceSafetyChoice>("auto");
+  const [safetyTouched, setSafetyTouched] = React.useState(false);
+  const [pickingFolder, setPickingFolder] = React.useState(false);
+
+  // Shared progress & lifecycle state
   const [saving, setSaving] = React.useState(false);
+  const [discovering, setDiscovering] = React.useState(false);
   const [providerError, setProviderError] = React.useState<string | null>(null);
   const [providerSkipped, setProviderSkipped] = React.useState(false);
   const onboardingSnapshotRef = React.useRef<OnboardingSnapshot | null>(null);
   const readyProviderIdRef = React.useRef<string | null>(null);
   const savingRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
   const [usageShownEnabled, setUsageShownEnabled] = React.useState(false);
-  const scrollContainerRef = React.useRef<HTMLElement>(null);
+  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
   const profileInitializedRef = React.useRef(false);
   const loadGenerationRef = React.useRef(0);
-  // The one-time usage-data notice is for people who finished onboarding
-  // before it existed. A new install sees the row on the last step instead.
-  const [usageNoticeEligible, setUsageNoticeEligible] = React.useState(false);
+  const serverCheckGenerationRef = React.useRef(0);
+  const providerSelectionGenerationRef = React.useRef(0);
+  // When the gate already read a finished setup, the post-onboarding usage
+  // notice is eligible from the first render: the flow's own reread only
+  // refreshes it, so a reread that fails or never answers cannot hide it.
+  const [usageNoticeEligible, setUsageNoticeEligible] = React.useState(!initiallyOpen);
+
+  const step: Step = steps[index] ?? "profile";
+  // Step 3 names the Bot access finishing leaves in place, so it reads this
+  // Mac's notice each time it shows (onboarding can be reopened from Settings).
+  // An earlier choice to review a Bot's access first stands: the step says so
+  // and finishing accepts nothing. Until the read answers it names neither,
+  // and a failed read fails closed: a neutral line, and nothing is accepted.
+  const botAccessNotice = useQuery({
+    queryKey: ["bot-access-notice"],
+    queryFn: () => botsApi.getAccessNotice(),
+    enabled: capabilities.bots && open && stateReady && step === "workspace",
+    staleTime: 0,
+    gcTime: 0,
+  });
+  // Only this visit's answer counts: React Query keeps the last answer through
+  // a refetch and after a failed one, so neither may stand in for it.
+  const botAccessDisclosure: BotAccessDisclosure | null =
+    !capabilities.bots || botAccessNotice.isFetching
+      ? null
+      : botAccessNotice.isError
+        ? "unknown"
+        : !botAccessNotice.isSuccess
+          ? null
+          : botAccessNotice.data.acceptedDecision === "customize_first"
+            ? "review-first"
+            : "full";
+  const profileStepActiveRef = React.useRef(false);
+  profileStepActiveRef.current = open && stateReady && step === "profile";
+
+  const effectiveSettings: ChatReadinessSettings = settings.data ?? EMPTY_READINESS_SETTINGS;
+  const effectiveSettingsRef = React.useRef(effectiveSettings);
+  effectiveSettingsRef.current = effectiveSettings;
+
+  const readCurrentSettings = React.useCallback(async (): Promise<ChatReadinessSettings> => {
+    try {
+      const fresh = await settingsApi.get();
+      queryClient.setQueryData(queryKeys.settings, fresh);
+      return fresh;
+    } catch {
+      return effectiveSettingsRef.current;
+    }
+  }, [queryClient]);
+
+  const handleUsageDisplay = React.useCallback((enabled: boolean) => {
+    if (profileStepActiveRef.current) {
+      setUsageShownEnabled(enabled);
+    }
+  }, []);
+
+  const cancelActiveAuthSession = React.useCallback(() => {
+    const session = authSessionRef.current;
+    authSessionRef.current = null;
+    setInlineAuth(EMPTY_INLINE_AUTH_STATE);
+    if (!session?.isActive()) return;
+    void session
+      .cancel()
+      .then((result) => {
+        if (result.cancelled) session.dispose();
+      })
+      .catch(() => session.dispose());
+  }, []);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelActiveAuthSession();
+    };
+  }, [cancelActiveAuthSession]);
+
+  // Hydrate live appearance on Step 1 without failing isolated unit tests that omit appearance IPC.
+  React.useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const nativeRevision = createNativeAppearanceRevisionTracker();
+    const hydrationRevision = readAppearanceIntentRevision();
+
+    void (async () => {
+      const appearanceState = await settingsApi.getAppearanceState().catch(() => null);
+      const nativeTheme = window.aidenAPI?.nativeTheme;
+      const nativeInfo = nativeTheme?.getInfo
+        ? await nativeRevision.readStable(() => nativeTheme.getInfo()).catch(() => null)
+        : null;
+      if (cancelled) return;
+      if (nativeInfo) nativeInfoRef.current = nativeInfo;
+      if (!appearanceState || hydrationRevision !== readAppearanceIntentRevision()) return;
+      const next = normalizeAppearanceConfig(appearanceState.appearance);
+      appearanceRef.current = next;
+      setAppearance(next);
+      applyAppearanceConfig(
+        next,
+        nativeInfo?.shouldUseDarkColors,
+        nativeInfo?.shouldUseHighContrastColors === true,
+      );
+    })();
+
+    const unsubscribeNative = window.aidenAPI?.nativeTheme?.onChanged
+      ? window.aidenAPI.nativeTheme.onChanged((nativeInfo) => {
+          nativeRevision.markChanged();
+          const reconciled = reconcileNativeThemeChange(appearanceRef.current, nativeInfo);
+          if (!reconciled) return;
+          nativeInfoRef.current = nativeInfo;
+          appearanceRef.current = reconciled.config;
+          applyAppearanceConfig(
+            reconciled.config,
+            reconciled.nativeUsesDarkColors,
+            reconciled.systemHighContrast,
+          );
+        })
+      : undefined;
+
+    const handleRuntimeChange = (event: Event) => {
+      const detail = (event as CustomEvent<AppliedAppearance>).detail;
+      if (!detail?.config) return;
+      const reconciled = reconcileRuntimeAppearanceEvent(
+        detail.config,
+        pendingAppearanceRevisionRef.current,
+        readAppearanceIntentRevision(),
+      );
+      if (reconciled.supersedesPending) {
+        pendingAppearanceRevisionRef.current = null;
+      }
+      appearanceRef.current = reconciled.config;
+      setAppearance(reconciled.config);
+      nativeInfoRef.current = {
+        themeSource: reconciled.config.mode,
+        shouldUseDarkColors: detail.scheme === "dark",
+        shouldUseHighContrastColors: detail.systemHighContrast,
+      };
+    };
+
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, handleRuntimeChange);
+    return () => {
+      cancelled = true;
+      unsubscribeNative?.();
+      window.removeEventListener(APPEARANCE_CHANGE_EVENT, handleRuntimeChange);
+    };
+  }, [open]);
+
+  const changeAppearancePreset = React.useCallback((preset: ThemePresetId) => {
+    const revision = beginAppearanceIntent();
+    pendingAppearanceRevisionRef.current = revision;
+    const next = normalizeAppearanceConfig({
+      ...appearanceRef.current,
+      light: getPresetVariant(preset, "light"),
+      dark: getPresetVariant(preset, "dark"),
+    });
+    appearanceRef.current = next;
+    setAppearance(next);
+    applyAppearanceConfig(
+      next,
+      nativeInfoRef.current?.shouldUseDarkColors,
+      nativeInfoRef.current?.shouldUseHighContrastColors === true,
+    );
+    void settingsApi.previewAppearance(next).catch(() => undefined);
+    void runAppearanceIntent(revision, async (isCurrent) => {
+      if (!isCurrent()) return;
+      try {
+        await settingsApi.set({ appearance: next });
+        if (isCurrent() && pendingAppearanceRevisionRef.current === revision) {
+          pendingAppearanceRevisionRef.current = null;
+        }
+      } catch (error) {
+        if (isCurrent()) {
+          toast.error(
+            error instanceof Error ? error.message : "Aiden could not save appearance settings.",
+          );
+        }
+      }
+    });
+  }, []);
+
+  const changeAppearanceMode = React.useCallback((mode: AppearanceMode) => {
+    if (mode === appearanceRef.current.mode) return;
+    const revision = beginAppearanceIntent();
+    pendingAppearanceRevisionRef.current = revision;
+    const next = normalizeAppearanceConfig({ ...appearanceRef.current, mode });
+    appearanceRef.current = next;
+    setAppearance(next);
+    applyAppearanceConfig(
+      next,
+      mode === "system" ? nativeInfoRef.current?.shouldUseDarkColors : mode === "dark",
+      nativeInfoRef.current?.shouldUseHighContrastColors === true,
+    );
+    void settingsApi.previewAppearance(next).catch(() => undefined);
+
+    void runAppearanceIntent(revision, async (isCurrent) => {
+      const nativeTheme = window.aidenAPI?.nativeTheme;
+      try {
+        if (nativeTheme?.setThemeSource) {
+          await nativeTheme.setThemeSource(mode);
+          if (!isCurrent()) {
+            await nativeTheme.setThemeSource(appearanceRef.current.mode);
+            return;
+          }
+        }
+      } catch (error) {
+        if (isCurrent()) {
+          announceAppearanceIntentFailure(revision);
+          toast.error(
+            error instanceof Error ? error.message : "Aiden could not change the theme mode.",
+          );
+        }
+        return;
+      }
+
+      if (!isCurrent()) return;
+      try {
+        await settingsApi.set({ appearance: next });
+        if (isCurrent() && pendingAppearanceRevisionRef.current === revision) {
+          pendingAppearanceRevisionRef.current = null;
+        }
+      } catch (error) {
+        if (isCurrent()) {
+          toast.error(
+            error instanceof Error ? error.message : "Aiden could not save appearance settings.",
+          );
+        }
+      }
+
+      if (nativeTheme?.getInfo) {
+        try {
+          const info = await nativeTheme.getInfo();
+          if (isCurrent()) {
+            nativeInfoRef.current = info;
+            applyAppearanceConfig(
+              appearanceRef.current,
+              info.shouldUseDarkColors,
+              info.shouldUseHighContrastColors === true,
+            );
+          }
+        } catch {
+          // Keep optimistic mode if system refresh fails.
+        }
+      }
+    });
+  }, []);
+
+  const syncOnboardingSettingsCache = React.useCallback(
+    (snapshot: OnboardingSnapshot) => {
+      queryClient.setQueryData<AppSettings>(queryKeys.settings, (current) =>
+        current
+          ? {
+              ...current,
+              onboarding: {
+                version: snapshot.version,
+                outcome: snapshot.outcome,
+                lastSatisfiedStep: snapshot.lastSatisfiedStep,
+                ...(snapshot.selectedProviderId
+                  ? { selectedProviderId: snapshot.selectedProviderId }
+                  : {}),
+              },
+            }
+          : current,
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+    },
+    [queryClient],
+  );
 
   const loadOnboarding = React.useCallback(
     async (reopen = false) => {
       const generation = loadGenerationRef.current + 1;
       loadGenerationRef.current = generation;
-      markOnboardingCheckPending();
+      // After the gate found setup finished, this first read runs behind an
+      // open workbench: it leaves the settled check alone and blocks again
+      // only if main now says setup needs to open.
+      if (reopen) startsClosedRef.current = false;
+      const background = startsClosedRef.current;
+      if (!background) markOnboardingCheckPending();
       setStateReady(false);
       setOnboardingLoadError(null);
+      setUsageShownEnabled(false);
       try {
         const snapshot = reopen
           ? await appApi.setOnboardingOutcome("incomplete")
           : await appApi.getOnboardingState(!shouldShowOnboarding());
         if (loadGenerationRef.current !== generation) return;
         onboardingSnapshotRef.current = snapshot;
-        attempt.current++;
+        if (reopen) {
+          syncOnboardingSettingsCache(snapshot);
+          profileInitializedRef.current = false;
+        }
+        serverCheckGenerationRef.current += 1;
+        providerSelectionGenerationRef.current += 1;
+        setCheckingServer(false);
         readyProviderIdRef.current = snapshot.selectedProviderId ?? null;
-        setProviderSkipped(false);
-        // Only a first run that is still open can reach the Bots step; completed
-        // launches never read the Bot store here.
-        const botsVisible =
-          shouldOpenOnboarding(snapshot.outcome) &&
-          capabilitiesRef.current.bots &&
-          (await botsApi.list().then(
-            (bots) => bots.length === 0,
-            () => false,
-          ));
-        if (loadGenerationRef.current !== generation) return;
-        setFirstBotShown(botsVisible && snapshot.lastSatisfiedStep !== "bots");
-        setIndex(onboardingStepIndex(snapshot));
         setProviderSkipped(!snapshot.selectedProviderId && snapshot.lastSatisfiedStep === "bots");
-        setConnected(null);
-        setRoute(null);
+        setChoice(null);
+        setBuiltinChoiceId(null);
+        setGoogleScope(null);
         setCustomProvider(null);
         setProviderError(null);
-        startedBotIdRef.current = null;
+        setSafetyTouched(false);
+        const reached = onboardingStepIndex(snapshot);
+        setIndex(Math.min(reached, steps.length - 1));
         const nextOpen = shouldOpenOnboarding(snapshot.outcome);
         setOpen(nextOpen);
-        settleOnboardingCheck(nextOpen);
+        if (!background || nextOpen) settleOnboardingCheck(nextOpen);
         setUsageNoticeEligible(!reopen && !nextOpen);
         if (snapshot.profileReady && !profileInitializedRef.current) {
           const current = await profileApi.get();
+          if (loadGenerationRef.current !== generation) return;
           profileInitializedRef.current = true;
           setName(current.name);
           queryClient.setQueryData(queryKeys.profile, current);
@@ -284,6 +1123,8 @@ export function OnboardingFlow({
         if (reopen) clearLegacyOnboardingCompletion();
       } catch (error) {
         if (loadGenerationRef.current !== generation) return;
+        // The gate already read a finished setup; a failed reread changes nothing.
+        if (background) return;
         setOnboardingLoadError(
           error instanceof Error ? error.message : "Aiden couldn't load onboarding progress.",
         );
@@ -291,7 +1132,7 @@ export function OnboardingFlow({
         settleOnboardingCheck(true);
       }
     },
-    [queryClient],
+    [queryClient, syncOnboardingSettingsCache],
   );
 
   React.useEffect(() => {
@@ -305,110 +1146,648 @@ export function OnboardingFlow({
   }, [loadOnboarding]);
 
   React.useEffect(() => {
+    if (!open || !stateReady) return;
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: "auto" });
     const frame = requestAnimationFrame(() => {
       scrollContainerRef.current?.querySelector<HTMLElement>("h2")?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [index, open]);
+  }, [index, open, stateReady]);
 
-  /** The first Bot onboarding made; its chat opens when onboarding finishes. */
-  const startedBotIdRef = React.useRef<string | null>(null);
-  /** How the first Bot may act; accepted only when the person presses Start using Aiden. */
-  const firstBotAccessRef = React.useRef<FirstBotAccess | null>(null);
-
-  // While this overlay is drawn over the app, links behind it (e.g. in a
-  // provider editor) must go straight to the system browser, never prompt or
-  // open a tab hidden behind the overlay.
   useBrowserSurfaceBlocker(open);
 
-  if (!open) return usageNoticeEligible ? <UsageDataNotice /> : null;
-  const step = visibleSteps[index];
-  const OnboardingBotsStep = onboardingModules?.OnboardingBotsStep;
-  const OnboardingFeatureGallery = onboardingModules?.OnboardingFeatureGallery;
-  const canContinue = stateReady && (step === "profile" ? name.trim().length > 0 : step === "provider" ? Boolean(connected) : true);
-  const routeAttempt = attempt.current;
-  const confirmConnection = async (p: Pick<Provider, "id" | "label" | "defaultModel" | "models" | "needsKey" | "hasKey">) => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.providers });
-    const currentSettings = await settingsApi.get();
-    if (routeAttempt !== attempt.current) return;
-    const model = availableChatModel(p, currentSettings);
-    if (!model)
-      throw new Error("This connection has no available chat model. Check model visibility and chat access in Settings → Providers.");
-    setProviderSkipped(false);
+  const allProviders = providers.data ?? [];
+  const openAiLoginProvider = allProviders.find(
+    (provider) => provider.id === "openai" && provider.isBuiltin,
+  );
+  const antigravityProvider = allProviders.find(
+    (provider) => provider.isBuiltin && isAcpHarnessProvider(provider.id),
+  );
+  const googleProvider = allProviders.find(
+    (provider) => provider.id === "google" && provider.isBuiltin,
+  );
+  const openRouterProvider = allProviders.find(
+    (provider) => provider.id === "openrouter" && provider.isBuiltin,
+  );
+  const moreProviders = getOnboardingMoreProviders(allProviders);
+  const selectedBuiltinProvider = builtinChoiceId
+    ? allProviders.find((provider) => provider.id === builtinChoiceId)
+    : undefined;
+  const chatGptSelection = onboardingChatGptSelection(
+    openAiLoginProvider,
+    codexStatus.data,
+    effectiveSettings,
+  );
+
+  const codexProvider: Provider | null =
+    codexStatus.data?.configured && codexStatus.data.needsAttention === false
+      ? {
+          id: "openai-codex",
+          label: "ChatGPT / Codex",
+          kind: "openai",
+          baseUrl: "",
+          models: codexStatus.data.models.map((item) => item.id),
+          needsKey: true,
+          hasKey: true,
+        }
+      : null;
+
+  const existingConnections = allProviders.filter((provider) => {
+    if (provider.id === "openai-codex") return false;
+    if (provider.isBuiltin) return provider.hasKey || provider.canLogout === true;
+    // Keyless empty local runtime placeholders are configured directly in Group 3.
+    if (
+      (provider.id === "custom:lmstudio" || provider.id === "custom:ollama") &&
+      provider.models.length === 0 &&
+      !provider.needsKey
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const needsGoogleChatAccess = (provider: Provider): boolean =>
+    provider.id === "google" &&
+    provider.hasKey &&
+    effectiveSettings.geminiUsageScope === "transcription_only";
+
+  const selectedChoiceReady = React.useMemo(() => {
+    if (selectedBuiltinProvider) {
+      return isOnboardingBuiltinProviderReady(selectedBuiltinProvider, effectiveSettings);
+    }
+    if (choice === "openai-signin") return Boolean(chatGptSelection);
+    if (choice === "anthropic" || choice === "openai-key") {
+      return (
+        validatedHosted?.choice === choice &&
+        Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
+      );
+    }
+    if (choice === "custom") {
+      return Boolean(savedCustomProvider && availableChatModel(savedCustomProvider, effectiveSettings));
+    }
+    return Boolean(readyProviderIdRef.current);
+  }, [
+    chatGptSelection,
+    choice,
+    effectiveSettings,
+    savedCustomProvider,
+    selectedBuiltinProvider,
+    validatedHosted,
+  ]);
+
+  const canContinue = React.useMemo(() => {
+    if (!stateReady) return false;
+    if (step === "profile") return name.trim().length > 0;
+    if (step === "workspace") return true;
+    if (selectedBuiltinProvider) {
+      return isOnboardingBuiltinProviderReady(selectedBuiltinProvider, effectiveSettings);
+    }
+    if (!choice) return false;
+    if (choice === "openai-signin") return Boolean(chatGptSelection);
+    if (choice === "anthropic" || choice === "openai-key") {
+      return (
+        (validatedHosted?.choice === choice &&
+          Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))) ||
+        apiKey.trim().length > 0
+      );
+    }
+    if (choice === "lmstudio" || choice === "ollama") return true;
+    if (choice === "tailscale") return baseUrl.trim().length > 0;
+    if (choice === "custom") {
+      return Boolean(savedCustomProvider && availableChatModel(savedCustomProvider, effectiveSettings));
+    }
+    return false;
+  }, [
+    apiKey,
+    baseUrl,
+    chatGptSelection,
+    choice,
+    effectiveSettings,
+    name,
+    savedCustomProvider,
+    selectedBuiltinProvider,
+    stateReady,
+    step,
+    validatedHosted,
+  ]);
+
+  const nextBlockedReason = React.useMemo(() => {
+    if (!stateReady || step !== "provider" || canContinue) return undefined;
+    if (selectedBuiltinProvider) {
+      if (needsGoogleChatAccess(selectedBuiltinProvider)) {
+        return "Review Google Gemini chat access to continue.";
+      }
+      return `Finish connecting ${selectedBuiltinProvider.label} to continue.`;
+    }
+    if (choice === "openai-signin") {
+      return "Sign in with ChatGPT to continue, or choose another connection.";
+    }
+    if (choice === "anthropic" || choice === "openai-key") {
+      return "Paste an API key to continue.";
+    }
+    if (choice === "tailscale") {
+      return "Enter the Tailscale server URL to continue.";
+    }
+    if (choice === "custom") {
+      return "Configure and save a custom provider to continue.";
+    }
+    return "Choose a model connection to continue.";
+  }, [canContinue, choice, effectiveSettings.geminiUsageScope, selectedBuiltinProvider, stateReady, step]);
+
+  const selectProviderChoice = React.useCallback(
+    (nextChoice: OnboardingProviderChoice | null) => {
+      if (choice !== nextChoice || builtinChoiceId !== null) {
+        cancelActiveAuthSession();
+        serverCheckGenerationRef.current += 1;
+        providerSelectionGenerationRef.current += 1;
+        setCheckingServer(false);
+      }
+      const nextFields = fieldsAfterProviderChoiceChange(choice, nextChoice, { apiKey, baseUrl });
+      setApiKey(nextFields.apiKey);
+      setBaseUrl(nextFields.baseUrl);
+      if (choice !== nextChoice) {
+        setValidatedHosted(null);
+        setLocalServerModels(null);
+      }
+      setChoice(nextChoice);
+      setBuiltinChoiceId(null);
+      setProviderError(null);
+    },
+    [apiKey, baseUrl, builtinChoiceId, cancelActiveAuthSession, choice],
+  );
+
+  const selectBuiltinProvider = React.useCallback(
+    (provider: Provider) => {
+      if (builtinChoiceId !== provider.id || choice !== null) {
+        cancelActiveAuthSession();
+        serverCheckGenerationRef.current += 1;
+        providerSelectionGenerationRef.current += 1;
+        setCheckingServer(false);
+      }
+      const nextFields = fieldsAfterProviderChoiceChange(choice, null, { apiKey, baseUrl });
+      setApiKey(nextFields.apiKey);
+      setBaseUrl(nextFields.baseUrl);
+      setValidatedHosted(null);
+      setLocalServerModels(null);
+      setChoice(null);
+      setBuiltinChoiceId(provider.id);
+      setProviderError(null);
+    },
+    [apiKey, baseUrl, builtinChoiceId, cancelActiveAuthSession, choice],
+  );
+
+  const openGoogleChatAccessDialog = React.useCallback((trigger?: HTMLButtonElement | null) => {
+    if (trigger) triggerRef.current = trigger;
     setProviderError(null);
-    setConnected({ id: p.id, label: p.label, model });
-  };
+    setGoogleScope("transcription_only");
+  }, []);
 
-  const confirmExisting = async (provider: Provider) => {
-    if (savingRef.current) return;
-    savingRef.current = true;
-    setSaving(true);
-    try { await confirmConnection(provider); }
-    catch (cause) { setProviderError(cause instanceof Error ? cause.message : "Couldn’t use this connection."); }
-    finally { savingRef.current = false; setSaving(false); }
-  };
+  const completeProviderStep = React.useCallback(async (providerId: string) => {
+    const snapshot = await appApi.setOnboardingProgress("provider", providerId);
+    onboardingSnapshotRef.current = snapshot;
+    readyProviderIdRef.current = providerId;
+    setProviderSkipped(false);
+    setIndex(2);
+  }, []);
 
-  const finishBotsStep = async (startedBotId?: string, access?: FirstBotAccess) => {
-    if (savingRef.current) return;
-    startedBotIdRef.current = startedBotId ?? null;
-    firstBotAccessRef.current = access ?? null;
-    savingRef.current = true;
-    setSaving(true);
-    try {
-      onboardingSnapshotRef.current = await appApi.setOnboardingProgress("bots");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn’t save the Bot setup step.");
-    } finally { savingRef.current = false; setSaving(false); }
-  };
+  const confirmExistingConnection = React.useCallback(
+    async (
+      provider: Pick<Provider, "id" | "label" | "defaultModel" | "models" | "needsKey" | "hasKey">,
+    ) => {
+      if (savingRef.current) return;
+      savingRef.current = true;
+      setSaving(true);
+      setProviderError(null);
+      try {
+        const currentSettings = await readCurrentSettings();
+        const model = availableChatModel(provider, currentSettings);
+        if (!model) {
+          throw new Error(
+            "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
+          );
+        }
+        persistAndSeedModel(provider.id, model);
+        await completeProviderStep(provider.id);
+      } catch (cause) {
+        setProviderError(
+          cause instanceof Error ? cause.message : "Couldn’t use this connection.",
+        );
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+      }
+    },
+    [completeProviderStep, readCurrentSettings],
+  );
 
-  const skipProvider = () => {
+  const repairSavedConnection = React.useCallback(
+    (provider: Provider, trigger: HTMLButtonElement) => {
+      triggerRef.current = trigger;
+      setProviderError(null);
+      if (
+        provider.id === "google" &&
+        provider.hasKey &&
+        effectiveSettingsRef.current.geminiUsageScope === "transcription_only"
+      ) {
+        setGoogleScope("transcription_only");
+        return;
+      }
+      if (provider.isBuiltin) {
+        if (
+          provider.id !== "google" &&
+          provider.id !== "openrouter" &&
+          !isAcpHarnessProvider(provider.id)
+        ) {
+          setShowMoreProviders(true);
+        }
+        selectBuiltinProvider(provider);
+        return;
+      }
+      if (provider.id === "custom:lmstudio" && !provider.needsKey) {
+        selectProviderChoice("lmstudio");
+        return;
+      }
+      if (provider.id === "custom:ollama" && !provider.needsKey) {
+        selectProviderChoice("ollama");
+        return;
+      }
+      selectProviderChoice("custom");
+      setCustomProvider(provider);
+    },
+    [selectBuiltinProvider, selectProviderChoice],
+  );
+
+  const startInlineAuth = React.useCallback(
+    async (provider: Provider, authType: PiAuthMethod) => {
+      cancelActiveAuthSession();
+      const selectionGen = providerSelectionGenerationRef.current;
+      setProviderError(null);
+      setInlineAuth({
+        providerId: provider.id,
+        prompt: null,
+        value: "",
+        message: `Starting ${provider.label} sign-in…`,
+        starting: true,
+        responding: false,
+        authLink: null,
+      });
+
+      try {
+        const session = createProviderAuthSession(providersApi, provider.id, authType, {
+          onPrompt: (nextPrompt) => {
+            if (!mountedRef.current) return;
+            setInlineAuth((prev) =>
+              prev.providerId === provider.id
+                ? {
+                    ...prev,
+                    prompt: nextPrompt,
+                    value: "",
+                    message: null,
+                    starting: false,
+                    authLink: nextPrompt.type === "manual_code" ? prev.authLink : null,
+                  }
+                : prev,
+            );
+          },
+          onEvent: (event) => {
+            if (!mountedRef.current) return;
+            setInlineAuth((prev) => {
+              if (prev.providerId !== provider.id) return prev;
+              let nextLink = prev.authLink;
+              if (event.type === "auth_url" || event.type === "browser_open_failed") {
+                nextLink = event.url;
+              } else if (event.type === "device_code") {
+                nextLink = event.verificationUri;
+              }
+              return {
+                ...prev,
+                message: authEventCopy(event),
+                starting: false,
+                authLink: nextLink,
+              };
+            });
+          },
+          onDone: async (event) => {
+            authSessionRef.current = null;
+            if (event.cancelled) return;
+            try {
+              const refreshedList = await providersApi.list();
+              queryClient.setQueryData(queryKeys.providers, refreshedList);
+              const currentSettings = await readCurrentSettings();
+              if (!mountedRef.current || providerSelectionGenerationRef.current !== selectionGen) {
+                return;
+              }
+              const refreshed = refreshedList.find((item) => item.id === provider.id);
+              if (
+                refreshed?.id === "google" &&
+                refreshed.hasKey &&
+                currentSettings.geminiUsageScope === "transcription_only"
+              ) {
+                setInlineAuth((prev) =>
+                  prev.providerId === provider.id
+                    ? {
+                        ...prev,
+                        prompt: null,
+                        value: "",
+                        starting: false,
+                        responding: false,
+                        message: null,
+                      }
+                    : prev,
+                );
+                setGoogleScope("transcription_only");
+                return;
+              }
+              const model = refreshed ? availableChatModel(refreshed, currentSettings) : undefined;
+              if (!refreshed || !model) {
+                setInlineAuth((prev) =>
+                  prev.providerId === provider.id
+                    ? {
+                        ...prev,
+                        prompt: null,
+                        starting: false,
+                        message: `${provider.label} is connected, but no chat model is available yet.`,
+                      }
+                    : prev,
+                );
+                return;
+              }
+              persistAndSeedModel(refreshed.id, model);
+              const snapshot = await appApi.setOnboardingProgress("provider", refreshed.id);
+              if (!mountedRef.current || providerSelectionGenerationRef.current !== selectionGen) {
+                return;
+              }
+              onboardingSnapshotRef.current = snapshot;
+              readyProviderIdRef.current = refreshed.id;
+              setProviderSkipped(false);
+              setInlineAuth((prev) =>
+                prev.providerId === provider.id
+                  ? {
+                      ...prev,
+                      prompt: null,
+                      value: "",
+                      starting: false,
+                      responding: false,
+                      message: null,
+                    }
+                  : prev,
+              );
+              if (event.warning) toast.warning(event.warning);
+              else toast.success(`${provider.label} connected.`);
+            } catch (error) {
+              if (mountedRef.current && providerSelectionGenerationRef.current === selectionGen) {
+                setInlineAuth((prev) =>
+                  prev.providerId === provider.id
+                    ? {
+                        ...prev,
+                        prompt: null,
+                        starting: false,
+                        message:
+                          error instanceof Error
+                            ? error.message
+                            : "Connected, but provider readiness could not be verified.",
+                      }
+                    : prev,
+                );
+              }
+            }
+          },
+          onError: (error) => {
+            authSessionRef.current = null;
+            if (!mountedRef.current) return;
+            setInlineAuth((prev) =>
+              prev.providerId === provider.id
+                ? {
+                    ...prev,
+                    prompt: null,
+                    starting: false,
+                    responding: false,
+                    message: error.message,
+                  }
+                : prev,
+            );
+          },
+        });
+        authSessionRef.current = session;
+        await session.start();
+      } catch (error) {
+        authSessionRef.current?.dispose();
+        authSessionRef.current = null;
+        if (mountedRef.current) {
+          setInlineAuth((prev) =>
+            prev.providerId === provider.id
+              ? {
+                  ...prev,
+                  starting: false,
+                  message:
+                    error instanceof Error
+                      ? error.message
+                      : `Couldn't start ${provider.label} setup.`,
+                }
+              : prev,
+          );
+        }
+      }
+    },
+    [cancelActiveAuthSession, queryClient, readCurrentSettings],
+  );
+
+  const respondInlineAuth = React.useCallback(
+    async (response: string) => {
+      const prompt = inlineAuth.prompt;
+      const session = authSessionRef.current;
+      if (!prompt || !session?.isCurrentPrompt(prompt.promptId)) return;
+      setInlineAuth((prev) => ({ ...prev, responding: true }));
+      try {
+        await session.respond(prompt.promptId, response);
+        if (mountedRef.current) {
+          setInlineAuth((prev) => ({
+            ...prev,
+            prompt: null,
+            value: "",
+            responding: false,
+            message: "Continuing sign-in…",
+          }));
+        }
+      } catch (error) {
+        if (mountedRef.current) {
+          setInlineAuth((prev) => ({
+            ...prev,
+            responding: false,
+            message: error instanceof Error ? error.message : "Couldn't continue sign-in.",
+          }));
+        }
+      }
+    },
+    [inlineAuth.prompt],
+  );
+
+  const validateHostedApiKey = React.useCallback(
+    async (hostedChoice: "openai-key" | "anthropic", advanceOnSuccess: boolean) => {
+      if (savingRef.current) return;
+      const trimmedKey = apiKey.trim();
+      if (!trimmedKey) {
+        setProviderError("Paste an API key before continuing.");
+        return;
+      }
+      const providerId = hostedChoice === "openai-key" ? "openai" : "anthropic";
+      savingRef.current = true;
+      setSaving(true);
+      setDiscovering(true);
+      setProviderError(null);
+      try {
+        const validation = await providersApi.validateOnboardingApiKey(providerId, trimmedKey);
+        const saved = validation.provider;
+        queryClient.setQueryData<Provider[]>(queryKeys.providers, (current) => {
+          const without = (current ?? []).filter((item) => item.id !== saved.id);
+          return [...without, saved];
+        });
+        const currentSettings = await readCurrentSettings();
+        const model = availableChatModel(saved, currentSettings);
+        if (!model) {
+          throw new Error(
+            "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
+          );
+        }
+        persistAndSeedModel(saved.id, model);
+        setValidatedHosted({ choice: hostedChoice, provider: saved });
+        setProviderSkipped(false);
+        const snapshot = await appApi.setOnboardingProgress("provider", saved.id);
+        onboardingSnapshotRef.current = snapshot;
+        readyProviderIdRef.current = saved.id;
+        if (validation.catalogWarning) toast.warning(validation.catalogWarning);
+        else toast.success(`${saved.label} credentials accepted.`);
+        if (advanceOnSuccess) {
+          setApiKey("");
+          setIndex(2);
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Couldn't validate that API key.";
+        setProviderError(message);
+      } finally {
+        setDiscovering(false);
+        savingRef.current = false;
+        setSaving(false);
+      }
+    },
+    [apiKey, queryClient, readCurrentSettings],
+  );
+
+  const checkEndpointServer = React.useCallback(
+    async (endpointChoice: "lmstudio" | "ollama" | "tailscale") => {
+      if (savingRef.current || checkingServer) return;
+      if (endpointChoice === "tailscale" && !baseUrl.trim()) {
+        setProviderError("Enter the Tailscale model server URL first.");
+        return;
+      }
+      const generation = ++serverCheckGenerationRef.current;
+      setCheckingServer(true);
+      setProviderError(null);
+      setLocalServerModels(null);
+      try {
+        const isLocalRuntime = endpointChoice === "lmstudio" || endpointChoice === "ollama";
+        const currentProviders = isLocalRuntime ? await providersApi.list() : allProviders;
+        if (!mountedRef.current || serverCheckGenerationRef.current !== generation) return;
+        if (isLocalRuntime) {
+          queryClient.setQueryData(queryKeys.providers, currentProviders);
+        }
+        const draft = makeOnboardingProvider(endpointChoice, baseUrl, currentProviders);
+        if (!draft) return;
+        const discovery = await providersApi.test(draft);
+        if (!mountedRef.current || serverCheckGenerationRef.current !== generation) return;
+        const defaultModel = discoveredDefaultModel(draft, discovery);
+        if (!defaultModel) {
+          setProviderError(
+            "Endpoint reached, but no chat models were found. Load one in the server, then try again.",
+          );
+          return;
+        }
+        setLocalServerModels(discovery.models.length);
+      } catch (error) {
+        if (!mountedRef.current || serverCheckGenerationRef.current !== generation) return;
+        const title =
+          endpointChoice === "lmstudio"
+            ? "LM Studio"
+            : endpointChoice === "ollama"
+              ? "Ollama"
+              : "Tailscale custom model";
+        setProviderError(
+          `Couldn't reach ${title}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        if (mountedRef.current && serverCheckGenerationRef.current === generation) {
+          setCheckingServer(false);
+        }
+      }
+    },
+    [allProviders, baseUrl, checkingServer, queryClient],
+  );
+
+  const skipProvider = React.useCallback(() => {
     if (!stateReady || savingRef.current) return;
-    attempt.current++;
-    setRoute(null);
-    setConnected(null);
+    cancelActiveAuthSession();
+    serverCheckGenerationRef.current += 1;
+    providerSelectionGenerationRef.current += 1;
+    setCheckingServer(false);
+    selectProviderChoice(null);
+    setBuiltinChoiceId(null);
+    setValidatedHosted(null);
+    setLocalServerModels(null);
+    setShowMoreProviders(false);
+    setGoogleScope(null);
     setProviderSkipped(true);
     readyProviderIdRef.current = null;
     setIndex(2);
-  };
+  }, [cancelActiveAuthSession, selectProviderChoice, stateReady]);
 
-  const chooseConnection = (nextRoute: ConnectionRoute, trigger: HTMLButtonElement) => {
-    triggerRef.current = trigger;
-    attempt.current++;
-    setProviderError(null);
-    if (nextRoute.kind === "endpoint") {
-      const tailnet = nextRoute.template === "tailnet";
-      const existing = tailnet ? providers.data?.find(p => p.id === "custom:onboarding-tailscale" && !p.isBuiltin) : undefined;
-      setCustomProvider(existing ?? {
-        id: tailnet ? "custom:onboarding-tailscale" : `custom:${crypto.randomUUID()}`, label: tailnet ? "Tailscale model server" : "Custom Provider", kind: "openai",
-        baseUrl: "", needsKey: !tailnet, hasKey: false, models: [], deployment: tailnet ? "local" : "hosted",
-      });
+  const openCustomProviderEditor = React.useCallback(
+    (trigger?: HTMLButtonElement | null) => {
+      if (trigger) triggerRef.current = trigger;
+      setCustomProvider(
+        (current) =>
+          current ??
+          savedCustomProvider ?? {
+            id: `custom:${crypto.randomUUID()}`,
+            kind: "openai",
+            label: "Custom Provider",
+            baseUrl: "",
+            models: [],
+            needsKey: true,
+            hasKey: false,
+            deployment: "hosted",
+          },
+      );
+    },
+    [savedCustomProvider],
+  );
+
+  const chooseProjectFolder = React.useCallback(async () => {
+    if (pickingFolder || savingRef.current) return;
+    setPickingFolder(true);
+    try {
+      const created = await workspacesApi.createFromFolder();
+      if (created) {
+        setPickedWorkspace(created);
+        await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Couldn't open that project folder.");
+    } finally {
+      setPickingFolder(false);
     }
-    setRoute(nextRoute);
-  };
-  const builtin = route?.kind === "builtin" ? route.provider : null;
-  const keyId = route?.kind === "builtin" && route.method === "api_key" &&
-    (builtin?.id === "anthropic" || builtin?.id === "openai") ? builtin.id : null;
-  const codexProvider = codexStatus.data?.configured && codexStatus.data.needsAttention === false
-    ? { id: "openai-codex", label: "ChatGPT / Codex", kind: "openai" as const, baseUrl: "",
-        models: codexStatus.data.models.map(m => m.id), needsKey: true, hasKey: true }
-    : null;
-  const existingConnections = (providers.data ?? []).filter(p => p.id !== "openai-codex" && (!p.isBuiltin || p.hasKey || p.canLogout));
-  const needsGoogleChatAccess = (provider: Provider) =>
-    provider.id === "google" && provider.hasKey && settings.data?.geminiUsageScope === "transcription_only";
-  const repairConnection = (provider: Provider, trigger: HTMLButtonElement) => {
-    if (needsGoogleChatAccess(provider)) {
-      triggerRef.current = trigger;
-      setGoogleScope("transcription_only");
-    } else if (provider.isBuiltin) {
-      chooseConnection({ kind: "builtin", provider }, trigger);
-    } else {
-      triggerRef.current = trigger;
-      setCustomProvider(provider);
-    }
-  };
-  const next = async () => {
+  }, [pickingFolder, queryClient]);
+
+  const targetWorkspace = pickedWorkspace ?? workspaceCtx?.active ?? null;
+  const inheritedSafety = initialStarterSafetyChoice(targetWorkspace);
+  const effectiveSafetyChoice: StarterWorkspaceSafetyChoice = safetyTouched
+    ? safetyChoice
+    : inheritedSafety.choice;
+
+  const next = React.useCallback(async () => {
     if (!canContinue || savingRef.current) return;
+    if (step === "workspace" && pickingFolder) return;
+
     if (step === "profile") {
       savingRef.current = true;
       setSaving(true);
@@ -427,62 +1806,251 @@ export function OnboardingFlow({
       }
       return;
     }
+
     if (step === "provider") {
-      if (!connected) return;
+      serverCheckGenerationRef.current += 1;
+      setCheckingServer(false);
+      if (selectedBuiltinProvider) {
+        savingRef.current = true;
+        setSaving(true);
+        try {
+          const currentSettings = await readCurrentSettings();
+          if (
+            selectedBuiltinProvider.id === "google" &&
+            selectedBuiltinProvider.hasKey &&
+            currentSettings.geminiUsageScope === "transcription_only"
+          ) {
+            setGoogleScope("transcription_only");
+            return;
+          }
+          const model = availableChatModel(selectedBuiltinProvider, currentSettings);
+          if (!model) {
+            setProviderError(
+              "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
+            );
+            return;
+          }
+          persistAndSeedModel(selectedBuiltinProvider.id, model);
+          await completeProviderStep(selectedBuiltinProvider.id);
+        } catch (error) {
+          setProviderError(
+            error instanceof Error ? error.message : "Couldn't save provider progress.",
+          );
+        } finally {
+          savingRef.current = false;
+          setSaving(false);
+        }
+        return;
+      }
+
+      if (!choice) {
+        toast.error("Choose a model provider before continuing.");
+        return;
+      }
+
+      if (choice === "openai-signin") {
+        if (!chatGptSelection) {
+          setProviderError("Complete ChatGPT sign-in before continuing.");
+          return;
+        }
+        savingRef.current = true;
+        setSaving(true);
+        try {
+          persistAndSeedModel(chatGptSelection.providerId, chatGptSelection.model);
+          await completeProviderStep(chatGptSelection.providerId);
+        } catch (error) {
+          setProviderError(
+            error instanceof Error ? error.message : "Couldn't save provider progress.",
+          );
+        } finally {
+          savingRef.current = false;
+          setSaving(false);
+        }
+        return;
+      }
+
+      if (choice === "custom") {
+        if (savedCustomProvider) {
+          savingRef.current = true;
+          setSaving(true);
+          try {
+            const currentSettings = await readCurrentSettings();
+            const model = availableChatModel(savedCustomProvider, currentSettings);
+            if (!model) {
+              setProviderError(
+                "This connection has no available chat model. Check model visibility in Settings → Providers.",
+              );
+              return;
+            }
+            persistAndSeedModel(savedCustomProvider.id, model);
+            await completeProviderStep(savedCustomProvider.id);
+          } catch (error) {
+            setProviderError(
+              error instanceof Error ? error.message : "Couldn't save provider progress.",
+            );
+          } finally {
+            savingRef.current = false;
+            setSaving(false);
+          }
+        } else {
+          openCustomProviderEditor();
+        }
+        return;
+      }
+
+      if (choice === "openai-key" || choice === "anthropic") {
+        if (
+          validatedHosted?.choice === choice &&
+          availableChatModel(validatedHosted.provider, effectiveSettings)
+        ) {
+          setApiKey("");
+          setIndex(2);
+          return;
+        }
+        await validateHostedApiKey(choice, true);
+        return;
+      }
+
+      if (choice === "tailscale" && !baseUrl.trim()) {
+        setProviderError("Enter the Tailscale model server URL before continuing.");
+        return;
+      }
+
       savingRef.current = true;
       setSaving(true);
+      setProviderError(null);
       try {
-        onboardingSnapshotRef.current = await appApi.setOnboardingProgress("provider", connected.id);
-        readyProviderIdRef.current = connected.id;
-        persistModelSelection(connected.id, connected.model);
-        // First run: build the Agent Slider around the model just connected.
-        // It writes only while no slider exists; a failure leaves the composer
-        // to seed it when its popover first opens.
-        void seedAgentSliderForModel(connected.id, connected.model, queryClient).catch(() => undefined);
-        setIndex(2);
-      } catch (cause) {
-        setProviderError(cause instanceof Error ? cause.message : "Couldn’t save the connection. Choose it again to retry.");
-        setConnected(null);
+        const isLocalRuntime = choice === "lmstudio" || choice === "ollama";
+        const currentProviders = isLocalRuntime ? await providersApi.list() : allProviders;
+        if (isLocalRuntime) {
+          queryClient.setQueryData(queryKeys.providers, currentProviders);
+        }
+        let providerToSave = makeOnboardingProvider(choice, baseUrl, currentProviders);
+        if (providerToSave) {
+          let discovery: Awaited<ReturnType<typeof providersApi.test>>;
+          try {
+            setDiscovering(true);
+            discovery = await providersApi.test(providerToSave);
+          } catch (error) {
+            const title =
+              choice === "lmstudio"
+                ? "LM Studio"
+                : choice === "ollama"
+                  ? "Ollama"
+                  : "Tailscale custom model";
+            setProviderError(
+              `Couldn't reach ${title}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            return;
+          } finally {
+            setDiscovering(false);
+          }
+          const defaultModel = discoveredDefaultModel(providerToSave, discovery);
+          if (!defaultModel) {
+            setProviderError(
+              "Endpoint reached, but no chat models were found. Load one in the server, then try again.",
+            );
+            return;
+          }
+          providerToSave = {
+            ...providerToSave,
+            models: discovery.models,
+            modelMetadata: discovery.modelMetadata,
+            defaultModel,
+          };
+          const saved = await providersApi.save(providerToSave);
+          queryClient.setQueryData<Provider[]>(queryKeys.providers, (current) => {
+            const without = (current ?? []).filter((item) => item.id !== saved.id);
+            return [...without, saved];
+          });
+          const currentSettings = await readCurrentSettings();
+          const model = availableChatModel(saved, currentSettings);
+          if (!model) {
+            setProviderError(
+              "This connection has no available chat model. Check model visibility in Settings → Providers.",
+            );
+            return;
+          }
+          persistAndSeedModel(saved.id, model);
+          await completeProviderStep(saved.id);
+          toast.success(`${saved.label} added.`);
+        }
+      } catch (error) {
+        setProviderError(error instanceof Error ? error.message : "Couldn't add that provider.");
       } finally {
+        setDiscovering(false);
         savingRef.current = false;
         setSaving(false);
       }
       return;
     }
+
+    // Step 3: Starter workspace approvals + finish onboarding
     savingRef.current = true;
     setSaving(true);
     try {
-      const selectedProviderId = providerSkipped
-        ? undefined
-        : (readyProviderIdRef.current ?? onboardingSnapshotRef.current?.selectedProviderId);
-      if (usageShownEnabled) await analyticsApi.markNoticeShown("ok").catch(() => undefined);
-      const snapshot = await appApi.setOnboardingOutcome(
-        providerSkipped || !selectedProviderId ? "deferred" : "completed",
-        selectedProviderId,
-      );
-      onboardingSnapshotRef.current = snapshot;
-      markOnboardingComplete();
-      setOpen(false);
-      settleOnboardingCheck(false);
-      const startedBotId = startedBotIdRef.current;
-      const firstBotAccess = firstBotAccessRef.current;
-      startedBotIdRef.current = null;
-      firstBotAccessRef.current = null;
-      if (startedBotId) {
-        onOpenBotChat?.(startedBotId);
-        // This press is the person's go-ahead for the Full access the step described.
-        if (firstBotAccess) {
-          void (onboardingModules
-            ? onboardingModules.acceptFirstBotAccess(startedBotId, firstBotAccess)
-            : loadOnboardingModules().then((loaded) =>
-                loaded.acceptFirstBotAccess(startedBotId, firstBotAccess),
-              )
-          ).catch((error: unknown) =>
-            toast.error(error instanceof Error ? error.message : "Your Bot couldn’t start yet."),
-          );
+      const activeWorkspace = workspaceCtx?.active;
+      const patch = starterWorkspaceApprovalPatch(effectiveSafetyChoice);
+      if (pickedWorkspace) {
+        const pickedChanged =
+          pickedWorkspace.permission !== patch.permission ||
+          (pickedWorkspace.approvalMode ?? null) !== patch.approvalMode;
+        if (pickedChanged) {
+          await workspacesApi.update(pickedWorkspace.id, patch);
+        }
+        await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+        if (newChatActions) {
+          await newChatActions.openNewChatIn(pickedWorkspace.id);
+        } else {
+          workspaceCtx?.select(pickedWorkspace.id);
+        }
+      } else if (activeWorkspace) {
+        const activeInitial = initialStarterSafetyChoice(activeWorkspace);
+        const shouldWriteActive =
+          safetyTouched ||
+          (!activeInitial.customized &&
+            (activeWorkspace.permission !== patch.permission ||
+              (activeWorkspace.approvalMode ?? null) !== patch.approvalMode));
+        if (shouldWriteActive) {
+          await workspacesApi.update(activeWorkspace.id, patch);
+          await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
         }
       }
-      // Ready to type: the message box takes focus once it's on screen.
+
+      const verifiedProviderId = providerSkipped
+        ? undefined
+        : (readyProviderIdRef.current ?? onboardingSnapshotRef.current?.selectedProviderId);
+      if (usageShownEnabled) {
+        await analyticsApi.markNoticeShown("ok").catch(() => undefined);
+      }
+      const snapshot = await appApi.setOnboardingOutcome(
+        verifiedProviderId ? "completed" : "deferred",
+        verifiedProviderId,
+      );
+      onboardingSnapshotRef.current = snapshot;
+      syncOnboardingSettingsCache(snapshot);
+      markOnboardingComplete();
+      clearLegacyOnboardingCompletion();
+      setOpen(false);
+      settleOnboardingCheck(false);
+      if (botAccessDisclosure === "full") {
+        // This press is the go-ahead for the Bot Full access the step named. Every
+        // Bot turn, a phone's included, is admitted under this Mac's notice, and a
+        // paired phone can't accept it. A review-first choice the step named, or
+        // one made since it was read (main keeps it), is never widened here.
+        void botsApi
+          .acceptFirstBotAccess({
+            version: BOT_FULL_ACCESS_NOTICE_VERSION,
+            decision: "continue_full",
+            confirmedForeground: true,
+          })
+          .then((notice) => {
+            if (notice.acceptedDecision === "customize_first") toast.info(BOT_REVIEW_FIRST_KEPT);
+          })
+          .catch(() =>
+            toast.error("Aiden couldn’t save Bot access. You can set it when you make a Bot."),
+          );
+      }
       focusRegionWhenShown("composer");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Aiden couldn't finish onboarding.");
@@ -490,286 +2058,1234 @@ export function OnboardingFlow({
       savingRef.current = false;
       setSaving(false);
     }
+  }, [
+    allProviders,
+    baseUrl,
+    botAccessDisclosure,
+    canContinue,
+    chatGptSelection,
+    choice,
+    completeProviderStep,
+    effectiveSafetyChoice,
+    effectiveSettings,
+    name,
+    newChatActions,
+    openCustomProviderEditor,
+    pickedWorkspace,
+    pickingFolder,
+    providerSkipped,
+    queryClient,
+    readCurrentSettings,
+    safetyTouched,
+    savedCustomProvider,
+    selectedBuiltinProvider,
+    step,
+    syncOnboardingSettingsCache,
+    usageShownEnabled,
+    validateHostedApiKey,
+    validatedHosted,
+    workspaceCtx,
+  ]);
+
+  // Cmd+Enter / Ctrl+Enter advances when enabled and no sub-dialog is open.
+  React.useEffect(() => {
+    if (!open || !stateReady) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key !== "Enter") return;
+      if (!canContinue || savingRef.current || customProvider !== null || googleScope !== null) {
+        return;
+      }
+      // A sub-dialog, menu or popover over the setup gate keeps its own Enter.
+      if (!onboardingLayerRef.current?.isTop()) return;
+      event.preventDefault();
+      void next();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canContinue, customProvider, googleScope, next, open, stateReady]);
+
+  if (!open) return usageNoticeEligible ? <UsageDataNotice /> : null;
+
+  const selectedPreset =
+    appearance.light.preset !== "custom" && appearance.light.preset === appearance.dark.preset
+      ? appearance.light.preset
+      : null;
+
+  const trimmedSearch = providerSearch.trim().toLowerCase();
+  const matchesSearch = (terms: readonly string[]) =>
+    !trimmedSearch || terms.some((term) => term.toLowerCase().includes(trimmedSearch));
+
+  const featuredGroupBuiltinIds = new Set<string>([
+    "google",
+    "openrouter",
+    ...(antigravityProvider ? [antigravityProvider.id] : []),
+  ]);
+  const filteredMoreBuiltins = moreProviders.filter((provider) => {
+    if (!trimmedSearch && featuredGroupBuiltinIds.has(provider.id)) return false;
+    return matchesSearch([provider.label, provider.id]);
+  });
+
+  const showCodexQuickPick =
+    Boolean(codexProvider && availableChatModel(codexProvider, effectiveSettings)) &&
+    !existingConnections.some(
+      (provider) => provider.id === "openai" && availableChatModel(provider, effectiveSettings),
+    );
+  const showSavedConnections = existingConnections.length > 0 || showCodexQuickPick;
+  const safetyOptions = starterSafetyOptions(computerNoun);
+
+  const renderLocalDraftControls = (localChoice: "lmstudio" | "ollama") => {
+    const draftBaseUrl =
+      makeOnboardingProvider(localChoice, "", allProviders)?.baseUrl ??
+      (localChoice === "lmstudio" ? "http://127.0.0.1:1234/v1" : "http://127.0.0.1:11434/v1");
+    return (
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-2 max-[480px]:flex-col max-[480px]:items-stretch">
+          <Input
+            aria-label="Server URL"
+            className="flex-1"
+            disabled={saving || checkingServer}
+            value={baseUrl}
+            placeholder={draftBaseUrl}
+            onChange={(event) => {
+              serverCheckGenerationRef.current += 1;
+              setCheckingServer(false);
+              setBaseUrl(event.currentTarget.value);
+              setLocalServerModels(null);
+              setProviderError(null);
+            }}
+          />
+          <Button
+            size="small"
+            variant="muted"
+            disabled={saving || checkingServer}
+            onClick={() => void checkEndpointServer(localChoice)}
+          >
+            {checkingServer ? (
+              <>
+                <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                Checking…
+              </>
+            ) : (
+              "Check server"
+            )}
+          </Button>
+        </div>
+        {localServerModels !== null ? (
+          <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2">
+            <Check className="size-3.5 shrink-0 text-status-green" aria-hidden="true" />
+            <Text variant="small" className="text-status-green">
+              Server reachable — {localServerModels} model
+              {localServerModels === 1 ? "" : "s"} found.
+            </Text>
+          </div>
+        ) : null}
+      </div>
+    );
   };
 
+  const renderHostedKeyControls = (hostedChoice: "openai-key" | "anthropic") => {
+    const verified = validatedHosted?.choice === hostedChoice ? validatedHosted.provider : null;
+    return (
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-2 max-[480px]:flex-col max-[480px]:items-stretch">
+          <Input
+            aria-label="API key"
+            type="password"
+            className="flex-1"
+            disabled={saving}
+            value={apiKey}
+            placeholder="Paste your API key"
+            onChange={(event) => {
+              setApiKey(event.currentTarget.value);
+              if (validatedHosted?.choice === hostedChoice) {
+                setValidatedHosted(null);
+              }
+              setProviderError(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && apiKey.trim() && !saving) {
+                event.preventDefault();
+                void validateHostedApiKey(hostedChoice, true);
+              }
+            }}
+          />
+          <Button
+            size="small"
+            variant="muted"
+            disabled={saving || !apiKey.trim()}
+            onClick={() => void validateHostedApiKey(hostedChoice, false)}
+          >
+            {discovering ? (
+              <>
+                <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                Validating…
+              </>
+            ) : (
+              "Validate key"
+            )}
+          </Button>
+        </div>
+        {verified ? (
+          <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2">
+            <Check className="size-3.5 shrink-0 text-status-green" aria-hidden="true" />
+            <Text variant="small" className="text-status-green">
+              Key verified — {verified.models.length} model
+              {verified.models.length === 1 ? "" : "s"} available.
+            </Text>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const primaryButtonLabel =
+    discovering && (choice === "openai-key" || choice === "anthropic")
+      ? "Validating key…"
+      : discovering
+        ? "Discovering models…"
+        : saving && step === "provider"
+          ? "Connecting…"
+          : step === "workspace"
+            ? "Start using Aiden"
+            : "Continue";
+
   return (
-    <OnboardingDialogShell checking={!stateReady && !onboardingLoadError}>
+    <OnboardingDialogShell checking={!stateReady && !onboardingLoadError} layerRef={onboardingLayerRef}>
       <section
         aria-busy={saving || undefined}
         aria-label="Set up Aiden"
-        className="relative grid h-[min(600px,calc(100vh-60px))] min-h-0 w-[min(860px,calc(100vw-32px))] grid-cols-[220px_minmax(0,1fr)] overflow-hidden rounded-dialog bg-popover shadow-onboarding max-[760px]:h-full max-[760px]:w-full max-[760px]:grid-cols-1"
+        className="flex h-full min-h-0 w-full flex-col"
       >
-        <div className="drag-region absolute left-0 right-0 top-0 h-10" />
-        <aside className="border-r border-separator bg-sidebar px-5 pb-5 pt-7 max-[760px]:hidden">
-          <div className="flex h-full flex-col justify-between">
-            <div>
-              <img
-                alt=""
-                aria-hidden="true"
-                draggable={false}
-                src={APP_ICON_URL}
-                className="size-14"
-              />
-              <Text as="h1" variant="heading1" className="mt-5 block text-heading2">
-                Set up Aiden
-              </Text>
-              <Text as="p" variant="small" color="secondary" className="mt-2 block leading-5">
-                Add your profile and one model connection. You can change either later in Settings.
-              </Text>
-            </div>
-            <ol className="space-y-2" aria-label="Setup progress">
-              {visibleSteps.map((item, itemIndex) => (
-                <li
-                  key={item}
-                  aria-current={itemIndex === index ? "step" : undefined}
-                  className={`flex items-center gap-2 ${itemIndex <= index ? "text-primary" : "text-tertiary"}`}
-                >
-                  <span
-                    className={`grid size-5 shrink-0 place-items-center rounded-pill text-mini font-semibold tabular-nums ${itemIndex <= index ? "bg-fill-accent text-fill-accent-foreground" : "bg-control"}`}
+        <header
+          style={{
+            paddingLeft: Math.max(leadingClusterOffset(windowChrome), windowControlsInset + 12),
+            paddingRight: Math.max(leadingClusterOffset(windowChrome), windowControlsInset + 12),
+          }}
+          className="drag-region grid h-13 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3"
+        >
+          <div />
+          <ol aria-label="Setup steps" className="flex items-center gap-2 text-small">
+            {steps.map((item, itemIndex) => {
+              const active = itemIndex === index;
+              const completed = itemIndex < index;
+              return (
+                <React.Fragment key={item}>
+                  {itemIndex > 0 ? (
+                    <span aria-hidden="true" className="text-quaternary select-none">
+                      ·
+                    </span>
+                  ) : null}
+                  <li
+                    aria-current={active ? "step" : undefined}
+                    className="flex items-center gap-1.5 whitespace-nowrap"
                   >
-                    {itemIndex < index ? <Check className="size-3" /> : itemIndex + 1}
-                  </span>
-                  <Text variant="small-strong" color={itemIndex <= index ? "primary" : "tertiary"}>
-                    {stepLabels[item]}
-                  </Text>
-                </li>
-              ))}
-            </ol>
-          </div>
-        </aside>
-        <div className="flex min-h-0 min-w-0 flex-col">
-          <header className="drag-region flex h-14 shrink-0 items-center justify-between gap-4 border-b border-separator px-6 max-[520px]:px-4">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <img
-                alt=""
-                aria-hidden="true"
-                draggable={false}
-                src={APP_ICON_URL}
-                className="hidden size-8 max-[760px]:block"
-              />
-              <Text variant="small-strong" color="secondary">
-                Step {index + 1} of {visibleSteps.length}
-              </Text>
-            </div>
-            {step === "provider" && !connected ? (
+                    <span
+                      className={`grid size-5 shrink-0 place-items-center rounded-pill text-mini font-semibold tabular-nums ${
+                        active
+                          ? "bg-fill-accent text-fill-accent-foreground"
+                          : completed
+                            ? "bg-control text-primary"
+                            : "bg-well text-tertiary"
+                      }`}
+                    >
+                      {completed ? <Check className="size-3" aria-hidden="true" /> : itemIndex + 1}
+                    </span>
+                    <Text
+                      variant={active ? "small-strong" : "small"}
+                      color={active ? "primary" : "tertiary"}
+                      className="max-[560px]:hidden"
+                    >
+                      {stepLabels[item]}
+                    </Text>
+                  </li>
+                </React.Fragment>
+              );
+            })}
+          </ol>
+          <div className="flex justify-end">
+            {step === "provider" ? (
               <Button
-                className="no-drag relative z-10 h-7 px-2"
+                className="no-drag relative z-10"
                 size="small"
                 variant="transparent"
                 disabled={!stateReady || saving}
                 onClick={skipProvider}
               >
-                Set up later
+                Skip provider
               </Button>
             ) : null}
-          </header>
+          </div>
+        </header>
 
-          <main
-            ref={scrollContainerRef}
-            data-onboarding-scroll
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5 max-[520px]:px-4"
+        <main className="flex min-h-0 flex-1 flex-col justify-center overflow-hidden px-5 py-4">
+          <div
+            className={`mx-auto flex max-h-full min-h-0 w-full flex-col transition-[max-width] duration-(--motion-large-duration) ease-emphasized motion-reduce:transition-none ${
+              step === "provider" ? "max-w-[740px]" : "max-w-[540px]"
+            }`}
           >
-            {onboardingLoadError ? (
-              <div role="alert" className="mb-4 rounded-card bg-status-red-surface p-3">
-                <Text variant="small" color="status-red">
-                  {onboardingLoadError}
-                </Text>
+            <div className="flex max-h-full min-h-0 flex-col overflow-hidden rounded-card bg-popover shadow-popover">
+              <div
+                ref={scrollContainerRef}
+                data-onboarding-scroll
+                className="min-h-0 overflow-y-auto overscroll-contain px-6 pt-5 pb-4"
+              >
+              {onboardingLoadError ? (
+                <div role="alert" className="mb-4 rounded-card bg-status-red-surface p-3.5">
+                  <Text variant="small" color="status-red" className="block">
+                    {onboardingLoadError}
+                  </Text>
+                  <Button
+                    className="mt-2.5"
+                    size="small"
+                    variant="filled"
+                    onClick={() => void loadOnboarding()}
+                  >
+                    Try again
+                  </Button>
+                </div>
+              ) : null}
+
+              {!stateReady && !onboardingLoadError ? (
+                <div className="grid min-h-48 place-items-center" role="status" aria-live="polite">
+                  <div className="flex items-center gap-2 text-secondary">
+                    <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
+                    <Text variant="small" color="secondary">
+                      Checking setup…
+                    </Text>
+                  </div>
+                </div>
+              ) : null}
+
+              {stateReady && step === "profile" ? (
+                <div className="space-y-5">
+                  <div>
+                    <Text
+                      as="h2"
+                      tabIndex={-1}
+                      variant="heading1"
+                      className="block text-heading2 outline-none"
+                    >
+                      Welcome to Aiden
+                    </Text>
+                    <Text as="p" variant="small" color="secondary" className="mt-1 block">
+                      Set your name and pick a look for your workspace.
+                    </Text>
+                  </div>
+
+                  <div>
+                    <label className="block">
+                      <Text variant="small-strong" className="block">
+                        Your name
+                      </Text>
+                      <Input
+                        className="mt-1.5 h-10"
+                        disabled={saving}
+                        value={name}
+                        maxLength={80}
+                        placeholder="Your name"
+                        onChange={(event) => setName(event.currentTarget.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
+                            void next();
+                          }
+                        }}
+                      />
+                    </label>
+                    <div className="mt-2 flex items-center gap-1.5 text-secondary">
+                      <Lock className="size-3.5 shrink-0 text-tertiary" aria-hidden="true" />
+                      <Text variant="small" color="secondary">
+                        Stored locally on this {computerNoun}
+                      </Text>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <Text variant="small-strong">Appearance</Text>
+                    </div>
+                    <OnboardingThemeModePicker
+                      value={appearance.mode}
+                      onChange={changeAppearanceMode}
+                    />
+                    <OnboardingThemePresetGrid
+                      value={selectedPreset}
+                      onChange={changeAppearancePreset}
+                    />
+                  </div>
+
+                  <UsageDataOnboardingRow onDisplay={handleUsageDisplay} />
+                </div>
+              ) : null}
+
+              {stateReady && step === "provider" && onboardingModules ? (
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <Text
+                          as="h2"
+                          tabIndex={-1}
+                          variant="heading1"
+                          className="block text-heading2 outline-none"
+                        >
+                          Connect your AI
+                        </Text>
+                        <Text as="p" variant="small" color="secondary" className="mt-0.5 block">
+                          Sign in, paste an API key, or connect a local model server.
+                        </Text>
+                      </div>
+                      <Button
+                        size="small"
+                        variant="transparent"
+                        aria-expanded={showPrivacyNotes}
+                        aria-controls="onboarding-privacy-notes"
+                        className="shrink-0 text-secondary hover:text-primary"
+                        onClick={() => setShowPrivacyNotes((visible) => !visible)}
+                      >
+                        Privacy &amp; billing notes
+                        <ChevronDown
+                          aria-hidden="true"
+                          className={`size-3.5 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard ${
+                            showPrivacyNotes ? "rotate-180" : ""
+                          }`}
+                        />
+                      </Button>
+                    </div>
+                    {showPrivacyNotes ? (
+                      <div
+                        id="onboarding-privacy-notes"
+                        className="space-y-1.5 rounded-card bg-well px-3.5 py-2.5"
+                      >
+                        <Text
+                          as="p"
+                          variant="small"
+                          color="secondary"
+                          className="block leading-5"
+                          data-onboarding-tts-privacy
+                        >
+                          Read aloud is separate and off by default. Configure it later in Settings
+                          → Voice &amp; Speech → Text to Speech. Pressing the speaker sends the
+                          latest response text to Google, even for local-model replies; Google
+                          charges may apply. Paired phones and tablets use this {computerNoun}’s
+                          setup; they cannot enable or configure Read aloud themselves. This setup
+                          screen does not send speech requests.
+                        </Text>
+                        <Text as="p" variant="small" color="secondary" className="block leading-5">
+                          Settings → Context &amp; Limits offers optional prompt cache warming. It
+                          is off by default; enabling it allows paid refresh requests during active
+                          Aiden Agent chats when estimated savings justify the cost.
+                        </Text>
+                        <Text as="p" variant="small" color="secondary" className="block leading-5">
+                          Image generation uses separate keys configured in Settings → Image
+                          Generation. Your chat connection here is never used for images.
+                        </Text>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {showSavedConnections ? (
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      data-onboarding-saved-connections
+                    >
+                      <Text
+                        as="h3"
+                        variant="small-strong"
+                        color="tertiary"
+                        className="mr-1 shrink-0"
+                      >
+                        Saved
+                      </Text>
+                      {existingConnections.map((provider) => {
+                        const ready = Boolean(availableChatModel(provider, effectiveSettings));
+                        const reviewGoogle = !ready && needsGoogleChatAccess(provider);
+                        const ariaLabel = ready
+                          ? `Use this connection: ${provider.label}`
+                          : reviewGoogle
+                            ? `Review chat access: ${provider.label}`
+                            : `Finish connection: ${provider.label}`;
+                        return (
+                          <Button
+                            key={provider.id}
+                            variant="filled"
+                            size="small"
+                            aria-label={ariaLabel}
+                            className="h-8 gap-1.5 px-2.5 text-small"
+                            disabled={saving}
+                            onClick={(event) => {
+                              if (ready) {
+                                void confirmExistingConnection(provider);
+                              } else {
+                                repairSavedConnection(provider, event.currentTarget);
+                              }
+                            }}
+                          >
+                            <ProviderIcon
+                              providerId={provider.id}
+                              providerLabel={provider.label}
+                              className="size-3.5 shrink-0"
+                            />
+                            <span>
+                              {provider.label}
+                              {ready ? "" : reviewGoogle ? " · Review" : " · Finish"}
+                            </span>
+                          </Button>
+                        );
+                      })}
+                      {showCodexQuickPick && codexProvider ? (
+                        <Button
+                          variant="filled"
+                          size="small"
+                          aria-label="Use this connection: ChatGPT / Codex"
+                          className="h-8 gap-1.5 px-2.5 text-small"
+                          disabled={saving}
+                          onClick={() => void confirmExistingConnection(codexProvider)}
+                        >
+                          <ProviderIcon
+                            providerId="openai-codex"
+                            providerLabel="ChatGPT / Codex"
+                            className="size-3.5 shrink-0"
+                          />
+                          <span>ChatGPT / Codex</span>
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {/* Group 1 — Sign in */}
+                  <div>
+                    <Text
+                      as="h3"
+                      variant="small-strong"
+                      color="tertiary"
+                      className="mb-1.5 block px-1"
+                    >
+                      Sign in
+                    </Text>
+                    <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
+                      <ProviderChoiceCard
+                        selected={choice === "openai-signin"}
+                        ready={Boolean(chatGptSelection)}
+                        disabled={saving}
+                        iconProviderId="openai-codex"
+                        title="ChatGPT"
+                        description="Sign in with OpenAI or Codex"
+                        onSelect={() =>
+                          selectProviderChoice(choice === "openai-signin" ? null : "openai-signin")
+                        }
+                      >
+                        <div className="space-y-2.5">
+                          {chatGptSelection ? (
+                            <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-1.5">
+                              <Check
+                                className="size-3.5 shrink-0 text-status-green"
+                                aria-hidden="true"
+                              />
+                              <Text variant="small" className="text-status-green">
+                                Connected and ready ({chatGptSelection.model}).
+                              </Text>
+                            </div>
+                          ) : null}
+                          <OnboardingOpenAiLogin
+                            available={
+                              openAiLoginProvider?.authMethods?.some(
+                                (method) => method.type === "oauth" && method.canLogin,
+                              ) === true
+                            }
+                            disabled={
+                              saving ||
+                              (inlineAuth.providerId === "openai" && inlineAuth.starting)
+                            }
+                            onConnect={() => {
+                              if (openAiLoginProvider) {
+                                void startInlineAuth(openAiLoginProvider, "oauth");
+                              }
+                            }}
+                          />
+                          {openAiLoginProvider && inlineAuth.providerId === openAiLoginProvider.id ? (
+                            <InlineBuiltinAuthBody
+                              modules={onboardingModules}
+                              provider={openAiLoginProvider}
+                              settings={effectiveSettings}
+                              authState={inlineAuth}
+                              onStart={(provider, method) => void startInlineAuth(provider, method)}
+                              onValueChange={(value) =>
+                                setInlineAuth((prev) => ({ ...prev, value }))
+                              }
+                              onRespond={(response) => void respondInlineAuth(response)}
+                              hideMethodList
+                            />
+                          ) : null}
+                          <div className="border-t border-separator pt-2.5">
+                            <onboardingModules.CodexProviderSettings layer="onboarding" compact />
+                          </div>
+                          {codexProvider && !availableChatModel(codexProvider, effectiveSettings) ? (
+                            <details className="rounded-control bg-popover p-2.5">
+                              <summary className="text-small-strong">
+                                Advanced model visibility
+                              </summary>
+                              <div className="mt-2">
+                                <onboardingModules.ProviderModelVisibility provider={codexProvider} />
+                              </div>
+                            </details>
+                          ) : null}
+                        </div>
+                      </ProviderChoiceCard>
+
+                      {antigravityProvider ? (
+                        <ProviderChoiceCard
+                          selected={builtinChoiceId === antigravityProvider.id}
+                          ready={isOnboardingBuiltinProviderReady(
+                            antigravityProvider,
+                            effectiveSettings,
+                          )}
+                          disabled={
+                            saving ||
+                            !canConfigureOnboardingBuiltinProvider(
+                              antigravityProvider,
+                              effectiveSettings,
+                            )
+                          }
+                          iconProviderId={antigravityProvider.id}
+                          title={antigravityProvider.label}
+                          description={onboardingBuiltinProviderSetupLabel(
+                            antigravityProvider,
+                            effectiveSettings,
+                          )}
+                          onSelect={() =>
+                            builtinChoiceId === antigravityProvider.id
+                              ? selectProviderChoice(null)
+                              : selectBuiltinProvider(antigravityProvider)
+                          }
+                        >
+                          <InlineBuiltinAuthBody
+                            modules={onboardingModules}
+                            provider={antigravityProvider}
+                            settings={effectiveSettings}
+                            authState={inlineAuth}
+                            onStart={(provider, method) => void startInlineAuth(provider, method)}
+                            onValueChange={(value) => setInlineAuth((prev) => ({ ...prev, value }))}
+                            onRespond={(response) => void respondInlineAuth(response)}
+                          />
+                        </ProviderChoiceCard>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* Group 2 — API Keys (BYOK) */}
+                  <div>
+                    <Text
+                      as="h3"
+                      variant="small-strong"
+                      color="tertiary"
+                      className="mb-1.5 block px-1"
+                    >
+                      API keys
+                    </Text>
+                    <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
+                      <ProviderChoiceCard
+                        selected={choice === "anthropic"}
+                        ready={
+                          validatedHosted?.choice === "anthropic" &&
+                          Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
+                        }
+                        disabled={saving}
+                        iconProviderId="anthropic"
+                        title="Anthropic API key"
+                        description="Use Claude with your API key"
+                        onSelect={() =>
+                          selectProviderChoice(choice === "anthropic" ? null : "anthropic")
+                        }
+                      >
+                        {renderHostedKeyControls("anthropic")}
+                      </ProviderChoiceCard>
+
+                      <ProviderChoiceCard
+                        selected={choice === "openai-key"}
+                        ready={
+                          validatedHosted?.choice === "openai-key" &&
+                          Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
+                        }
+                        disabled={saving}
+                        iconProviderId="openai"
+                        title="OpenAI API key"
+                        description="Use GPT models with your API key"
+                        onSelect={() =>
+                          selectProviderChoice(choice === "openai-key" ? null : "openai-key")
+                        }
+                      >
+                        {renderHostedKeyControls("openai-key")}
+                      </ProviderChoiceCard>
+
+                      {googleProvider ? (
+                        <ProviderChoiceCard
+                          selected={builtinChoiceId === googleProvider.id}
+                          ready={isOnboardingBuiltinProviderReady(
+                            googleProvider,
+                            effectiveSettings,
+                          )}
+                          disabled={
+                            saving ||
+                            !canConfigureOnboardingBuiltinProvider(googleProvider, effectiveSettings)
+                          }
+                          iconProviderId={googleProvider.id}
+                          title={googleProvider.label}
+                          description={onboardingBuiltinProviderSetupLabel(
+                            googleProvider,
+                            effectiveSettings,
+                          )}
+                          onSelect={() =>
+                            builtinChoiceId === googleProvider.id
+                              ? selectProviderChoice(null)
+                              : selectBuiltinProvider(googleProvider)
+                          }
+                        >
+                          <InlineBuiltinAuthBody
+                            modules={onboardingModules}
+                            provider={googleProvider}
+                            settings={effectiveSettings}
+                            authState={inlineAuth}
+                            onStart={(provider, method) => void startInlineAuth(provider, method)}
+                            onValueChange={(value) => setInlineAuth((prev) => ({ ...prev, value }))}
+                            onRespond={(response) => void respondInlineAuth(response)}
+                            onReviewGoogleChatAccess={openGoogleChatAccessDialog}
+                          />
+                        </ProviderChoiceCard>
+                      ) : null}
+
+                      {openRouterProvider ? (
+                        <ProviderChoiceCard
+                          selected={builtinChoiceId === openRouterProvider.id}
+                          ready={isOnboardingBuiltinProviderReady(
+                            openRouterProvider,
+                            effectiveSettings,
+                          )}
+                          disabled={
+                            saving ||
+                            !canConfigureOnboardingBuiltinProvider(
+                              openRouterProvider,
+                              effectiveSettings,
+                            )
+                          }
+                          iconProviderId={openRouterProvider.id}
+                          title={openRouterProvider.label}
+                          description={onboardingBuiltinProviderSetupLabel(
+                            openRouterProvider,
+                            effectiveSettings,
+                          )}
+                          onSelect={() =>
+                            builtinChoiceId === openRouterProvider.id
+                              ? selectProviderChoice(null)
+                              : selectBuiltinProvider(openRouterProvider)
+                          }
+                        >
+                          <InlineBuiltinAuthBody
+                            modules={onboardingModules}
+                            provider={openRouterProvider}
+                            settings={effectiveSettings}
+                            authState={inlineAuth}
+                            onStart={(provider, method) => void startInlineAuth(provider, method)}
+                            onValueChange={(value) => setInlineAuth((prev) => ({ ...prev, value }))}
+                            onRespond={(response) => void respondInlineAuth(response)}
+                          />
+                        </ProviderChoiceCard>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* Group 3 — Local & Private Models */}
+                  <div>
+                    <Text
+                      as="h3"
+                      variant="small-strong"
+                      color="tertiary"
+                      className="mb-1.5 block px-1"
+                    >
+                      Local &amp; private models
+                    </Text>
+                    <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
+                      <ProviderChoiceCard
+                        selected={choice === "lmstudio"}
+                        disabled={saving}
+                        iconProviderId="lmstudio"
+                        title="LM Studio"
+                        description="Use models running in LM Studio"
+                        onSelect={() =>
+                          selectProviderChoice(choice === "lmstudio" ? null : "lmstudio")
+                        }
+                      >
+                        {renderLocalDraftControls("lmstudio")}
+                      </ProviderChoiceCard>
+
+                      <ProviderChoiceCard
+                        selected={choice === "ollama"}
+                        disabled={saving}
+                        iconProviderId="ollama"
+                        title="Ollama"
+                        description="Use models running in Ollama"
+                        onSelect={() =>
+                          selectProviderChoice(choice === "ollama" ? null : "ollama")
+                        }
+                      >
+                        {renderLocalDraftControls("ollama")}
+                      </ProviderChoiceCard>
+                    </div>
+                  </div>
+
+                  {/* Group 4 — More providers & custom endpoints */}
+                  <div>
+                    <button
+                      data-onboarding-more-provider-trigger
+                      type="button"
+                      disabled={saving}
+                      aria-controls="onboarding-more-providers"
+                      aria-expanded={showMoreProviders}
+                      className="flex w-full items-center gap-2.5 rounded-button bg-well px-3 py-2 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-control"
+                      onClick={() => setShowMoreProviders((visible) => !visible)}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="grid size-7 shrink-0 place-items-center rounded-menu bg-popover text-secondary shadow-control"
+                      >
+                        <Blocks className="size-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <Text variant="small-strong" truncate className="block">
+                          More providers &amp; custom endpoints
+                        </Text>
+                        <Text variant="small" color="secondary" truncate className="block">
+                          {providers.isLoading
+                            ? "Loading provider catalog…"
+                            : selectedBuiltinProvider &&
+                                !featuredGroupBuiltinIds.has(selectedBuiltinProvider.id)
+                              ? `${selectedBuiltinProvider.label} selected`
+                              : "Tailscale, OpenAI-compatible servers, and additional providers"}
+                        </Text>
+                      </span>
+                      <ChevronDown
+                        aria-hidden="true"
+                        className={`size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard ${
+                          showMoreProviders ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+
+                    {showMoreProviders ? (
+                      <div
+                        id="onboarding-more-providers"
+                        data-onboarding-more-providers
+                        className="mt-2 space-y-2"
+                      >
+                        <Input
+                          aria-label="Search providers"
+                          placeholder="Search providers…"
+                          value={providerSearch}
+                          onChange={(event) => setProviderSearch(event.currentTarget.value)}
+                        />
+
+                        {providers.isLoading && moreProviders.length === 0 ? (
+                          <Text variant="small" color="secondary" className="block px-2 py-2">
+                            Loading provider catalog…
+                          </Text>
+                        ) : providers.isError && moreProviders.length === 0 ? (
+                          <div
+                            role="alert"
+                            className="flex items-center justify-between gap-3 rounded-card bg-well px-3 py-2"
+                          >
+                            <Text variant="small" color="secondary">
+                              Additional providers could not be loaded.
+                            </Text>
+                            <Button
+                              variant="filled"
+                              size="small"
+                              onClick={() => void providers.refetch()}
+                            >
+                              Try again
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
+                            {matchesSearch(["Tailscale custom model", "tailscale", "private"]) ? (
+                              <ProviderChoiceCard
+                                selected={choice === "tailscale"}
+                                disabled={saving}
+                                iconProviderId="tailscale"
+                                title="Tailscale custom model"
+                                description="Connect a private model server over your tailnet."
+                                onSelect={() =>
+                                  selectProviderChoice(choice === "tailscale" ? null : "tailscale")
+                                }
+                              >
+                                <div className="space-y-2.5">
+                                  <div className="flex items-center gap-2 max-[480px]:flex-col max-[480px]:items-stretch">
+                                    <Input
+                                      aria-label="Tailscale server URL"
+                                      className="flex-1"
+                                      disabled={saving || checkingServer}
+                                      value={baseUrl}
+                                      placeholder="http://model.tailnet.ts.net:11434/v1"
+                                      onChange={(event) => {
+                                        setBaseUrl(event.currentTarget.value);
+                                        setLocalServerModels(null);
+                                        setProviderError(null);
+                                      }}
+                                    />
+                                    <Button
+                                      size="small"
+                                      variant="muted"
+                                      disabled={saving || checkingServer || !baseUrl.trim()}
+                                      onClick={() => void checkEndpointServer("tailscale")}
+                                    >
+                                      {checkingServer ? "Checking…" : "Check server"}
+                                    </Button>
+                                  </div>
+                                  {localServerModels !== null ? (
+                                    <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2">
+                                      <Check
+                                        className="size-3.5 shrink-0 text-status-green"
+                                        aria-hidden="true"
+                                      />
+                                      <Text variant="small" className="text-status-green">
+                                        Server reachable — {localServerModels} model
+                                        {localServerModels === 1 ? "" : "s"} found.
+                                      </Text>
+                                    </div>
+                                  ) : null}
+                                </div>
+                              </ProviderChoiceCard>
+                            ) : null}
+
+                            {matchesSearch(["Other Custom Provider", "custom", "endpoint"]) ? (
+                              <ProviderChoiceCard
+                                selected={choice === "custom"}
+                                ready={Boolean(
+                                  savedCustomProvider &&
+                                    availableChatModel(savedCustomProvider, effectiveSettings),
+                                )}
+                                disabled={saving}
+                                title="Other Custom Provider"
+                                description="Connect any OpenAI- or Anthropic-compatible endpoint."
+                                onSelect={() => {
+                                  selectProviderChoice("custom");
+                                  openCustomProviderEditor();
+                                }}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <Text variant="small" color="secondary">
+                                    {savedCustomProvider
+                                      ? `${savedCustomProvider.label} ready (${savedCustomProvider.models.length} model${savedCustomProvider.models.length === 1 ? "" : "s"}).`
+                                      : "Configure your endpoint URL, credentials, and default model."}
+                                  </Text>
+                                  <Button
+                                    size="small"
+                                    variant="muted"
+                                    disabled={saving}
+                                    onClick={(event) =>
+                                      openCustomProviderEditor(event.currentTarget)
+                                    }
+                                  >
+                                    {savedCustomProvider ? "Edit…" : "Configure…"}
+                                  </Button>
+                                </div>
+                              </ProviderChoiceCard>
+                            ) : null}
+
+                            {filteredMoreBuiltins.map((provider) => {
+                              const canChoose = canConfigureOnboardingBuiltinProvider(
+                                provider,
+                                effectiveSettings,
+                              );
+                              const isSelected = builtinChoiceId === provider.id;
+                              return (
+                                <ProviderChoiceCard
+                                  key={provider.id}
+                                  selected={isSelected}
+                                  ready={isOnboardingBuiltinProviderReady(
+                                    provider,
+                                    effectiveSettings,
+                                  )}
+                                  disabled={!canChoose || saving}
+                                  iconProviderId={provider.id}
+                                  title={provider.label}
+                                  description={onboardingBuiltinProviderSetupLabel(
+                                    provider,
+                                    effectiveSettings,
+                                  )}
+                                  onSelect={() =>
+                                    isSelected
+                                      ? selectProviderChoice(null)
+                                      : selectBuiltinProvider(provider)
+                                  }
+                                >
+                                  <InlineBuiltinAuthBody
+                                    modules={onboardingModules}
+                                    provider={provider}
+                                    settings={effectiveSettings}
+                                    authState={inlineAuth}
+                                    onStart={(target, method) =>
+                                      void startInlineAuth(target, method)
+                                    }
+                                    onValueChange={(value) =>
+                                      setInlineAuth((prev) => ({ ...prev, value }))
+                                    }
+                                    onRespond={(response) => void respondInlineAuth(response)}
+                                    onReviewGoogleChatAccess={openGoogleChatAccessDialog}
+                                  />
+                                </ProviderChoiceCard>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {providerError ? (
+                    <div role="alert" className="rounded-card bg-status-red-surface px-3.5 py-2.5">
+                      <Text variant="small" color="status-red" className="block">
+                        {providerError}
+                      </Text>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {stateReady && step === "workspace" ? (
+                <div className="space-y-5">
+                  <div>
+                    <Text
+                      as="h2"
+                      tabIndex={-1}
+                      variant="heading1"
+                      className="block text-heading2 outline-none"
+                    >
+                      Project folder &amp; safety
+                    </Text>
+                    <Text as="p" variant="small" color="secondary" className="mt-1 block">
+                      Configure your starter chat. Future folders follow Settings → Approvals unless
+                      customized.
+                    </Text>
+                  </div>
+
+                  {providerSkipped && !selectedChoiceReady ? (
+                    <div role="status" className="rounded-card bg-well px-3.5 py-2.5">
+                      <Text variant="small" color="secondary" className="block">
+                        Provider setup skipped — connect a provider anytime in Settings → Providers.
+                      </Text>
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-1.5">
+                    <Text variant="small-strong" className="block">
+                      Project folder (optional)
+                    </Text>
+                    <div className="flex items-center justify-between gap-3 rounded-card bg-well px-3.5 py-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <FolderOpen
+                          className="size-4.5 shrink-0 text-secondary"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0">
+                          {pickedWorkspace ? (
+                            <>
+                              <Text variant="small-strong" truncate className="block">
+                                {pickedWorkspace.name}
+                              </Text>
+                              {pickedWorkspace.folderPath ? (
+                                <Text
+                                  variant="small"
+                                  color="tertiary"
+                                  truncate
+                                  className="mt-0.5 block"
+                                >
+                                  {pickedWorkspace.folderPath}
+                                </Text>
+                              ) : null}
+                            </>
+                          ) : (
+                            <Text variant="small" color="secondary" className="block">
+                              No folder selected (general chat)
+                            </Text>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {pickedWorkspace ? (
+                          <>
+                            <Button
+                              size="small"
+                              variant="muted"
+                              disabled={saving || pickingFolder}
+                              onClick={() => void chooseProjectFolder()}
+                            >
+                              Change…
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="transparent"
+                              disabled={saving || pickingFolder}
+                              onClick={() => setPickedWorkspace(null)}
+                            >
+                              Clear
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            size="small"
+                            variant="muted"
+                            disabled={saving || pickingFolder}
+                            onClick={() => void chooseProjectFolder()}
+                          >
+                            Choose folder…
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Text variant="small-strong" className="block">
+                      Starter workspace approvals
+                    </Text>
+                    <div
+                      role="radiogroup"
+                      aria-label="Starter workspace approvals"
+                      className="space-y-2"
+                    >
+                      {safetyOptions.map((item, safetyIndex) => {
+                        const checked = effectiveSafetyChoice === item.value;
+                        const choose = (value: StarterWorkspaceSafetyChoice) => {
+                          setSafetyChoice(value);
+                          setSafetyTouched(true);
+                        };
+                        return (
+                          <button
+                            key={item.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={checked}
+                            disabled={saving}
+                            tabIndex={checked ? 0 : -1}
+                            className={`flex w-full items-start gap-3 rounded-control px-3.5 py-3 text-left outline-none transition-colors duration-(--motion-duration) ease-standard ${
+                              checked ? "bg-control" : "bg-well hover:bg-control"
+                            }`}
+                            onClick={() => choose(item.value)}
+                            onKeyDown={(event) =>
+                              handleRadioNavigation(event, safetyIndex, safetyOptions, choose)
+                            }
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`mt-0.5 grid size-4 shrink-0 place-items-center rounded-pill ${
+                                checked ? "bg-fill-accent" : "border border-field bg-popover"
+                              }`}
+                            >
+                              {checked ? (
+                                <span className="size-1.5 rounded-pill bg-fill-accent-foreground" />
+                              ) : null}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center gap-2">
+                                <Text variant="small-strong">{item.label}</Text>
+                                {item.recommended ? <Badge>Recommended</Badge> : null}
+                              </span>
+                              <Text
+                                variant="small"
+                                color="secondary"
+                                className="mt-0.5 block leading-5"
+                              >
+                                {item.description}
+                              </Text>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {effectiveSafetyChoice === "never" ? (
+                      <div
+                        role="note"
+                        className="flex items-start gap-2.5 rounded-card bg-status-warning-surface px-3.5 py-2.5 text-status-warning"
+                      >
+                        <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                        <Text variant="small" className="block leading-5 text-status-warning">
+                          In this starter workspace Aiden won’t ask first, even before a purchase
+                          or the first use of your {computerNoun}. Your other workspaces and your
+                          Bots follow Settings → Approvals.
+                        </Text>
+                      </div>
+                    ) : null}
+
+                    {botAccessDisclosure === "full" ? (
+                      <Text as="p" variant="small" color="tertiary" className="leading-5">
+                        Bots you make start with Full access: they can use your files, apps and
+                        the web as you can. Start using Aiden accepts this; you can narrow a Bot’s
+                        access any time in its Settings tab.
+                      </Text>
+                    ) : botAccessDisclosure === "review-first" ? (
+                      <Text as="p" variant="small" color="tertiary" className="leading-5">
+                        {BOT_REVIEW_FIRST_KEPT}
+                      </Text>
+                    ) : botAccessDisclosure === "unknown" ? (
+                      <Text as="p" variant="small" color="tertiary" className="leading-5">
+                        You can choose what a Bot may reach any time in its Settings tab.
+                      </Text>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+              </div>
+            </div>
+
+            <footer
+              data-onboarding-footer
+              className="flex shrink-0 items-center justify-between gap-3 px-1 pt-3"
+            >
+              <div>
+                {index > 0 ? (
+                  <Button
+                    variant="transparent"
+                    disabled={!stateReady || saving}
+                    onClick={() => {
+                      cancelActiveAuthSession();
+                      setIndex((value) => Math.max(0, value - 1));
+                    }}
+                  >
+                    <ChevronLeft className="size-4" aria-hidden="true" /> Back
+                  </Button>
+                ) : null}
+              </div>
+              <div className="flex min-w-0 items-center gap-3">
+                {nextBlockedReason ? (
+                  <Text
+                    id="onboarding-next-blocked-reason"
+                    variant="small"
+                    color="secondary"
+                    className="min-w-0 text-right max-[520px]:hidden"
+                  >
+                    {nextBlockedReason}
+                  </Text>
+                ) : null}
                 <Button
-                  className="mt-2"
-                  size="small"
-                  variant="filled"
-                  onClick={() => void loadOnboarding()}
+                  ref={continueRef}
+                  variant="accent"
+                  pressFeedback
+                  disabled={
+                    !stateReady || !canContinue || saving || (step === "workspace" && pickingFolder)
+                  }
+                  aria-describedby={
+                    nextBlockedReason ? "onboarding-next-blocked-reason" : undefined
+                  }
+                  onClick={() => void next()}
                 >
-                  Try again
+                  {primaryButtonLabel} <ChevronRight className="size-4" aria-hidden="true" />
                 </Button>
               </div>
-            ) : null}
-            {!stateReady && !onboardingLoadError ? (
-              <div className="grid min-h-48 place-items-center" role="status" aria-live="polite">
-                <div className="flex items-center gap-2 text-secondary">
-                  <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
-                  <Text variant="small" color="secondary">
-                    Checking setup…
-                  </Text>
-                </div>
-              </div>
-            ) : null}
-            {stateReady && step === "profile" ? (
-              <div className="max-w-md">
-                <div className="flex items-start gap-3">
-                  <UserRound className="mt-0.5 size-5 shrink-0 text-accent-text" />
-                  <div>
-                    <Text
-                      as="h2"
-                      tabIndex={-1}
-                      variant="heading1"
-                      className="block text-heading2 outline-none"
-                    >
-                      What should Aiden call you?
-                    </Text>
-                    <Text as="p" variant="small" color="secondary" className="mt-1.5 block">
-                      This personalizes your profile and model context on this device.
-                    </Text>
-                  </div>
-                </div>
-                <label className="mt-6 block">
-                  <Text variant="small-strong">Name</Text>
-                  <Input
-                    className="mt-2 h-10"
-                    disabled={saving}
-                    value={name}
-                    maxLength={80}
-                    placeholder="Your name"
-                    onChange={(event) => setName(event.currentTarget.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void next();
-                    }}
-                  />
-                </label>
-                <div className="mt-4 flex items-center gap-2 text-secondary">
-                  <Lock className="size-4 text-accent-text" />
-                  <Text variant="small" color="secondary">
-                    Stored privately on this device.
-                  </Text>
-                </div>
-              </div>
-            ) : null}
-
-            {stateReady && step === "provider" ? (
-              <div>
-                <div className="flex items-start gap-3">
-                  <Network className="mt-0.5 size-5 shrink-0 text-accent-text" />
-                  <div>
-                    <Text
-                      as="h2"
-                      tabIndex={-1}
-                      variant="heading1"
-                      className="block text-heading2 outline-none"
-                    >
-                      Connect your AI
-                    </Text>
-                    <Text as="p" variant="small" color="secondary" className="mt-1.5 block">
-                      Choose something you already use.
-                    </Text>
-                  </div>
-                </div>
-                <div className="mt-4 grid gap-3">
-                  {connected ? <div role="status" className="rounded-card bg-well p-4">
-                    <Text variant="strong">{connected.label} is ready for chat</Text>
-                    <Text as="p" variant="small" color="secondary">{connected.model}</Text>
-                    <Button size="small" variant="transparent" disabled={saving} onClick={() => { setRoute(null); setConnected(null); }}>Choose another connection</Button>
-                  </div> : <>
-                    {providers.isLoading ? <Text role="status">Loading providers…</Text> : providers.isError ?
-                      <div role="alert">Couldn’t load providers. <Button onClick={() => void providers.refetch()}>Try again</Button></div> : <>
-                      {settings.data && existingConnections.map(p => availableChatModel(p, settings.data) ?
-                        <Button key={p.id} variant="filled" disabled={saving} onClick={() => void confirmExisting(p)}>Use this connection: {p.label}</Button> :
-                        <Button key={p.id} variant="filled" disabled={saving} onClick={e => repairConnection(p, e.currentTarget)}>
-                          {needsGoogleChatAccess(p) ? "Review chat access" : "Finish connection"}: {p.label}
-                        </Button>)}
-                      {codexProvider && availableChatModel(codexProvider, settings.data) &&
-                        <Button variant="filled" disabled={saving} onClick={() => void confirmExisting(codexProvider)}>Use this connection: ChatGPT / Codex</Button>}
-                      {onboardingModules ? (
-                        <onboardingModules.GuidedProviderChooser providers={providers.data ?? []} disabled={saving} onChoose={chooseConnection} onBack={() => { attempt.current++; setRoute(null); setProviderError(null); }} />
-                      ) : null}
-                    </>}
-                    {route?.kind === "codex" && onboardingModules && <div className="grid gap-2">
-                      <onboardingModules.CodexProviderSettings layer="onboarding" />
-                      {codexProvider && !availableChatModel(codexProvider, settings.data) && <details className="rounded-card bg-well p-3">
-                        <summary>Advanced model visibility</summary><onboardingModules.ProviderModelVisibility provider={codexProvider} />
-                      </details>}
-                    </div>}
-                  </>}
-                </div>
-                {providerError ? (
-                  <Text role="alert" variant="small" color="status-red" className="mt-3 block">
-                    {providerError}
-                  </Text>
-                ) : null}
-              </div>
-            ) : null}
-
-            {stateReady && step === "tour" ? (
-              <div>
-                {providerSkipped ? (
-                  <div className="mb-4 rounded-card bg-well px-4 py-3">
-                    <Text variant="small-strong" className="block">
-                      Provider setup skipped
-                    </Text>
-                    <Text variant="small" color="secondary" className="mt-1 block">
-                      Add one anytime from Settings → Providers.
-                    </Text>
-                  </div>
-                ) : null}
-                <div className="flex items-start gap-3">
-                  <Check className="mt-0.5 size-5 shrink-0 text-accent-text" />
-                  <div>
-                    <Text
-                      as="h2"
-                      tabIndex={-1}
-                      variant="heading1"
-                      className="block text-heading2 outline-none"
-                    >
-                      Finish setup
-                    </Text>
-                  </div>
-                </div>
-                <UsageDataOnboardingRow onDisplay={setUsageShownEnabled} />
-                {firstBotShown && OnboardingBotsStep ? (
-                  <OnboardingBotsStep onBusyChange={setCreatingBot} onReady={(bot, access) => void finishBotsStep(bot.id, access)} />
-                ) : null}
-                <details className="mt-3 rounded-card bg-well px-4 py-3">
-                  <summary className="text-small-strong">Explore Aiden’s features</summary>
-                  {OnboardingFeatureGallery ? (
-                    <OnboardingFeatureGallery features={visibleFeatureBentos} platform={capabilities.platform} />
-                  ) : null}
-                </details>
-                <details className="mt-3 rounded-card bg-well px-4 py-3">
-                  <summary className="text-small-strong">Other features and privacy</summary>
-                    <Text as="p" variant="small" color="tertiary" className="mt-1 block">
-                      Phone and tablet access starts off. After setup, choose Connect a device in
-                      Settings → Connections; Aiden must stay running, and Tailscale is
-                      optional. Paired computers can switch between verified local-network and Tailscale
-                      routes. If delivery is uncertain, review the saved request before choosing Retry.
-                    </Text>
-                <Text as="p" variant="small" color="secondary" className="mt-3 max-w-2xl leading-5" data-onboarding-tts-privacy>
-                  Read aloud is separate and off by default. Configure it later in Settings → Voice & Speech → Text to Speech.
-                  Pressing the speaker sends the latest response text to Google, even for local-model replies;
-                  Google charges may apply. Paired phones and tablets use this {localComputerNoun(capabilities.platform)}’s setup;
-                  they cannot enable or configure Read aloud themselves. This setup screen does not send speech requests.
-                </Text>
-                <Text as="p" variant="small" color="secondary" className="mt-3 max-w-2xl leading-5">
-                  Settings → Context & Limits also offers optional prompt cache warming. It is off by default;
-                  enabling it allows paid refresh requests during active Aiden Agent chats when estimated savings justify the cost.
-                </Text>
-                <Text as="p" variant="small" color="secondary" className="mt-3 max-w-2xl leading-5">
-                  Image generation uses its own keys, added later in Settings → Image Generation. The connection you
-                  choose here is never used for images.
-                </Text>
-                </details>
-              </div>
-            ) : null}
-          </main>
-
-          <footer
-            data-onboarding-footer
-            className="flex shrink-0 items-center justify-between border-t border-separator px-6 py-4 max-[520px]:px-4"
-          >
-            <Button
-              variant="transparent"
-              disabled={!stateReady || index === 0 || saving || creatingBot}
-              onClick={() => { attempt.current++; setRoute(null); setIndex(value => Math.max(0, value - 1)); }}
-            >
-              <ChevronLeft /> Back
-            </Button>
-            <div className="flex min-w-0 items-center gap-3">
-              {(step !== "provider" || connected) && <Button ref={continueRef} variant="accent" pressFeedback
-                disabled={!canContinue || saving || creatingBot} onClick={() => void next()}>
-                {step === "tour" ? "Start using Aiden" : step === "provider" ? "Continue setup" : "Next"} <ChevronRight />
-              </Button>}
-            </div>
-          </footer>
-        </div>
+            </footer>
+          </div>
+        </main>
       </section>
+
       {onboardingModules && customProvider ? (
         <onboardingModules.ProviderEditor
           provider={customProvider}
@@ -777,61 +3293,75 @@ export function OnboardingFlow({
           open
           layer="onboarding"
           requireReady
-          onOpenChange={(open) => {
-            if (!open) setCustomProvider(null);
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setCustomProvider(null);
           }}
           onSaved={async () => {
             const refreshed = await providersApi.list();
             queryClient.setQueryData(queryKeys.providers, refreshed);
+            const currentSettings = await readCurrentSettings();
             const ready = refreshed.find((provider) => provider.id === customProvider.id);
-            if (!ready) throw new Error("Couldn’t read the saved connection.");
-            await confirmConnection(ready);
+            const model = ready ? availableChatModel(ready, currentSettings) : undefined;
+            if (!ready || !model) {
+              throw new Error(
+                "This connection has no available chat model. Choose an available default model before continuing.",
+              );
+            }
+            setSavedCustomProvider(ready);
+            persistAndSeedModel(ready.id, model);
+            await completeProviderStep(ready.id);
           }}
         />
       ) : null}
-      {onboardingModules && route?.kind === "local" && <onboardingModules.LocalProviderDialog returnFocus={returnFocus} runtime={route.runtime} layer="onboarding" onSaved={confirmConnection}
-        onClose={() => setRoute(null)} onEdit={() => {
-          const existing = providers.data?.find(p => p.id === `custom:${route.runtime}`);
-          setCustomProvider(existing ?? { ...localProviderDraft(route.runtime), hasKey: false });
-          setRoute(null);
-        }} />}
-      {onboardingModules && googleScope && <onboardingModules.GeminiVoiceSetupDialog open layer="onboarding" activatesVoice={false} returnFocus={returnFocus}
-        scope={googleScope} hasKey={existingConnections.some(p => p.id === "google" && p.hasKey)} busy={saving} error={providerError} provider={existingConnections.find(p => p.id === "google")}
-        onScopeChange={setGoogleScope} onOpenChange={open => { if (!open) setGoogleScope(null); }}
-        onConfirm={async () => {
-          if (savingRef.current) return;
-          savingRef.current = true; setSaving(true); setProviderError(null);
-          try {
-            queryClient.setQueryData(queryKeys.settings, await settingsApi.setGeminiUsageScope(googleScope));
-            if (googleScope === "models_and_transcription") {
-              const refreshed = await providersApi.list();
-              queryClient.setQueryData(queryKeys.providers, refreshed);
-              const google = refreshed.find(provider => provider.id === "google");
-              if (!google) throw new Error("Couldn’t read the saved Google connection.");
-              await confirmConnection(google);
+
+      {onboardingModules && googleScope ? (
+        <onboardingModules.GeminiVoiceSetupDialog
+          open
+          layer="onboarding"
+          activatesVoice={false}
+          returnFocus={returnFocus}
+          scope={googleScope}
+          hasKey={Boolean(googleProvider?.hasKey)}
+          busy={saving}
+          error={providerError}
+          provider={googleProvider}
+          onScopeChange={setGoogleScope}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setGoogleScope(null);
+          }}
+          onConfirm={async () => {
+            if (savingRef.current) return;
+            savingRef.current = true;
+            setSaving(true);
+            setProviderError(null);
+            try {
+              const updatedSettings = await settingsApi.setGeminiUsageScope(googleScope);
+              queryClient.setQueryData(queryKeys.settings, updatedSettings);
+              if (googleScope === "models_and_transcription") {
+                const refreshed = await providersApi.list();
+                queryClient.setQueryData(queryKeys.providers, refreshed);
+                const google = refreshed.find((provider) => provider.id === "google");
+                const model = google ? availableChatModel(google, updatedSettings) : undefined;
+                if (!google || !model) {
+                  throw new Error(
+                    "This connection has no available chat model. Check model visibility in Settings → Providers.",
+                  );
+                }
+                persistAndSeedModel(google.id, model);
+                await completeProviderStep(google.id);
+              }
+              setGoogleScope(null);
+            } catch (cause) {
+              setProviderError(
+                cause instanceof Error ? cause.message : "Couldn’t save Google chat access.",
+              );
+            } finally {
+              savingRef.current = false;
+              setSaving(false);
             }
-            setGoogleScope(null);
-          } catch (cause) { setProviderError(cause instanceof Error ? cause.message : "Couldn’t save Google chat access."); }
-          finally { savingRef.current = false; setSaving(false); }
-        }} />}
-      {onboardingModules && keyId && <onboardingModules.ProviderKeyDialog returnFocus={returnFocus} id={keyId} layer="onboarding" onSaved={confirmConnection} onClose={() => setRoute(null)} />}
-      {onboardingModules && builtin && !keyId && route?.kind === "builtin" && <onboardingModules.BuiltinProviderEditor
-        returnFocus={returnFocus} provider={builtin} method={route.method} open layer="onboarding"
-        onOpenChange={nextOpen => { if (!nextOpen && attempt.current === routeAttempt) { attempt.current++; setRoute(null); } }}
-        onSaved={async () => {
-          const refreshed = await providersApi.list();
-          queryClient.setQueryData(queryKeys.providers, refreshed);
-          const ready = refreshed.find(p => p.id === builtin.id);
-          if (!ready) throw new Error("Couldn’t read the saved connection.");
-          const currentSettings = await settingsApi.get();
-          if (routeAttempt !== attempt.current) return;
-          if (ready.id === "google" && currentSettings.geminiUsageScope === "transcription_only") {
-            setRoute(null);
-            setGoogleScope("transcription_only");
-            return;
-          }
-          await confirmConnection(ready);
-        }} />}
+          }}
+        />
+      ) : null}
     </OnboardingDialogShell>
   );
 }

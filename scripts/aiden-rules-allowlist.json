@@ -71,7 +71,6 @@
   {"rule":"no-source-grep-test","file":"renderer/components/composer.test.tsx","reason":"legacy; replace with behavioral test"},
   {"rule":"no-source-grep-test","file":"renderer/components/environment-subagents-contract.test.ts","reason":"legacy; replace with behavioral test"},
   {"rule":"no-source-grep-test","file":"renderer/components/interface-polish.test.tsx","reason":"legacy; replace with behavioral test"},
-  {"rule":"no-source-grep-test","file":"renderer/components/onboarding-flow.test.tsx","reason":"legacy; replace with behavioral test"},
   {"rule":"no-source-grep-test","file":"renderer/components/scheduled-task-editor.test.tsx","reason":"legacy; replace with behavioral test"},
   {"rule":"no-source-grep-test","file":"renderer/components/settings/about-settings.test.tsx","reason":"legacy; replace with behavioral test"},
   {"rule":"no-source-grep-test","file":"renderer/components/settings/diagnostics-settings.test.tsx","reason":"legacy; replace with behavioral test"},

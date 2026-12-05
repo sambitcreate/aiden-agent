@@ -2,10 +2,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ElectronApplication, Locator, Page } from "@playwright/test";
 import {
-  E2E_PROFILE_NAME,
   expect,
   finishLmStudioOnboarding,
-  connectOnboardingLmStudio,
   test,
   waitForToastsToClear,
 } from "./fixtures";
@@ -157,9 +155,7 @@ test.describe("Aiden title bar during setup", () => {
   test("the window controls stay on top of setup's own dialogs", async ({ aiden }) => {
     const { app, page } = aiden;
     const onboarding = page.locator('section[aria-label="Set up Aiden"]');
-    await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-    await onboarding.getByRole("button", { name: /^Next/u }).click();
-    await connectOnboardingLmStudio(onboarding);
+    await expect(onboarding.getByRole("heading", { name: "Welcome to Aiden" })).toBeVisible();
     await onboarding.getByRole("button", { name: "What’s sent" }).click();
     const sheet = page.getByRole("dialog", { name: "What’s sent" });
     await expect(sheet).toBeVisible();
