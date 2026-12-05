@@ -7,6 +7,12 @@ interface AttentionEntry {
   kind: ChatAttentionKind;
 }
 
+interface BackgroundAttentionEntry {
+  runId: string;
+  chatId: string;
+  kind: ChatAttentionKind;
+}
+
 /**
  * Projects stream ownership into a small per-chat activity signal. Stream ids
  * make begin/settle idempotent while counts keep the contract safe if Aiden
@@ -21,7 +27,10 @@ interface AttentionEntry {
 export class ChatActivityRegistry {
   private readonly streamChatIds = new Map<string, string>();
   private readonly activeStreamCounts = new Map<string, number>();
+  private readonly backgroundRunChatIds = new Map<string, string>();
+  private readonly activeBackgroundRunCounts = new Map<string, number>();
   private readonly attention = new Map<string, AttentionEntry>();
+  private readonly backgroundAttention = new Map<string, BackgroundAttentionEntry>();
   private revision = 0;
 
   constructor(private readonly onChange: (snapshot: ChatActivitySnapshot) => void) {}
@@ -58,6 +67,83 @@ export class ChatActivityRegistry {
     this.publish();
   }
 
+  /** Record a background subagent run working on an otherwise idle chat. */
+  beginBackgroundSubagent(runId: string, chatId: string): void {
+    const existingChatId = this.backgroundRunChatIds.get(runId);
+    if (existingChatId === chatId) return;
+    if (existingChatId !== undefined) this.settleBackgroundSubagent(runId);
+    this.backgroundRunChatIds.set(runId, chatId);
+    const count = this.activeBackgroundRunCounts.get(chatId) ?? 0;
+    this.activeBackgroundRunCounts.set(chatId, count + 1);
+    if (count === 0) this.publish();
+  }
+
+  /** Clear a background subagent run once it reaches a terminal state. */
+  settleBackgroundSubagent(runId: string): void {
+    let attentionChanged = false;
+    for (const [promptId, entry] of this.backgroundAttention) {
+      if (entry.runId !== runId) continue;
+      this.backgroundAttention.delete(promptId);
+      attentionChanged = true;
+    }
+    const chatId = this.backgroundRunChatIds.get(runId);
+    if (chatId === undefined) {
+      if (attentionChanged) this.publish();
+      return;
+    }
+    this.backgroundRunChatIds.delete(runId);
+    const count = this.activeBackgroundRunCounts.get(chatId) ?? 0;
+    if (count > 1) {
+      this.activeBackgroundRunCounts.set(chatId, count - 1);
+      if (attentionChanged) this.publish();
+      return;
+    }
+    this.activeBackgroundRunCounts.delete(chatId);
+    this.publish();
+  }
+
+  /** Clear all background subagent activity for a deleted chat. */
+  settleBackgroundSubagentsForChat(chatId: string): void {
+    let removed = false;
+    for (const [promptId, entry] of this.backgroundAttention) {
+      if (entry.chatId === chatId) {
+        this.backgroundAttention.delete(promptId);
+        removed = true;
+      }
+    }
+    for (const [runId, trackedChatId] of this.backgroundRunChatIds) {
+      if (trackedChatId === chatId) {
+        this.backgroundRunChatIds.delete(runId);
+        removed = true;
+      }
+    }
+    if (this.activeBackgroundRunCounts.delete(chatId) || removed) {
+      this.publish();
+    }
+  }
+
+  /** Record a prompt raised by a subagent (including background runs on idle chats). */
+  requestBackgroundAttention(
+    promptId: string,
+    runId: string,
+    chatId: string,
+    kind: ChatAttentionKind,
+  ): void {
+    const existing = this.backgroundAttention.get(promptId);
+    if (existing?.runId === runId && existing.chatId === chatId && existing.kind === kind) return;
+    const before = this.attentionKey();
+    this.backgroundAttention.set(promptId, { runId, chatId, kind });
+    if (this.attentionKey() !== before) this.publish();
+  }
+
+  /** Withdraw a subagent prompt once answered, timed out, or cancelled. */
+  resolveBackgroundAttention(promptId: string): void {
+    if (!this.backgroundAttention.has(promptId)) return;
+    const before = this.attentionKey();
+    this.backgroundAttention.delete(promptId);
+    if (this.attentionKey() !== before) this.publish();
+  }
+
   /** Record a prompt that is now waiting on the user. */
   requestAttention(promptId: string, streamId: string, kind: ChatAttentionKind): void {
     if (!this.streamChatIds.has(streamId)) return;
@@ -92,9 +178,15 @@ export class ChatActivityRegistry {
       if (chatId === undefined) continue;
       (entry.kind === "approval" ? approval : input).add(chatId);
     }
+    for (const entry of this.backgroundAttention.values()) {
+      (entry.kind === "approval" ? approval : input).add(entry.chatId);
+    }
     return {
       revision: this.revision,
       activeChatIds: [...this.activeStreamCounts.keys()],
+      ...(this.activeBackgroundRunCounts.size > 0
+        ? { backgroundSubagentChatIds: [...this.activeBackgroundRunCounts.keys()] }
+        : {}),
       ...(approval.size > 0 ? { approvalChatIds: [...approval] } : {}),
       ...(input.size > 0 ? { inputChatIds: [...input] } : {}),
     };

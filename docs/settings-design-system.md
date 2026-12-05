@@ -1,13 +1,17 @@
 # Settings design system
 
-Settings adapts the Appearance page and the desktop UI references in `chatgpt-desktop-ui-inspiration.md` and `chatgpt-ui-element-specimen.html`.
+Settings adapts the Appearance page and follows [`DESIGN.md`](../DESIGN.md) and [`docs/design-guide.md`](design-guide.md), with historical interaction inspiration from `chatgpt-desktop-ui-inspiration.md` and `chatgpt-ui-element-specimen.html`.
 
 ## Composition
 
 - `SettingsPage` owns the page heading and description. Destinations with their own header/actions use `settings-page-heading` and suppress the wrapper heading. Keep one destination heading; group titles describe a distinct group rather than repeating the page title.
-- `FieldSet` supplies `settings-group`, `settings-group-title`, and `settings-group-card`. Existing custom connection lists use `settings-card` for the same surface.
-- `Field` supplies a label/description group, inset separator, and `settings-field-control`. Default rows put controls at the right; vertical rows suit editors, lists, previews, and complex forms. Direct switches retain a trailing column even on narrow windows.
-- Use the shared Button, Switch, Input, Select, and other control primitives. Inputs keep their resting border and use background/caret focus states. Non-text controls retain a neutral `--focus-ring` outline.
+- `FieldSet` supplies `settings-group`, `settings-group-title`, and `settings-group-card` inside an `@container` context with `overflow-visible` so focus rings never clip. Existing custom connection lists use `settings-card` for the same surface.
+- `Field` supplies a label/description group, inset separator, and `settings-field-control`. Default rows put controls at the right and stack via `@max-[540px]:` container queries (never viewport `sm:` / `max-[540px]:` breakpoints); vertical rows suit editors, lists, previews, and complex forms. Direct switches retain a trailing column even on narrow panes.
+- Use the shared `Button`, `Switch`, `Input`, `Select`, `RadioChoiceCard`, `FieldRowButton`, `ListSearchField`, and `Badge` primitives:
+  - **`RadioChoiceCard`** (`renderer/components/ui.tsx`) is the canonical borderless radio choice card (`bg-list-selection` fill, `RadioGroupItem`, zero decorative borders).
+  - **`FieldRowButton`** (`renderer/components/ui.tsx`) is the canonical full-width interactive card row with inset keyboard focus (`[--keyboard-focus-offset:-2px]`) and `hover:bg-list-hover`.
+  - **`ListSearchField`** (`renderer/components/list-search-field.tsx`) is the canonical Settings search bar (`bg-input focus-within:bg-control`, borderless filled polarity, `fullWidth`, `clearable`, `@max-[540px]:` stacking).
+- Inputs keep their resting border and use background/caret focus states. Non-text controls retain a neutral `--focus-ring` outline.
 
 ## Pages and tabs
 
@@ -201,3 +205,11 @@ for that run; the next idle transition restores the saved default. Unsupported
 Steer uses the Queue affordance. Shift+Enter and idle sends are unchanged. These
 preferences apply to desktop viewers/composers; native phones and the CLI keep
 their existing local behavior, with no Remote wire change.
+
+## Subagents
+
+Settings → Models & Context → Subagents is a two-tab page (both tabs wrapped in `<LiveGuard guard="you">`, `Users` sidebar icon, zero `models.dev` calls, zero brain icons):
+
+- **Models & Scope** (section `subagentModels`, `renderer/components/settings/subagent-models-settings.tsx`): grouped `FieldSet`/`Field` cards for **Defaults** (default model, default effort, `Allow costlier models` switch), **Roles** (4 built-in roles plus approved C1 custom agents, each with model selector, effort selector, and `Lock` switch), **Allowed models** (borderless `RadioGroup` with `All connected models` vs `Only matching patterns` supporting `*`-only globs, `"inherit"`, `"slider"`, and `Strict mode` switch — resting border unchanged on text-input focus), and a collapsed **Advanced** `SettingsDisclosure` (`Verify response model IDs` switch and exact case-sensitive `modelResponseAliases` list). Changes save immediately through `settings:setSubagentModels` with optimistic update, rollback on failure, and an **Undo** toast action.
+- **Watchdog & Verification** (section `subagentWatchdog`, `renderer/components/settings/subagent-watchdog-settings.tsx`, wrapped in `<LiveGuard guard="you">`): grouped `FieldSet`/`Field` cards for **Deterministic verification** (`Workspace LSP pre-pass` switch, default on), **Second-model subagent watchdog** (`Enable second-model watchdog` default off, connected non-ACP model selector with zero `models.dev` calls, reasoning effort selector, borderless `RadioGroup` cadence `boundary` vs `mid_run` with numeric committed-tool-call interval input, and `Fail closed if watchdog is unavailable` switch), and **Trusted workspace WATCHDOG.md guidance** with `ApprovalCodeWell` exact-SHA-256 inspection/approval dialog and Revoke action. Saves immediately through `settings:setSubagentWatchdog` with an **Undo** toast action.
+- **Agents** (section `subagents`, `renderer/components/settings/subagent-agents-settings.tsx`): displays Built-in roles, User agents (`~/.aiden/agents/*.md`), and per-workspace Project agents (`<workspace>/.aiden/agents/*.md`) in grouped `FieldSet`/`Field` cards using soft-fill `Badge` states (`Built-in`, `Approved`, `Waiting for approval`, `Changed`, `Invalid`, and `Shadows built-in` with no colored borders). Pressing **Review & approve** or **Re-approve** opens a `Dialog` with `ApprovalCodeWell` blocks showing the parsed frontmatter, exact canonical SHA-256 digest, and prompt body; confirming submits that exact `expectedDigest` to `subagents:agents:approve` for disk-backed TOCTOU verification. Approved project agents and built-in shadows offer **Revoke** (`subagents:agents:revoke`).

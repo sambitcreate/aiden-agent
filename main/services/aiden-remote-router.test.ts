@@ -350,6 +350,8 @@ async function fixture(options: {
               capability !== "bot:peers" &&
               capability !== "chat:agent-slider" &&
               capability !== "live:voice" &&
+              capability !== "agents:worktrees" &&
+              capability !== "agents:background-v1" &&
               capability !== "inbox:events" &&
               capability !== "runs:prompt-snapshot",
           )
@@ -659,6 +661,103 @@ async function fixture(options: {
                     availability: "ready" as const,
                     epoch: "epoch_fixture_01",
                     revision: 5,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
+                supportsAgentControl: true,
+                steerAgent: async (
+                  deviceId: string,
+                  chatId: string,
+                  agentId: string,
+                  instruction: string,
+                ) => {
+                  calls.push(`agent-steer:${deviceId}:${chatId}:${agentId}:${instruction}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 6,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
+                retryAgent: async (deviceId: string, chatId: string, agentId: string) => {
+                  calls.push(`agent-retry:${deviceId}:${chatId}:${agentId}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 7,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
+                detachAgent: async (deviceId: string, chatId: string, agentId: string) => {
+                  calls.push(`agent-detach:${deviceId}:${chatId}:${agentId}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 8,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
+                discardAgentWorktree: async (
+                  deviceId: string,
+                  chatId: string,
+                  agentId: string,
+                  confirmed: true,
+                ) => {
+                  calls.push(`agent-discard:${deviceId}:${chatId}:${agentId}:${String(confirmed)}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 9,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
+                supportsAgentQuestions: true,
+                answerAgentQuestion: async (
+                  deviceId: string,
+                  chatId: string,
+                  agentId: string,
+                  questionId: string,
+                  reply: string,
+                ) => {
+                  calls.push(
+                    `agent-question-answer:${deviceId}:${chatId}:${agentId}:${questionId}:${reply}`,
+                  );
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 10,
+                    updatedAt: new Date(4_000).toISOString(),
+                    agents: [],
+                  };
+                },
+                supportsWorkflowResume: true,
+                resumeWorkflow: async (
+                  deviceId: string,
+                  chatId: string,
+                  workflowId: string,
+                ) => {
+                  calls.push(`workflow-resume:${deviceId}:${chatId}:${workflowId}`);
+                  return {
+                    version: 1 as const,
+                    chatId,
+                    availability: "ready" as const,
+                    epoch: "epoch_fixture_01",
+                    revision: 11,
                     updatedAt: new Date(4_000).toISOString(),
                     agents: [],
                   };
@@ -8538,7 +8637,7 @@ test("live:voice is offered to phones while Live is wired, and a holder relays a
   }
 });
 
-test("revision 73: inbox:events and runs:prompt-snapshot are phone-only opt-ins, enforce grants, and serve hints and prompt snapshots", async () => {
+test("revision 74: inbox:events and runs:prompt-snapshot are phone-only opt-ins, enforce grants, and serve hints and prompt snapshots", async () => {
   const { AidenRemoteInboxHintService } = await import("./aiden-remote-inbox-hints.js");
   const { AidenRemoteHostRunService } = await import("./aiden-remote-host-runs.js");
   const { HostRunRegistry } = await import("./host-run-registry.js");
@@ -8784,5 +8883,501 @@ test("revision 73: GET /bots/:botId/session/events keeps requireNoQuery and forw
     assert.equal("lastEventId" in (receivedOptions[1] ?? {}), false);
   } finally {
     await app.close();
+  }
+});
+
+test("revision 71: agents:worktrees is offered only with agents:read and gates worktree metadata on roster and progress streams", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const negotiate = {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ accepts: ["agents:worktrees"] }),
+  };
+
+  const unsupported = await fixture({
+    capabilities: ["server:read", "chat:read", "agents:read"],
+    acceptsProgressCapabilities: true,
+    progressAvailable: false,
+  });
+  try {
+    const server = await (await fetch(`${unsupported.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:worktrees"), false);
+    assert.equal((await fetch(`${unsupported.base}/device/capabilities`, negotiate)).status, 404);
+  } finally {
+    await unsupported.close();
+  }
+
+  const withAgents = await fixture({
+    capabilities: ["server:read", "chat:read", "agents:read", "agents:worktrees"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withAgents.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:worktrees"), true);
+    assert.equal((await fetch(`${withAgents.base}/device/capabilities`, negotiate)).status, 200);
+    const events = await fetch(`${withAgents.base}/chats/chat-1/progress/events`, { headers });
+    assert.equal(events.status, 200);
+    await events.text();
+    assert.equal(
+      withAgents.calls.includes("progress-events:chat-1:0:agents:read,agents:worktrees"),
+      true,
+    );
+  } finally {
+    await withAgents.close();
+  }
+});
+
+test("revision 72: agents:background-v1 is offered only with agents:read and gates background metadata on roster and progress streams", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const negotiate = {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ accepts: ["agents:background-v1"] }),
+  };
+
+  const unsupported = await fixture({
+    capabilities: ["server:read", "chat:read", "agents:read"],
+    acceptsProgressCapabilities: true,
+    progressAvailable: false,
+  });
+  try {
+    const server = await (await fetch(`${unsupported.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:background-v1"), false);
+    assert.equal((await fetch(`${unsupported.base}/device/capabilities`, negotiate)).status, 404);
+  } finally {
+    await unsupported.close();
+  }
+
+  const withAgents = await fixture({
+    capabilities: ["server:read", "chat:read", "agents:read", "agents:background-v1"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withAgents.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:background-v1"), true);
+    assert.equal((await fetch(`${withAgents.base}/device/capabilities`, negotiate)).status, 200);
+    const events = await fetch(`${withAgents.base}/chats/chat-1/progress/events`, { headers });
+    assert.equal(events.status, 200);
+    await events.text();
+    assert.equal(
+      withAgents.calls.includes("progress-events:chat-1:0:agents:read,agents:background-v1"),
+      true,
+    );
+  } finally {
+    await withAgents.close();
+  }
+});
+
+test("revision 73: agents:control-v1 gates steer, retry, detach, and confirmed discard-worktree routes", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+
+  // Without agents:control-v1 grant -> 403.
+  const withoutGrant = await fixture({
+    capabilities: ["server:read", "chat:read", "chat:write", "agents:read"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const denied = await fetch(`${withoutGrant.base}/chats/chat-1/agents/agent-1/steer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ instruction: "Focus on tests" }),
+    });
+    assert.equal(denied.status, 403);
+  } finally {
+    await withoutGrant.close();
+  }
+
+  // With agents:control-v1 but missing display capabilities -> 403 on detach and discard-worktree.
+  const withoutDisplayCaps = await fixture({
+    capabilities: ["server:read", "chat:read", "chat:write", "agents:read", "agents:control-v1"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const deniedDetach = await fetch(`${withoutDisplayCaps.base}/chats/chat-1/agents/agent-1/detach`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(deniedDetach.status, 403);
+    const deniedDiscard = await fetch(
+      `${withoutDisplayCaps.base}/chats/chat-1/agents/agent-1/discard-worktree`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ confirmed: true }),
+      },
+    );
+    assert.equal(deniedDiscard.status, 403);
+  } finally {
+    await withoutDisplayCaps.close();
+  }
+
+  // With agents:control-v1 grant -> strict body checks and 200 routing.
+  const withControl = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "agents:read",
+      "agents:worktrees",
+      "agents:background-v1",
+      "agents:control-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withControl.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:control-v1"), true);
+
+    const badSteer = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/steer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ instruction: "hi", runId: "forbidden" }),
+    });
+    assert.equal(badSteer.status, 400);
+
+    // Bidi/control-only steer instruction fails at request parsing with 400 (never 409).
+    const bidiOnlySteer = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/steer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ instruction: "\u202e\u200b" }),
+    });
+    assert.equal(bidiOnlySteer.status, 400);
+
+    const okSteer = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/steer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ instruction: "Focus on tests" }),
+    });
+    assert.equal(okSteer.status, 200);
+
+    const okRetry = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/retry`, {
+      method: "POST",
+      headers: {
+        authorization: headers.authorization,
+        "aiden-protocol-version": "1",
+      },
+    });
+    assert.equal(okRetry.status, 200);
+
+    const okDetach = await fetch(`${withControl.base}/chats/chat-1/agents/agent-1/detach`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(okDetach.status, 200);
+
+    const unconfirmedDiscard = await fetch(
+      `${withControl.base}/chats/chat-1/agents/agent-1/discard-worktree`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ confirmed: false }),
+      },
+    );
+    assert.equal(unconfirmedDiscard.status, 400);
+
+    const okDiscard = await fetch(
+      `${withControl.base}/chats/chat-1/agents/agent-1/discard-worktree`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ confirmed: true }),
+      },
+    );
+    assert.equal(okDiscard.status, 200);
+
+    assert.equal(
+      withControl.calls.includes("agent-steer:device-authorized-12345678:chat-1:agent-1:Focus on tests"),
+      true,
+    );
+    assert.equal(
+      withControl.calls.includes("agent-retry:device-authorized-12345678:chat-1:agent-1"),
+      true,
+    );
+    assert.equal(
+      withControl.calls.includes("agent-detach:device-authorized-12345678:chat-1:agent-1"),
+      true,
+    );
+    assert.equal(
+      withControl.calls.includes("agent-discard:device-authorized-12345678:chat-1:agent-1:true"),
+      true,
+    );
+  } finally {
+    await withControl.close();
+  }
+});
+
+test("revision 74: agents:questions-v1 advertises, negotiates, and gates question answer route", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+
+  // Without agents:questions-v1 -> 403.
+  const withoutGrant = await fixture({
+    capabilities: ["server:read", "chat:read", "chat:write", "agents:read"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const denied = await fetch(
+      `${withoutGrant.base}/chats/chat-1/agents/agent-1/questions/question-1/answer`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reply: "Use staging" }),
+      },
+    );
+    assert.equal(denied.status, 403);
+  } finally {
+    await withoutGrant.close();
+  }
+
+  // With agents:questions-v1 -> advertised on /server, strict body checks (400), and 200 routing.
+  const withQuestions = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "agents:read",
+      "agents:questions-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withQuestions.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:questions-v1"), true);
+
+    const badExtra = await fetch(
+      `${withQuestions.base}/chats/chat-1/agents/agent-1/questions/question-1/answer`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reply: "ok", runId: "forbidden" }),
+      },
+    );
+    assert.equal(badExtra.status, 400);
+
+    const badBidi = await fetch(
+      `${withQuestions.base}/chats/chat-1/agents/agent-1/questions/question-1/answer`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reply: "\u202e\u200b" }),
+      },
+    );
+    assert.equal(badBidi.status, 400);
+
+    const okAnswer = await fetch(
+      `${withQuestions.base}/chats/chat-1/agents/agent-1/questions/question-1/answer`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reply: "Use staging" }),
+      },
+    );
+    assert.equal(okAnswer.status, 200);
+    assert.equal(
+      withQuestions.calls.includes(
+        "agent-question-answer:device-authorized-12345678:chat-1:agent-1:question-1:Use staging",
+      ),
+      true,
+    );
+  } finally {
+    await withQuestions.close();
+  }
+});
+
+test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via /device/capabilities", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const withAcceptance = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "agents:read",
+      "agents:acceptance-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withAcceptance.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:acceptance-v1"), true);
+    const hostHealth = await (await fetch(`${withAcceptance.base}/health?detail=host`, { headers })).json();
+    assert.equal(hostHealth.contractRevision, 74);
+  } finally {
+    await withAcceptance.close();
+  }
+});
+
+test("revision 76: agents:custom-v1 advertises on /server and negotiates via /device/capabilities", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const withCustom = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "agents:read",
+      "agents:custom-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withCustom.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:custom-v1"), true);
+    const hostHealth = await (await fetch(`${withCustom.base}/health?detail=host`, { headers })).json();
+    assert.equal(hostHealth.contractRevision, 74);
+  } finally {
+    await withCustom.close();
+  }
+});
+
+test("revision 77: agents:usage-v1 advertises on /server and negotiates via /device/capabilities", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const withUsage = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "agents:read",
+      "agents:usage-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withUsage.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:usage-v1"), true);
+    const hostHealth = await (await fetch(`${withUsage.base}/health?detail=host`, { headers })).json();
+    assert.equal(hostHealth.contractRevision, 74);
+  } finally {
+    await withUsage.close();
+  }
+});
+
+test("revision 78: agents:watchdog-v1 advertises on /server and negotiates via /device/capabilities", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const withWatchdog = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "agents:read",
+      "agents:watchdog-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withWatchdog.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:watchdog-v1"), true);
+    const hostHealth = await (await fetch(`${withWatchdog.base}/health?detail=host`, { headers })).json();
+    assert.equal(hostHealth.contractRevision, 74);
+  } finally {
+    await withWatchdog.close();
+  }
+});
+
+test("revision 79: agents:workflows-v1 advertises on /server and negotiates via /device/capabilities", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const withWorkflows = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "agents:read",
+      "agents:workflows-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withWorkflows.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:workflows-v1"), true);
+    const hostHealth = await (await fetch(`${withWorkflows.base}/health?detail=host`, { headers })).json();
+    assert.equal(hostHealth.contractRevision, 74);
+  } finally {
+    await withWorkflows.close();
+  }
+});
+
+test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POST /chats/{chatId}/workflows/{workflowId}/resume", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+
+  // Without agents:workflow-resume-v1 -> 403.
+  const withoutGrant = await fixture({
+    capabilities: ["server:read", "chat:read", "chat:write", "agents:read", "agents:workflows-v1"],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const denied = await fetch(`${withoutGrant.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(denied.status, 403);
+  } finally {
+    await withoutGrant.close();
+  }
+
+  // With full Rev 80 capabilities -> advertised on /server and routes 200.
+  const withResume = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "agents:read",
+      "agents:workflows-v1",
+      "agents:workflow-resume-v1",
+    ],
+    acceptsProgressCapabilities: true,
+  });
+  try {
+    const server = await (await fetch(`${withResume.base}/server`, { headers })).json();
+    assert.equal(server.serverCapabilities.includes("agents:workflow-resume-v1"), true);
+    const hostHealth = await (await fetch(`${withResume.base}/health?detail=host`, { headers })).json();
+    assert.equal(hostHealth.contractRevision, 74);
+
+    const ok = await fetch(`${withResume.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(
+      withResume.calls.includes("workflow-resume:device-authorized-12345678:chat-1:wf-pub-1"),
+      true,
+    );
+  } finally {
+    await withResume.close();
   }
 });

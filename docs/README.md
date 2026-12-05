@@ -65,6 +65,7 @@
 - [Releases and automatic updates](releasing.md)
 - [Release notes](release-notes/README.md)
 - [Design guide](design-guide.md)
+- [README hero image](readme-hero.md)
 - [Settings design system](settings-design-system.md)
 - [Explicit state machines](state-machines/README.md)
 - [Studio Foundation ADR](adr/studio-foundation.md)

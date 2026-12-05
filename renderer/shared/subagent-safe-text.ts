@@ -16,18 +16,19 @@ const SENSITIVE_FIELD =
   `(?!(?:public${OPTIONAL_KEY_SEPARATOR}token)(?=["'\`]?\\s*[:=]))` +
   SENSITIVE_NAMESPACE_PREFIX +
   `(?:auth${OPTIONAL_KEY_SEPARATOR}token|access${OPTIONAL_KEY_SEPARATOR}token|api${OPTIONAL_KEY_SEPARATOR}key|authorization|auth(?:orization)?${OPTIONAL_KEY_SEPARATOR}token|aws${OPTIONAL_KEY_SEPARATOR}(?:access${OPTIONAL_KEY_SEPARATOR}key${OPTIONAL_KEY_SEPARATOR}id|secret${OPTIONAL_KEY_SEPARATOR}access${OPTIONAL_KEY_SEPARATOR}key|session${OPTIONAL_KEY_SEPARATOR}token)|client${OPTIONAL_KEY_SEPARATOR}secret|connection${OPTIONAL_KEY_SEPARATOR}string|cookie|credential(?:s)?|database${OPTIONAL_KEY_SEPARATOR}url|db${OPTIONAL_KEY_SEPARATOR}url|encryption${OPTIONAL_KEY_SEPARATOR}key|github${OPTIONAL_KEY_SEPARATOR}token|id${OPTIONAL_KEY_SEPARATOR}token|passwd|password|private${OPTIONAL_KEY_SEPARATOR}token|pwd|refresh${OPTIONAL_KEY_SEPARATOR}token|secret|secret${OPTIONAL_KEY_SEPARATOR}(?:key|token)|session|session${OPTIONAL_KEY_SEPARATOR}id|set${OPTIONAL_KEY_SEPARATOR}cookie|signing${OPTIONAL_KEY_SEPARATOR}key|token)`;
-const COMPLETE_ASSIGNED_SECRET = new RegExp(
-  `((?<![A-Za-z0-9_-])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_FIELD})["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*[:=]\\s*)([^\\r\\n]+)`,
+const COMPLETE_ASSIGNED_SECRET_PREFIX = new RegExp(
+  `((?<![A-Za-z0-9_-])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_FIELD})["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*[:=]\\s*)`,
   "giu",
 );
 const BLOCK_SCALAR_ASSIGNED_SECRET = new RegExp(
   `((?<![A-Za-z0-9_-])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_FIELD})["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*:\\s*)[>|][+-]?[1-9]?[^\\r\\n]*(?:\\r?\\n(?:[ \\t]+[^\\r\\n]*|(?=\\r?\\n|$)))+`,
   "giu",
 );
-const CONNECTION_STRING_SECRET = new RegExp(
-  `((?<![A-Za-z0-9])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_NAMESPACE_PREFIX})(?:connection${OPTIONAL_KEY_SEPARATOR}string|database${OPTIONAL_KEY_SEPARATOR}url|db${OPTIONAL_KEY_SEPARATOR}url)["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*[:=]\\s*)[^\\r\\n]+`,
+const CONNECTION_STRING_SECRET_PREFIX = new RegExp(
+  `((?<![A-Za-z0-9])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_NAMESPACE_PREFIX})(?:connection${OPTIONAL_KEY_SEPARATOR}string|database${OPTIONAL_KEY_SEPARATOR}url|db${OPTIONAL_KEY_SEPARATOR}url)["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*[:=]\\s*)`,
   "giu",
 );
+const EXACT_REDACTED_PLACEHOLDER = /^\[REDACTED(?: [A-Z -]+)?\]$/u;
 const BEARER_SECRET =
   /(?<![A-Za-z0-9])Bearer\s+(?:\*{1,2}|_{1,2}|~~)?[A-Za-z0-9._~+/=-]+(?:\*{1,2}|_{1,2}|~~)?/giu;
 const BASIC_SECRET =
@@ -379,15 +380,176 @@ export function redactMultilineCredentialBlocks(value: string): string {
   return sanitized;
 }
 
+const JSON_PROPERTY_PREFIX = /^"[^"\r\n]+"[ \t]*:[ \t]*$/u;
+
+function isJsonPropertyPrefix(prefix: string): boolean {
+  return JSON_PROPERTY_PREFIX.test(prefix.trimStart());
+}
+
+function jsonValueHasOnlyRedactedStrings(root: unknown): boolean {
+  let hasPlaceholder = false;
+  function walk(value: unknown, depth: number): boolean {
+    if (depth > 64) return false;
+    if (value === null || typeof value === "boolean") {
+      return true;
+    }
+    if (typeof value === "number") {
+      return Number.isSafeInteger(value) && Math.abs(value) < 1000;
+    }
+    if (typeof value === "string") {
+      if (!EXACT_REDACTED_PLACEHOLDER.test(value)) return false;
+      hasPlaceholder = true;
+      return true;
+    }
+    if (Array.isArray(value)) {
+      return value.every((item) => walk(item, depth + 1));
+    }
+    if (Object.prototype.toString.call(value) === "[object Object]") {
+      for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+        if (
+          !/^[A-Za-z0-9_.-]{1,64}$/u.test(key) ||
+          STANDALONE_CREDENTIAL_HINT.test(key) ||
+          redactBareCredentialTokens(key, "[REDACTED CREDENTIAL]") !== key
+        ) {
+          return false;
+        }
+        if (!walk(child, depth + 1)) return false;
+      }
+      return true;
+    }
+    return false;
+  }
+  return walk(root, 0) && hasPlaceholder;
+}
+
+/**
+ * If `value` at `start` begins a balanced single-line JSON value (`"..."`,
+ * `[...]`, or `{...}`) whose every string leaf is an exact `[REDACTED ...]`
+ * placeholder (with at least one such placeholder and no numeric PIN/OTP/code
+ * values), followed only by optional horizontal whitespace and a JSON
+ * structural delimiter or line end, returns the exclusive end offset of that
+ * JSON value so idempotent re-sanitization of already-redacted JSON never
+ * breaks syntax or hides sibling non-secret fields. Any non-placeholder string,
+ * numeric secret, or trailing text on the line returns `undefined` so normal
+ * secret redaction runs unchanged.
+ */
+function redactedJsonValueEnd(value: string, start: number): number | undefined {
+  const first = value[start];
+  if (first !== "\"" && first !== "[" && first !== "{") return undefined;
+  let index = start;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  while (index < value.length) {
+    const ch = value[index]!;
+    if (ch === "\r" || ch === "\n") return undefined;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        inString = false;
+        if (depth === 0) {
+          index += 1;
+          break;
+        }
+      }
+    } else if (ch === "\"") {
+      inString = true;
+    } else if (ch === "[" || ch === "{") {
+      depth += 1;
+      if (depth > 64) return undefined;
+    } else if (ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth < 0) return undefined;
+      if (depth === 0) {
+        index += 1;
+        break;
+      }
+    }
+    index += 1;
+  }
+  if (inString || depth !== 0 || index <= start) return undefined;
+  let afterIndex = index;
+  while (
+    afterIndex < value.length &&
+    (value[afterIndex] === " " || value[afterIndex] === "\t")
+  ) {
+    afterIndex += 1;
+  }
+  const after = value[afterIndex];
+  if (
+    after !== undefined &&
+    after !== "," &&
+    after !== "}" &&
+    after !== "]" &&
+    after !== "\r" &&
+    after !== "\n"
+  ) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value.slice(start, index));
+    return jsonValueHasOnlyRedactedStrings(parsed) ? index : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function redactAssignedSecretLines(
+  value: string,
+  prefixPattern: RegExp,
+  allowReference: boolean,
+): string {
+  let cursor = 0;
+  let out = "";
+  let changed = false;
+  for (const match of value.matchAll(prefixPattern)) {
+    const offset = match.index;
+    if (offset === undefined || offset < cursor) continue;
+    const prefix = match[1]!;
+    const valueStart = offset + prefix.length;
+    if (valueStart >= value.length || value[valueStart] === "\r" || value[valueStart] === "\n") {
+      continue;
+    }
+    const safeJsonEnd = isJsonPropertyPrefix(prefix)
+      ? redactedJsonValueEnd(value, valueStart)
+      : undefined;
+    if (safeJsonEnd !== undefined) {
+      out += value.slice(cursor, safeJsonEnd);
+      cursor = safeJsonEnd;
+      continue;
+    }
+    let lineEnd = valueStart;
+    while (lineEnd < value.length && value[lineEnd] !== "\r" && value[lineEnd] !== "\n") {
+      lineEnd += 1;
+    }
+    const rawValue = value.slice(valueStart, lineEnd);
+    if (allowReference && credentialAssignmentIsReference(prefix, rawValue)) {
+      continue;
+    }
+    out += `${value.slice(cursor, valueStart)}[REDACTED]`;
+    cursor = lineEnd;
+    changed = true;
+  }
+  return changed ? `${out}${value.slice(cursor)}` : value;
+}
+
 export function sanitizeCredentialText(value: string): string {
   let sanitized = value;
   if ((value.includes("=") || value.includes(":")) && ASSIGNMENT_SECRET_HINT.test(value)) {
-    sanitized = sanitized
-      .replace(CONNECTION_STRING_SECRET, "$1[REDACTED]")
-      .replace(BLOCK_SCALAR_ASSIGNED_SECRET, "$1[REDACTED]")
-      .replace(COMPLETE_ASSIGNED_SECRET, (match, prefix: string, rawValue: string) =>
-        credentialAssignmentIsReference(prefix, rawValue) ? match : `${prefix}[REDACTED]`,
-      );
+    sanitized = redactAssignedSecretLines(
+      sanitized,
+      CONNECTION_STRING_SECRET_PREFIX,
+      false,
+    );
+    sanitized = sanitized.replace(BLOCK_SCALAR_ASSIGNED_SECRET, "$1[REDACTED]");
+    sanitized = redactAssignedSecretLines(
+      sanitized,
+      COMPLETE_ASSIGNED_SECRET_PREFIX,
+      true,
+    );
   }
   if (STANDALONE_CREDENTIAL_HINT.test(value)) {
     sanitized = sanitized
@@ -509,7 +671,13 @@ function containsObfuscatedAssignmentKey(value: string): boolean {
     if (length < 2 || (start > 0 && ASSIGNMENT_KEY_LEFT_BOUNDARY.test(characters[start - 1]!))) {
       continue;
     }
-    const key = characters.slice(start, end).join("").normalize("NFKC");
+    const rawKey = characters.slice(start, end).join("").normalize("NFKC");
+    const key =
+      rawKey.length >= 3 &&
+      (rawKey[0] === '"' || rawKey[0] === "'" || rawKey[0] === "`") &&
+      rawKey[rawKey.length - 1] === rawKey[0]
+        ? rawKey.slice(1, -1)
+        : rawKey;
     const hasNonAscii = Array.from(key).some((character) => (character.codePointAt(0) ?? 0) > 0x7f);
 
     let asciiSignals = 0;
@@ -1185,6 +1353,7 @@ function secretValueIsShown(value: string): boolean {
   const unquoted = value.replace(/^["'`]|["'`]$/gu, "").trim();
   return (
     unquoted.length < 3 ||
+    EXACT_REDACTED_PLACEHOLDER.test(unquoted) ||
     REFERENCE_VALUE.test(unquoted) ||
     CALL_OR_MEMBER_VALUE.test(unquoted)
   );
@@ -1240,6 +1409,14 @@ export function redactSecretNamedSameLineValues(value: string): string {
     // A list of recovery or backup codes hides as a whole once one has a digit.
     const codeList = (firstWord === "recovery" || firstWord === "backup") && /^codes?$/iu.test(name) &&
       /\d/u.test(rest.split(/\s/u)[0]!);
+    const safeJsonEnd = isJsonPropertyPrefix(match[2]!)
+      ? redactedJsonValueEnd(line, valueStart)
+      : undefined;
+    if (safeJsonEnd !== undefined) {
+      redacted += value.slice(cursor, safeJsonEnd);
+      cursor = safeJsonEnd;
+      continue;
+    }
     const valueEnd = secretValueEnd(line, valueStart, (settingShaped && !equals) || phrase || codeList);
     const secret = value.slice(valueStart, valueEnd);
     if (valueEnd <= valueStart || secretValueIsShown(secret)) continue;
@@ -1540,8 +1717,37 @@ function markdownContainsNodeType(value: unknown, types: ReadonlySet<string>): b
     : false;
 }
 
+function stripRedactedJsonAssignmentsForPrefix(value: string, prefixPattern: RegExp): string {
+  let cursor = 0;
+  let out = "";
+  let changed = false;
+  for (const match of value.matchAll(prefixPattern)) {
+    const offset = match.index;
+    if (offset === undefined || offset < cursor) continue;
+    const prefix = match[1]!;
+    const valueStart = offset + prefix.length;
+    if (valueStart >= value.length || value[valueStart] === "\r" || value[valueStart] === "\n") {
+      continue;
+    }
+    const safeJsonEnd = isJsonPropertyPrefix(prefix)
+      ? redactedJsonValueEnd(value, valueStart)
+      : undefined;
+    if (safeJsonEnd !== undefined) {
+      out += value.slice(cursor, offset);
+      cursor = safeJsonEnd;
+      changed = true;
+    }
+  }
+  return changed ? out + value.slice(cursor) : value;
+}
+
 function stripGeneratedRedactions(value: string): string {
-  return value
+  let stripped = value;
+  if ((stripped.includes("=") || stripped.includes(":")) && ASSIGNMENT_SECRET_HINT.test(stripped)) {
+    stripped = stripRedactedJsonAssignmentsForPrefix(stripped, CONNECTION_STRING_SECRET_PREFIX);
+    stripped = stripRedactedJsonAssignmentsForPrefix(stripped, COMPLETE_ASSIGNED_SECRET_PREFIX);
+  }
+  return stripped
     .replace(RENDERED_REDACTED_ASSIGNMENT, "")
     .replace(RENDERED_REDACTION_PLACEHOLDER, "");
 }

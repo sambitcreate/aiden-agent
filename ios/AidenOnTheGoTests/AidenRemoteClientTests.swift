@@ -1750,6 +1750,226 @@ final class AidenRemoteClientTests: XCTestCase {
         XCTAssertTrue(grants.contains(.botNeedsYou))
     }
 
+    /// Revision 71: `agents:worktrees` is negotiated alone so delegated agent
+    /// rosters include sanitized worktree summaries without breaking older hosts.
+    func testAgentsWorktreesIsAnOptInNegotiatedAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:worktrees"), .agentsWorktrees)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsWorktrees))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorktrees))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsWorktrees]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:worktrees"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:worktrees"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWorktrees])
+        XCTAssertTrue(grants.contains(.agentsWorktrees))
+    }
+
+    /// Revision 72: `agents:background-v1` is negotiated alone so delegated agent
+    /// rosters carry background execution metadata without breaking older hosts.
+    func testAgentsBackgroundV1IsAnOptInNegotiatedAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:background-v1"), .agentsBackgroundV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsBackgroundV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsBackgroundV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsBackgroundV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:background-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:background-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsBackgroundV1])
+        XCTAssertTrue(grants.contains(.agentsBackgroundV1))
+    }
+
+    /// Revision 73: `agents:control-v1` is negotiated alone and powers steer, retry,
+    /// detach, and confirmed discard-worktree actions addressed by public `agentId`.
+    func testAgentsControlV1IsAnOptInNegotiatedAloneAndPostsLiveActions() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:control-v1"), .agentsControlV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsControlV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsControlV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsControlV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:control-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:control-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsControlV1])
+        XCTAssertTrue(grants.contains(.agentsControlV1))
+
+        let rosterJson = #"{"version":1,"chatId":"chat_fixture_01","turnId":"turn_fixture_01","availability":"ready","epoch":"epoch_fixture_01","revision":5,"updatedAt":"2026-11-30T12:02:10.000Z","agents":[]}"#
+        let client = makeClient()
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_01/steer")
+            XCTAssertEqual(try Self.jsonBody(request)["instruction"] as? String, "Focus on tests")
+            return Self.response(for: request, status: 200, json: rosterJson)
+        }
+        let steered = try await client.steerAgent(chatId: "chat_fixture_01", agentId: "agent_fixture_01", instruction: "Focus on tests")
+        XCTAssertEqual(steered.chatId, "chat_fixture_01")
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_01/discard-worktree")
+            XCTAssertEqual(try Self.jsonBody(request)["confirmed"] as? Bool, true)
+            return Self.response(for: request, status: 200, json: rosterJson)
+        }
+        let discarded = try await client.discardAgentWorktree(chatId: "chat_fixture_01", agentId: "agent_fixture_01", confirmed: true)
+        XCTAssertEqual(discarded.chatId, "chat_fixture_01")
+
+        do {
+            _ = try await client.discardAgentWorktree(chatId: "chat_fixture_01", agentId: "agent_fixture_01", confirmed: false)
+            XCTFail("Expected unconfirmed discard-worktree to fail")
+        } catch {}
+    }
+
+    /// Revision 74: `agents:questions-v1` is negotiated alone and powers answering
+    /// pending `contact_supervisor` questions by opaque public `agentId` and `questionId`.
+    func testAgentsQuestionsV1IsAnOptInNegotiatedAloneAndAnswersQuestion() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:questions-v1"), .agentsQuestionsV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsQuestionsV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsQuestionsV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsQuestionsV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:questions-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:questions-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsQuestionsV1])
+        XCTAssertTrue(grants.contains(.agentsQuestionsV1))
+
+        let rosterJson = #"{"version":1,"chatId":"chat_fixture_01","turnId":"turn_fixture_01","availability":"ready","epoch":"epoch_fixture_01","revision":6,"updatedAt":"2026-11-30T12:03:00.000Z","agents":[]}"#
+        let client = makeClient()
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_01/questions/question_fixture_01/answer")
+            XCTAssertEqual(try Self.jsonBody(request)["reply"] as? String, "Use staging.")
+            return Self.response(for: request, status: 200, json: rosterJson)
+        }
+        let answered = try await client.answerAgentQuestion(
+            chatId: "chat_fixture_01",
+            agentId: "agent_fixture_01",
+            questionId: "question_fixture_01",
+            reply: "Use staging."
+        )
+        XCTAssertEqual(answered.chatId, "chat_fixture_01")
+
+        do {
+            _ = try await client.answerAgentQuestion(
+                chatId: "chat_fixture_01",
+                agentId: "agent_fixture_01",
+                questionId: "question_fixture_01",
+                reply: "   "
+            )
+            XCTFail("Expected blank reply to fail")
+        } catch {}
+    }
+
+    /// Revision 75: `agents:acceptance-v1` is negotiated alone and surfaces closed-enum
+    /// `acceptanceStatus` plus the `"verifying"` milestone on delegated agents.
+    func testAgentsAcceptanceV1IsAnOptInNegotiatedAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:acceptance-v1"), .agentsAcceptanceV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsAcceptanceV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsAcceptanceV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsAcceptanceV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:acceptance-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:acceptance-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsAcceptanceV1])
+        XCTAssertTrue(grants.contains(.agentsAcceptanceV1))
+    }
+
+    /// Revision 76: `agents:custom-v1` is negotiated alone and surfaces sanitized
+    /// custom agent slugs (`agentName`) on delegated agents.
+    func testAgentsCustomV1IsAnOptInNegotiatedAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:custom-v1"), .agentsCustomV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsCustomV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsCustomV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsCustomV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:custom-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:custom-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsCustomV1])
+        XCTAssertTrue(grants.contains(.agentsCustomV1))
+    }
+
+    /// Revision 77: `agents:usage-v1` is negotiated alone and surfaces sanitized
+    /// modelLabel, effort, and cumulative numeric usage on delegated agents.
+    func testAgentsUsageV1IsAnOptInNegotiatedAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:usage-v1"), .agentsUsageV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsUsageV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsUsageV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsUsageV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:usage-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:usage-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsUsageV1])
+        XCTAssertTrue(grants.contains(.agentsUsageV1))
+    }
+
+    /// Revision 78: `agents:watchdog-v1` is negotiated alone and surfaces closed
+    /// `watchdogStatus` on delegated agents without exposing `WATCHDOG.md` text or findings.
+    func testAgentsWatchdogV1CapabilityNegotiatesAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:watchdog-v1"), .agentsWatchdogV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsWatchdogV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWatchdogV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsWatchdogV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:watchdog-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:watchdog-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWatchdogV1])
+        XCTAssertTrue(grants.contains(.agentsWatchdogV1))
+    }
+
+    /// Revision 79: `agents:workflows-v1` is negotiated alone and surfaces closed
+    /// `workflow` metadata & workflow milestones on delegated agents without exposing handoffs or skipReason.
+    func testAgentsWorkflowsV1CapabilityNegotiatesAlone() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:workflows-v1"), .agentsWorkflowsV1)
+        XCTAssertFalse(AidenRemoteCapability.v1Known.contains(.agentsWorkflowsV1))
+        XCTAssertTrue(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorkflowsV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertTrue(askedForAlone.contains([.agentsWorkflowsV1]))
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/aiden/v1/device/capabilities")
+            XCTAssertEqual(try Self.jsonBody(request)["accepts"] as? [String], ["agents:workflows-v1"])
+            return Self.response(for: request, status: 200, json: #"{"capabilities":["server:read","agents:read","agents:workflows-v1"]}"#)
+        }
+        let grants = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWorkflowsV1])
+        XCTAssertTrue(grants.contains(.agentsWorkflowsV1))
+    }
+
+    /// `agents:workflow-resume-v1` is never asked for, alone or in a batch, and a
+    /// request naming it is refused before it is sent: the app has no Resume action,
+    /// so it never takes the grant that would let it resume a workflow.
+    func testAgentsWorkflowResumeV1IsNeverAskedFor() async throws {
+        XCTAssertEqual(AidenRemoteCapability(rawValue: "agents:workflow-resume-v1"), .agentsWorkflowResumeV1)
+        XCTAssertFalse(AidenRemoteCapability.phoneNegotiable.contains(.agentsWorkflowResumeV1))
+        let askedForAlone = await MainActor.run { AidenRemoteCoordinator.capabilitiesAskedForAlone }
+        XCTAssertFalse(askedForAlone.contains { $0.contains(.agentsWorkflowResumeV1) })
+        AidenRemoteMockURLProtocol.handler = { request in
+            XCTFail("A request naming agents:workflow-resume-v1 must not be sent.")
+            return Self.response(for: request, status: 500, json: "{}")
+        }
+        do {
+            _ = try await makeClient().updateDeviceCapabilities(accepts: [.agentsWorkflowResumeV1])
+            XCTFail("Expected the client to refuse the request.")
+        } catch AidenRemoteClientError.invalidResponse {
+        }
+    }
+
     /// Revision 64: Continue in a new chat posts only the destination workspace
     /// to the fork route, with the chat's revision and a key, and accepts only a
     /// new chat in that workspace that records this chat as its source.
@@ -8979,7 +9199,7 @@ extension AidenRemoteClientTests {
         }
     }
 
-    // MARK: Contract revision 73 (seamless sync)
+    // MARK: Contract revision 74 (seamless sync)
 
     func testSeamlessSyncCapabilitiesNegotiationAndClientEndpoints() async throws {
         let client = makeClient()

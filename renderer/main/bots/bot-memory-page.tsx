@@ -81,11 +81,11 @@ function UsageMeter({ title, store }: { title: string; store: BotMemoryStoreView
         aria-valuemax={store.limitChars}
         aria-valuenow={Math.min(store.usedChars, store.limitChars)}
         aria-valuetext={text}
-        className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-control"
+        className="h-1 min-w-0 flex-1 overflow-hidden rounded-pill bg-control"
       >
         <div
-          className="h-full rounded-full bg-tertiary transition-[width] duration-(--motion-duration) ease-standard motion-reduce:transition-none"
-          style={{ width: `${percent}%` }}
+          className="h-full w-full origin-left rounded-pill bg-tertiary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none"
+          style={{ transform: `scaleX(${Math.max(0, Math.min(100, percent)) / 100})` }}
         />
       </div>
       <Text variant="small" color="tertiary" className="shrink-0 tabular-nums" aria-hidden="true">
@@ -125,8 +125,8 @@ function MemoryGroup({
         id={titleId}
         className={
           compact
-            ? "settings-group-title mb-2 px-4 text-strong text-primary"
-            : "settings-group-title mb-3 px-4 text-large-strong text-primary"
+            ? "settings-group-title mb-2 px-4 text-strong font-medium text-primary"
+            : "settings-group-title mb-3 px-4 text-large-strong font-medium text-primary"
         }
       >
         {title}

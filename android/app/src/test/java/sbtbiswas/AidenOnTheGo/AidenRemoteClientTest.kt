@@ -507,6 +507,80 @@ class AidenRemoteClientTest {
     }
 
     @Test
+    fun testAgentControlActionsPostStrictPayloadsAndValidateInputs() = runBlocking {
+        val fixtureRoot = Json.parseToJsonElement(
+            javaClass.classLoader!!.getResource("contract.json")!!.readText()
+        ).jsonObject
+        val rosterJson = fixtureRoot.getValue("agentControl").jsonObject.getValue("agentRoster").toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(rosterJson))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(rosterJson))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(rosterJson))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(rosterJson))
+
+        val steered = client.steerAgent("chat_fixture_01", "agent_fixture_bg_01", "Focus on tests")
+        val steerReq = server.takeRequest()
+        assertEquals("POST", steerReq.method)
+        assertEquals("/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_bg_01/steer", steerReq.path)
+        assertEquals("""{"instruction":"Focus on tests"}""", steerReq.body.readUtf8())
+        assertEquals("chat_fixture_01", steered.chatId)
+
+        client.retryAgent("chat_fixture_01", "agent_fixture_bg_01")
+        assertEquals("/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_bg_01/retry", server.takeRequest().path)
+
+        client.detachAgent("chat_fixture_01", "agent_fixture_bg_01")
+        assertEquals("/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_bg_01/detach", server.takeRequest().path)
+
+        client.discardAgentWorktree("chat_fixture_01", "agent_fixture_bg_01", confirmed = true)
+        val discardReq = server.takeRequest()
+        assertEquals("/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_bg_01/discard-worktree", discardReq.path)
+        assertEquals("""{"confirmed":true}""", discardReq.body.readUtf8())
+
+        try {
+            client.discardAgentWorktree("chat_fixture_01", "agent_fixture_bg_01", confirmed = false)
+            fail("Expected unconfirmed discard-worktree to be rejected")
+        } catch (_: AidenRemoteClientException.InvalidResponse) {
+        }
+        try {
+            client.steerAgent("chat_fixture_01", "agent_fixture_bg_01", "   ")
+            fail("Expected blank steer instruction to be rejected")
+        } catch (_: AidenRemoteClientException.InvalidResponse) {
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun testAnswerAgentQuestionPostsReplyAndRejectsBlank() = runBlocking {
+        val fixtureRoot = Json.parseToJsonElement(
+            javaClass.classLoader!!.getResource("contract.json")!!.readText()
+        ).jsonObject
+        val rosterJson = fixtureRoot.getValue("agentQuestions").jsonObject.getValue("agentRoster").toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(rosterJson))
+
+        val answered = client.answerAgentQuestion(
+            "chat_fixture_01",
+            "agent_fixture_bg_01",
+            "question_fixture_01",
+            "Use the staging migration path."
+        )
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals(
+            "/api/aiden/v1/chats/chat_fixture_01/agents/agent_fixture_bg_01/questions/question_fixture_01/answer",
+            req.path
+        )
+        assertEquals("""{"reply":"Use the staging migration path."}""", req.body.readUtf8())
+        assertEquals("chat_fixture_01", answered.chatId)
+        assertEquals("question_fixture_01", answered.agents.single().pendingQuestion?.questionId)
+
+        try {
+            client.answerAgentQuestion("chat_fixture_01", "agent_fixture_bg_01", "question_fixture_01", "   ")
+            fail("Expected blank question reply to be rejected")
+        } catch (_: AidenRemoteClientException.InvalidResponse) {
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun testProgressCapabilityUpgradePostsOnlyKnownGrantsAndRequiresCompleteResponse() = runBlocking {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -1625,7 +1699,7 @@ class AidenRemoteClientTest {
     @Test
     fun streamSnapshotReasonsDecodeSharedFixtureRejectInvalidReasonsAndNegotiateSolo() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(73, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(74, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("streamRecovery").jsonObject
         assertEquals("stream:snapshot-reasons", section.getValue("capability").jsonPrimitive.content)
 
@@ -1888,7 +1962,7 @@ class AidenRemoteClientTest {
     @Test
     fun seamlessSyncSharedFixtureDecodesAndEnforcesStrictContract() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(73, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(74, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("seamlessSync").jsonObject
 
         val capabilities = section.getValue("capabilities").jsonArray.map {

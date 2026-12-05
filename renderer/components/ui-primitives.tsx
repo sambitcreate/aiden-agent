@@ -216,6 +216,7 @@ export function Progress({
   className?: string;
 }) {
   const clamped = indeterminate || value === undefined ? null : Math.min(Math.max(value, 0), max);
+  const ratio = clamped === null ? null : max > 0 ? clamped / max : 0;
   return (
     <ProgressPrimitive.Root
       value={clamped === null ? null : Math.floor(clamped)}
@@ -225,10 +226,10 @@ export function Progress({
     >
       <ProgressPrimitive.Indicator
         className={cn(
-          "h-full rounded-pill bg-accent transition-[width] duration-(--motion-duration) ease-standard",
-          clamped === null && "w-1/3 opacity-60",
+          "h-full w-full origin-left rounded-pill bg-accent transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
+          ratio === null && "w-1/3 opacity-60",
         )}
-        style={clamped === null ? undefined : { width: `${(clamped / max) * 100}%` }}
+        style={ratio === null ? undefined : { transform: `scaleX(${ratio})` }}
       />
     </ProgressPrimitive.Root>
   );
@@ -258,6 +259,7 @@ export function Tooltip({ content, children }: { content: React.ReactNode; child
         <TooltipPrimitive.Portal>
           <TooltipPrimitive.Content
             sideOffset={6}
+            data-slot="tooltip-content"
             className="z-50 max-w-64 rounded-menu bg-popover px-2.5 py-1.5 text-small text-primary shadow-popover"
           >
             {content}

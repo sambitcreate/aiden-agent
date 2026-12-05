@@ -123,6 +123,10 @@ object AidenRemoteProtocol {
     const val MAX_CHAT_AGENT_WARNING_LENGTH = 240
     const val MAX_CHAT_AGENT_MILESTONES = 12
     const val MAX_CHAT_AGENT_NOTICES = 3
+    const val MAX_CHAT_AGENT_WORKTREE_BRANCH_LENGTH = 120
+    const val MAX_CHAT_AGENT_WORKTREE_CHANGED_FILES = 50
+    const val MAX_CHAT_AGENT_WORKTREE_FILE_PATH_LENGTH = 240
+    const val MAX_CHAT_AGENT_WORKTREE_STAT_LINE_LENGTH = 160
 
     val FORBIDDEN_WIRE_KEYS = setOf(
         "authorization", "credentialDigest", "providerFingerprint", "mcpServerBindings",
@@ -134,7 +138,12 @@ object AidenRemoteProtocol {
         "providerCredential", "mcpCredential", "connectionCredential",
         "authorizationHeader", "providerHeaders", "mcpHeaders", "connectionHeaders",
         "providerApiKey", "mcpApiKey", "connectionApiKey", "credentialMaterial",
-        "assetFilename", "avatarAssetFilename", "temporaryAssetURL", "temporaryURL"
+        "assetFilename", "avatarAssetFilename", "temporaryAssetURL", "temporaryURL",
+        "modelResponseAliases", "modelScope",
+        "watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason",
+        "skipReason", "stageHandoff", "handoffText", "workflowHandoff",
+        "replaySummary", "replayStructuredOutputJson", "definitionDigest",
+        "worktreeHeadSha", "activeClaim", "sanitizedPayloadJson", "reusableAuthority"
     )
 
     fun isCanonicalAidenEndpoint(rawEndpoint: String): Boolean {
@@ -750,14 +759,38 @@ data class AidenRemoteCapability(val rawValue: String) {
         val LIVE_VOICE = AidenRemoteCapability("live:voice")
 
         /**
-         * Revision 73: phone-only lightweight invalidation hint stream (`GET /inbox/events`).
+         * Revision 73: delegated agent roster entries carry sanitized, host-path-free `worktree`
+         * metadata (`branch`, `disposition`, counts, relative `changedFiles`). Display-only,
+         * pairs with `agents:read`, and asked for alone so older hosts do not reject negotiation.
+         */
+        val AGENTS_WORKTREES = AidenRemoteCapability("agents:worktrees")
+        val AGENTS_BACKGROUND_V1 = AidenRemoteCapability("agents:background-v1")
+        /** Revision 73: live delegated agent controls (`steer`, `retry`, `detach`, `discard-worktree`). */
+        val AGENTS_CONTROL_V1 = AidenRemoteCapability("agents:control-v1")
+        /** Revision 73: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`). */
+        val AGENTS_QUESTIONS_V1 = AidenRemoteCapability("agents:questions-v1")
+        /** Revision 73: display-only verifying milestone and closed-enum `acceptanceStatus`. */
+        val AGENTS_ACCEPTANCE_V1 = AidenRemoteCapability("agents:acceptance-v1")
+        /** Revision 73: display-only sanitized custom agent slug (`agentName`). */
+        val AGENTS_CUSTOM_V1 = AidenRemoteCapability("agents:custom-v1")
+        /** Revision 73: display-only `modelLabel`, `effort`, and numeric `usage`. */
+        val AGENTS_USAGE_V1 = AidenRemoteCapability("agents:usage-v1")
+        /** Revision 73: display-only closed `watchdogStatus`. */
+        val AGENTS_WATCHDOG_V1 = AidenRemoteCapability("agents:watchdog-v1")
+        /** Revision 73: display-only closed `workflow` summary & workflow milestones. */
+        val AGENTS_WORKFLOWS_V1 = AidenRemoteCapability("agents:workflows-v1")
+        /** Revision 73: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`. */
+        val AGENTS_WORKFLOW_RESUME_V1 = AidenRemoteCapability("agents:workflow-resume-v1")
+
+        /**
+         * Revision 74: phone-only lightweight invalidation hint stream (`GET /inbox/events`).
          * Advertised in `serverCapabilities` only for phones while inbox hints are wired, and
          * negotiable via `POST /device/capabilities`.
          */
         val INBOX_EVENTS = AidenRemoteCapability("inbox:events")
 
         /**
-         * Revision 73: phone-only direct pending approval/question snapshot
+         * Revision 74: phone-only direct pending approval/question snapshot
          * (`GET /chats/{chatId}/runs/current/prompt`). Advertised in `serverCapabilities` only for
          * phones while host runs and chats are wired, and negotiable via `POST /device/capabilities`.
          */
@@ -823,7 +856,40 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 71: each negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
         val PHONE_REVISION_71 = listOf(BOT_LAST_ACTIVE, BOT_MEMORY_TEXT)
 
-        /** Revision 73: phone-only seamless sync opt-ins (`inbox:events`, `runs:prompt-snapshot`). */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_WORKTREES = listOf(AGENTS_WORKTREES)
+
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_BACKGROUND_V1 = listOf(AGENTS_BACKGROUND_V1)
+
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_CONTROL_V1 = listOf(AGENTS_CONTROL_V1)
+
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_QUESTIONS_V1 = listOf(AGENTS_QUESTIONS_V1)
+
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_ACCEPTANCE_V1 = listOf(AGENTS_ACCEPTANCE_V1)
+
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_CUSTOM_V1 = listOf(AGENTS_CUSTOM_V1)
+
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_USAGE_V1 = listOf(AGENTS_USAGE_V1)
+
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_WATCHDOG_V1 = listOf(AGENTS_WATCHDOG_V1)
+
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        val PHONE_AGENTS_WORKFLOWS_V1 = listOf(AGENTS_WORKFLOWS_V1)
+
+        /**
+         * Revision 73: known but not asked for. The app has no Resume action yet, so it never
+         * takes the grant that would let it resume a workflow.
+         */
+        val PHONE_AGENTS_WORKFLOW_RESUME_V1 = listOf(AGENTS_WORKFLOW_RESUME_V1)
+
+        /** Revision 74: phone-only seamless sync opt-ins (`inbox:events`, `runs:prompt-snapshot`). */
         val PHONE_SEAMLESS_SYNC = listOf(INBOX_EVENTS, RUNS_PROMPT_SNAPSHOT)
 
         /** Every grant `POST /device/capabilities` may add. */
@@ -832,7 +898,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_SEAMLESS_SYNC
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_SEAMLESS_SYNC
 
         /** The pairing vocabulary plus the negotiable phone-scoped subsets. */
         val PHONE_KNOWN = V1_KNOWN + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
@@ -840,7 +906,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_SEAMLESS_SYNC
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1 + PHONE_SEAMLESS_SYNC
     }
 }
 

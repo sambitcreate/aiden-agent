@@ -29,6 +29,8 @@ export interface ProductionSubagentRunStoreOptions {
   now?: () => number;
   /** Removes a deleted chat's saved helper conversations. */
   deleteChatTranscripts?: (chatId: string) => Promise<void>;
+  /** Removes a deleted chat's pruned-fork overflow sidecars. */
+  deleteChatForkOverflows?: (chatId: string) => Promise<void>;
 }
 
 export function productionSubagentRunStoreSelection(
@@ -103,6 +105,7 @@ export function createProductionSubagentRunStore(
     v1,
     v2,
     ...(options.deleteChatTranscripts ? { deleteChatTranscripts: options.deleteChatTranscripts } : {}),
+    ...(options.deleteChatForkOverflows ? { deleteChatForkOverflows: options.deleteChatForkOverflows } : {}),
     ...(selection === "v2"
       ? {
           prepareV2: () =>

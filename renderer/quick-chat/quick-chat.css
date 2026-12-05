@@ -64,9 +64,3 @@ body,
   box-shadow: none;
   background: transparent;
 }
-
-.qc-textarea:focus,
-.qc-textarea:focus-visible {
-  outline: none;
-  box-shadow: none;
-}

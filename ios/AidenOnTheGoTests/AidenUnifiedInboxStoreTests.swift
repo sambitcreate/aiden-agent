@@ -2304,7 +2304,7 @@ final class AidenUnifiedInboxStoreTests: XCTestCase {
         store.stop()
     }
 
-    // MARK: Contract revision 73 (invalidation hint stream)
+    // MARK: Contract revision 74 (invalidation hint stream)
 
     private func coordinatorWithInboxEvents(_ ids: String...) -> AidenRemoteCoordinator {
         AidenDemoHosts.coordinator(

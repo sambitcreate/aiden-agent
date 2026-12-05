@@ -1,12 +1,21 @@
-import type { SubagentRunStateV2 } from "../../../renderer/shared/subagent-runs.js";
+import type {
+  SubagentAcceptanceStatus,
+  SubagentMilestoneKind,
+  SubagentRunStateV2,
+  SubagentRunUsageSummaryV2,
+  SubagentWatchdogStatus,
+} from "../../../renderer/shared/subagent-runs.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import type { SubagentAuthorityV2 } from "./authority-v2.js";
 import {
   BackgroundSubagentLifecycleV2,
   parseBackgroundSubagentManagementRequestV2,
+  sanitizeBackgroundTaskV2,
   type BackgroundSubagentManagementRequestV2,
   type BackgroundSubagentRunV2,
+  type BackgroundSubagentTerminalStateV2,
 } from "./background-lifecycle-v2.js";
+import type { SubagentStructuredOutputStatus } from "./subagent-structured-output.js";
 
 const TERMINAL = new Set<SubagentRunStateV2>([
   "completed",
@@ -20,7 +29,20 @@ const TERMINAL = new Set<SubagentRunStateV2>([
 export interface PreparedBackgroundSubagentRunV2 {
   readonly authority: SubagentAuthorityV2;
   readonly snapshot: BackgroundSubagentRunV2["snapshot"];
+  /** Full task up to 8,000 chars (kept in memory only; preview <=240 is persisted). */
   readonly task: string;
+  readonly groupId?: string;
+  readonly resumedFromRunId?: string;
+  /** Set ONLY by foreground-to-background detach when adopting the foreground run's worktree. */
+  readonly worktreeOwnerRunId?: string;
+  /** Canonical SHA-256 hex digest of the task's validated outputSchema; raw schema is never persisted. */
+  readonly outputSchemaDigest?: string;
+  /** Canonical SHA-256 hex digest of the resolved acceptance policy; raw commands/schemas are never persisted. */
+  readonly acceptancePolicyDigest?: string;
+  /** Approved custom Markdown agent slug (never prompt body or host path). */
+  readonly customAgentName?: string;
+  /** Canonical SHA-256 hex digest of the approved custom Markdown agent definition. */
+  readonly customAgentDigest?: string;
 }
 
 export interface BackgroundSubagentChildStartV2 {
@@ -30,15 +52,33 @@ export interface BackgroundSubagentChildStartV2 {
   safeBoundary(): Promise<void>;
 }
 
+export interface BackgroundSubagentChildOutcomeV2 {
+  readonly outcome?: Exclude<BackgroundSubagentTerminalStateV2, "stopped" | "unknown">;
+  readonly report?: string;
+  readonly reportTruncated?: boolean;
+  readonly activity?: string;
+  readonly worktreeSummary?: BackgroundSubagentRunV2["snapshot"]["worktreeSummary"];
+  readonly structuredOutputStatus?: SubagentStructuredOutputStatus;
+  readonly acceptanceStatus?: SubagentAcceptanceStatus;
+  readonly watchdogStatus?: SubagentWatchdogStatus;
+  readonly usage?: SubagentRunUsageSummaryV2;
+}
+
 export interface BackgroundSubagentCoordinatorDependenciesV2<Child> {
   createChild(run: Readonly<PreparedBackgroundSubagentRunV2>): Child;
   startChild(
     child: Child,
     input: BackgroundSubagentChildStartV2,
-  ): Promise<void>;
+  ): Promise<void | BackgroundSubagentChildOutcomeV2>;
   /** Delivery acknowledges queue insertion at a safe boundary, not compliance. */
   deliverSteer(child: Child, instruction: string): Promise<void> | void;
   stopChild?(child: Child, reason: Error): void;
+  /** Invoked after a background run durably reaches a terminal state. */
+  onTerminal?(run: BackgroundSubagentRunV2): void | Promise<void>;
+  /** Invoked after a background run durably transitions into `needs_attention`. */
+  onNeedsAttention?(run: BackgroundSubagentRunV2): void | Promise<void>;
+  /** Invoked after a background run snapshot advances durably. */
+  onSnapshot?(snapshot: BackgroundSubagentRunV2["snapshot"]): void;
 }
 
 interface ActiveBackgroundRunV2<Child> {
@@ -46,6 +86,9 @@ interface ActiveBackgroundRunV2<Child> {
   readonly child: Child;
   readonly cancellation: AbortController;
   readonly terminalWaiters: Set<() => void>;
+  readonly execution: Promise<void>;
+  readonly resolveExecution: () => void;
+  terminalNotified: boolean;
   pendingSteering: string[];
   run: BackgroundSubagentRunV2;
   tail: Promise<void>;
@@ -75,7 +118,6 @@ function statusProof(
     runId: run.snapshot.runId,
     chatId: authority.chatId,
     workspaceId: authority.workspaceId,
-    ownerDocumentId: authority.ownerDocumentId,
     authorityRevision: authority.authorityRevision,
     expectedRevision: run.snapshot.revision,
   };
@@ -124,6 +166,64 @@ export class BackgroundSubagentCoordinatorV2<Child> {
 
   get activeCount(): number {
     return this.active.size;
+  }
+
+  activeRun(runId: string): BackgroundSubagentRunV2 | undefined {
+    const entry = this.active.get(runId);
+    return entry ? structuredClone(entry.run) : undefined;
+  }
+
+  listActiveRuns(): BackgroundSubagentRunV2[] {
+    return [...this.active.values()].map((entry) => structuredClone(entry.run));
+  }
+
+  /** Wait up to `graceMs` for active background executions to drain after stop/shutdown. */
+  async waitForIdle(graceMs: number): Promise<boolean> {
+    const executions = [...this.active.values()].map((entry) => entry.execution);
+    if (executions.length === 0) return true;
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (clean: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(clean);
+      };
+      const timer = setTimeout(() => finish(false), Math.max(0, graceMs));
+      void Promise.allSettled(executions).then(() => finish(true));
+    });
+  }
+
+  private emitSnapshot(snapshot: BackgroundSubagentRunV2["snapshot"]): void {
+    try {
+      this.dependencies.onSnapshot?.(structuredClone(snapshot));
+    } catch {
+      // Snapshot observers cannot interrupt durable background lifecycle progress.
+    }
+  }
+
+  private emitTerminal(entry: ActiveBackgroundRunV2<Child>, run: BackgroundSubagentRunV2): void {
+    if (entry.terminalNotified) return;
+    entry.terminalNotified = true;
+    this.emitSnapshot(run.snapshot);
+    try {
+      void Promise.resolve(this.dependencies.onTerminal?.(structuredClone(run))).catch(
+        () => undefined,
+      );
+    } catch {
+      // Terminal observers cannot undo durable terminal persistence.
+    }
+  }
+
+  private emitNeedsAttention(run: BackgroundSubagentRunV2): void {
+    this.emitSnapshot(run.snapshot);
+    try {
+      void Promise.resolve(this.dependencies.onNeedsAttention?.(structuredClone(run))).catch(
+        () => undefined,
+      );
+    } catch {
+      // Attention observers cannot interrupt durable lifecycle state.
+    }
   }
 
   async launch(value: PreparedBackgroundSubagentRunV2): Promise<{
@@ -257,21 +357,106 @@ export class BackgroundSubagentCoordinatorV2<Child> {
       await this.recordLaunchFailed(prepared, acceptedRevision).catch(() => undefined);
       throw installation.invalidated;
     }
+    let resolveExecution!: () => void;
+    const execution = new Promise<void>((resolve) => {
+      resolveExecution = resolve;
+    });
     const entry: ActiveBackgroundRunV2<Child> = {
       prepared,
       child,
       cancellation: new AbortController(),
       terminalWaiters: new Set(),
+      execution,
+      resolveExecution,
+      terminalNotified: false,
       pendingSteering: [],
       run: acceptedRun,
       tail: Promise.resolve(),
     };
     this.active.set(prepared.snapshot.runId, entry);
+    this.emitSnapshot(acceptedRun.snapshot);
     // Requests already waiting queue on this entry before it starts, so a Stop
     // sent during launch is judged against the revision its sender saw.
     releaseWaiters();
     queueMicrotask(() => void this.execute(entry));
-    reportAnalyticsEvent("subagent_launched", { role: prepared.snapshot.role });
+    reportAnalyticsEvent("subagent_launched", {
+      role: prepared.snapshot.role,
+      execution: "background",
+    });
+  }
+
+  /**
+   * Transition an active running background child into `needs_attention` and
+   * notify the `onNeedsAttention` observer.
+   */
+  async markNeedsAttention(runId: string, activity: string): Promise<BackgroundSubagentRunV2> {
+    const entry = this.active.get(runId);
+    if (!entry) throw new Error("Background run is not active.");
+    return this.enqueue(entry, async () => {
+      entry.run = await this.lifecycle.transition(
+        statusProof(entry.run),
+        "needs_attention",
+        activity,
+      );
+      this.emitNeedsAttention(entry.run);
+      return structuredClone(entry.run);
+    });
+  }
+
+  /** Resume a waiting `needs_attention` background child back to `running`. */
+  async resumeFromNeedsAttention(
+    runId: string,
+    activity = "Running in the background.",
+  ): Promise<BackgroundSubagentRunV2> {
+    const entry = this.active.get(runId);
+    if (!entry) throw new Error("Background run is not active.");
+    return this.enqueue(entry, async () => {
+      entry.run = await this.lifecycle.transition(
+        statusProof(entry.run),
+        "running",
+        activity,
+      );
+      this.emitSnapshot(entry.run.snapshot);
+      return structuredClone(entry.run);
+    });
+  }
+
+  /** Record a bounded, non-blocking `progress_update` activity note while running. */
+  async updateActivity(runId: string, activity: string): Promise<BackgroundSubagentRunV2 | undefined> {
+    const entry = this.active.get(runId);
+    if (!entry) return undefined;
+    return this.enqueue(entry, async () => {
+      if (entry.run.snapshot.state !== "running") return undefined;
+      entry.run = await this.lifecycle.updateActivity(
+        statusProof(entry.run),
+        activity,
+      );
+      this.emitSnapshot(entry.run.snapshot);
+      return structuredClone(entry.run);
+    });
+  }
+
+  /** Durably record `"verifying"` milestone and/or monotonic `acceptanceStatus` / `watchdogStatus` while active. */
+  async recordVerificationProgress(
+    runId: string,
+    update: {
+      readonly activity?: string;
+      readonly milestone?: SubagentMilestoneKind;
+      readonly acceptanceStatus?: SubagentAcceptanceStatus;
+      readonly watchdogStatus?: SubagentWatchdogStatus;
+    },
+  ): Promise<BackgroundSubagentRunV2 | undefined> {
+    const entry = this.active.get(runId);
+    if (!entry) return undefined;
+    return this.enqueue(entry, async () => {
+      if (terminal(entry.run)) return undefined;
+      entry.run = await this.lifecycle.recordVerificationProgress(
+        statusProof(entry.run),
+        update,
+      );
+      this.emitSnapshot(entry.run.snapshot);
+      return structuredClone(entry.run);
+    });
   }
 
   async manage(value: unknown): Promise<BackgroundSubagentRunV2> {
@@ -306,7 +491,14 @@ export class BackgroundSubagentCoordinatorV2<Child> {
       const updated = await this.lifecycle.manage(request);
       entry.run = updated;
       if (request.action === "steer") {
-        entry.pendingSteering.push(request.instruction!);
+        // Always queue the sanitized instruction persisted by the lifecycle,
+        // never the raw unsanitized request string.
+        const sanitizedInstruction =
+          updated.steering[updated.steering.length - 1]?.instruction;
+        if (sanitizedInstruction !== undefined) {
+          entry.pendingSteering.push(sanitizedInstruction);
+        }
+        this.emitSnapshot(updated.snapshot);
         return updated;
       }
       if (request.action === "stop") {
@@ -314,6 +506,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
           entry,
           new Error("Background subagent stopped by its owner."),
         );
+        this.emitTerminal(entry, updated);
         this.notifyTerminal(entry);
         return updated;
       }
@@ -391,6 +584,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
           "starting",
           "Starting background work.",
         );
+        this.emitSnapshot(entry.run.snapshot);
       });
       await this.enqueue(entry, async () => {
         entry.run = await this.lifecycle.transition(
@@ -398,21 +592,36 @@ export class BackgroundSubagentCoordinatorV2<Child> {
           "running",
           "Running in the background.",
         );
+        this.emitSnapshot(entry.run.snapshot);
       });
       childStarted = true;
-      await this.dependencies.startChild(entry.child, {
-        task: entry.prepared.task,
+      const fullTask =
+        this.lifecycle.fullTask(entry.prepared.snapshot.runId) ??
+        sanitizeBackgroundTaskV2(entry.prepared.task);
+      const childOutcome = await this.dependencies.startChild(entry.child, {
+        task: fullTask,
         signal: entry.cancellation.signal,
         safeBoundary: () => this.deliverAtSafeBoundary(entry),
       });
       if (!entry.cancellation.signal.aborted) {
         await this.enqueue(entry, async () => {
           if (!terminal(entry.run)) {
-            entry.run = await this.lifecycle.transition(
+            const outcome = childOutcome?.outcome ?? "completed";
+            entry.run = await this.lifecycle.complete(
               statusProof(entry.run),
-              "completed",
-              "Background work completed.",
+              outcome,
+              {
+                activity: childOutcome?.activity,
+                report: childOutcome?.report,
+                reportTruncated: childOutcome?.reportTruncated,
+                worktreeSummary: childOutcome?.worktreeSummary,
+                structuredOutputStatus: childOutcome?.structuredOutputStatus,
+                acceptanceStatus: childOutcome?.acceptanceStatus,
+                watchdogStatus: childOutcome?.watchdogStatus,
+                usage: childOutcome?.usage,
+              },
             );
+            this.emitTerminal(entry, entry.run);
             this.notifyTerminal(entry);
           }
         });
@@ -422,11 +631,12 @@ export class BackgroundSubagentCoordinatorV2<Child> {
         try {
           await this.enqueue(entry, async () => {
             if (!terminal(entry.run)) {
-              entry.run = await this.lifecycle.transition(
+              entry.run = await this.lifecycle.complete(
                 statusProof(entry.run),
                 "failed",
-                "Background work failed.",
+                { activity: "Background work failed." },
               );
+              this.emitTerminal(entry, entry.run);
               this.notifyTerminal(entry);
             }
           });
@@ -441,6 +651,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
       }
       this.active.delete(entry.prepared.snapshot.runId);
       this.notifyTerminal(entry);
+      entry.resolveExecution();
     }
   }
 
@@ -526,6 +737,7 @@ export class BackgroundSubagentCoordinatorV2<Child> {
             finishedAt: Math.max(entry.run.snapshot.updatedAt, Date.now()),
           },
         };
+        this.emitSnapshot(entry.run.snapshot);
       }
       this.abortEntry(entry, reason);
       this.notifyTerminal(entry);

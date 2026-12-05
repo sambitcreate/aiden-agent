@@ -39,7 +39,7 @@ const SETTLE_MS = 400;
 const MAX_PNG_BYTES = 2 * 1024 * 1024;
 const IDLE_CLOSE_MS = 10_000;
 
-const LIGHT_THEME = { colorScheme: "light" as const, canvas: CANVAS, foreground: "#181817", secondary: "#6b6b68", accent: "#0b7de5" };
+const LIGHT_THEME = { colorScheme: "light" as const, canvas: CANVAS, foreground: "#3d3f41", secondary: "#535862", accent: "#006ad6" };
 
 /**
  * The guest document is inlined as `srcdoc`, not loaded from its own

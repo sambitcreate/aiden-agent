@@ -393,10 +393,29 @@ test("only exact read MCP bindings under a foreground authority can be assembled
       }),
     /exceeds its authority/u,
   );
+  // Slice A2a: depth-1 fresh background runs are permitted with a 30-minute approval window,
+  // while nested (depth > 1) or parent-linked background authorities still fail closed.
+  const backgroundDepth1 = authority({ execution: "background" });
+  const backgroundBroker = createSubagentOutboundApprovalBrokerV2({
+    authority: backgroundDepth1,
+    childId: "child-bg-1",
+    tools: [webBinding()],
+    ledger,
+    currentAuthority: () => backgroundDepth1,
+    requestApproval: async () => true,
+  });
+  assert.equal(typeof backgroundBroker.beforeToolCall, "function");
+
   assert.throws(
     () =>
       createSubagentOutboundApprovalBrokerV2({
-        authority: authority({ execution: "background" }),
+        authority: authority({
+          execution: "background",
+          depth: 2,
+          parentRunId: "parent-run-1",
+          treeRootId: "parent-run-1",
+          budgets: { ...granted.budgets, maxDepth: 2 },
+        }),
         childId: "child-1",
         tools: [webBinding()],
         ledger,

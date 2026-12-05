@@ -23,7 +23,12 @@ import {
   type WorkspaceOperationAdmission,
   type WorkspaceOperationRegistry,
 } from "../workspace-operation-registry.js";
-import { SubagentApprovalLedgerV2, SubagentRunGrantV2, type PrepareSubagentApprovalV2Input } from "./approval-v2.js";
+import {
+  SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS,
+  SubagentApprovalLedgerV2,
+  SubagentRunGrantV2,
+  type PrepareSubagentApprovalV2Input,
+} from "./approval-v2.js";
 import { subagentAuthorityDigestV2, type SubagentAuthorityV2 } from "./authority-v2.js";
 import type { SubagentMcpMutationJournalV2 } from "./subagent-mcp-mutation.js";
 import { sameSubagentAuthorityBindingV2 } from "./outbound-approval-v2.js";
@@ -98,6 +103,8 @@ export interface SubagentShellBrokerV2Input {
   binary?: string;
   runSignal?: AbortSignal;
   implementerRunGrant?: boolean;
+  /** Optional upfront in-memory per-lane grant (bound to this exact authority). */
+  preGrantedRunGrant?: SubagentRunGrantV2;
   registry?: WorkspaceOperationRegistry;
   now?: () => number;
   randomUUID?: () => string;
@@ -280,8 +287,13 @@ export function createSubagentShellTool(implementer = false): {
 export function createSubagentShellBrokerV2(
   input: SubagentShellBrokerV2Input,
 ): SubagentShellGateV2 {
+  const validExecution =
+    input.authority.execution === "foreground" ||
+    (input.authority.execution === "background" &&
+      input.authority.depth === 1 &&
+      input.authority.parentRunId === undefined);
   if (
-    input.authority.execution !== "foreground" ||
+    !validExecution ||
     input.authority.capabilities.shell !== true ||
     input.workspace.permission === "none" ||
     input.workspace.folderPath !== input.workspaceRoot ||
@@ -292,9 +304,11 @@ export function createSubagentShellBrokerV2(
   const now = input.now ?? Date.now;
   const grantPermission = input.workspace.permission === "full" &&
     (input.parentPermission ?? input.workspace.permission) === "full" ? "full" : "ask";
-  const runGrant = input.implementerRunGrant
-    ? new SubagentRunGrantV2(input.authority, grantPermission, input.runSignal, now)
-    : undefined;
+  const runGrant = input.preGrantedRunGrant
+    ? input.preGrantedRunGrant
+    : input.implementerRunGrant
+      ? new SubagentRunGrantV2(input.authority, grantPermission, input.runSignal, now)
+      : undefined;
   const allocate = input.randomUUID ?? randomUUID;
   const registry = input.registry ?? workspaceOperationRegistry;
   const runShell = input.runShell ?? runSubagentShellProductionInert;
@@ -364,7 +378,11 @@ export function createSubagentShellBrokerV2(
         const authority = liveAuthority();
         const workspace = await liveWorkspace();
         const root = await pinSubagentShellWorkspaceRoot(input.workspaceRoot);
-        const expiresAt = Math.min(authority.expiresAt, now() + SUBAGENT_SHELL_APPROVAL_WINDOW_MS);
+        const approvalWindowMs =
+          authority.execution === "background"
+            ? SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS
+            : SUBAGENT_SHELL_APPROVAL_WINDOW_MS;
+        const expiresAt = Math.min(authority.expiresAt, now() + approvalWindowMs);
         const argumentDigest = fieldsDigest("aiden-subagent-shell-argument-v2", command);
         const rootDigest = fieldsDigest(
           "aiden-subagent-shell-root-v2",

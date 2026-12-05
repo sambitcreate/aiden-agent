@@ -33,7 +33,7 @@ export function CanvasZoomControls({
     <div
       role="toolbar"
       aria-label="Zoom"
-      className="glass-surface flex items-center gap-0.5 rounded-button p-1 shadow-control"
+      className="glass-surface squircle-control flex items-center gap-0.5 rounded-button p-1 shadow-control"
     >
       <Button
         variant="bar"

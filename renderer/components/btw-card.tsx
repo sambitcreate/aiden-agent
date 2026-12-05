@@ -2,7 +2,7 @@ import * as React from "react";
 import { ArrowUp, CircleStop, Sparkles, Trash2, X } from "lucide-react";
 import { BTW_LIMITS } from "../shared/btw";
 import type { BtwEventV1 } from "../shared/btw";
-import { toast } from "./ui";
+import { Badge, Button, Textarea, toast } from "./ui";
 
 export type BtwCardStatus = "starting" | "running" | "completed" | "failed" | "cancelled";
 
@@ -84,55 +84,58 @@ export function BtwCard({
   return (
     <div className="aiden-dock-inset chat-content-column pb-2">
       <section
-        className="overflow-hidden rounded-dialog bg-popover shadow-composer"
+        className="overflow-hidden rounded-popover bg-popover shadow-popover"
         aria-labelledby="btw-card-title"
         aria-busy={running}
       >
-        <header className="flex items-center gap-2 border-b border-field/60 px-4 py-3">
-          <span className="grid size-7 place-items-center rounded-full bg-control text-secondary">
+        <header className="flex items-center gap-2 border-b border-separator px-4 py-3">
+          <span className="grid size-7 place-items-center rounded-control bg-control text-secondary">
             <Sparkles className="size-3.5" aria-hidden="true" />
           </span>
           <h2 id="btw-card-title" className="text-strong font-medium text-primary">
             Side question
           </h2>
-          <span className="rounded-full bg-control px-2 py-0.5 text-small text-secondary">
+          <Badge color="gray" size="compact">
             Ephemeral
-          </span>
+          </Badge>
           <div className="ml-auto flex items-center gap-1">
             {running ? (
-              <button
-                type="button"
-                className="grid size-8 place-items-center rounded-full text-secondary hover:bg-control hover:text-primary"
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
                 aria-label="Cancel side question"
                 disabled={view.status === "starting"}
                 onClick={() => void onCancel()}
               >
-                <CircleStop className="size-4" />
-              </button>
+                <CircleStop className="size-4" aria-hidden="true" />
+              </Button>
             ) : view.hasHistory ? (
-              <button
-                type="button"
-                className="grid size-8 place-items-center rounded-full text-secondary hover:bg-control hover:text-primary"
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
                 aria-label="Clear side-question history"
                 onClick={() => void onClear()}
               >
-                <Trash2 className="size-4" />
-              </button>
+                <Trash2 className="size-4" aria-hidden="true" />
+              </Button>
             ) : null}
-            <button
-              type="button"
-              className="grid size-8 place-items-center rounded-full text-secondary hover:bg-control hover:text-primary"
+            <Button
+              variant="transparent"
+              size="small"
+              iconOnly
               aria-label="Close side question"
               disabled={view.status === "starting"}
               onClick={() => void onClose()}
             >
-              <X className="size-4" />
-            </button>
+              <X className="size-4" aria-hidden="true" />
+            </Button>
           </div>
         </header>
 
         <div className="max-h-72 overflow-y-auto px-4 py-3">
-          <p className="rounded-2xl bg-control/55 px-3 py-2 text-regular text-secondary">
+          <p className="rounded-card bg-well px-3 py-2 text-regular text-secondary">
             {view.question}
           </p>
           <div className="mt-3 whitespace-pre-wrap text-regular leading-relaxed text-primary" aria-live="polite">
@@ -143,16 +146,16 @@ export function BtwCard({
           ) : null}
         </div>
 
-        <footer className="border-t border-field/60 px-3 py-2.5">
-          <div className="text-entry-shell flex items-end gap-2 rounded-2xl bg-control/55 px-3 py-2">
-            <textarea
+        <footer className="border-t border-separator px-3 py-2.5">
+          <div className="text-entry-shell flex items-end gap-2 rounded-card bg-input px-3 py-2 transition-colors duration-(--motion-duration) ease-standard focus-within:bg-control">
+            <Textarea
               value={draft}
               rows={1}
               maxLength={BTW_LIMITS.questionCodePoints}
               disabled={running}
               aria-label="Ask a follow-up side question"
               placeholder={running ? "Wait for this answer…" : "Ask a follow-up"}
-              className="max-h-24 min-h-7 min-w-0 flex-1 resize-none bg-transparent py-1 text-regular text-primary placeholder:text-secondary"
+              className="max-h-24 min-h-7 min-w-0 flex-1 resize-none border-0 bg-transparent p-0 py-1 shadow-none focus:bg-transparent"
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 // An IME confirms its candidate with Enter; that is not a send.
@@ -167,15 +170,17 @@ export function BtwCard({
                 }
               }}
             />
-            <button
-              type="button"
-              className="grid size-8 shrink-0 place-items-center rounded-full bg-fill-accent text-fill-accent-foreground disabled:opacity-40"
+            <Button
+              variant="accent"
+              size="small"
+              iconOnly
+              className="shrink-0"
               aria-label="Ask follow-up side question"
               disabled={running || !draft.trim()}
               onClick={submit}
             >
-              <ArrowUp className="size-4" />
-            </button>
+              <ArrowUp className="size-4" aria-hidden="true" />
+            </Button>
           </div>
           <p className="mt-2 px-1 text-small text-secondary">
             Uses this chat as read-only context. Questions and answers are not added to the transcript.

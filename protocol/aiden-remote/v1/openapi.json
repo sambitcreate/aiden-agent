@@ -1418,6 +1418,318 @@
         }
       }
     },
+    "/chats/{chatId}/agents/{agentId}/steer": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "steerChatAgent",
+        "description": "Contract revision 73 (agents:control-v1): deliver live steering guidance (1..8000 non-empty characters) to an active delegated agent addressed by its public agentId, then return the refreshed agent roster. Requires chat:write, agents:read, and negotiated agents:control-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:control-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/AgentId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "instruction"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "instruction": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/agents/{agentId}/retry": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "retryChatAgent",
+        "description": "Contract revision 73 (agents:control-v1): re-run a finished delegated agent with freshly resolved authority, then return the refreshed agent roster. Requires chat:write, agents:read, and negotiated agents:control-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:control-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/AgentId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/agents/{agentId}/detach": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "detachChatAgent",
+        "description": "Contract revision 73 (agents:control-v1): detach an eligible active depth-1 fresh foreground delegated agent into the background lane, then return the refreshed agent roster. Requires chat:write, agents:read, and negotiated agents:control-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:control-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/AgentId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/workflows/{workflowId}/resume": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "resumeChatWorkflow",
+        "description": "Contract revision 80 (agents:workflow-resume-v1): resume an interrupted, failed, partial, or stopped workflow addressed solely by projection-minted opaque public workflowId scoped to chatId, running the host's non-negotiable 5-step pre-resume gate, then return the refreshed agent roster. Requires chat:write, agents:read, agents:workflows-v1, and negotiated agents:workflow-resume-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:workflows-v1",
+          "agents:workflow-resume-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/WorkflowId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/agents/{agentId}/discard-worktree": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "discardChatAgentWorktree",
+        "description": "Contract revision 73 (agents:control-v1): permanently discard a finished delegated agent's retained dirty or committed managed worktree after explicit confirmation ({ confirmed: true }), then return the refreshed agent roster. Requires chat:write, agents:read, and negotiated agents:control-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:control-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/AgentId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "confirmed"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "confirmed": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/agents/{agentId}/questions/{questionId}/answer": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "answerChatAgentQuestion",
+        "description": "Contract revision 74 (agents:questions-v1): answer a pending blocking question from a delegated agent addressed solely by projection-minted public agentId and questionId, then return the refreshed agent roster. Requires chat:write, agents:read, and negotiated agents:questions-v1.",
+        "x-aiden-archived-access": "mutation_blocked",
+        "x-aiden-capability": "chat:write",
+        "x-aiden-capabilities": [
+          "chat:write",
+          "agents:read",
+          "agents:questions-v1"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          },
+          {
+            "$ref": "#/components/parameters/AgentId"
+          },
+          {
+            "$ref": "#/components/parameters/QuestionId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reply"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reply": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Refreshed chat agent roster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAgentRoster"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/chats/{chatId}/context": {
       "parameters": [
         {
@@ -6637,7 +6949,7 @@
       ],
       "get": {
         "operationId": "inboxEvents",
-        "description": "Contract revision 73. Phone-only lightweight invalidation hint stream behind the negotiable inbox:events opt-in (refused with capability_denied to paired desktops, not_found when unwired). Immediately emits a ready frame, sends a heartbeat comment every 25 seconds, and coalesces (~150 ms) domain invalidation hint events filtered strictly by the device's own grants. Bot-only chat and run changes never emit chats or runs hints.",
+        "description": "Contract revision 74. Phone-only lightweight invalidation hint stream behind the negotiable inbox:events opt-in (refused with capability_denied to paired desktops, not_found when unwired). Immediately emits a ready frame, sends a heartbeat comment every 25 seconds, and coalesces (~150 ms) domain invalidation hint events filtered strictly by the device's own grants. Bot-only chat and run changes never emit chats or runs hints.",
         "x-aiden-capability": "inbox:events",
         "x-aiden-sse-event": {
           "$ref": "#/components/schemas/InboxHintEvent"
@@ -6722,7 +7034,7 @@
       ],
       "get": {
         "operationId": "chatCurrentRunPrompt",
-        "description": "Contract revision 73. Phone-only direct pending approval and question snapshot for a chat's current run behind the negotiable runs:prompt-snapshot opt-in (refused with capability_denied to paired desktops). Requires runs:observe, chat:read, and per-chat read access. Projects approvals with the exact same device projection as run SSE frames and returns HTTP 200 with null runId/state and empty arrays when no run is currently held for the chat (a recently finished done, failed, or cancelled run may be returned with empty approvals and questions arrays).",
+        "description": "Contract revision 74. Phone-only direct pending approval and question snapshot for a chat's current run behind the negotiable runs:prompt-snapshot opt-in (refused with capability_denied to paired desktops). Requires runs:observe, chat:read, and per-chat read access. Projects approvals with the exact same device projection as run SSE frames and returns HTTP 200 with null runId/state and empty arrays when no run is currently held for the chat (a recently finished done, failed, or cancelled run may be returned with empty approvals and questions arrays).",
         "x-aiden-archived-access": "readable",
         "x-aiden-capability": "runs:prompt-snapshot",
         "x-aiden-capabilities": [
@@ -10084,6 +10396,30 @@
           "pattern": "^[A-Za-z0-9._:-]+$"
         }
       },
+      "QuestionId": {
+        "name": "questionId",
+        "in": "path",
+        "required": true,
+        "description": "Projection-minted opaque public question identity from a ChatAgent pendingQuestion.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        }
+      },
+      "WorkflowId": {
+        "name": "workflowId",
+        "in": "path",
+        "required": true,
+        "description": "Projection-minted opaque public workflow identity from a ChatAgent workflow summary.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        }
+      },
       "BotId": {
         "name": "botId",
         "in": "path",
@@ -10766,6 +11102,16 @@
                 "approval:plain-words",
                 "chat:agent-slider",
                 "live:voice",
+                "agents:worktrees",
+                "agents:background-v1",
+                "agents:control-v1",
+                "agents:questions-v1",
+                "agents:acceptance-v1",
+                "agents:custom-v1",
+                "agents:usage-v1",
+                "agents:watchdog-v1",
+                "agents:workflows-v1",
+                "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot"
               ]
@@ -10835,6 +11181,16 @@
                 "approval:plain-words",
                 "chat:agent-slider",
                 "live:voice",
+                "agents:worktrees",
+                "agents:background-v1",
+                "agents:control-v1",
+                "agents:questions-v1",
+                "agents:acceptance-v1",
+                "agents:custom-v1",
+                "agents:usage-v1",
+                "agents:watchdog-v1",
+                "agents:workflows-v1",
+                "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot"
               ]
@@ -11010,6 +11366,16 @@
                 "approval:plain-words",
                 "chat:agent-slider",
                 "live:voice",
+                "agents:worktrees",
+                "agents:background-v1",
+                "agents:control-v1",
+                "agents:questions-v1",
+                "agents:acceptance-v1",
+                "agents:custom-v1",
+                "agents:usage-v1",
+                "agents:watchdog-v1",
+                "agents:workflows-v1",
+                "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot"
               ]
@@ -11088,6 +11454,16 @@
                 "approval:plain-words",
                 "chat:agent-slider",
                 "live:voice",
+                "agents:worktrees",
+                "agents:background-v1",
+                "agents:control-v1",
+                "agents:questions-v1",
+                "agents:acceptance-v1",
+                "agents:custom-v1",
+                "agents:usage-v1",
+                "agents:watchdog-v1",
+                "agents:workflows-v1",
+                "agents:workflow-resume-v1",
                 "inbox:events",
                 "runs:prompt-snapshot"
               ]
@@ -14947,6 +15323,113 @@
         ],
         "additionalProperties": false
       },
+      "ChatAgentWorktree": {
+        "type": "object",
+        "description": "Contract revision 71 (agents:worktrees): sanitized, host-path-free summary of a delegated agent's isolated Git worktree. Emitted only when the device holds both agents:read and agents:worktrees.",
+        "required": [
+          "branch",
+          "disposition",
+          "changedFileCount",
+          "aheadCommitCount",
+          "changedFiles",
+          "truncated"
+        ],
+        "properties": {
+          "branch": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "disposition": {
+            "enum": [
+              "active",
+              "cleaned",
+              "retained_dirty",
+              "retained_commits",
+              "discarded"
+            ]
+          },
+          "changedFileCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "aheadCommitCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "changedFiles": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "uniqueItems": true
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "statLine": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatAgentQuestion": {
+        "type": "object",
+        "description": "Contract revision 74 (agents:questions-v1): pending blocking contact_supervisor question from a delegated agent. questionId is a projection-minted opaque public identifier.",
+        "required": [
+          "questionId",
+          "kind",
+          "summary",
+          "askedAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "questionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._:-]+$"
+          },
+          "kind": {
+            "enum": [
+              "need_decision",
+              "interview_request"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 5,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          },
+          "askedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
       "ChatAgent": {
         "type": "object",
         "description": "One delegated-agent record in the public roster. agentId is a projection-minted public identifier; private run/session/group/generation/child/workspace identifiers never cross this boundary. parentAgentId is required exactly when depth is at least 2, and finishedAt exactly for terminal states.",
@@ -15067,7 +15550,13 @@
                 "matching",
                 "searching",
                 "inspecting",
-                "composing"
+                "composing",
+                "verifying",
+                "workflow_started",
+                "stage_completed",
+                "lane_blocked",
+                "stage_skipped",
+                "stage_reused"
               ]
             },
             "uniqueItems": true
@@ -15097,6 +15586,183 @@
               "minLength": 1,
               "maxLength": 240
             }
+          },
+          "worktree": {
+            "$ref": "#/components/schemas/ChatAgentWorktree"
+          },
+          "execution": {
+            "enum": [
+              "foreground",
+              "background"
+            ],
+            "description": "Contract revision 72 (agents:background-v1): execution lane for delegated V2 agents. Emitted only when the device holds both agents:read and agents:background-v1."
+          },
+          "pendingQuestion": {
+            "$ref": "#/components/schemas/ChatAgentQuestion"
+          },
+          "acceptanceStatus": {
+            "enum": [
+              "pending",
+              "pending_review",
+              "accepted",
+              "rejected"
+            ],
+            "description": "Contract revision 75 (agents:acceptance-v1): closed-enum host acceptance gate status. Emitted only when the device holds both agents:read and agents:acceptance-v1."
+          },
+          "agentName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "description": "Contract revision 76 (agents:custom-v1): sanitized custom Markdown agent slug. Emitted only when the device holds both agents:read and agents:custom-v1; never contains host paths or prompt bodies."
+          },
+          "modelLabel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Contract revision 77 (agents:usage-v1): sanitized single-line model display label. Emitted only when the device holds both agents:read and agents:usage-v1."
+          },
+          "effort": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "description": "Contract revision 77 (agents:usage-v1): reasoning effort level for the delegated agent. Emitted only when the device holds both agents:read and agents:usage-v1."
+          },
+          "usage": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "inputTokens",
+              "outputTokens",
+              "cacheReadTokens",
+              "cacheWriteTokens",
+              "turns"
+            ],
+            "properties": {
+              "inputTokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "outputTokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cacheReadTokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cacheWriteTokens": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "turns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "estimatedCostUsd": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "description": "Contract revision 77 (agents:usage-v1): cumulative numeric token, cache, turn, and optional estimated USD cost summary for the delegated agent. Emitted only when the device holds both agents:read and agents:usage-v1."
+          },
+          "watchdogStatus": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "concern",
+              "blocked",
+              "unavailable"
+            ],
+            "description": "Contract revision 78 (agents:watchdog-v1): closed opt-in second-model watchdog status for the delegated agent. Emitted only when the device holds both agents:read and agents:watchdog-v1. Never carries WATCHDOG.md text, digests, finding details, or file paths."
+          },
+          "workflow": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "workflowId",
+              "laneId",
+              "laneIndex",
+              "stageKey",
+              "stageIndex",
+              "stageCount",
+              "laneStatus"
+            ],
+            "properties": {
+              "workflowId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "workflowLabel": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "laneId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "laneLabel": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "laneIndex": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              },
+              "stageKey": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "stageIndex": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              },
+              "stageCount": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              },
+              "laneStatus": {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "completed",
+                  "blocked",
+                  "failed",
+                  "skipped"
+                ]
+              },
+              "blockedByStageKey": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "isolation": {
+                "type": "string",
+                "enum": [
+                  "shared",
+                  "lane-worktree"
+                ]
+              }
+            },
+            "description": "Contract revision 79 (agents:workflows-v1): closed declarative workflow lane/stage progress metadata for the delegated agent. Emitted only when the device holds both agents:read and agents:workflows-v1. Never carries handoff text, prompts, outputSchema, file paths, or skipReason free text."
+          },
+          "canResumeWorkflow": {
+            "type": "boolean",
+            "description": "Contract revision 80 (agents:workflow-resume-v1): true when the workflow owning this stage may be resumed explicitly via POST /chats/{chatId}/workflows/{workflowId}/resume. Emitted only when the device holds agents:read, agents:workflows-v1, and agents:workflow-resume-v1."
           }
         },
         "allOf": [
@@ -15121,7 +15787,12 @@
             "then": {
               "required": [
                 "finishedAt"
-              ]
+              ],
+              "not": {
+                "required": [
+                  "pendingQuestion"
+                ]
+              }
             }
           },
           {
@@ -26671,7 +27342,7 @@
         ]
       },
       "InboxHintEvent": {
-        "description": "Contract revision 73. One JSON payload on GET /inbox/events.",
+        "description": "Contract revision 74. One JSON payload on GET /inbox/events.",
         "oneOf": [
           {
             "type": "object",
@@ -26719,7 +27390,7 @@
       },
       "CurrentRunPromptResponse": {
         "type": "object",
-        "description": "Contract revision 73. Direct snapshot of pending approvals and questions on a chat's current run.",
+        "description": "Contract revision 74. Direct snapshot of pending approvals and questions on a chat's current run.",
         "additionalProperties": false,
         "required": [
           "protocolVersion",

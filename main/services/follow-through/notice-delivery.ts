@@ -45,7 +45,8 @@ export type QueueIntoRunResult =
    * waited on again for the next.
    */
   | { kind: "busy"; holder?: string }
-  | { kind: "queued"; messageId: string }
+  /** `streamId` names the run that took it, when the caller tracks that run. */
+  | { kind: "queued"; messageId: string; streamId?: string }
   /** The run ended after the message was saved: it is in the transcript, unread. */
   | { kind: "saved"; messageId: string }
   | { kind: "rejected" };
@@ -330,4 +331,69 @@ export function agentNoticeRun(
     busyWith ??= streamId;
   }
   return busyWith === undefined ? undefined : { busyWith };
+}
+
+/**
+ * How a turn main starts to resume one workflow runs: an unattended follow-up
+ * (no approvals, connectors or new helpers) whose only extra permission is
+ * `subagent({ action: "resume_workflow", workflowId })` for that workflow
+ * (`ChatTurnAudience.workflowResumeGrant`).
+ */
+export function workflowResumeGeneration(workflowId: string) {
+  return Object.freeze({ ...UNATTENDED_FOLLOW_UP_GENERATION, workflowResumeGrant: workflowId });
+}
+
+export type WorkflowResumeTurnOutcome =
+  /** The chat's running turn (`streamId`) can resume this workflow and took the notice. */
+  | { kind: "queued"; messageId: string; streamId: string }
+  /** A resume turn started for the notice. */
+  | { kind: "started"; streamId: string; messageId?: string }
+  /** No turn that can resume the workflow took it; nothing will run it now. */
+  | { kind: "unavailable"; reason: string };
+
+export interface WorkflowResumeTurnDeps {
+  /**
+   * Queue the notice into the chat's running turn, only when that turn can
+   * call `resume_workflow` for this workflow. `busy` when a run holds the chat
+   * but cannot (an unattended follow-up, a goal round, another feature's run).
+   */
+  queueIntoResumingRun(post: AgentNoticePost, workflowId: string): Promise<QueueIntoRunResult>;
+  /**
+   * Start a turn run as `workflowResumeGeneration(workflowId)`. With `post`,
+   * its notice is appended first; without, the newest saved message is it.
+   */
+  startResumeTurn(chatId: string, post: AgentNoticePost | undefined, workflowId: string): Promise<StartTurnResult>;
+}
+
+/**
+ * Hands a workflow resume to a turn that can run it: the chat's running turn
+ * when that turn may call `resume_workflow`, else a resume turn of its own.
+ * Never a turn that would refuse the call, and never only a recorded notice.
+ * A resume turn uses no hourly wake budget: the person asked for it, and the
+ * workflow's handoff hold keeps it from repeating.
+ */
+export async function startWorkflowResumeTurn(
+  deps: WorkflowResumeTurnDeps,
+  post: AgentNoticePost,
+  workflowId: string,
+): Promise<WorkflowResumeTurnOutcome> {
+  const queued = await deps.queueIntoResumingRun(post, workflowId);
+  if (queued.kind === "queued") {
+    // The handoff follows the run that took it until that run ends.
+    if (queued.streamId !== undefined) return { kind: "queued", messageId: queued.messageId, streamId: queued.streamId };
+    return { kind: "unavailable", reason: "The chat's running turn could not be followed. Resume again when it ends." };
+  }
+  if (queued.kind === "busy") {
+    return { kind: "unavailable", reason: "The chat is running a turn that cannot resume workflows. Resume again when it ends." };
+  }
+  if (queued.kind === "rejected") {
+    return { kind: "unavailable", reason: "The chat's running turn did not take the resume. Resume again when it ends." };
+  }
+  // Saved just as the run ended: a resume turn answers the saved notice.
+  const started = await deps.startResumeTurn(post.chatId, queued.kind === "saved" ? undefined : post, workflowId);
+  if (started.kind === "started") return started;
+  if (started.kind === "busy") {
+    return { kind: "unavailable", reason: "Another turn started in the chat. Resume again when it ends." };
+  }
+  return { kind: "unavailable", reason: started.reason };
 }

@@ -15,7 +15,7 @@ import { cn } from "../lib/ui-utils";
 import { formatContextTokenCount } from "../shared/context-pressure";
 import type { SubagentRunSnapshot } from "../shared/subagent-runs";
 import { SubagentMark, subagentStateLabel } from "./subagent-chips";
-import { Button } from "./ui";
+import { Badge, Button } from "./ui";
 
 export interface SubagentStatusGroupsProps {
   runs: readonly SubagentRunView[];
@@ -30,7 +30,7 @@ export interface SubagentStatusGroupsProps {
 const NO_STOP_ERRORS: Readonly<Record<string, string>> = {};
 
 const ROW =
-  "grid min-h-11 w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-control px-2.5 py-1 text-left text-regular text-primary outline-none transition-colors duration-150 ease-out hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection motion-reduce:transition-none";
+  "grid min-h-11 w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-control px-2.5 py-1 text-left text-regular text-primary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection motion-reduce:transition-none";
 
 function secondaryLine(run: SubagentRunView): { text: string; error: boolean } {
   const snapshot = run.snapshot;
@@ -81,11 +81,9 @@ function RunRow({
         <span className="flex min-w-0 flex-col">
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="min-w-0 truncate">{run.label}</span>
-            {role ? (
-              <span className="shrink-0 rounded-full bg-control px-1.5 text-mini text-secondary">{role}</span>
-            ) : null}
+            {role ? <Badge size="compact">{role}</Badge> : null}
           </span>
-          <span className={cn("truncate text-small", line.error ? "text-red" : "text-tertiary")}>{line.text}</span>
+          <span className={cn("truncate text-small", line.error ? "text-status-red" : "text-tertiary")}>{line.text}</span>
           <span className="sr-only">{`, ${subagentStateLabel(run.state)}`}</span>
         </span>
         {elapsed ? (
@@ -181,7 +179,7 @@ export function SubagentStatusGroups({
                 aria-expanded={completedOpen}
                 aria-controls={completedOpen ? completedListId : undefined}
                 onClick={() => setCompletedOpen((value) => !value)}
-                className="flex min-h-8 w-full items-center gap-2 rounded-control px-2.5 text-left text-small font-medium text-tertiary outline-none transition-colors duration-150 ease-out hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary motion-reduce:transition-none"
+                className="flex min-h-8 w-full items-center gap-2 rounded-control px-2.5 text-left text-small font-medium text-tertiary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary motion-reduce:transition-none"
               >
                 <ChevronRight
                   aria-hidden="true"

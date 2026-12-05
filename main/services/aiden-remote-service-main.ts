@@ -119,6 +119,8 @@ import { piCompactionSessionStore } from "./pi-compaction-session-store.js";
 import { loadDurableTodoSnapshot } from "./rpiv-todo/snapshot.js";
 import { subagentRunStore } from "./subagents/subagent-run-store.js";
 import { subagentControlMainV2 } from "./subagents/subagent-control-main.js";
+import { subagentEscalationRegistryMain } from "./subagents/background-subagent-main.js";
+import { subagentWorkflowResumeEnabled } from "./subagents/feature-flag.js";
 import { persistedChatWorkspaceId } from "./chat-workspace-authority.js";
 import { chatActivityRegistry } from "./chat-activity.js";
 import { chatTitleService } from "./chat-title.js";
@@ -898,6 +900,78 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               );
               return result !== undefined;
             },
+            steerAgent: async ({ chatId, runId, instruction }) => {
+              const chat = await chatStore.getWithImageReferences(chatId);
+              if (!chat || chat.id !== chatId) return false;
+              await subagentControlMainV2.executeForChat(
+                { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
+                { version: 2, action: "steer", runId, instruction },
+              );
+              return true;
+            },
+            retryAgent: async ({ chatId, runId }) => {
+              const chat = await chatStore.getWithImageReferences(chatId);
+              if (!chat || chat.id !== chatId) return false;
+              await subagentControlMainV2.executeForChat(
+                { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
+                { version: 2, action: "retry", runId },
+              );
+              return true;
+            },
+            detachAgent: async ({ chatId, runId }) => {
+              const chat = await chatStore.getWithImageReferences(chatId);
+              if (!chat || chat.id !== chatId) return false;
+              await subagentControlMainV2.executeForChat(
+                { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
+                { version: 2, action: "detach", runId },
+              );
+              return true;
+            },
+            discardAgentWorktree: async ({ chatId, runId, confirmed }) => {
+              const chat = await chatStore.getWithImageReferences(chatId);
+              if (!chat || chat.id !== chatId) return false;
+              await subagentControlMainV2.executeForChat(
+                { chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId) },
+                { version: 2, action: "discard_worktree", runId, confirmed },
+              );
+              return true;
+            },
+            readAgentQuestions: (chatId) =>
+              subagentEscalationRegistryMain.listPendingForChatId(chatId),
+            answerAgentQuestion: async ({ chatId, runId, escalationId, reply }) => {
+              const chat = await chatStore.getWithImageReferences(chatId);
+              if (!chat || chat.id !== chatId || chat.botId || chat.ephemeral || chat.owner) {
+                return false;
+              }
+              const workspaceId = persistedChatWorkspaceId(chat.workspaceId);
+              const workspace = await configStore.getWorkspace(workspaceId);
+              if (!workspace || workspace.permission === "none") return false;
+              return subagentEscalationRegistryMain.answerByHuman({
+                chatId,
+                workspaceId,
+                runId,
+                escalationId,
+                reply,
+              }).resolved;
+            },
+            ...(subagentWorkflowResumeEnabled()
+              ? {
+                  resumeWorkflow: async ({ chatId, workflowId }) => {
+                    const chat = await chatStore.getWithImageReferences(chatId);
+                    if (!chat || chat.id !== chatId || chat.botId || chat.ephemeral || chat.owner) {
+                      return false;
+                    }
+                    const workspaceId = persistedChatWorkspaceId(chat.workspaceId);
+                    const workspace = await configStore.getWorkspace(workspaceId);
+                    if (!workspace || workspace.permission === "none") return false;
+                    await subagentControlMainV2.executeForChat(
+                      { chatId, workspaceId },
+                      { version: 2, action: "resume_workflow", workflowId },
+                    );
+                    return true;
+                  },
+                }
+              : {}),
             // Remote-created turns already have a public turn identity; the
             // roster must echo it so clients can correlate turnStart with agents.
             publicTurnId: (chatId, generationId) => streams.turnIdFor(chatId, generationId),

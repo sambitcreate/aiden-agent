@@ -35,6 +35,7 @@ import { botRowLine, matchesBotSearch, useBotRows, type BotSidebarRow } from "./
 import { useBotSidebarPreferences } from "./use-bot-sidebar-preferences";
 import { pauseWhenUnseen } from "../../lib/offscreen-pause";
 import { useCommandSystem } from "../../lib/command-system";
+import { returnFocus } from "../../lib/focus-return";
 import { useRovingRows } from "../../lib/roving-rows";
 import {
   COMMAND_CHAT_SHORTCUT_LIMIT,
@@ -73,8 +74,7 @@ function BotRowAvatar({ row, size }: { row: BotSidebarRow; size: "medium" | "lar
   );
 }
 
-const ROW_FOCUS =
-  "outline-none focus-visible:bg-list-selection focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring";
+const ROW_FOCUS = "outline-none focus-visible:bg-list-selection [--keyboard-focus-offset:-2px]";
 
 /** A row's second line is its description, cut to a sentence's length: never a whole message. */
 const ROW_LINE_LIMIT = 80;
@@ -123,7 +123,7 @@ function ShortcutHint({ binding, className }: { binding: string; className: stri
       aria-hidden="true"
       data-chat-shortcut-hint="true"
       className={cn(
-        "pointer-events-none absolute inline-flex h-5 min-w-8 items-center justify-center rounded-pill bg-control px-1.5 font-sans text-mini font-medium tabular-nums text-tertiary",
+        "pointer-events-none absolute inline-flex min-h-5 min-w-8 items-center justify-center rounded-pill bg-control px-1.5 py-0.5 font-sans text-mini font-medium tabular-nums text-tertiary",
         className,
       )}
     >
@@ -139,7 +139,7 @@ function BotBubbleChip({ botId }: { botId: string }) {
   // With bubbles turned off the heads are hidden, so the row doesn't say Bubble.
   if (bubbles.host === "off" || !isBotBubbled(bubbles, botId)) return null;
   return (
-    <Badge color="blue" className="h-5 shrink-0 px-1.5 text-mini font-semibold">
+    <Badge color="blue" size="compact" className="font-semibold">
       Bubble
     </Badge>
   );
@@ -174,7 +174,7 @@ const BotRow = React.memo(function BotRow({
           aria-describedby={line ? lineId : undefined}
           aria-keyshortcuts={ariaKeyShortcut(shortcut)}
           className={cn(
-            "flex w-full min-w-0 items-center gap-2.5 rounded-control py-1.5 pl-2 pr-9 text-left transition-[background-color] duration-(--motion-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none",
+            "no-squircle flex w-full min-w-0 items-center gap-2.5 rounded-control py-1.5 pl-2 pr-9 text-left transition-[background-color] duration-(--motion-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none",
             ROW_FOCUS,
             selected && "bg-list-selection hover:bg-list-selection",
           )}
@@ -252,7 +252,7 @@ const PinnedBot = React.memo(function PinnedBot({
           aria-describedby={description ? lineId : undefined}
           aria-keyshortcuts={ariaKeyShortcut(shortcut)}
           className={cn(
-            "flex w-full min-w-0 flex-col items-center gap-2 rounded-card px-3 py-3 transition-[background-color] duration-(--motion-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none",
+            "no-squircle flex w-full min-w-0 flex-col items-center gap-2 rounded-card px-3 py-3 transition-[background-color] duration-(--motion-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none",
             ROW_FOCUS,
             selected && "bg-list-selection hover:bg-list-selection",
           )}
@@ -261,7 +261,7 @@ const PinnedBot = React.memo(function PinnedBot({
           <span aria-hidden="true" className="relative shrink-0">
             <BotRowAvatar row={row} size="large" />
             {/* The pin mark; "Pinned Bot" names the region for screen readers. */}
-            <span className="absolute -bottom-1 -right-1 grid size-4.5 place-items-center rounded-full bg-status-warning-surface text-status-warning">
+            <span className="absolute -bottom-1 -right-1 grid size-4.5 place-items-center rounded-pill bg-popover text-status-warning shadow-control">
               <Star className="size-2.5 fill-current" />
             </span>
           </span>
@@ -290,8 +290,8 @@ function RowsSkeleton() {
         <div key={row} className="flex items-center gap-2.5 px-2 py-1.5">
           <span className="size-9 shrink-0 rounded-card bg-control motion-safe:animate-pulse" />
           <span className="grid min-w-0 flex-1 gap-1.5">
-            <span className="h-3 w-24 rounded-full bg-control motion-safe:animate-pulse" />
-            <span className="h-2.5 w-36 max-w-full rounded-full bg-control motion-safe:animate-pulse" />
+            <span className="h-3 w-24 rounded-pill bg-control motion-safe:animate-pulse" />
+            <span className="h-2.5 w-36 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
           </span>
         </div>
       ))}
@@ -398,7 +398,7 @@ export function BotSidebar() {
   const closeSearch = () => {
     setQuery("");
     setSearchOpen(false);
-    searchButtonRef.current?.focus();
+    returnFocus([searchButtonRef.current]);
   };
   const rowFor = (botId: string) =>
     Array.from(navRef.current?.querySelectorAll<HTMLElement>("[data-bot-row]") ?? []).find(

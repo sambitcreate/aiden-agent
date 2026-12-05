@@ -21,7 +21,9 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Badge,
   Button,
+  Callout,
   Dialog,
   DropdownMenu,
   DropdownMenuContent,
@@ -187,14 +189,14 @@ function PullRequestRow({
             {view.title ? ` ${view.title}` : ""}
           </span>
           {current ? (
-            <span className="shrink-0 rounded-control bg-status-accent-surface px-1.5 py-0.5 text-mini text-status-accent">
+            <Badge color="blue" size="compact">
               Current
-            </span>
+            </Badge>
           ) : null}
           {!view.linked ? (
-            <span className="shrink-0 rounded-control bg-control px-1.5 py-0.5 text-mini text-secondary">
+            <Badge color="gray" size="compact" className="text-secondary">
               Not linked
-            </span>
+            </Badge>
           ) : null}
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-small text-tertiary">
@@ -205,14 +207,12 @@ function PullRequestRow({
         </div>
         <div className="mt-1 flex min-w-0 items-center gap-2 text-small">
           {checkSummary ? (
-            <span
-              className={cn(
-                "inline-flex items-center gap-1 rounded-control px-1.5 py-0.5",
-                chatPullRequestChecksTone(view.checksState),
-              )}
+            <Badge
+              size="compact"
+              className={cn("font-normal", chatPullRequestChecksTone(view.checksState))}
             >
               {checkSummary}
-            </span>
+            </Badge>
           ) : (
             <span className="text-tertiary">{chatPullRequestStateLabel(view)}</span>
           )}
@@ -258,7 +258,7 @@ function PullRequestRow({
             }}
           >
             {busy === "refresh" ? (
-              <Loader2 className="animate-spin" aria-hidden="true" />
+              <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
             ) : (
               <RefreshCw aria-hidden="true" />
             )}
@@ -301,7 +301,7 @@ function PullRequestRow({
               }}
             >
               {busy === "unlink" ? (
-                <Loader2 className="animate-spin" aria-hidden="true" />
+                <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <GitPullRequestClosed aria-hidden="true" />
               )}
@@ -521,26 +521,23 @@ export function PullRequestLinkDialog({
           />
         </div>
         {error ? (
-          <div
-            className="flex items-start gap-2 rounded-control bg-status-red-surface px-3 py-2 text-small text-status-red"
-            role="alert"
-          >
+          <Callout color="red" role="alert" className="flex-row items-start gap-2 px-3 py-2 text-small">
             <AlertCircle
               className="mt-0.5 size-4 shrink-0"
               aria-hidden="true"
             />
             <span>{error}</span>
-          </div>
+          </Callout>
         ) : null}
         <div>
           <p className="mb-1.5 text-small-strong text-secondary">
             Open pull requests
           </p>
           {candidates.isLoading ? (
-            <p className="flex items-center gap-1.5 py-2 text-small text-tertiary">
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-              Loading pull requests…
-            </p>
+            <div className="space-y-1.5 py-2" role="status" aria-label="Loading pull requests">
+              <div className="h-3.5 w-3/4 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" />
+              <div className="h-3.5 w-1/2 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" />
+            </div>
           ) : candidates.data?.availability !== "ready" ? (
             <p className="py-1 text-small text-tertiary">
               {candidates.data?.availability === "rate-limited" &&
@@ -574,10 +571,9 @@ export function PullRequestLinkDialog({
                       </p>
                     </div>
                     {candidate.linked ? (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-control bg-status-green-surface px-1.5 py-0.5 text-mini text-status-green">
-                        <Check className="size-3" aria-hidden="true" />
+                      <Badge color="green" size="compact" icon={<Check aria-hidden="true" />}>
                         Linked
-                      </span>
+                      </Badge>
                     ) : (
                       <Button
                         variant="muted"
@@ -814,16 +810,13 @@ export function PullRequestCreateDialog({
           />
         </div>
         {error ? (
-          <div
-            className="flex items-start gap-2 rounded-control bg-status-red-surface px-3 py-2 text-small text-status-red"
-            role="alert"
-          >
+          <Callout color="red" role="alert" className="flex-row items-start gap-2 px-3 py-2 text-small">
             <AlertCircle
               className="mt-0.5 size-4 shrink-0"
               aria-hidden="true"
             />
             <span>{error}</span>
-          </div>
+          </Callout>
         ) : null}
       </div>
     </Dialog>
@@ -851,7 +844,7 @@ export function ChatPullRequestReviewFooter({ chatId }: { chatId?: string }) {
       </span>
       <button
         type="button"
-        className="shrink-0 rounded-control px-1.5 py-0.5 text-small text-accent-text outline-none transition-colors hover:bg-list-hover focus-visible:bg-list-selection focus-visible:outline-none"
+        className="shrink-0 rounded-control px-1.5 py-0.5 text-small text-accent-text outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-selection"
         onClick={() => openLink(view.url)}
       >
         View pull request →
@@ -976,7 +969,7 @@ export function ChatPullRequestsChip({ chatId }: { chatId: string }) {
             <span className="max-w-[14rem] truncate">{chip.text}</span>
             {pendingCount > 0 ? (
               <span
-                className="size-1.5 rounded-full bg-status-warning"
+                className="size-1.5 rounded-pill bg-status-warning"
                 aria-hidden="true"
               />
             ) : null}
@@ -1027,10 +1020,10 @@ export function ChatPullRequestsChip({ chatId }: { chatId: string }) {
               </div>
             ) : null}
             {listStatus === "loading" ? (
-              <p className="flex items-center gap-2 px-2 py-3 text-small text-tertiary" role="status">
-                <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                Loading pull requests…
-              </p>
+              <div className="space-y-1.5 px-2 py-3" role="status" aria-label="Loading pull requests">
+                <div className="h-3.5 w-3/4 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" />
+                <div className="h-3.5 w-1/2 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" />
+              </div>
             ) : listStatus === "error" ? (
               <div className="flex items-center gap-2 px-2 py-3" role="alert">
                 <Text variant="small" color="secondary" className="min-w-0 flex-1">

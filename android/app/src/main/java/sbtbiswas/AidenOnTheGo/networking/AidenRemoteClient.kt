@@ -1029,6 +1029,116 @@ class AidenRemoteClient(
         }
     }
 
+    /** Revision 73 (`agents:control-v1`): deliver steering guidance to an active delegated agent. */
+    suspend fun steerAgent(chatId: String, agentId: String, instruction: String): AidenChatAgentRoster {
+        if (!agentId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$")) ||
+            instruction.trim().isEmpty() ||
+            instruction.length > 8_000 ||
+            instruction.contains('\u0000')
+        ) {
+            throw AidenRemoteClientException.InvalidResponse("Invalid steer request.")
+        }
+        val payload = buildJsonObject { put("instruction", instruction) }.toString()
+        return executeRequest(
+            "/chats/$chatId/agents/$agentId/steer",
+            method = "POST",
+            bodyJson = payload,
+            retryConnectionFailure = false,
+            botScope = AidenBotPrivateResponseScope.ChatProgressProjection,
+            maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+        ) { bytes ->
+            val roster = AidenChatProgressCodec.decodeAgentRoster(bytes)
+            if (roster.chatId != chatId) throw AidenRemoteClientException.InvalidResponse("Agent roster belongs to another chat.")
+            roster
+        }
+    }
+
+    /** Revision 73 (`agents:control-v1`): re-run a finished delegated agent with freshly resolved authority. */
+    suspend fun retryAgent(chatId: String, agentId: String): AidenChatAgentRoster {
+        if (!agentId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$"))) {
+            throw AidenRemoteClientException.InvalidResponse("Invalid agent.")
+        }
+        return executeRequest(
+            "/chats/$chatId/agents/$agentId/retry",
+            method = "POST",
+            retryConnectionFailure = false,
+            botScope = AidenBotPrivateResponseScope.ChatProgressProjection,
+            maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+        ) { bytes ->
+            val roster = AidenChatProgressCodec.decodeAgentRoster(bytes)
+            if (roster.chatId != chatId) throw AidenRemoteClientException.InvalidResponse("Agent roster belongs to another chat.")
+            roster
+        }
+    }
+
+    /** Revision 73 (`agents:control-v1`): detach an eligible active foreground agent into the background. */
+    suspend fun detachAgent(chatId: String, agentId: String): AidenChatAgentRoster {
+        if (!agentId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$"))) {
+            throw AidenRemoteClientException.InvalidResponse("Invalid agent.")
+        }
+        return executeRequest(
+            "/chats/$chatId/agents/$agentId/detach",
+            method = "POST",
+            retryConnectionFailure = false,
+            botScope = AidenBotPrivateResponseScope.ChatProgressProjection,
+            maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+        ) { bytes ->
+            val roster = AidenChatProgressCodec.decodeAgentRoster(bytes)
+            if (roster.chatId != chatId) throw AidenRemoteClientException.InvalidResponse("Agent roster belongs to another chat.")
+            roster
+        }
+    }
+
+    /** Revision 73 (`agents:control-v1`): discard a terminal agent's retained managed worktree after confirmation. */
+    suspend fun discardAgentWorktree(chatId: String, agentId: String, confirmed: Boolean): AidenChatAgentRoster {
+        if (!confirmed || !agentId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$"))) {
+            throw AidenRemoteClientException.InvalidResponse("Invalid discard-worktree request.")
+        }
+        val payload = buildJsonObject { put("confirmed", true) }.toString()
+        return executeRequest(
+            "/chats/$chatId/agents/$agentId/discard-worktree",
+            method = "POST",
+            bodyJson = payload,
+            retryConnectionFailure = false,
+            botScope = AidenBotPrivateResponseScope.ChatProgressProjection,
+            maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+        ) { bytes ->
+            val roster = AidenChatProgressCodec.decodeAgentRoster(bytes)
+            if (roster.chatId != chatId) throw AidenRemoteClientException.InvalidResponse("Agent roster belongs to another chat.")
+            roster
+        }
+    }
+
+    /** Revision 74 (`agents:questions-v1`): answer one pending blocking question from a delegated agent. */
+    suspend fun answerAgentQuestion(
+        chatId: String,
+        agentId: String,
+        questionId: String,
+        reply: String
+    ): AidenChatAgentRoster {
+        if (!agentId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$")) ||
+            !questionId.matches(Regex("^[A-Za-z0-9._:-]{1,128}$")) ||
+            reply.trim().isEmpty() ||
+            reply.length > 8_000 ||
+            reply.contains('\u0000')
+        ) {
+            throw AidenRemoteClientException.InvalidResponse("Invalid question answer request.")
+        }
+        val payload = buildJsonObject { put("reply", reply) }.toString()
+        return executeRequest(
+            "/chats/$chatId/agents/$agentId/questions/$questionId/answer",
+            method = "POST",
+            bodyJson = payload,
+            retryConnectionFailure = false,
+            botScope = AidenBotPrivateResponseScope.ChatProgressProjection,
+            maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+        ) { bytes ->
+            val roster = AidenChatProgressCodec.decodeAgentRoster(bytes)
+            if (roster.chatId != chatId) throw AidenRemoteClientException.InvalidResponse("Agent roster belongs to another chat.")
+            roster
+        }
+    }
+
     suspend fun createChat(
         workspaceId: String,
         providerId: String? = null,

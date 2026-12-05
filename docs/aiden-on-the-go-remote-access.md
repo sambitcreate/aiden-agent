@@ -198,9 +198,9 @@ On iPhone, Home's composer shows a waveform **Live** button in Send's place, whi
 - **Only when you tap.** Nothing is recorded or sent until you start a call. A call ends when you end it, close the screen or leave the app, after 15 minutes, or after a minute without audio. A phone call or Siri pauses it. A muted or paused call keeps sending silence, so it isn't ended as idle.
 - **Turned off.** Turning off Aiden Live in the Mac's Settings, or a build without Live, hides the button. Turning it off, or removing the Mac's Google API key, also ends a call already running within a few seconds. A paired desktop can't start a call. `aiden serve` doesn't offer Live calls, and Android doesn't have the call screen yet.
 
-## Live sync, instant approval cards, and Bot stream resume (revision 73)
+## Live sync, instant approval cards, and Bot stream resume (revision 74)
 
-When a paired desktop or `aiden serve` host offers contract revision 73 (provisional), Aiden On The Go keeps chats, approval cards, and Bot conversations up to date with less traffic and faster opens:
+When a paired desktop or `aiden serve` host offers contract revision 74, Aiden On The Go keeps chats, approval cards, and Bot conversations up to date with less traffic and faster opens:
 
 - **Live inbox hints (`inbox:events`).** While the app is in the foreground, it opens a lightweight `GET /inbox/events` stream per connected host instead of relying on frequent polling. Changes to regular chats, runs, workspaces, or Bots wake that host's conditional (`ETag`/`304`) refresh immediately, while background timer polling relaxes to a 120-second safety heartbeat. Hints are strictly filtered to the device's own grants, and Bot-only chat or run activity never leaks into regular chat/run hints. Older hosts (revision ≤ 72) keep standard polling automatically.
 - **Direct approval and question card snapshots (`runs:prompt-snapshot`).** Opening a waiting chat fetches its pending approval or question card in one JSON request (`GET /chats/{chatId}/runs/current/prompt`) without waiting on an SSE run stream to attach, using the same approval projection and permissions as live run streams (and falling back seamlessly to `/runs/current/events` on revision ≤ 72 hosts).

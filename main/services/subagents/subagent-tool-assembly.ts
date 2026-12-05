@@ -1,3 +1,4 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { WorkspacePermission } from "../types.js";
 import type { SubagentAuthorityV2 } from "./authority-v2.js";
 import type { SubagentReadToolName } from "./capability-profile.js";
@@ -32,6 +33,14 @@ export interface ProductionSubagentToolAssemblyInput {
   consumeNetworkOperation?: (authority: SubagentAuthorityV2) => boolean;
   mcpMutationsEnabled?: boolean;
   shellEnabled?: boolean;
+  /** Optional narrow-only write-tool subset declared by an approved custom agent. */
+  allowedWriteTools?: readonly ("write_file" | "edit_file")[];
+  /**
+   * Opt-in `contact_supervisor` tool for eligible depth-1 workspace chats
+   * (desktop and `aiden serve`). Never supplied for Bots, unattended turns,
+   * goal-round implementers, or depth-2 nested children.
+   */
+  contactSupervisorTool?: AgentTool;
   now?: () => number;
   signal?: AbortSignal;
 }
@@ -71,7 +80,18 @@ export async function buildProductionSubagentChildTools(
       shellApprovalBindings,
     };
   }
-  if (authority.execution !== "foreground") {
+  if (authority.execution === "background") {
+    if (
+      authority.context !== "fresh" ||
+      authority.depth !== 1 ||
+      authority.parentRunId !== undefined ||
+      authority.capabilities.delegation
+    ) {
+      throw new Error(
+        "Background subagent tool assembly is restricted to fresh depth-1 non-delegating runs.",
+      );
+    }
+  } else if (authority.execution !== "foreground") {
     throw new Error("Background subagent tool assembly is unavailable.");
   }
   if (!input.currentAuthority) {
@@ -165,8 +185,15 @@ export async function buildProductionSubagentChildTools(
       throw new Error("Subagent workspace-write permission is unavailable.");
     }
     const write = createSubagentWorkspaceWriteTools(input.role === "implementer");
-    tools.push(...write.tools);
-    workspaceWriteApprovalBindings.push(...write.bindings);
+    const allowedWrite = input.allowedWriteTools ? new Set<string>(input.allowedWriteTools) : undefined;
+    tools.push(
+      ...(allowedWrite ? write.tools.filter((tool) => allowedWrite.has(tool.name)) : write.tools),
+    );
+    workspaceWriteApprovalBindings.push(
+      ...(allowedWrite
+        ? write.bindings.filter((binding) => allowedWrite.has(binding.toolName))
+        : write.bindings),
+    );
   }
   if (authority.capabilities.shell) {
     if (!input.shellEnabled || input.permission === "none") {
@@ -175,6 +202,13 @@ export async function buildProductionSubagentChildTools(
     const shell = createSubagentShellTool(input.role === "implementer");
     tools.push(shell.tool);
     shellApprovalBindings.push(shell.binding);
+  }
+  if (
+    input.contactSupervisorTool &&
+    authority.depth === 1 &&
+    authority.parentRunId === undefined
+  ) {
+    tools.push(input.contactSupervisorTool);
   }
   return {
     tools,

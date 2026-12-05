@@ -544,7 +544,7 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         XCTAssertEqual(loader.answeredIDs, [row])
     }
 
-    // MARK: Contract revision 73 (direct prompt snapshot vs SSE fallback)
+    // MARK: Contract revision 74 (direct prompt snapshot vs SSE fallback)
 
     private func decodeSnapshot(
         chatId: String = "chat-1",
