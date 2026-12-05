@@ -360,7 +360,7 @@ test("quickChatWindowOptions sets stable title, Wayland min/max bounds, and comp
 
   // Chromium's effective `--ozone-platform` switch (app.commandLine) decides.
   const commandLine = (switches: Record<string, string>) => ({
-    hasSwitch: (name: string) => Object.hasOwn(switches, name),
+    hasSwitch: (name: string) => name in switches,
     getSwitchValue: (name: string) => switches[name] ?? "",
   });
   const hyprlandEnv = { XDG_SESSION_TYPE: "wayland", HYPRLAND_INSTANCE_SIGNATURE: "sig" };
