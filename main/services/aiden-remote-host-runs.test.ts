@@ -1165,3 +1165,91 @@ test("revision 69: only a phone holding approval:plain-words gets the command's 
     assert.equal("reading" in reader, false);
   }
 });
+
+test("revision 73: currentPendingPrompt reads only summary/pendingPrompt (never read/checkpoint) and matches SSE projections byte-for-byte", () => {
+  const { registry, service } = harness();
+  const reading = { explanation: "Runs the project's tests", tags: [{ label: "Uses the internet", tone: "risk" }] };
+  registry.publish("run-1", "chat:approval", approval("approval-shell", {
+    summary: "Run command: npm test",
+    details: { kind: "command", command: "npm test" },
+    scopes: ["once", "chat", "workspace", "always"],
+    reading,
+  }));
+  registry.publish("run-1", "chat:approval", approval("approval-sched", {
+    toolName: "assistant_automation",
+    summary: "Create daily check",
+    details: {
+      kind: "scheduled-task",
+      action: "create",
+      name: "Daily check",
+      schedule: { kind: "cron", expression: "0 9 * * *" },
+      prompt: "Check CI",
+      enabled: true,
+    },
+    scopes: ["once"],
+  }));
+  registry.publish("run-1", "chat:questionnaire", questionnaire("question-1", "run-1"));
+
+  // Spy on registry.read to guarantee currentPendingPrompt NEVER reads the journal/transcript checkpoint.
+  const originalRead = registry.read.bind(registry);
+  let readCalls = 0;
+  registry.read = ((...args: Parameters<typeof originalRead>) => {
+    readCalls += 1;
+    return originalRead(...args);
+  }) as typeof registry.read;
+
+  const devices = [
+    phone("phone-plain"),
+    { ...phone("phone-cards"), capabilities: new Set<AidenRemoteCapability>(["runs:observe", "approval:cards"]) },
+    { ...phone("phone-words"), capabilities: new Set<AidenRemoteCapability>(["runs:observe", "approval:cards", "approval:plain-words"]) },
+    { ...phone("phone-sched"), capabilities: new Set<AidenRemoteCapability>(["runs:observe", "schedule:cards", "schedule:read"]) },
+    { ...phone("phone-all"), capabilities: new Set<AidenRemoteCapability>(["runs:observe", "approval:cards", "approval:plain-words", "schedule:cards", "schedule:read"]) },
+  ];
+
+  for (const device of devices) {
+    readCalls = 0;
+    const snap = service.currentPendingPrompt("chat-1", device);
+    assert.equal(readCalls, 0, `currentPendingPrompt must never call registry.read (${device.id})`);
+    assert.equal(snap.protocolVersion, 1);
+    assert.equal(snap.chatId, "chat-1");
+    assert.equal(snap.runId, "run-1");
+    assert.equal(snap.state, "needs_approval");
+
+    // Compare byte-for-byte with SSE approval_required and question_required frames.
+    const sseFrames = open(service, device, "run-1").frames();
+    const sseApprovals = sseFrames
+      .filter((frame) => frame.event === "approval_required")
+      .map((frame) => frame.data.payload);
+    const sseQuestions = sseFrames
+      .filter((frame) => frame.event === "question_required")
+      .map((frame) => frame.data.payload);
+    assert.deepEqual(snap.approvals, sseApprovals, `approvals must match SSE byte-for-byte (${device.id})`);
+    assert.deepEqual(snap.questions, sseQuestions, `questions must match SSE byte-for-byte (${device.id})`);
+    assert.equal(JSON.stringify(snap.approvals), JSON.stringify(sseApprovals));
+  }
+
+  // Idle chat with no retained run returns HTTP 200 shape with null runId/state and empty arrays.
+  readCalls = 0;
+  assert.deepEqual(service.currentPendingPrompt("chat-idle", phone("phone-plain")), {
+    protocolVersion: 1,
+    chatId: "chat-idle",
+    runId: null,
+    state: null,
+    approvals: [],
+    questions: [],
+  });
+  assert.equal(readCalls, 0);
+
+  // Active run with no pending prompts returns its runId/state and empty arrays.
+  registry.begin({ runId: "run-2", chatId: "chat-working", origin: "renderer" });
+  readCalls = 0;
+  assert.deepEqual(service.currentPendingPrompt("chat-working", phone("phone-plain")), {
+    protocolVersion: 1,
+    chatId: "chat-working",
+    runId: "run-2",
+    state: "working",
+    approvals: [],
+    questions: [],
+  });
+  assert.equal(readCalls, 0);
+});

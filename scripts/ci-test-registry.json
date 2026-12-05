@@ -629,6 +629,7 @@
         "main/services/visual-viewer-document.test.ts",
         "main/services/aiden-remote-git.test.ts",
         "main/services/aiden-remote-host-feed.test.ts",
+        "main/services/aiden-remote-inbox-hints.test.ts",
         "main/services/aiden-remote-host-runs.test.ts",
         "main/services/aiden-remote-memory-settings.test.ts",
         "main/services/aiden-remote-models.test.ts",

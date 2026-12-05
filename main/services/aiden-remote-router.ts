@@ -1,61 +1,22 @@
-import {
-  parseBotRoutineModelDirectory,
-  type BotRoutineModelDirectory,
-} from "../../renderer/shared/bot-routine-model-directory.js";
+import { parseBotRoutineModelDirectory, type BotRoutineModelDirectory } from "../../renderer/shared/bot-routine-model-directory.js";
 import { isRecord } from "../shared/guards.js";
 import { isChatAudience } from "./chat-orchestration/audience.js";
-import {
-  parseBotExecutionResumeStatus,
-  type BotExecutionResumeStatus,
-} from "../../renderer/shared/bot-execution-resume.js";
-import {
-  parseBotRoutineModelSettings,
-  parseBotRoutineModelCatalog,
-  parseBotRoutineModelResult,
-  parseBotRoutineModelRuns,
-  parseBotRoutineModelSave,
-} from "../../renderer/shared/bot-routine-models.js";
-import {
-  BOT_PEER_LIMITS,
-  parseBotPeerSettings,
-  parseBotPeerCatalog,
-  parseBotPeerMutation,
-  parseBotPeerMutationResult,
-  parseBotPeerExchangeList,
-  parseBotPeerExchangeDetail,
-  parseBotPeerStopMutation,
-  parseBotPeerStopResult,
-  parseBotPeerEvidence,
-} from "../../renderer/shared/bot-peers.js";
+import { parseBotExecutionResumeStatus, type BotExecutionResumeStatus } from "../../renderer/shared/bot-execution-resume.js";
+import { parseBotRoutineModelSettings, parseBotRoutineModelCatalog, parseBotRoutineModelResult, parseBotRoutineModelRuns, parseBotRoutineModelSave } from "../../renderer/shared/bot-routine-models.js";
+import { BOT_PEER_LIMITS, parseBotPeerSettings, parseBotPeerCatalog, parseBotPeerMutation, parseBotPeerMutationResult, parseBotPeerExchangeList, parseBotPeerExchangeDetail, parseBotPeerStopMutation, parseBotPeerStopResult, parseBotPeerEvidence } from "../../renderer/shared/bot-peers.js";
 import type { BotPeerOwnerService } from "./bot-peers/service-main.js";
-import {
-  projectRemoteBotOpenWork,
-  projectRemoteBotOpenWorkResult,
-  remoteBotOpenWorkMutationVisible,
-} from "./aiden-remote-bot-open-work.js";
+import { projectRemoteBotOpenWork, projectRemoteBotOpenWorkResult, remoteBotOpenWorkMutationVisible } from "./aiden-remote-bot-open-work.js";
 import type { createBotRoutineModelService } from "./bot-routine-models.js";
-import {
-  parseBotOpenWorkMutation,
-  type BotOpenWorkMutation,
-  type BotOpenWorkSnapshot,
-  type BotOpenWorkResult,
-  type BotOpenWorkEvidence,
-} from "../../renderer/shared/bot-open-work.js";
+import { parseBotOpenWorkMutation, type BotOpenWorkMutation, type BotOpenWorkSnapshot, type BotOpenWorkResult, type BotOpenWorkEvidence } from "../../renderer/shared/bot-open-work.js";
 import type { BotConnectorWatchService } from "./bot-routine-events/connector-service.js";
 import { BotConnectorWatchError, connectorFields } from "./bot-routine-events/connector-service.js";
 import type { AidenRemoteBotAllowList } from "./aiden-remote-bot-allowed.js";
 import { PEER_PROJECT_CLONE_FEATURE } from "../../renderer/shared/peer-project-clone.js";
 import type { remoteAppControls } from "./aiden-remote-app-controls.js";
 import type { AidenRemoteBotSessionService } from "./aiden-remote-bot-session.js";
-import {
-  projectBotDetailForAudience,
-  projectBotSummaryForAudience,
-} from "./aiden-remote-bot-handoffs.js";
+import { projectBotDetailForAudience, projectBotSummaryForAudience } from "./aiden-remote-bot-handoffs.js";
 import { projectBotSummaryIssuesForAudience } from "./aiden-remote-bot-issues.js";
-import {
-  AIDEN_REMOTE_PROVIDER_CREATE_FEATURE,
-  type AidenRemoteProviderService,
-} from "./aiden-remote-providers.js";
+import { AIDEN_REMOTE_PROVIDER_CREATE_FEATURE, type AidenRemoteProviderService } from "./aiden-remote-providers.js";
 import { AidenRemoteTtsService, REMOTE_TTS_FEATURE } from "./aiden-remote-tts.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -148,6 +109,8 @@ import {
   AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
   AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES,
   AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
+  AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
+  AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
   parseAidenRemoteAgentSteerRequest,
   parseAidenRemoteAgentDiscardWorktreeRequest,
   parseAidenRemoteAgentQuestionAnswerRequest,
@@ -194,7 +157,11 @@ import {
 } from "./aiden-remote-protocol.js";
 import type { AidenRemoteHostRunService } from "./aiden-remote-host-runs.js";
 import type { AidenRemoteHostFeedService } from "./aiden-remote-host-feed.js";
-import { AidenRemoteServiceError, asAidenRemoteServiceError } from "./aiden-remote-errors.js";
+import type { AidenRemoteInboxHintService } from "./aiden-remote-inbox-hints.js";
+import {
+  AidenRemoteServiceError,
+  asAidenRemoteServiceError,
+} from "./aiden-remote-errors.js";
 import type { AidenRemotePairingService } from "./aiden-remote-pairing.js";
 import type { AidenRemotePairingRequestService } from "./aiden-remote-pairing-requests.js";
 import { AIDEN_PAIRING_REQUEST_ID_PATTERN } from "./aiden-remote-sealed-envelope.js";
@@ -203,16 +170,14 @@ import type {
   AidenRemoteConnectionMode,
   AidenRemoteStateRegistry,
 } from "./aiden-remote-state.js";
-import {
-  mayHoldMobileSimulatorCapabilities,
-  normalizeAidenRemoteDisplayName,
-} from "./aiden-remote-state.js";
+import { mayHoldMobileSimulatorCapabilities, normalizeAidenRemoteDisplayName } from "./aiden-remote-state.js";
 import type { AidenRemoteWorkspaceBrowserService } from "./aiden-remote-workspace-browser.js";
 import type { AidenRemoteWorkspaceService } from "./aiden-remote-workspaces.js";
 import type { AidenRemoteWorkspaceArtifactService } from "./aiden-remote-workspace-artifacts.js";
-import type {
-  AidenRemoteChatClassification,
-  AidenRemoteChatService,
+import {
+  ifNoneMatchSatisfied,
+  type AidenRemoteChatClassification,
+  type AidenRemoteChatService,
 } from "./aiden-remote-chats.js";
 import type { AidenRemoteModelService } from "./aiden-remote-models.js";
 import type { AidenRemoteStreamService } from "./aiden-remote-streams.js";
@@ -223,10 +188,7 @@ import type { AidenRemoteScheduleService } from "./aiden-remote-schedules.js";
 import type { AidenRemoteMemorySettingsService } from "./aiden-remote-memory-settings.js";
 import type { AidenRemoteSpendingService } from "./aiden-remote-spending.js";
 import type { AidenRemoteLiveVoiceService } from "./aiden-remote-live-voice.js";
-import {
-  AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES,
-  AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES,
-} from "./aiden-remote-live-voice-protocol.js";
+import { AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES, AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES } from "./aiden-remote-live-voice-protocol.js";
 import type { AidenRemoteBackgroundJobService } from "./aiden-remote-background-jobs.js";
 import type { AidenRemoteBotService } from "./aiden-remote-bots.js";
 import type { AidenRemoteApprovalSettingsService } from "./aiden-remote-approval-settings.js";
@@ -240,11 +202,9 @@ import {
   type AidenRemoteSimulatorRelay,
 } from "./aiden-remote-simulators.js";
 import { refuseUpgrade } from "./devices/device-hub-proxy.js";
+import { AIDEN_REMOTE_MAX_SPEECH_REQUEST_BYTES, decodeAidenRemoteSpeechGzip } from "./aiden-remote-speech-codec.js";
 import {
-  AIDEN_REMOTE_MAX_SPEECH_REQUEST_BYTES,
-  decodeAidenRemoteSpeechGzip,
-} from "./aiden-remote-speech-codec.js";
-import {} from "../../renderer/shared/bot-capabilities.js";
+} from "../../renderer/shared/bot-capabilities.js";
 const MAX_REQUEST_BODY_BYTES = 1_048_576;
 const MAX_FILE_REQUEST_BODY_BYTES = 6 * 1_048_576;
 const MAX_REQUEST_URL_LENGTH = 2_048;
@@ -283,7 +243,9 @@ type AidenRemoteRouterAuthenticatedDevice = Omit<
 };
 
 type AidenRemoteRouterDeviceRegistry = {
-  authenticate(credential: string): Promise<AidenRemoteRouterAuthenticatedDevice | null>;
+  authenticate(
+    credential: string,
+  ): Promise<AidenRemoteRouterAuthenticatedDevice | null>;
   acquireDeviceAuthorization: AidenRemoteStateRegistry["acquireDeviceAuthorization"];
   updateDeviceName?: AidenRemoteStateRegistry["updateDeviceName"];
   upgradeDeviceCapabilities?: AidenRemoteStateRegistry["upgradeDeviceCapabilities"];
@@ -294,11 +256,7 @@ export interface AidenRemoteRouterDependencies {
    * A Bot event routine's link (spec 2026-10-27 §6 P1). Unauthenticated
    * except for the token in the path; absent, the route is `not_found`.
    */
-  botRoutineWebhook?(request: {
-    token: string;
-    contentType?: string;
-    body: Uint8Array;
-  }): Promise<{ status: number }>;
+  botRoutineWebhook?(request: { token: string; contentType?: string; body: Uint8Array }): Promise<{ status: number }>;
   /**
    * Chat tasks' links (`POST /hooks/tasks/{token}`): `admit` runs before the
    * body is read (404, 429, 415), `deliver` gets the body and the header the
@@ -306,20 +264,9 @@ export interface AidenRemoteRouterDependencies {
    * (413) so the call does not keep its place in the link's capacity.
    */
   taskTriggerWebhook?: {
-    admit(request: {
-      token: string;
-      contentType?: string;
-    }): Promise<
-      { status: number } | { accept: true; admission?: string; signatureHeader?: string }
-    >;
+    admit(request: { token: string; contentType?: string }): Promise<{ status: number } | { accept: true; admission?: string; signatureHeader?: string }>;
     tooLarge(request: { token: string; admission?: string }): Promise<{ status: number }>;
-    deliver(request: {
-      token: string;
-      admission?: string;
-      contentType?: string;
-      signature?: string;
-      body: Uint8Array;
-    }): Promise<{ status: number }>;
+    deliver(request: { token: string; admission?: string; contentType?: string; signature?: string; body: Uint8Array }): Promise<{ status: number }>;
   };
   instanceId: string;
   displayName(): string;
@@ -327,8 +274,8 @@ export interface AidenRemoteRouterDependencies {
   /** Trust material disclosed only after authentication by a paired desktop. */
   peerRoutes?(): Promise<import("./peer-transport.js").PeerTrust[]>;
   devices: AidenRemoteRouterDeviceRegistry;
-  pairing: Pick<AidenRemotePairingService, "exchange"> &
-    Partial<Pick<AidenRemotePairingService, "manualBootstrap">>;
+  pairing: Pick<AidenRemotePairingService, "exchange">
+    & Partial<Pick<AidenRemotePairingService, "manualBootstrap">>;
   /**
    * Unauthenticated desktop connection requests (`pairing-requests-v1`).
    * Absent: `/pairing/requests*` is `not_found`, `/health?detail=host`
@@ -338,59 +285,15 @@ export interface AidenRemoteRouterDependencies {
     AidenRemotePairingRequestService,
     "accepting" | "create" | "reveal" | "poll" | "cancel"
   >;
-  workspaces?: Pick<
-    AidenRemoteWorkspaceService,
-    "list" | "get" | "create" | "update" | "remove"
-  > & { supportsClone?: boolean };
+  workspaces?: Pick<AidenRemoteWorkspaceService, "list" | "get" | "create" | "update" | "remove"> & { supportsClone?: boolean };
   workspaceBrowser?: Pick<
     AidenRemoteWorkspaceBrowserService,
     "listRoots" | "listChildren" | "createSelection"
   >;
   chats?: Pick<
     AidenRemoteChatService,
-    | "list"
-    | "classify"
-    | "authorizeRetainedBotChat"
-    | "runMutation"
-    | "get"
-    | "create"
-    | "rename"
-    | "move"
-    | "remove"
-    | "startTurn"
-  > &
-    Partial<
-      Pick<
-        AidenRemoteChatService,
-        | "listSummaries"
-        | "uploadAttachment"
-        | "removeAttachment"
-        | "attachmentContent"
-        | "visualDocument"
-        | "supportsVisualViewer"
-        | "browserRecording"
-        | "supportsBrowserRecordings"
-        | "chatSkillCatalog"
-        | "supportsSkills"
-        | "markRead"
-        | "supportsReadMarkers"
-        | "messagesWindow"
-        | "fork"
-        | "supportsForks"
-        | "supportsForkSummaries"
-        | "retryForkSummary"
-        | "skipForkSummary"
-        | "cancelForkSummary"
-        | "contextPressure"
-        | "supportsContextPressure"
-        | "moveToNewWorktree"
-        | "supportsNewWorktrees"
-        | "supportsContinueInNewChat"
-        | "supportsAgentSlider"
-        | "setTriage"
-        | "supportsTriage"
-      >
-    >;
+    "list" | "classify" | "authorizeRetainedBotChat" | "runMutation" | "get" | "create" | "rename" | "move" | "remove" | "startTurn"
+  > & Partial<Pick<AidenRemoteChatService, "getConditional" | "listSummaries" | "uploadAttachment" | "removeAttachment" | "attachmentContent" | "visualDocument" | "supportsVisualViewer" | "browserRecording" | "supportsBrowserRecordings" | "chatSkillCatalog" | "supportsSkills" | "markRead" | "supportsReadMarkers" | "messagesWindow" | "messagesWindowConditional" | "fork" | "supportsForks" | "supportsForkSummaries" | "retryForkSummary" | "skipForkSummary" | "cancelForkSummary" | "contextPressure" | "supportsContextPressure" | "moveToNewWorktree" | "supportsNewWorktrees" | "supportsContinueInNewChat" | "supportsAgentSlider" | "setTriage" | "supportsTriage">>;
   /**
    * Chat-scoped task/agent progress projections (Phase 2 runtime). When
    * absent, the contract routes return `not_found` and `/server` omits the
@@ -561,93 +464,24 @@ export interface AidenRemoteRouterDependencies {
   models?: Pick<AidenRemoteModelService, "list">;
   streams?: Pick<
     AidenRemoteStreamService,
-    | "streamChatId"
-    | "status"
-    | "pendingApproval"
-    | "approvalRequiredCapability"
-    | "cancel"
-    | "respondApproval"
-    | "openEvents"
+    "streamChatId" | "status" | "pendingApproval" | "approvalRequiredCapability" | "cancel" | "respondApproval" | "openEvents"
   > &
     Partial<
       Pick<
         AidenRemoteStreamService,
-        | "submitInput"
-        | "supportsRunInput"
-        | "pendingQuestion"
-        | "respondQuestion"
-        | "supportsQuestionPrompts"
+        "submitInput" | "supportsRunInput" | "pendingQuestion" | "respondQuestion" | "supportsQuestionPrompts"
       >
     >;
-  files?: Pick<AidenRemoteFileService, "list" | "read" | "write"> &
-    Partial<Pick<AidenRemoteFileService, "children">>;
+  files?: Pick<AidenRemoteFileService, "list" | "read" | "write"> & Partial<Pick<AidenRemoteFileService, "children">>;
   botFiles?: Pick<AidenRemoteBotFileService, "list" | "read" | "write">;
-  botRoutineModels?: Pick<
-    ReturnType<typeof createBotRoutineModelService>,
-    "read" | "catalog" | "save" | "readRuns"
-  > & {
-    resumeStatus(botId: string): Promise<BotExecutionResumeStatus>;
-    listRoutines(botId: string): Promise<BotRoutineModelDirectory>;
-  };
+  botRoutineModels?: Pick<ReturnType<typeof createBotRoutineModelService>, "read" | "catalog" | "save" | "readRuns"> & { resumeStatus(botId: string): Promise<BotExecutionResumeStatus>; listRoutines(botId: string): Promise<BotRoutineModelDirectory> };
   botPeers?: BotPeerOwnerService & { isReady?(): boolean };
-  botOpenWork?: {
-    snapshot(botId: string): Promise<BotOpenWorkSnapshot>;
-    mutateByPerson(botId: string, mutation: BotOpenWorkMutation): Promise<BotOpenWorkResult>;
-    evidence(
-      botId: string,
-      id: string,
-      kind: "source" | "result",
-    ): Promise<BotOpenWorkEvidence | undefined>;
-  };
-  botWatches?: Pick<
-    BotConnectorWatchService,
-    | "list"
-    | "discoverSources"
-    | "create"
-    | "update"
-    | "setEnabled"
-    | "remove"
-    | "testCheck"
-    | "runNow"
-  >;
-  git?: Pick<
-    AidenRemoteGitService,
-    | "review"
-    | "diff"
-    | "branches"
-    | "checkout"
-    | "createBranch"
-    | "commit"
-    | "pushCapability"
-    | "push"
-    | "compare"
-    | "comparisonDiff"
-    | "worktrees"
-    | "createWorktree"
-    | "deleteManagedWorktree"
-  >;
-  schedules?: Pick<
-    AidenRemoteScheduleService,
-    | "list"
-    | "get"
-    | "create"
-    | "update"
-    | "remove"
-    | "pause"
-    | "resume"
-    | "run"
-    | "runs"
-    | "notifications"
-    | "preview"
-    | "scripts"
-    | "mcpServers"
-    | "settings"
-    | "updateSettings"
-  > &
+  botOpenWork?: { snapshot(botId: string): Promise<BotOpenWorkSnapshot>; mutateByPerson(botId: string, mutation: BotOpenWorkMutation): Promise<BotOpenWorkResult>; evidence(botId: string, id: string, kind: "source" | "result"): Promise<BotOpenWorkEvidence | undefined> };
+  botWatches?: Pick<BotConnectorWatchService, "list" | "discoverSources" | "create" | "update" | "setEnabled" | "remove" | "testCheck" | "runNow">;
+  git?: Pick<AidenRemoteGitService, "review" | "diff" | "branches" | "checkout" | "createBranch" | "commit" | "pushCapability" | "push" | "compare" | "comparisonDiff" | "worktrees" | "createWorktree" | "deleteManagedWorktree">;
+  schedules?: Pick<AidenRemoteScheduleService, "list" | "get" | "create" | "update" | "remove" | "pause" | "resume" | "run" | "runs" | "notifications" | "preview" | "scripts" | "mcpServers" | "settings" | "updateSettings">
     /** Revision 71: `/server/keep-awake`; `not_found` unless `supportsKeepAwake`. */
-    Partial<
-      Pick<AidenRemoteScheduleService, "keepAwake" | "updateKeepAwake" | "supportsKeepAwake">
-    >;
+    & Partial<Pick<AidenRemoteScheduleService, "keepAwake" | "updateKeepAwake" | "supportsKeepAwake">>;
   appControls?: typeof remoteAppControls;
   providers?: Pick<AidenRemoteProviderService, "create">;
   memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
@@ -655,9 +489,9 @@ export interface AidenRemoteRouterDependencies {
    * Spending limits (contract revision 47). Absent: the spending routes are
    * `not_found` and phones are not told `spending-limits-v1`.
    */
-  spending?: Pick<AidenRemoteSpendingService, "chat" | "bot" | "allowMoreChat" | "allowMoreBot"> &
+  spending?: Pick<AidenRemoteSpendingService, "chat" | "bot" | "allowMoreChat" | "allowMoreBot">
     /** Revision 71: `GET /spending/bots`; `not_found` unless `supportsBotList`. */
-    Partial<Pick<AidenRemoteSpendingService, "bots" | "supportsBotList">>;
+    & Partial<Pick<AidenRemoteSpendingService, "bots" | "supportsBotList">>;
   /**
    * A chat's background jobs (contract revision 49). Absent: the job routes
    * are `not_found` and `chat:jobs` is neither offered nor negotiable.
@@ -669,10 +503,7 @@ export interface AidenRemoteRouterDependencies {
    * Live voice calls held by the computer (contract revision 72). Absent: the
    * `/live` routes are `not_found` and `live:voice` is neither offered nor negotiable.
    */
-  liveVoice?: Pick<
-    AidenRemoteLiveVoiceService,
-    "status" | "start" | "sendAudio" | "sendFrame" | "stop" | "serveEvents"
-  >;
+  liveVoice?: Pick<AidenRemoteLiveVoiceService, "status" | "start" | "sendAudio" | "sendFrame" | "stop" | "serveEvents">;
   speech?: Pick<
     AidenRemoteSpeechService,
     "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe"
@@ -686,20 +517,11 @@ export interface AidenRemoteRouterDependencies {
     | "capabilityCatalog"
     | "updateAccess"
     | "createChat"
-  > &
-    Partial<
-      Pick<
-        AidenRemoteBotService,
-        | "listConversations"
-        | "putAvatar"
-        | "deleteAvatar"
-        | "avatarContent"
-        | "delete"
-        | "supportsChatActivity"
-        | "supportsBotMessaging"
-        | "updateMessaging"
-      >
-    >;
+  > & Partial<Pick<
+    AidenRemoteBotService,
+    "listConversations" | "putAvatar" | "deleteAvatar" | "avatarContent" | "delete"
+    | "supportsChatActivity" | "supportsBotMessaging" | "updateMessaging"
+  >>;
   /**
    * Contract revision 68 (`bot:needs-you`): which of these Bots wait on the
    * person (an approval, a question, a hand-off or an open issue). Absent: the
@@ -716,10 +538,7 @@ export interface AidenRemoteRouterDependencies {
    * Contract revision 71: a workspace's saved pages. Absent: the artifact
    * routes are `not_found`.
    */
-  workspaceArtifacts?: Pick<
-    AidenRemoteWorkspaceArtifactService,
-    "list" | "document" | "supportsDocuments"
-  >;
+  workspaceArtifacts?: Pick<AidenRemoteWorkspaceArtifactService, "list" | "document" | "supportsDocuments">;
   /**
    * Durable Bot sessions, routines, connection requests and starter presets
    * (contract revision 25). Absent: those routes are `not_found` and their
@@ -730,10 +549,7 @@ export interface AidenRemoteRouterDependencies {
    * Contract revision 61 (`approvals:settings`): the Mac's approval mode and
    * rules page. Absent: the routes are `not_found` and the grant is never offered.
    */
-  approvalSettings?: Pick<
-    AidenRemoteApprovalSettingsService,
-    "mode" | "setMode" | "rules" | "picker" | "addRule" | "changeRule" | "removeRule"
-  >;
+  approvalSettings?: Pick<AidenRemoteApprovalSettingsService, "mode" | "setMode" | "rules" | "picker" | "addRule" | "changeRule" | "removeRule">;
   botSessions?: Pick<
     AidenRemoteBotSessionService,
     | "session"
@@ -817,6 +633,12 @@ export interface AidenRemoteRouterDependencies {
    */
   hostFeed?: Pick<AidenRemoteHostFeedService, "open">;
   /**
+   * Phone-only invalidation hint feed (`inbox:events`, contract revision 73).
+   * Absent: `/inbox/events` is `not_found` and `inbox:events` is neither
+   * offered nor negotiable.
+   */
+  inboxHints?: Pick<AidenRemoteInboxHintService, "open">;
+  /**
    * Host-wide run streams (`runs:observe`) and controls (`runs:control`).
    * Absent: `/runs/*` is `not_found` and neither grant is advertised.
    */
@@ -829,7 +651,8 @@ export interface AidenRemoteRouterDependencies {
     | "respondApproval"
     | "respondQuestion"
     | "submitInput"
-  >;
+  > &
+    Partial<Pick<AidenRemoteHostRunService, "currentPendingPrompt">>;
   /** The host platform published by the opt-in `/health?detail=host` descriptor. */
   platform?: AidenRemoteHostPlatform;
   /** Revision 71: `GET /server`'s `host.kind`; the desktop app unless `aiden serve` says otherwise. */
@@ -965,9 +788,11 @@ export type AidenRemoteRouteLabel =
   | "simulators"
   | "simulatorHub"
   | "hostEvents"
+  | "inboxEvents"
   | "chatMessages"
   | "runEvents"
   | "chatCurrentRunEvents"
+  | "chatCurrentRunPrompt"
   | "runCancel"
   | "runApprovalRespond"
   | "runQuestionRespond"
@@ -977,9 +802,7 @@ export type AidenRemoteRouteLabel =
   | "unknown";
 
 /** Canonical template(s) for every router route label. */
-export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
-  Record<AidenRemoteRouteLabel, readonly string[]>
-> = {
+export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<Record<AidenRemoteRouteLabel, readonly string[]>> = {
   health: ["/health"],
   botRoutineWebhook: ["/hooks/bot-routines/:token"],
   taskTriggerWebhook: ["/hooks/tasks/:token"],
@@ -1015,43 +838,17 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
     "/bots/:botId/lessons/:lessonId/remove",
     "/bots/:botId/learning/:changeId/undo",
   ],
-  approvalSettings: [
-    "/approvals/mode",
-    "/approvals/rules",
-    "/approvals/rules/picker",
-    "/approvals/rules/change",
-    "/approvals/rules/remove",
-  ],
+  approvalSettings: ["/approvals/mode", "/approvals/rules", "/approvals/rules/picker", "/approvals/rules/change", "/approvals/rules/remove"],
   botPlanRespond: ["/bots/:botId/plans/:planId/respond"],
   botAccessRequestAnswer: ["/bots/:botId/access-requests/:waitId/answer"],
   botHandoffAnswer: ["/bots/:botId/handoffs/:waitId/answer"],
   botHandoffOpenOnMac: ["/bots/:botId/handoffs/:waitId/open-on-mac"],
   botPause: ["/bots/:botId/pause"],
   botIssueAct: ["/bots/:botId/issues/:issueId/act"],
-  botRoutineModels: [
-    "/bots/:botId/routine-models",
-    "/bots/:botId/routine-resume-status",
-    "/bots/:botId/routine-models/:routineId",
-    "/bots/:botId/routine-models/:routineId/catalog",
-    "/bots/:botId/routine-models/:routineId/runs",
-  ],
-  botPeers: [
-    "/bots/:botId/peers",
-    "/bots/:botId/peers/catalog",
-    "/bots/:botId/peer-exchanges",
-    "/bots/:botId/peer-exchanges/:exchangeId",
-    "/bots/:botId/peer-exchanges/:exchangeId/stop",
-    "/bots/:botId/peer-exchanges/:exchangeId/evidence/:kind",
-  ],
+  botRoutineModels: ["/bots/:botId/routine-models", "/bots/:botId/routine-resume-status", "/bots/:botId/routine-models/:routineId", "/bots/:botId/routine-models/:routineId/catalog", "/bots/:botId/routine-models/:routineId/runs"],
+  botPeers: ["/bots/:botId/peers", "/bots/:botId/peers/catalog", "/bots/:botId/peer-exchanges", "/bots/:botId/peer-exchanges/:exchangeId", "/bots/:botId/peer-exchanges/:exchangeId/stop", "/bots/:botId/peer-exchanges/:exchangeId/evidence/:kind"],
   botOpenWork: ["/bots/:botId/open-work", "/bots/:botId/open-work/:itemId/evidence/:kind"],
-  botWatches: [
-    "/bots/:botId/watches",
-    "/bots/:botId/watches/sources",
-    "/bots/:botId/watches/test",
-    "/bots/:botId/watches/:watchId",
-    "/bots/:botId/watches/:watchId/enabled",
-    "/bots/:botId/watches/:watchId/run",
-  ],
+  botWatches: ["/bots/:botId/watches", "/bots/:botId/watches/sources", "/bots/:botId/watches/test", "/bots/:botId/watches/:watchId", "/bots/:botId/watches/:watchId/enabled", "/bots/:botId/watches/:watchId/run"],
   botRoutines: ["/bots/:botId/routines", "/bots/:botId/routines/:routineId"],
   botConnectionRequests: ["/bots/:botId/connection-requests"],
   botMemory: ["/bots/:botId/memory", "/bots/:botId/memory/edits"],
@@ -1092,19 +889,9 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
   providers: ["/providers"],
   memorySettings: ["/memory/settings"],
   usage: ["/usage"],
-  readAloud: [
-    "/read-aloud",
-    "/chats/:id/read-aloud",
-    "/chats/:id/read-aloud/stop",
-    "/chats/:id/read-aloud/audio/:jobId/:segment/:offset",
-  ],
+  readAloud: ["/read-aloud", "/chats/:id/read-aloud", "/chats/:id/read-aloud/stop", "/chats/:id/read-aloud/audio/:jobId/:segment/:offset"],
   liveVoice: ["/live", "/live/sessions", "/live/sessions/:id", "/live/sessions/:id/:action"],
-  speech: [
-    "/speech",
-    "/speech/transcriptions",
-    "/speech/models/:modelId/download",
-    "/speech/models/:modelId",
-  ],
+  speech: ["/speech", "/speech/transcriptions", "/speech/models/:modelId/download", "/speech/models/:modelId"],
   chats: ["/chats"],
   chatSummaries: ["/chat-summaries"],
   chat: ["/chats/:id"],
@@ -1148,9 +935,11 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
   simulators: ["/simulators", "/simulators/:action"],
   simulatorHub: ["/simulators/hub/:path"],
   hostEvents: ["/host/events"],
+  inboxEvents: ["/inbox/events"],
   chatMessages: ["/chats/:id/messages"],
   runEvents: ["/runs/:runId/events"],
   chatCurrentRunEvents: ["/chats/:id/runs/current/events"],
+  chatCurrentRunPrompt: ["/chats/:id/runs/current/prompt"],
   runCancel: ["/runs/:runId/cancel"],
   runApprovalRespond: ["/runs/:runId/approvals/:approvalId/respond"],
   runQuestionRespond: ["/runs/:runId/questions/:promptId/respond"],
@@ -1256,15 +1045,10 @@ const negotiatedRequests = new WeakMap<ServerResponse, IncomingMessage>();
 /** Smaller bodies gain little from gzip and pay its fixed framing cost. */
 const GZIP_MIN_RESPONSE_BYTES = 1024;
 
-/** Members of a comma-separated header list such as `Accept-Encoding` or `If-None-Match`. */
+/** Members of a comma-separated header list such as `Accept-Encoding`. */
 function listMembers(header: string | string[] | undefined): string[] {
   const value = Array.isArray(header) ? header.join(",") : header;
-  return value
-    ? value
-        .split(",")
-        .map((member) => member.trim())
-        .filter(Boolean)
-    : [];
+  return value ? value.split(",").map((member) => member.trim()).filter(Boolean) : [];
 }
 
 /** True only when the client explicitly accepts gzip (or `*`) with a non-zero weight. */
@@ -1283,15 +1067,13 @@ function acceptsGzipEncoding(header: string | string[] | undefined): boolean {
   return (gzip ?? wildcard ?? 0) > 0;
 }
 
-/** Weak comparison (RFC 9110 §13.1.2) of `If-None-Match` against the response ETag. */
-function ifNoneMatchSatisfied(header: string | string[] | undefined, etag: string): boolean {
-  const opaque = etag.replace(/^W\//u, "");
-  return listMembers(header).some(
-    (member) => member === "*" || member.replace(/^W\//u, "") === opaque,
-  );
+function writeNotModified(response: ServerResponse, etag: string): void {
+  const { "content-type": _contentType, ...headers } = responseHeaders();
+  response.writeHead(304, { ...headers, etag, vary: "accept-encoding" });
+  response.end();
 }
 
-function writeJson(response: ServerResponse, status: number, value: unknown): void {
+function writeJson(response: ServerResponse, status: number, value: unknown, precomputedEtag?: string): void {
   const body = JSON.stringify(value);
   const length = body === undefined ? 0 : Buffer.byteLength(body, "utf8");
   if (body === undefined || length > AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES) {
@@ -1313,11 +1095,9 @@ function writeJson(response: ServerResponse, status: number, value: unknown): vo
   // Successful reads are revalidatable and compressible. Both are opt-in:
   // a client that sends neither `If-None-Match` nor a gzip-accepting
   // `Accept-Encoding` receives the same identity body as before.
-  const etag = `W/"${createHash("sha256").update(body).digest("base64url")}"`;
+  const etag = precomputedEtag ?? `W/"${createHash("sha256").update(body).digest("base64url")}"`;
   if (ifNoneMatchSatisfied(request.headers["if-none-match"], etag)) {
-    const { "content-type": _contentType, ...headers } = responseHeaders();
-    response.writeHead(304, { ...headers, etag, vary: "accept-encoding" });
-    response.end();
+    writeNotModified(response, etag);
     return;
   }
   const headers = { ...responseHeaders(), etag, vary: "accept-encoding" };
@@ -1343,11 +1123,7 @@ function writeJson(response: ServerResponse, status: number, value: unknown): vo
  * revalidatable by its strong ETag and gzip-compressed when the client asks,
  * since a document inlines its whole viewer.
  */
-function writeVisualDocument(
-  response: ServerResponse,
-  request: IncomingMessage,
-  document: string,
-): void {
+function writeVisualDocument(response: ServerResponse, request: IncomingMessage, document: string): void {
   const body = Buffer.from(document, "utf8");
   const etag = visualViewerDocumentEtag(document);
   const headers = {
@@ -1403,7 +1179,11 @@ function writeAttachmentContent(
   response.end(content.bytes);
 }
 
-function writeError(response: ServerResponse, id: string, error: AidenRemoteServiceError): void {
+function writeError(
+  response: ServerResponse,
+  id: string,
+  error: AidenRemoteServiceError,
+): void {
   const envelope: AidenRemoteErrorEnvelope = {
     error: {
       code: error.code,
@@ -1423,17 +1203,8 @@ function writeError(response: ServerResponse, id: string, error: AidenRemoteServ
 }
 
 function requireEmptyJsonObject(body: unknown): void {
-  if (
-    body === null ||
-    typeof body !== "object" ||
-    Array.isArray(body) ||
-    Object.keys(body).length > 0
-  ) {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "This request takes an empty JSON object.",
-      400,
-    );
+  if (body === null || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0) {
+    throw new AidenRemoteServiceError("invalid_request", "This request takes an empty JSON object.", 400);
   }
 }
 
@@ -1442,13 +1213,9 @@ const BOT_ROUTINE_WEBHOOK_MAX_BYTES = 16_384;
 const TASK_TRIGGER_WEBHOOK_MAX_BYTES = 256 * 1024;
 
 /** The raw body, or undefined once it passes `maximumBytes`. */
-async function readRawBody(
-  request: IncomingMessage,
-  maximumBytes: number,
-): Promise<Uint8Array | undefined> {
+async function readRawBody(request: IncomingMessage, maximumBytes: number): Promise<Uint8Array | undefined> {
   const declared = request.headers["content-length"];
-  if (typeof declared === "string" && (!/^\d+$/u.test(declared) || Number(declared) > maximumBytes))
-    return undefined;
+  if (typeof declared === "string" && (!/^\d+$/u.test(declared) || Number(declared) > maximumBytes)) return undefined;
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of request) {
@@ -1460,6 +1227,7 @@ async function readRawBody(
   return Buffer.concat(chunks);
 }
 
+
 /**
  * An attachment upload body (revision 50): the JSON envelope, or one picture's
  * raw bytes with its name in `Aiden-Attachment-Name`, turned into the same
@@ -1470,23 +1238,15 @@ async function readAttachmentUploadBody(
   request: IncomingMessage,
 ): Promise<{ body: unknown; raw: boolean }> {
   const contentType = request.headers["content-type"];
-  const mimeType =
-    typeof contentType === "string"
-      ? contentType.toLowerCase().split(";", 1)[0]?.trim()
-      : undefined;
+  const mimeType = typeof contentType === "string"
+    ? contentType.toLowerCase().split(";", 1)[0]?.trim()
+    : undefined;
   if (!mimeType || !AIDEN_REMOTE_RAW_UPLOAD_MIME_TYPES.has(mimeType)) {
-    return {
-      body: await readJsonBody(request, MAX_AIDEN_REMOTE_ATTACHMENT_REQUEST_BYTES),
-      raw: false,
-    };
+    return { body: await readJsonBody(request, MAX_AIDEN_REMOTE_ATTACHMENT_REQUEST_BYTES), raw: false };
   }
   const declared = request.headers["content-length"];
   if (typeof declared !== "string" || !/^\d{1,10}$/u.test(declared)) {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "A picture upload needs its exact Content-Length.",
-      411,
-    );
+    throw new AidenRemoteServiceError("invalid_request", "A picture upload needs its exact Content-Length.", 411);
   }
   const declaredBytes = Number(declared);
   if (declaredBytes > MAX_IMAGE_BYTES) {
@@ -1498,11 +1258,7 @@ async function readAttachmentUploadBody(
   const encodedName = request.headers["aiden-attachment-name"];
   let name: string;
   try {
-    if (
-      typeof encodedName !== "string" ||
-      encodedName.length === 0 ||
-      encodedName.length > AIDEN_REMOTE_MAX_ENCODED_ATTACHMENT_NAME
-    ) {
+    if (typeof encodedName !== "string" || encodedName.length === 0 || encodedName.length > AIDEN_REMOTE_MAX_ENCODED_ATTACHMENT_NAME) {
       throw new Error("missing name");
     }
     name = decodeURIComponent(encodedName);
@@ -1514,8 +1270,7 @@ async function readAttachmentUploadBody(
     );
   }
   const bytes = await readRawBody(request, MAX_IMAGE_BYTES);
-  if (!bytes)
-    throw new AidenRemoteServiceError("payload_too_large", "The picture is too large.", 413);
+  if (!bytes) throw new AidenRemoteServiceError("payload_too_large", "The picture is too large.", 413);
   if (bytes.length !== declaredBytes) {
     throw new AidenRemoteServiceError("invalid_request", "The picture upload ended early.", 400);
   }
@@ -1546,7 +1301,11 @@ async function readJsonBody(
     typeof declaredLength === "string" &&
     (!/^\d+$/u.test(declaredLength) || Number(declaredLength) > maximumBytes)
   ) {
-    throw new AidenRemoteServiceError("payload_too_large", "The request body is too large.", 413);
+    throw new AidenRemoteServiceError(
+      "payload_too_large",
+      "The request body is too large.",
+      413,
+    );
   }
   const chunks: Buffer[] = [];
   let bytes = 0;
@@ -1554,12 +1313,20 @@ async function readJsonBody(
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     bytes += buffer.length;
     if (bytes > maximumBytes) {
-      throw new AidenRemoteServiceError("payload_too_large", "The request body is too large.", 413);
+      throw new AidenRemoteServiceError(
+        "payload_too_large",
+        "The request body is too large.",
+        413,
+      );
     }
     chunks.push(buffer);
   }
   if (bytes === 0) {
-    throw new AidenRemoteServiceError("invalid_request", "The request body is required.", 400);
+    throw new AidenRemoteServiceError(
+      "invalid_request",
+      "The request body is required.",
+      400,
+    );
   }
   let serialized: string;
   const body = Buffer.concat(chunks);
@@ -1589,9 +1356,7 @@ function speechRequestEncoding(request: IncomingMessage): "identity" | "gzip" {
   if (encoding === undefined || encoding === "identity") return "identity";
   if (encoding === "gzip") return "gzip";
   throw new AidenRemoteServiceError(
-    "invalid_request",
-    "Speech transcription supports only identity or gzip Content-Encoding.",
-    415,
+    "invalid_request", "Speech transcription supports only identity or gzip Content-Encoding.", 415,
   );
 }
 
@@ -1606,19 +1371,17 @@ function negotiatedDeviceCapabilities(
   device: AidenRemoteRouterAuthenticatedDevice,
 ): ReadonlySet<AidenRemoteCapability> {
   return new Set(
-    [...device.capabilities].filter(
-      (capability) =>
-        ((capability !== "bot:read" && capability !== "bot:write") ||
-          device.acceptsBotCapabilities === true) &&
-        (!(AIDEN_REMOTE_PROGRESS_CAPABILITIES as readonly string[]).includes(capability) ||
-          device.acceptsProgressCapabilities === true) &&
-        ((capability !== "simulators:control" &&
-          !(AIDEN_REMOTE_HOST_CAPABILITIES as readonly string[]).includes(capability)) ||
-          device.type === "mac" ||
-          device.type === "linux" ||
-          (AIDEN_REMOTE_PHONE_RUN_CAPABILITIES as readonly string[]).includes(capability)) &&
-        (!(AIDEN_REMOTE_MOBILE_SIMULATOR_CAPABILITIES as readonly string[]).includes(capability) ||
-          mayHoldMobileSimulatorCapabilities(device.type)),
+    [...device.capabilities].filter((capability) =>
+      (capability !== "bot:read" && capability !== "bot:write" ||
+        device.acceptsBotCapabilities === true) &&
+      (!(AIDEN_REMOTE_PROGRESS_CAPABILITIES as readonly string[]).includes(capability) ||
+        device.acceptsProgressCapabilities === true) &&
+      (capability !== "simulators:control" &&
+        !(AIDEN_REMOTE_HOST_CAPABILITIES as readonly string[]).includes(capability) ||
+        device.type === "mac" || device.type === "linux" ||
+        (AIDEN_REMOTE_PHONE_RUN_CAPABILITIES as readonly string[]).includes(capability)) &&
+      (!(AIDEN_REMOTE_MOBILE_SIMULATOR_CAPABILITIES as readonly string[]).includes(capability) ||
+        mayHoldMobileSimulatorCapabilities(device.type)),
     ),
   );
 }
@@ -1630,9 +1393,7 @@ const SIMULATOR_ROUTE_CAPABILITIES = [
 ] as const satisfies readonly AidenRemoteCapability[];
 
 /** A desktop holding `simulators:control`, or a phone holding `simulators:mobile`. */
-function simulatorAudience(
-  device: Pick<AidenRemoteRouterAuthenticatedDevice, "type">,
-): "desktop" | "mobile" {
+function simulatorAudience(device: Pick<AidenRemoteRouterAuthenticatedDevice, "type">): "desktop" | "mobile" {
   return device.type === "mac" || device.type === "linux" ? "desktop" : "mobile";
 }
 
@@ -1680,8 +1441,7 @@ async function authenticateCredential(
     );
   }
   const capabilities = negotiatedDeviceCapabilities(device);
-  const required: readonly AidenRemoteCapability[] =
-    typeof capability === "string" ? [capability] : capability;
+  const required: readonly AidenRemoteCapability[] = typeof capability === "string" ? [capability] : capability;
   if (!required.some((candidate) => capabilities.has(candidate))) {
     throw new AidenRemoteServiceError(
       "capability_denied",
@@ -1725,9 +1485,8 @@ function requireBotChatAccess(
   resource: BotChatResource = "chat",
 ): void {
   if (!chat.botId) return;
-  const allowed =
-    device.capabilities.has("bot:read") &&
-    (access === "read" || device.capabilities.has("bot:write"));
+  const allowed = device.capabilities.has("bot:read")
+    && (access === "read" || device.capabilities.has("bot:write"));
   if (allowed) return;
   throw unavailableBotChatResource(resource);
 }
@@ -1736,16 +1495,13 @@ function requireBotChatAccess(
  * Devices that did not negotiate app-controls:read receive each panel's plain
  * text fallback appended to the message text instead of the structured panel.
  */
-function withAppPanelFallback<
-  T extends { messages: { text: string; appPanels?: { fallback: string }[] }[] },
->(device: AidenRemoteRouterAuthenticatedDevice, value: T): T {
+function withAppPanelFallback<T extends { messages: { text: string; appPanels?: { fallback: string }[] }[] }>(
+  device: AidenRemoteRouterAuthenticatedDevice,
+  value: T,
+): T {
   if (device.capabilities.has("app-controls:read")) return value;
-  value.messages = value.messages.map(({ appPanels, ...message }) => ({
-    ...message,
-    text: appPanels?.length
-      ? [message.text, ...appPanels.map((panel) => panel.fallback)].filter(Boolean).join("\n\n")
-      : message.text,
-  }));
+  value.messages = value.messages.map(({ appPanels, ...message }) => ({ ...message,
+    text: appPanels?.length ? [message.text, ...appPanels.map((panel) => panel.fallback)].filter(Boolean).join("\n\n") : message.text }));
   return value;
 }
 
@@ -1788,7 +1544,10 @@ async function requireChatAccess(
 }
 
 async function runChatMutation<T>(
-  chats: Pick<AidenRemoteChatService, "classify" | "authorizeRetainedBotChat" | "runMutation">,
+  chats: Pick<
+    AidenRemoteChatService,
+    "classify" | "authorizeRetainedBotChat" | "runMutation"
+  >,
   device: AidenRemoteRouterAuthenticatedDevice,
   chatId: string,
   resource: BotChatResource,
@@ -1837,7 +1596,11 @@ function requestTarget(
     raw.includes("\\") ||
     hasAsciiControl(raw)
   ) {
-    throw new AidenRemoteServiceError("invalid_request", "The request URL is invalid.", 400);
+    throw new AidenRemoteServiceError(
+      "invalid_request",
+      "The request URL is invalid.",
+      400,
+    );
   }
   const query = raw.indexOf("?");
   const path = query < 0 ? raw : raw.slice(0, query);
@@ -1845,14 +1608,22 @@ function requestTarget(
   // traversal. Query values may be encoded (a search with spaces or accents),
   // but only as well-formed UTF-8 escapes that decode to no control character.
   if (path.includes("%") || (query >= 0 && !isSafeEncodedQuery(raw.slice(query + 1)))) {
-    throw new AidenRemoteServiceError("invalid_request", "The request URL is invalid.", 400);
+    throw new AidenRemoteServiceError(
+      "invalid_request",
+      "The request URL is invalid.",
+      400,
+    );
   }
   if (
     !path.startsWith("/") ||
     path.includes("//") ||
     path.split("/").some((segment) => segment === "." || segment === "..")
   ) {
-    throw new AidenRemoteServiceError("invalid_request", "The request URL is invalid.", 400);
+    throw new AidenRemoteServiceError(
+      "invalid_request",
+      "The request URL is invalid.",
+      400,
+    );
   }
   const queryString = query < 0 ? "" : raw.slice(query + 1);
   if (path.startsWith(`${AIDEN_REMOTE_BASE_PATH}/`)) {
@@ -1873,12 +1644,7 @@ function botSessionsOrNotFound(
   return dependencies.botSessions;
 }
 
-type BotSessionFeature =
-  | "memory"
-  | "editMemory"
-  | "respondRoutineProposal"
-  | "routineSuggestions"
-  | "routineNotificationFeed";
+type BotSessionFeature = "memory" | "editMemory" | "respondRoutineProposal" | "routineSuggestions" | "routineNotificationFeed";
 
 /** A revision-27 Bot session method, bound, or not_found when this host does not serve it. */
 function botSessionFeature<Name extends BotSessionFeature>(
@@ -1910,20 +1676,12 @@ function browserQuery(query: string): { location: string; cursor?: string } {
   for (const component of query.split("&")) {
     const separator = component.indexOf("=");
     if (separator <= 0) {
-      throw new AidenRemoteServiceError(
-        "invalid_request",
-        "The folder-browser query is invalid.",
-        400,
-      );
+      throw new AidenRemoteServiceError("invalid_request", "The folder-browser query is invalid.", 400);
     }
     const key = component.slice(0, separator);
     const value = component.slice(separator + 1);
     if (values.has(key) || (key !== "location" && key !== "cursor")) {
-      throw new AidenRemoteServiceError(
-        "invalid_request",
-        "The folder-browser query is invalid.",
-        400,
-      );
+      throw new AidenRemoteServiceError("invalid_request", "The folder-browser query is invalid.", 400);
     }
     values.set(key, value);
   }
@@ -1934,20 +1692,24 @@ function browserQuery(query: string): { location: string; cursor?: string } {
     !/^loc_[A-Za-z0-9_-]{43}$/u.test(location) ||
     (cursor !== undefined && !/^cur_[A-Za-z0-9_-]{43}$/u.test(cursor))
   ) {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "The folder-browser query is invalid.",
-      400,
-    );
+    throw new AidenRemoteServiceError("invalid_request", "The folder-browser query is invalid.", 400);
   }
   return { location, ...(cursor ? { cursor } : {}) };
 }
 
 /** The raw value of a query that is empty or exactly one `key=value` pair. */
-function singleRawQueryValue(query: string, key: string, message: string): string | undefined {
+function singleRawQueryValue(
+  query: string,
+  key: string,
+  message: string,
+): string | undefined {
   if (!query) return undefined;
   const separator = query.indexOf("=");
-  if (separator <= 0 || query.slice(0, separator) !== key || query.indexOf("&") >= 0) {
+  if (
+    separator <= 0 ||
+    query.slice(0, separator) !== key ||
+    query.indexOf("&") >= 0
+  ) {
     throw new AidenRemoteServiceError("invalid_request", message, 400);
   }
   return query.slice(separator + 1);
@@ -2023,28 +1785,19 @@ function chatContextQuery(query: string): { providerId: string; modelId: string 
   const modelId = params.get("modelId")!;
   // A selection is limited to the characters model ids use
   // (`org/model:tag@version` included), whether sent literally or encoded.
-  if (
-    !AIDEN_REMOTE_CONTEXT_MODEL_ID.test(providerId) ||
-    !AIDEN_REMOTE_CONTEXT_MODEL_ID.test(modelId)
-  )
-    throw invalid();
+  if (!AIDEN_REMOTE_CONTEXT_MODEL_ID.test(providerId) || !AIDEN_REMOTE_CONTEXT_MODEL_ID.test(modelId)) throw invalid();
   return { providerId, modelId };
 }
 
 function chatSummariesQuery(query: string): { limit: number; cursor?: string } {
   if (!query) return { limit: AIDEN_REMOTE_CHAT_SUMMARY_DEFAULT_LIMIT };
-  const params = strictQueryParams(
-    query,
-    ["limit", "cursor"],
-    "The chat summaries query is invalid.",
-  );
+  const params = strictQueryParams(query, ["limit", "cursor"], "The chat summaries query is invalid.");
   const rawLimit = params.get("limit");
-  const limit =
-    rawLimit === null
-      ? AIDEN_REMOTE_CHAT_SUMMARY_DEFAULT_LIMIT
-      : /^\d{1,3}$/u.test(rawLimit)
-        ? Number(rawLimit)
-        : Number.NaN;
+  const limit = rawLimit === null
+    ? AIDEN_REMOTE_CHAT_SUMMARY_DEFAULT_LIMIT
+    : /^\d{1,3}$/u.test(rawLimit)
+      ? Number(rawLimit)
+      : Number.NaN;
   const cursor = params.get("cursor");
   if (
     !Number.isInteger(limit) ||
@@ -2077,36 +1830,20 @@ function scheduledNotificationsQuery(query: string): { since?: number } {
   const raw = singleRawQueryValue(query, "since", "The scheduled-notification query is invalid.");
   if (raw === undefined) return {};
   if (!/^(?:0|[1-9]\d{0,15})$/u.test(raw)) {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "The scheduled-notification query is invalid.",
-      400,
-    );
+    throw new AidenRemoteServiceError("invalid_request", "The scheduled-notification query is invalid.", 400);
   }
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed)) {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "The scheduled-notification query is invalid.",
-      400,
-    );
+    throw new AidenRemoteServiceError("invalid_request", "The scheduled-notification query is invalid.", 400);
   }
   return { since: parsed };
 }
 
 function scheduledScriptsQuery(query: string): { workspaceId?: string } {
-  const workspaceId = singleRawQueryValue(
-    query,
-    "workspaceId",
-    "The scheduled-script query is invalid.",
-  );
+  const workspaceId = singleRawQueryValue(query, "workspaceId", "The scheduled-script query is invalid.");
   if (workspaceId === undefined) return {};
   if (!/^[A-Za-z0-9_-]{1,128}$/u.test(workspaceId)) {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "The scheduled-script query is invalid.",
-      400,
-    );
+    throw new AidenRemoteServiceError("invalid_request", "The scheduled-script query is invalid.", 400);
   }
   return { workspaceId };
 }
@@ -2114,10 +1851,7 @@ function scheduledScriptsQuery(query: string): { workspaceId?: string } {
 function streamAfter(request: IncomingMessage, query: string): number {
   const after = singleRawQueryValue(query, "after", "The stream cursor is invalid.");
   const lastEventId = request.headers["last-event-id"];
-  if (
-    Array.isArray(lastEventId) ||
-    (lastEventId !== undefined && typeof lastEventId !== "string")
-  ) {
+  if (Array.isArray(lastEventId) || (lastEventId !== undefined && typeof lastEventId !== "string")) {
     throw new AidenRemoteServiceError("invalid_request", "Last-Event-ID is invalid.", 400);
   }
   if (after !== undefined && lastEventId !== undefined && after !== lastEventId) {
@@ -2138,14 +1872,12 @@ function approvalDecision(value: unknown): {
   decision: "allow" | "deny";
   scope?: ToolApprovalScope;
 } {
-  const record =
-    value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
+  const record = value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
   const keys = record ? Object.keys(record) : [];
   // "workspace" is desktop-only: a Remote answer naming it is invalid.
-  const scope =
-    record && "scope" in record ? parseRemoteToolApprovalScope(record.scope) : undefined;
+  const scope = record && "scope" in record ? parseRemoteToolApprovalScope(record.scope) : undefined;
   if (
     !record ||
     keys.some((key) => key !== "decision" && key !== "scope") ||
@@ -2188,11 +1920,7 @@ function selectionLocation(value: unknown): string {
     typeof (value as { location?: unknown }).location !== "string" ||
     !/^loc_[A-Za-z0-9_-]{43}$/u.test((value as { location: string }).location)
   ) {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "The folder selection request is invalid.",
-      400,
-    );
+    throw new AidenRemoteServiceError("invalid_request", "The folder selection request is invalid.", 400);
   }
   return (value as { location: string }).location;
 }
@@ -2227,10 +1955,10 @@ function sourceIdentity(request: IncomingMessage, tailscale: boolean): string {
 
 function requireEmptyObject(value: unknown): void {
   if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).length !== 0
+    !value
+    || typeof value !== "object"
+    || Array.isArray(value)
+    || Object.keys(value).length !== 0
   ) {
     throw new AidenRemoteServiceError(
       "invalid_request",
@@ -2242,16 +1970,11 @@ function requireEmptyObject(value: unknown): void {
 
 /** Revision 53: whether phones can put an empty chat in a new worktree. */
 function newWorktreesWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    dependencies.chats?.supportsNewWorktrees === true &&
-    dependencies.chats.moveToNewWorktree !== undefined
-  );
+  return dependencies.chats?.supportsNewWorktrees === true && dependencies.chats.moveToNewWorktree !== undefined;
 }
 
 function continueInNewChatWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    dependencies.chats?.supportsContinueInNewChat === true && dependencies.chats.fork !== undefined
-  );
+  return dependencies.chats?.supportsContinueInNewChat === true && dependencies.chats.fork !== undefined;
 }
 
 function streamSnapshotReasonsWired(dependencies: AidenRemoteRouterDependencies): boolean {
@@ -2261,6 +1984,16 @@ function streamSnapshotReasonsWired(dependencies: AidenRemoteRouterDependencies)
 /** Revision 72: whether this host holds Live voice calls for phones (`live:voice`). */
 function liveVoiceWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return Boolean(dependencies.liveVoice);
+}
+
+/** Revision 73: whether this host serves the phone-only invalidation hint stream (`inbox:events`). */
+function inboxEventsWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return Boolean(dependencies.inboxHints);
+}
+
+/** Revision 73: whether this host serves direct pending prompt snapshots for phones (`runs:prompt-snapshot`). */
+function runPromptSnapshotWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return Boolean(dependencies.hostRuns?.currentPendingPrompt && dependencies.chats);
 }
 
 /** Revision 70: whether a turn can save its selection as the chat's own (`chat:agent-slider`). */
@@ -2286,17 +2019,17 @@ function requireRetainedBotProjectionGrants(
   current: AidenRemoteRouterAuthenticatedDevice,
   projections: readonly AidenRemoteCapability[],
 ): void {
-  requireDeviceCapabilities(
-    current,
-    projections.filter((capability) => previous.capabilities.has(capability)),
-  );
+  requireDeviceCapabilities(current, projections.filter((capability) => previous.capabilities.has(capability)));
 }
 
 function requireNegotiatedProgressCapability(
   device: AidenRemoteRouterAuthenticatedDevice,
   capability: AidenRemoteProgressCapability,
 ): void {
-  if (device.acceptsProgressCapabilities === true && device.capabilities.has(capability)) {
+  if (
+    device.acceptsProgressCapabilities === true &&
+    device.capabilities.has(capability)
+  ) {
     return;
   }
   throw new AidenRemoteServiceError(
@@ -2318,13 +2051,9 @@ export function progressCapabilitySupported(
   if (capability === "questions:respond") {
     return dependencies.streams?.supportsQuestionPrompts?.() === true;
   }
-  if (capability === "app-controls:read" || capability === "app-controls:respond")
-    return Boolean(dependencies.appControls);
+  if (capability === "app-controls:read" || capability === "app-controls:respond") return Boolean(dependencies.appControls);
   if (capability === "skills:invoke") {
-    return (
-      dependencies.chats?.supportsSkills === true &&
-      typeof dependencies.chats.chatSkillCatalog === "function"
-    );
+    return dependencies.chats?.supportsSkills === true && typeof dependencies.chats.chatSkillCatalog === "function";
   }
   if (!dependencies.chats || !dependencies.chatProgress?.openEvents) return false;
   return capability === "tasks:read"
@@ -2359,10 +2088,7 @@ const AIDEN_REMOTE_BOT_OPT_IN_CAPABILITIES: readonly string[] = [
 
 /** True when `/server` sends this device the additive `serverCapabilities` inventory. */
 function receivesServerCapabilities(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "acceptsBotCapabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "acceptsBotCapabilities" | "acceptsProgressCapabilities">,
 ): boolean {
   return device.acceptsBotCapabilities === true || device.acceptsProgressCapabilities === true;
 }
@@ -2388,13 +2114,11 @@ function servedDeviceCapabilities(
   if (receivesServerCapabilities(device)) {
     return [...capabilities].filter((capability) => advertised.has(capability));
   }
-  return [...capabilities].filter(
-    (capability) =>
-      ((AIDEN_REMOTE_PROGRESS_CAPABILITIES as readonly string[]).includes(capability)
-        ? progressCapabilitySupported(dependencies, capability as AidenRemoteProgressCapability)
-        : true) &&
-      (!AIDEN_REMOTE_BOT_OPT_IN_CAPABILITIES.includes(capability) || advertised.has(capability)),
-  );
+  return [...capabilities].filter((capability) =>
+    ((AIDEN_REMOTE_PROGRESS_CAPABILITIES as readonly string[]).includes(capability)
+      ? progressCapabilitySupported(dependencies, capability as AidenRemoteProgressCapability)
+      : true) &&
+    (!AIDEN_REMOTE_BOT_OPT_IN_CAPABILITIES.includes(capability) || advertised.has(capability)));
 }
 
 function hostCapabilitySupported(
@@ -2490,10 +2214,7 @@ export function aidenRemoteServerFeatures(
     ...(support.questionPrompts ? [AIDEN_REMOTE_CHAT_QUESTION_PROMPTS_FEATURE] : []),
     ...(support.skills ? [AIDEN_REMOTE_CHAT_SKILLS_FEATURE] : []),
     ...(support.messagesWindow
-      ? [
-          AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_FEATURE,
-          AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_METADATA_FEATURE,
-        ]
+      ? [AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_FEATURE, AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_METADATA_FEATURE]
       : []),
     ...(support.visuals ? [AIDEN_REMOTE_CHAT_VISUALS_FEATURE] : []),
     ...(support.visualViewer ? [AIDEN_REMOTE_CHAT_VISUAL_VIEWER_FEATURE] : []),
@@ -2502,9 +2223,7 @@ export function aidenRemoteServerFeatures(
     ...(support.forkSummary ? [AIDEN_REMOTE_CHAT_FORK_SUMMARY_FEATURE] : []),
     // Host-wide features are announced to desktops only.
     ...(desktop && support.hostEvents ? [AIDEN_REMOTE_HOST_EVENTS_FEATURE] : []),
-    ...(desktop && support.runs
-      ? [AIDEN_REMOTE_RUN_STREAMS_FEATURE, AIDEN_REMOTE_RUN_CONTROL_FEATURE]
-      : []),
+    ...(desktop && support.runs ? [AIDEN_REMOTE_RUN_STREAMS_FEATURE, AIDEN_REMOTE_RUN_CONTROL_FEATURE] : []),
     ...(desktop && support.pairingRequests ? [AIDEN_REMOTE_PAIRING_REQUESTS_FEATURE] : []),
     // The composer context meter for a paired Mac's chat (contract revision 41).
     ...(desktop && support.contextPressure ? [AIDEN_REMOTE_CHAT_CONTEXT_PRESSURE_FEATURE] : []),
@@ -2559,11 +2278,7 @@ function simulatorListChatId(query: string): string | undefined {
   if (!query) return undefined;
   const match = /^chatId=([A-Za-z0-9._:-]{1,128})$/u.exec(query);
   if (!match) {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "The simulator list query is invalid.",
-      400,
-    );
+    throw new AidenRemoteServiceError("invalid_request", "The simulator list query is invalid.", 400);
   }
   return match[1]!;
 }
@@ -2594,11 +2309,7 @@ function chatMessagesQuery(query: string): { before?: string; limit: number } {
         );
       }
     } else {
-      throw new AidenRemoteServiceError(
-        "invalid_request",
-        "The message window query is invalid.",
-        400,
-      );
+      throw new AidenRemoteServiceError("invalid_request", "The message window query is invalid.", 400);
     }
   }
   return {
@@ -2615,24 +2326,11 @@ function botSessionPageQuery(query: string): { before: string; limit?: number } 
     const separator = component.indexOf("=");
     const name = separator < 0 ? component : component.slice(0, separator);
     const value = separator < 0 ? "" : component.slice(separator + 1);
-    if (name === "before" && before === undefined && /^[A-Za-z0-9._:-]{1,128}$/u.test(value))
-      before = value;
-    else if (
-      name === "limit" &&
-      limit === undefined &&
-      /^[1-9]\d{0,2}$/u.test(value) &&
-      Number(value) <= AIDEN_REMOTE_BOT_SESSION_MAX_ENTRIES
-    )
-      limit = Number(value);
-    else
-      throw new AidenRemoteServiceError(
-        "invalid_request",
-        "The session page query is invalid.",
-        400,
-      );
+    if (name === "before" && before === undefined && /^[A-Za-z0-9._:-]{1,128}$/u.test(value)) before = value;
+    else if (name === "limit" && limit === undefined && /^[1-9]\d{0,2}$/u.test(value) && Number(value) <= AIDEN_REMOTE_BOT_SESSION_MAX_ENTRIES) limit = Number(value);
+    else throw new AidenRemoteServiceError("invalid_request", "The session page query is invalid.", 400);
   }
-  if (before === undefined)
-    throw new AidenRemoteServiceError("invalid_request", "The session page query is invalid.", 400);
+  if (before === undefined) throw new AidenRemoteServiceError("invalid_request", "The session page query is invalid.", 400);
   return { before, ...(limit === undefined ? {} : { limit }) };
 }
 
@@ -2704,23 +2402,14 @@ function agentWorkflowResumeSupported(dependencies: AidenRemoteRouterDependencie
 
 /** Revision 30: the activity frames and the Chat activity field ship together, or not at all. */
 function botActivityWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    dependencies.botSessions?.supportsActivity === true &&
-    dependencies.bots?.supportsChatActivity === true
-  );
+  return dependencies.botSessions?.supportsActivity === true && dependencies.bots?.supportsChatActivity === true;
 }
 
 function botMessagingWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    dependencies.bots?.supportsBotMessaging === true &&
-    typeof dependencies.bots.updateMessaging === "function"
-  );
+  return dependencies.bots?.supportsBotMessaging === true && typeof dependencies.bots.updateMessaging === "function";
 }
 
-function holdsBotMessaging(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
+function holdsBotMessaging(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
   return device.capabilities.has("bot:messaging") && botMessagingWired(dependencies);
 }
 
@@ -2733,23 +2422,16 @@ function scheduleCardsWired(dependencies: AidenRemoteRouterDependencies): boolea
 function approvalCardsWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return Boolean(dependencies.streams || dependencies.hostRuns || dependencies.botSessions);
 }
-function holdsApprovalCards(
-  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities">,
-): boolean {
+function holdsApprovalCards(device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities">): boolean {
   return device.capabilities.has("approval:cards");
 }
 /** Revision 69: a card holder that also reads a shell card's plain words. */
-function holdsApprovalPlainWords(
-  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities">,
-): boolean {
+function holdsApprovalPlainWords(device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities">): boolean {
   return holdsApprovalCards(device) && device.capabilities.has("approval:plain-words");
 }
 /** Revision 71: a roster reader that also accepts sanitized agent worktree summaries. */
 function holdsAgentWorktrees(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ): boolean {
   return (
@@ -2761,10 +2443,7 @@ function holdsAgentWorktrees(
 }
 /** Revision 72: a roster reader that also accepts background execution metadata. */
 function holdsAgentBackground(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ): boolean {
   return (
@@ -2776,10 +2455,7 @@ function holdsAgentBackground(
 }
 /** Revision 74: a roster reader that also accepts pending helper questions. */
 function holdsAgentQuestions(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ): boolean {
   return (
@@ -2791,10 +2467,7 @@ function holdsAgentQuestions(
 }
 /** Revision 75: a roster reader that also accepts verifying milestone and closed-enum acceptance status. */
 function holdsAgentAcceptance(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ): boolean {
   return (
@@ -2806,10 +2479,7 @@ function holdsAgentAcceptance(
 }
 /** Revision 76: a roster reader that also accepts sanitized custom agent display names. */
 function holdsAgentCustom(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ): boolean {
   return (
@@ -2821,10 +2491,7 @@ function holdsAgentCustom(
 }
 /** Revision 77: a roster reader that also accepts sanitized modelLabel, effort, and numeric usage. */
 function holdsAgentUsage(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ): boolean {
   return (
@@ -2836,10 +2503,7 @@ function holdsAgentUsage(
 }
 /** Revision 78: a roster reader that also accepts closed watchdogStatus enum values. */
 function holdsAgentWatchdog(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ): boolean {
   return (
@@ -2851,10 +2515,7 @@ function holdsAgentWatchdog(
 }
 /** Revision 79: a roster reader that also accepts closed workflow metadata and workflow milestones. */
 function holdsAgentWorkflows(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ): boolean {
   return (
@@ -2866,10 +2527,7 @@ function holdsAgentWorkflows(
 }
 /** Revision 80: a roster reader that also accepts `"stage_reused"` milestone and `canResumeWorkflow`. */
 function holdsAgentWorkflowResume(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ): boolean {
   return (
@@ -2878,10 +2536,7 @@ function holdsAgentWorkflowResume(
   );
 }
 function agentRosterOptions(
-  device: Pick<
-    AidenRemoteRouterAuthenticatedDevice,
-    "capabilities" | "acceptsProgressCapabilities"
-  >,
+  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities" | "acceptsProgressCapabilities">,
   dependencies: AidenRemoteRouterDependencies,
 ):
   | {
@@ -2935,116 +2590,65 @@ function approvalSettingsWired(dependencies: AidenRemoteRouterDependencies): boo
   return dependencies.approvalSettings !== undefined;
 }
 function botSettingsChangesWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    dependencies.botSessions?.supportsSettingsChanges === true &&
-    typeof dependencies.botSessions.respondSettingsChange === "function"
-  );
+  return dependencies.botSessions?.supportsSettingsChanges === true && typeof dependencies.botSessions.respondSettingsChange === "function";
 }
-function holdsBotSettingsChanges(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
+function holdsBotSettingsChanges(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
   return device.capabilities.has("bot:settings-changes") && botSettingsChangesWired(dependencies);
 }
 function botSuggestionsWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    dependencies.botSessions?.supportsSuggestions === true &&
-    typeof dependencies.botSessions.respondLesson === "function"
-  );
+  return dependencies.botSessions?.supportsSuggestions === true && typeof dependencies.botSessions.respondLesson === "function";
 }
-function holdsBotSuggestions(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
+function holdsBotSuggestions(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
   return device.capabilities.has("bot:suggestions") && botSuggestionsWired(dependencies);
 }
 function botTemplatesWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    dependencies.botSessions?.supportsTemplates === true &&
-    typeof dependencies.botSessions.templates === "function"
-  );
+  return dependencies.botSessions?.supportsTemplates === true && typeof dependencies.botSessions.templates === "function";
 }
-function holdsBotTemplates(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
+function holdsBotTemplates(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
   return device.capabilities.has("bot:templates") && botTemplatesWired(dependencies);
 }
 
 /** The `schedule` card is sent only to a device that opted in and may read schedules. */
-function holdsScheduleCards(
-  device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities">,
-): boolean {
+function holdsScheduleCards(device: Pick<AidenRemoteRouterAuthenticatedDevice, "capabilities">): boolean {
   return device.capabilities.has("schedule:cards") && device.capabilities.has("schedule:read");
 }
 
 function botAllowedWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    typeof dependencies.botAllowed?.list === "function" &&
-    typeof dependencies.botAllowed.remove === "function"
-  );
+  return typeof dependencies.botAllowed?.list === "function" && typeof dependencies.botAllowed.remove === "function";
 }
-function holdsBotAllowed(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
+function holdsBotAllowed(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
   return device.capabilities.has("bot:allowed") && botAllowedWired(dependencies);
 }
 function botAllowedCursorQuery(query: string): string | undefined {
-  const cursor = strictQueryParams(query, ["cursor"], "The allow list query is invalid.").get(
-    "cursor",
-  );
+  const cursor = strictQueryParams(query, ["cursor"], "The allow list query is invalid.").get("cursor");
   if (cursor === null) return undefined;
-  try {
-    return parseAidenRemoteBotAllowedCursor(cursor);
-  } catch {
-    throw new AidenRemoteServiceError(
-      "invalid_request",
-      "The allow list cursor is invalid. Refresh the list.",
-      400,
-      true,
-    );
-  }
+  try { return parseAidenRemoteBotAllowedCursor(cursor); } catch { throw new AidenRemoteServiceError("invalid_request", "The allow list cursor is invalid. Refresh the list.", 400, true); }
 }
 
 /** Revision 56: plan projection and response ship together. */
 function botPlansWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    dependencies.botSessions?.supportsPlans === true &&
-    typeof dependencies.botSessions.respondPlan === "function"
-  );
+  return dependencies.botSessions?.supportsPlans === true && typeof dependencies.botSessions.respondPlan === "function";
 }
-function holdsBotPlans(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
+function holdsBotPlans(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
   return device.capabilities.has("bot:plans") && botPlansWired(dependencies);
 }
 
 /** Revision 55: the request bridge and answer route ship together. */
 function botAccessRequestsWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    dependencies.botSessions?.supportsAccessRequests === true &&
-    typeof dependencies.botSessions.answerAccessRequest === "function"
-  );
+  return dependencies.botSessions?.supportsAccessRequests === true && typeof dependencies.botSessions.answerAccessRequest === "function";
 }
-function holdsBotAccessRequests(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
+function holdsBotAccessRequests(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
   return device.capabilities.has("bot:access-requests") && botAccessRequestsWired(dependencies);
 }
 
 /** Revision 37: hand-off, pause and holder projection ship together. */
 function botHandoffsWired(dependencies: AidenRemoteRouterDependencies): boolean {
   const sessions = dependencies.botSessions;
-  return (
-    sessions?.supportsHandoffs === true &&
+  return sessions?.supportsHandoffs === true &&
     typeof sessions.answerHandoff === "function" &&
     typeof sessions.openHandoffOnMac === "function" &&
     typeof sessions.pause === "function" &&
-    typeof sessions.unpause === "function"
-  );
+    typeof sessions.unpause === "function";
 }
 
 /** Whether this device is sent revision-37 hand-off and pause shapes. */
@@ -3139,39 +2743,24 @@ async function botSummaryForAudience(
   );
 }
 
-async function issueCountForAudience<T extends { id: string; issueCount?: number }>(
-  summary: T,
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): Promise<T> {
-  if (
-    !holdsBotIssues(device, dependencies) ||
-    holdsBotAccessRequests(device, dependencies) ||
-    !dependencies.botSessions?.openIssueCount
-  )
-    return summary;
+async function issueCountForAudience<T extends { id: string; issueCount?: number }>(summary: T, device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): Promise<T> {
+  if (!holdsBotIssues(device, dependencies) || holdsBotAccessRequests(device, dependencies) || !dependencies.botSessions?.openIssueCount) return summary;
   const { issueCount: _hidden, ...rest } = summary;
-  const count = await dependencies.botSessions.openIssueCount(summary.id, {
-    accessRequests: false,
-  });
+  const count = await dependencies.botSessions.openIssueCount(summary.id, { accessRequests: false });
   return { ...rest, ...(count > 0 ? { issueCount: count } : {}) } as T;
 }
 
 /** Revision 50: raw picture uploads ride the chat and Bot upload routes. */
 function rawUploadsWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    typeof dependencies.chats?.uploadAttachment === "function" || botAttachmentsWired(dependencies)
-  );
+  return typeof dependencies.chats?.uploadAttachment === "function" || botAttachmentsWired(dependencies);
 }
 
 /** Revision 33: uploads, removals and `attachmentIds` ship together, or not at all. */
 function botAttachmentsWired(dependencies: AidenRemoteRouterDependencies): boolean {
   const sessions = dependencies.botSessions;
-  return (
-    sessions?.supportsAttachments === true &&
+  return sessions?.supportsAttachments === true &&
     typeof sessions.uploadAttachment === "function" &&
-    typeof sessions.removeAttachment === "function"
-  );
+    typeof sessions.removeAttachment === "function";
 }
 
 /**
@@ -3202,32 +2791,18 @@ async function writeBotDetail(
 
 function botRoutineModelsWired(dependencies: AidenRemoteRouterDependencies): boolean {
   const port = dependencies.botRoutineModels;
-  return (
-    !!port &&
-    (["read", "catalog", "save", "readRuns", "resumeStatus", "listRoutines"] as const).every(
-      (method) => typeof port[method] === "function",
-    )
-  );
+  return !!port && (["read", "catalog", "save", "readRuns", "resumeStatus", "listRoutines"] as const).every((method) => typeof port[method] === "function");
 }
 function botPeersWired(dependencies: AidenRemoteRouterDependencies): boolean {
   const port = dependencies.botPeers;
-  return (
-    !!port &&
-    (port.isReady === undefined ||
-      (typeof port.isReady === "function" && port.isReady() === true)) &&
-    (["settings", "catalog", "mutate", "exchanges", "exchange", "stop", "evidence"] as const).every(
-      (method) => typeof port[method] === "function",
-    )
-  );
+  return !!port && (port.isReady === undefined || typeof port.isReady === "function" && port.isReady() === true)
+    && (["settings", "catalog", "mutate", "exchanges", "exchange", "stop", "evidence"] as const).every((method) => typeof port[method] === "function");
 }
 /** Revision 68: the `needsYou` signal ships only where the host can compute it. */
 function botNeedsYouWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return typeof dependencies.botNeedsYou === "function" && dependencies.bots !== undefined;
 }
-function holdsBotNeedsYou(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
+function holdsBotNeedsYou(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
   return device.capabilities.has("bot:needs-you") && botNeedsYouWired(dependencies);
 }
 /** Revision 68: `needsYou: true` on the summaries of Bots waiting on the person, for holders only. */
@@ -3239,21 +2814,14 @@ async function withBotNeedsYou(
   const visible = summaries.map(({ needsYou: _hidden, ...summary }) => summary);
   if (!holdsBotNeedsYou(device, dependencies) || visible.length === 0) return visible;
   // A failed read leaves the list as it was, without the signal.
-  const waiting = await dependencies.botNeedsYou!(visible.map(({ id }) => id)).catch(
-    () => new Set<string>(),
-  );
-  return visible.map((summary) =>
-    waiting.has(summary.id) ? { ...summary, needsYou: true as const } : summary,
-  );
+  const waiting = await dependencies.botNeedsYou!(visible.map(({ id }) => id)).catch(() => new Set<string>());
+  return visible.map((summary) => (waiting.has(summary.id) ? { ...summary, needsYou: true as const } : summary));
 }
 /** Revision 71: recency ships only where the host can read each Bot's live summary. */
 function botLastActiveWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return typeof dependencies.botRecency === "function" && dependencies.bots !== undefined;
 }
-function holdsBotLastActive(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
+function holdsBotLastActive(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
   return device.capabilities.has("bot:last-active") && botLastActiveWired(dependencies);
 }
 /** Revision 71: `lastActiveAt` and `lastTurnEnd` on Bot summaries, for holders only. */
@@ -3265,17 +2833,12 @@ async function withBotRecency(
   const visible = summaries.map(({ lastActiveAt: _at, lastTurnEnd: _end, ...summary }) => summary);
   if (!holdsBotLastActive(device, dependencies) || visible.length === 0) return visible;
   // A failed read leaves the list as it was, without recency.
-  const recency = await dependencies.botRecency!(visible.map(({ id }) => id)).catch(
-    () => new Map<string, AidenRemoteBotRecency>(),
-  );
+  const recency = await dependencies.botRecency!(visible.map(({ id }) => id)).catch(() => new Map<string, AidenRemoteBotRecency>());
   return visible.map((summary) => {
     const entry = recency.get(summary.id);
     if (!entry) return summary;
     const at = entry.lastActiveAt;
-    const lastActiveAt =
-      typeof at === "number" && Number.isFinite(at) && at > 0
-        ? new Date(at).toISOString()
-        : undefined;
+    const lastActiveAt = typeof at === "number" && Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : undefined;
     return {
       ...summary,
       ...(lastActiveAt ? { lastActiveAt } : {}),
@@ -3287,76 +2850,26 @@ async function withBotRecency(
 function botMemoryTextWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return dependencies.botSessions !== undefined;
 }
-function holdsBotMemoryText(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
-  return (
-    device.capabilities.has("bot:memory-text") &&
-    device.capabilities.has("bot:cards") &&
-    botMemoryTextWired(dependencies)
-  );
+function holdsBotMemoryText(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
+  return device.capabilities.has("bot:memory-text") && device.capabilities.has("bot:cards") && botMemoryTextWired(dependencies);
 }
-function holdsBotPeers(
-  device: AidenRemoteRouterAuthenticatedDevice,
-  dependencies: AidenRemoteRouterDependencies,
-): boolean {
-  return (
-    device.acceptsBotCapabilities === true &&
-    device.capabilities.has("bot:peers") &&
-    botPeersWired(dependencies)
-  );
+function holdsBotPeers(device: AidenRemoteRouterAuthenticatedDevice, dependencies: AidenRemoteRouterDependencies): boolean {
+  return device.acceptsBotCapabilities === true && device.capabilities.has("bot:peers") && botPeersWired(dependencies);
 }
 function botOpenWorkWired(dependencies: AidenRemoteRouterDependencies): boolean {
-  return (
-    typeof dependencies.botOpenWork?.snapshot === "function" &&
-    typeof dependencies.botOpenWork?.mutateByPerson === "function" &&
-    typeof dependencies.botOpenWork?.evidence === "function"
-  );
+  return typeof dependencies.botOpenWork?.snapshot === "function" && typeof dependencies.botOpenWork?.mutateByPerson === "function" && typeof dependencies.botOpenWork?.evidence === "function";
 }
 function botWatchesWired(dependencies: AidenRemoteRouterDependencies): boolean {
   const port = dependencies.botWatches;
-  return (
-    !!port &&
-    (
-      [
-        "list",
-        "discoverSources",
-        "create",
-        "update",
-        "setEnabled",
-        "remove",
-        "testCheck",
-        "runNow",
-      ] as const
-    ).every((key) => typeof port[key] === "function")
-  );
+  return !!port && (["list", "discoverSources", "create", "update", "setEnabled", "remove", "testCheck", "runNow"] as const).every((key) => typeof port[key] === "function");
 }
 async function callBotWatch<T>(operation: () => Promise<T>): Promise<T> {
-  try {
-    return await operation();
-  } catch (error) {
+  try { return await operation(); } catch (error) {
     if (!(error instanceof BotConnectorWatchError)) throw error;
     const code = error.code === "unavailable" ? "capability_denied" : error.code;
-    const status =
-      code === "not_found"
-        ? 404
-        : code === "invalid_request"
-          ? 400
-          : code === "capability_denied"
-            ? 403
-            : code === "idempotency_capacity"
-              ? 429
-              : 409;
-    throw new AidenRemoteServiceError(
-      code,
-      error.message,
-      status,
-      code === "idempotency_capacity",
-      typeof error.details?.currentRevision === "string"
-        ? { currentRevision: error.details.currentRevision }
-        : undefined,
-    );
+    const status = code === "not_found" ? 404 : code === "invalid_request" ? 400 : code === "capability_denied" ? 403 : code === "idempotency_capacity" ? 429 : 409;
+    throw new AidenRemoteServiceError(code, error.message, status, code === "idempotency_capacity",
+      typeof error.details?.currentRevision === "string" ? { currentRevision: error.details.currentRevision } : undefined);
   }
 }
 
@@ -3380,180 +2893,54 @@ interface OptInCapabilityGroup {
  */
 const OPT_IN_CAPABILITY_GROUPS: readonly OptInCapabilityGroup[] = [
   // Revision 27: the card opt-in is offered wherever Bot sessions are served.
-  {
-    capabilities: AIDEN_REMOTE_BOT_CARD_CAPABILITIES,
-    requiresBot: true,
-    wired: (d) => Boolean(d.botSessions),
-    unavailable: "Bot sessions are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_BOT_CARD_CAPABILITIES, requiresBot: true, wired: (d) => Boolean(d.botSessions), unavailable: "Bot sessions are unavailable on this Aiden installation." },
   // Revision 30: activity frames and the detail field.
-  {
-    capabilities: AIDEN_REMOTE_BOT_ACTIVITY_CAPABILITIES,
-    requiresBot: true,
-    wired: botActivityWired,
-    unavailable: "Bot chat activity is unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_MESSAGING_CAPABILITIES,
-    requiresBot: true,
-    wired: botMessagingWired,
-    unavailable: "Bot messaging is unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_ALLOWED_CAPABILITIES,
-    requiresBot: true,
-    wired: botAllowedWired,
-    unavailable: "Bot allow lists are unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_PLAN_CAPABILITIES,
-    requiresBot: true,
-    wired: botPlansWired,
-    unavailable: "Bot plans are unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_ACCESS_REQUEST_CAPABILITIES,
-    requiresBot: true,
-    wired: botAccessRequestsWired,
-    unavailable: "Bot access requests are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_BOT_ACTIVITY_CAPABILITIES, requiresBot: true, wired: botActivityWired, unavailable: "Bot chat activity is unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_MESSAGING_CAPABILITIES, requiresBot: true, wired: botMessagingWired, unavailable: "Bot messaging is unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_ALLOWED_CAPABILITIES, requiresBot: true, wired: botAllowedWired, unavailable: "Bot allow lists are unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_PLAN_CAPABILITIES, requiresBot: true, wired: botPlansWired, unavailable: "Bot plans are unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_ACCESS_REQUEST_CAPABILITIES, requiresBot: true, wired: botAccessRequestsWired, unavailable: "Bot access requests are unavailable on this Aiden installation." },
   // Revision 37: hand-off and pause shapes, while their routes are wired.
-  {
-    capabilities: AIDEN_REMOTE_BOT_HANDOFF_CAPABILITIES,
-    requiresBot: true,
-    wired: botHandoffsWired,
-    unavailable: "Bot hand-offs are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_BOT_HANDOFF_CAPABILITIES, requiresBot: true, wired: botHandoffsWired, unavailable: "Bot hand-offs are unavailable on this Aiden installation." },
   // Revision 45: shared-image entries, while their route is wired.
-  {
-    capabilities: AIDEN_REMOTE_BOT_IMAGE_CAPABILITIES,
-    requiresBot: true,
-    wired: botImagesWired,
-    unavailable: "Bot images are unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_ROUTINE_MODEL_CAPABILITIES,
-    requiresBot: true,
-    wired: botRoutineModelsWired,
-  },
+  { capabilities: AIDEN_REMOTE_BOT_IMAGE_CAPABILITIES, requiresBot: true, wired: botImagesWired, unavailable: "Bot images are unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_ROUTINE_MODEL_CAPABILITIES, requiresBot: true, wired: botRoutineModelsWired },
   { capabilities: AIDEN_REMOTE_BOT_PEER_CAPABILITIES, requiresBot: true, wired: botPeersWired },
   // Revision 68: which Bots wait on the person.
-  {
-    capabilities: AIDEN_REMOTE_BOT_NEEDS_YOU_CAPABILITIES,
-    requiresBot: true,
-    wired: botNeedsYouWired,
-    unavailable: "Bot attention is unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_BOT_NEEDS_YOU_CAPABILITIES, requiresBot: true, wired: botNeedsYouWired, unavailable: "Bot attention is unavailable on this Aiden installation." },
   // Revision 71: display opt-ins; the memory text is read only with bot:cards.
-  {
-    capabilities: AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES,
-    requiresBot: true,
-    wired: botLastActiveWired,
-    unavailable: "Bot recency is unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES,
-    requiresBot: true,
-    wired: botMemoryTextWired,
-    unavailable: "Bot sessions are unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_OPEN_WORK_CAPABILITIES,
-    requiresBot: true,
-    wired: botOpenWorkWired,
-  },
+  { capabilities: AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES, requiresBot: true, wired: botLastActiveWired, unavailable: "Bot recency is unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES, requiresBot: true, wired: botMemoryTextWired, unavailable: "Bot sessions are unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_OPEN_WORK_CAPABILITIES, requiresBot: true, wired: botOpenWorkWired },
   { capabilities: AIDEN_REMOTE_BOT_WATCH_CAPABILITIES, requiresBot: true, wired: botWatchesWired },
   // Revision 42: issue cards, while the issue act route is wired.
-  {
-    capabilities: AIDEN_REMOTE_BOT_ISSUE_CAPABILITIES,
-    requiresBot: true,
-    wired: botIssuesWired,
-    unavailable: "Bot issues are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_BOT_ISSUE_CAPABILITIES, requiresBot: true, wired: botIssuesWired, unavailable: "Bot issues are unavailable on this Aiden installation." },
   // Revision 39: a display opt-in for any device type; it never changes canAllow.
-  {
-    capabilities: AIDEN_REMOTE_SCHEDULE_CARD_CAPABILITIES,
-    wired: scheduleCardsWired,
-    unavailable: "Schedule cards are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_SCHEDULE_CARD_CAPABILITIES, wired: scheduleCardsWired, unavailable: "Schedule cards are unavailable on this Aiden installation." },
   // Revision 61: typed approval cards; answers still need approval:respond.
-  {
-    capabilities: AIDEN_REMOTE_APPROVAL_CARD_CAPABILITIES,
-    wired: approvalCardsWired,
-    unavailable: "Approval cards are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_APPROVAL_CARD_CAPABILITIES, wired: approvalCardsWired, unavailable: "Approval cards are unavailable on this Aiden installation." },
   // Revision 69: display-only plain words on shell cards, beside the typed cards.
-  {
-    capabilities: AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES,
-    wired: approvalCardsWired,
-    unavailable: "Approval cards are unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_APPROVAL_SETTINGS_CAPABILITIES,
-    wired: approvalSettingsWired,
-    unavailable: "Approval settings are unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_SETTINGS_CHANGE_CAPABILITIES,
-    requiresBot: true,
-    wired: botSettingsChangesWired,
-    unavailable: "Bot settings changes are unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_SUGGESTION_CAPABILITIES,
-    requiresBot: true,
-    wired: botSuggestionsWired,
-    unavailable: "Bot suggestions are unavailable on this Aiden installation.",
-  },
-  {
-    capabilities: AIDEN_REMOTE_BOT_TEMPLATE_CAPABILITIES,
-    requiresBot: true,
-    wired: botTemplatesWired,
-    unavailable: "Bot templates are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CAPABILITIES, wired: approvalCardsWired, unavailable: "Approval cards are unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_APPROVAL_SETTINGS_CAPABILITIES, wired: approvalSettingsWired, unavailable: "Approval settings are unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_SETTINGS_CHANGE_CAPABILITIES, requiresBot: true, wired: botSettingsChangesWired, unavailable: "Bot settings changes are unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_SUGGESTION_CAPABILITIES, requiresBot: true, wired: botSuggestionsWired, unavailable: "Bot suggestions are unavailable on this Aiden installation." },
+  { capabilities: AIDEN_REMOTE_BOT_TEMPLATE_CAPABILITIES, requiresBot: true, wired: botTemplatesWired, unavailable: "Bot templates are unavailable on this Aiden installation." },
   // Revision 49: while the host runs background jobs.
-  {
-    capabilities: AIDEN_REMOTE_CHAT_JOB_CAPABILITIES,
-    wired: (d) => Boolean(d.backgroundJobs),
-    unavailable: "Background jobs are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_CHAT_JOB_CAPABILITIES, wired: (d) => Boolean(d.backgroundJobs), unavailable: "Background jobs are unavailable on this Aiden installation." },
   // Revision 50: raw picture uploads, while chat or Bot uploads are served.
-  {
-    capabilities: AIDEN_REMOTE_RAW_UPLOAD_CAPABILITIES,
-    wired: rawUploadsWired,
-    unavailable: "Picture uploads are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_RAW_UPLOAD_CAPABILITIES, wired: rawUploadsWired, unavailable: "Picture uploads are unavailable on this Aiden installation." },
   // Revision 53: while the host makes worktrees for phones.
-  {
-    capabilities: AIDEN_REMOTE_CHAT_NEW_WORKTREE_CAPABILITIES,
-    wired: newWorktreesWired,
-    unavailable: "New worktrees are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_CHAT_NEW_WORKTREE_CAPABILITIES, wired: newWorktreesWired, unavailable: "New worktrees are unavailable on this Aiden installation." },
   // Revision 64: while the host can continue a chat elsewhere.
-  {
-    capabilities: AIDEN_REMOTE_CHAT_CONTINUE_CAPABILITIES,
-    wired: continueInNewChatWired,
-    unavailable: "Continuing in a new chat is unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_CHAT_CONTINUE_CAPABILITIES, wired: continueInNewChatWired, unavailable: "Continuing in a new chat is unavailable on this Aiden installation." },
   // Revision 65: while stream event replay is served.
-  {
-    capabilities: AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
-    wired: streamSnapshotReasonsWired,
-    unavailable: "Stream snapshot reasons are unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES, wired: streamSnapshotReasonsWired, unavailable: "Stream snapshot reasons are unavailable on this Aiden installation." },
   // Revision 70: while turns can save the chat's own model selection.
-  {
-    capabilities: AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
-    wired: agentSliderWired,
-    unavailable: "The Agent Slider is unavailable on this Aiden installation.",
-  },
+  { capabilities: AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES, wired: agentSliderWired, unavailable: "The Agent Slider is unavailable on this Aiden installation." },
 ];
 
 /** Negotiation lookup: each capability of a group that carries its own 404 text. */
-const OPT_IN_CAPABILITY_GROUP_BY_CAPABILITY = new Map<
-  string,
-  OptInCapabilityGroup & { readonly unavailable: string }
->(
+const OPT_IN_CAPABILITY_GROUP_BY_CAPABILITY = new Map<string, OptInCapabilityGroup & { readonly unavailable: string }>(
   OPT_IN_CAPABILITY_GROUPS.flatMap((group) => {
     const { unavailable } = group;
     return unavailable === undefined
@@ -3568,16 +2955,19 @@ function advertisedServerCapabilities(
 ): AidenRemoteCapability[] {
   return [
     ...AIDEN_REMOTE_LEGACY_CAPABILITIES,
-    ...(device.acceptsBotCapabilities === true ? AIDEN_REMOTE_BOT_CAPABILITIES : []),
+    ...(device.acceptsBotCapabilities === true
+      ? AIDEN_REMOTE_BOT_CAPABILITIES
+      : []),
     ...OPT_IN_CAPABILITY_GROUPS.flatMap((group) =>
       (!group.requiresBot || device.acceptsBotCapabilities === true) && group.wired(dependencies)
         ? group.capabilities
         : [],
     ),
     // Revision 72: offered to phones while Live is wired on this computer.
-    ...(liveVoiceWired(dependencies) && !isDesktopDevice(device)
-      ? AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES
-      : []),
+    ...(liveVoiceWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES : []),
+    // Revision 73: offered to phones while inbox hints or direct prompt snapshots are wired.
+    ...(inboxEventsWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES : []),
+    ...(runPromptSnapshotWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES : []),
     ...(device.acceptsProgressCapabilities === true
       ? AIDEN_REMOTE_PROGRESS_CAPABILITIES.filter((capability) =>
           progressCapabilitySupported(dependencies, capability),
@@ -3594,11 +2984,13 @@ function advertisedServerCapabilities(
       ? AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES
       : []),
     // Revision 73: live delegated agent controls (steer, retry, detach, discard-worktree); pairs with agents:read & chat:write.
-    ...(device.acceptsProgressCapabilities === true && agentControlSupported(dependencies)
+    ...(device.acceptsProgressCapabilities === true &&
+    agentControlSupported(dependencies)
       ? AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES
       : []),
     // Revision 74: pending delegated agent questions and answers; pairs with agents:read & chat:write.
-    ...(device.acceptsProgressCapabilities === true && agentQuestionsSupported(dependencies)
+    ...(device.acceptsProgressCapabilities === true &&
+    agentQuestionsSupported(dependencies)
       ? AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES
       : []),
     // Revision 75: display-only verifying milestone and closed-enum acceptance status; pairs with agents:read.
@@ -3627,11 +3019,13 @@ function advertisedServerCapabilities(
       ? AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES
       : []),
     // Revision 80: workflow resume & stage_reused milestone; pairs with agents:read, agents:workflows-v1, and chat:write.
-    ...(device.acceptsProgressCapabilities === true && agentWorkflowResumeSupported(dependencies)
+    ...(device.acceptsProgressCapabilities === true &&
+    agentWorkflowResumeSupported(dependencies)
       ? AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES
       : []),
     // Desktop-only: phones and tablets are never told this vocabulary exists.
-    ...((device.type === "mac" || device.type === "linux") && dependencies.simulators?.host()
+    ...((device.type === "mac" || device.type === "linux") &&
+    dependencies.simulators?.host()
       ? AIDEN_REMOTE_SIMULATOR_CAPABILITIES
       : []),
     ...(isDesktopDevice(device) && device.acceptsProgressCapabilities === true
@@ -3682,14 +3076,22 @@ function botConversationsQuery(query: string): AidenRemoteBotConversationQuery {
   if (botId !== null) value.botId = botId;
   if (limit !== null) {
     if (!/^(?:[1-9]|[1-4][0-9]|50)$/u.test(limit)) {
-      throw new AidenRemoteServiceError("invalid_request", "The Bot inbox query is invalid.", 400);
+      throw new AidenRemoteServiceError(
+        "invalid_request",
+        "The Bot inbox query is invalid.",
+        400,
+      );
     }
     value.limit = Number(limit);
   }
   try {
     return parseAidenRemoteBotConversationQuery(value);
   } catch {
-    throw new AidenRemoteServiceError("invalid_request", "The Bot inbox query is invalid.", 400);
+    throw new AidenRemoteServiceError(
+      "invalid_request",
+      "The Bot inbox query is invalid.",
+      400,
+    );
   }
 }
 
@@ -3713,9 +3115,13 @@ export function createAidenRemoteRequestHandler(
     let deviceIdSuffix: string | undefined;
     let releaseDeviceAuthorization: (() => void) | undefined;
     let requestPath: string | undefined;
-    const logRequest = (status: number, options: { errorCode?: string } = {}) => {
-      const routePath =
-        requestPath === undefined ? undefined : remoteRouteTemplate(route, requestPath);
+    const logRequest = (
+      status: number,
+      options: { errorCode?: string } = {},
+    ) => {
+      const routePath = requestPath === undefined
+        ? undefined
+        : remoteRouteTemplate(route, requestPath);
       dependencies.log({
         requestId: id,
         route,
@@ -3735,7 +3141,10 @@ export function createAidenRemoteRequestHandler(
           403,
         );
       }
-      const target = requestTarget(request, dependencies.acceptStrippedBasePath === true);
+      const target = requestTarget(
+        request,
+        dependencies.acceptStrippedBasePath === true,
+      );
       const { path, query } = target;
       requestPath = path;
       const authenticate = async (
@@ -3750,10 +3159,7 @@ export function createAidenRemoteRequestHandler(
         // can wait minutes on a boot and are closed by `revokeDevice` instead.
         releaseDeviceAuthorization = dependencies.devices.acquireDeviceAuthorization(
           device.id,
-          request.method !== "GET" &&
-            path !== "/simulators" &&
-            !path.startsWith("/simulators/") &&
-            !/^\/bots\/[^/]+\/watches\/sources$/u.test(path),
+          request.method !== "GET" && path !== "/simulators" && !path.startsWith("/simulators/") && !/^\/bots\/[^/]+\/watches\/sources$/u.test(path),
         );
         deviceIdSuffix = device.id.slice(-8);
         return device;
@@ -3772,16 +3178,13 @@ export function createAidenRemoteRequestHandler(
         }
         requireNoQuery(query);
         const body = await readRawBody(request, BOT_ROUTINE_WEBHOOK_MAX_BYTES);
-        const answer =
-          body === undefined
-            ? { status: 413 }
-            : await dependencies.botRoutineWebhook({
-                token: webhookMatch[1]!,
-                ...(typeof request.headers["content-type"] === "string"
-                  ? { contentType: request.headers["content-type"] }
-                  : {}),
-                body,
-              });
+        const answer = body === undefined
+          ? { status: 413 }
+          : await dependencies.botRoutineWebhook({
+            token: webhookMatch[1]!,
+            ...(typeof request.headers["content-type"] === "string" ? { contentType: request.headers["content-type"] } : {}),
+            body,
+          });
         response.writeHead(answer.status, { "cache-control": "no-store" }).end();
         return;
       }
@@ -3798,36 +3201,24 @@ export function createAidenRemoteRequestHandler(
         }
         requireNoQuery(query);
         const token = taskHookMatch[1]!;
-        const contentType =
-          typeof request.headers["content-type"] === "string"
-            ? request.headers["content-type"]
-            : undefined;
+        const contentType = typeof request.headers["content-type"] === "string" ? request.headers["content-type"] : undefined;
         // An unknown link, too many calls or the wrong type is answered before any body is read.
-        const admitted = await dependencies.taskTriggerWebhook.admit({
-          token,
-          ...(contentType ? { contentType } : {}),
-        });
+        const admitted = await dependencies.taskTriggerWebhook.admit({ token, ...(contentType ? { contentType } : {}) });
         if ("status" in admitted) {
           response.writeHead(admitted.status, { "cache-control": "no-store" }).end();
           return;
         }
         const body = await readRawBody(request, TASK_TRIGGER_WEBHOOK_MAX_BYTES);
-        const signatureValue = admitted.signatureHeader
-          ? request.headers[admitted.signatureHeader]
-          : undefined;
-        const answer =
-          body === undefined
-            ? await dependencies.taskTriggerWebhook.tooLarge({
-                token,
-                ...(admitted.admission ? { admission: admitted.admission } : {}),
-              })
-            : await dependencies.taskTriggerWebhook.deliver({
-                token,
-                ...(admitted.admission ? { admission: admitted.admission } : {}),
-                ...(contentType ? { contentType } : {}),
-                ...(typeof signatureValue === "string" ? { signature: signatureValue } : {}),
-                body,
-              });
+        const signatureValue = admitted.signatureHeader ? request.headers[admitted.signatureHeader] : undefined;
+        const answer = body === undefined
+          ? await dependencies.taskTriggerWebhook.tooLarge({ token, ...(admitted.admission ? { admission: admitted.admission } : {}) })
+          : await dependencies.taskTriggerWebhook.deliver({
+            token,
+            ...(admitted.admission ? { admission: admitted.admission } : {}),
+            ...(contentType ? { contentType } : {}),
+            ...(typeof signatureValue === "string" ? { signature: signatureValue } : {}),
+            body,
+          });
         response.writeHead(answer.status, { "cache-control": "no-store" }).end();
         return;
       }
@@ -3862,8 +3253,7 @@ export function createAidenRemoteRequestHandler(
         return;
       }
       const pairingRequestMatch = /^\/pairing\/requests\/([A-Za-z0-9_-]{1,64})$/u.exec(path);
-      const pairingRequestRevealMatch =
-        /^\/pairing\/requests\/([A-Za-z0-9_-]{1,64})\/reveal$/u.exec(path);
+      const pairingRequestRevealMatch = /^\/pairing\/requests\/([A-Za-z0-9_-]{1,64})\/reveal$/u.exec(path);
       if (path === "/pairing/requests" || pairingRequestMatch || pairingRequestRevealMatch) {
         const requestIdSegment = pairingRequestMatch?.[1] ?? pairingRequestRevealMatch?.[1];
         route = pairingRequestMatch
@@ -3874,8 +3264,7 @@ export function createAidenRemoteRequestHandler(
         const service = dependencies.pairingRequests;
         if (
           !service ||
-          (requestIdSegment !== undefined &&
-            !AIDEN_PAIRING_REQUEST_ID_PATTERN.test(requestIdSegment))
+          (requestIdSegment !== undefined && !AIDEN_PAIRING_REQUEST_ID_PATTERN.test(requestIdSegment))
         ) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
@@ -3891,11 +3280,7 @@ export function createAidenRemoteRequestHandler(
           return;
         }
         if (route === "pairingRequestReveal" && request.method === "POST") {
-          writeJson(
-            response,
-            200,
-            service.reveal(requestIdSegment!, secret, await readJsonBody(request, 256)),
-          );
+          writeJson(response, 200, service.reveal(requestIdSegment!, secret, await readJsonBody(request, 256)));
           return;
         }
         if (route === "pairingRequest" && request.method === "GET") {
@@ -3922,7 +3307,11 @@ export function createAidenRemoteRequestHandler(
         route = "pairingManualBootstrap";
         requireEmptyObject(await readJsonBody(request, 64));
         if (!dependencies.pairing.manualBootstrap) {
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+          throw new AidenRemoteServiceError(
+            "not_found",
+            "This endpoint is unavailable.",
+            404,
+          );
         }
         writeJson(response, 200, dependencies.pairing.manualBootstrap());
         return;
@@ -3931,10 +3320,8 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "server";
         const device = await authenticate(request, dependencies.devices, "server:read");
-        const peerRoutes =
-          (device.type === "mac" || device.type === "linux") && dependencies.peerRoutes
-            ? await dependencies.peerRoutes()
-            : undefined;
+        const peerRoutes = (device.type === "mac" || device.type === "linux") && dependencies.peerRoutes
+          ? await dependencies.peerRoutes() : undefined;
         const projection: AidenRemoteServerProjection = {
           protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
           instanceId: dependencies.instanceId,
@@ -3945,7 +3332,10 @@ export function createAidenRemoteRequestHandler(
           ...(device.name ? { deviceName: device.name } : {}),
           ...(receivesServerCapabilities(device)
             ? {
-                serverCapabilities: advertisedServerCapabilities(device, dependencies),
+                serverCapabilities: advertisedServerCapabilities(
+                  device,
+                  dependencies,
+                ),
               }
             : {}),
           connectionMode: dependencies.connectionMode(),
@@ -3957,11 +3347,8 @@ export function createAidenRemoteRequestHandler(
             readAloud: Boolean(dependencies.readAloud),
             speech: Boolean(dependencies.speech),
             chatSummaries: Boolean(dependencies.chats?.listSummaries),
-            readState:
-              Boolean(dependencies.chats?.markRead) &&
-              dependencies.chats?.supportsReadMarkers === true,
-            triage:
-              Boolean(dependencies.chats?.setTriage) && dependencies.chats?.supportsTriage === true,
+            readState: Boolean(dependencies.chats?.markRead) && dependencies.chats?.supportsReadMarkers === true,
+            triage: Boolean(dependencies.chats?.setTriage) && dependencies.chats?.supportsTriage === true,
             inboxSignals: Boolean(dependencies.chats?.listSummaries),
             tasks: progressCapabilitySupported(dependencies, "tasks:read"),
             agents: progressCapabilitySupported(dependencies, "agents:read"),
@@ -3971,19 +3358,12 @@ export function createAidenRemoteRequestHandler(
             skills: progressCapabilitySupported(dependencies, "skills:invoke"),
             messagesWindow: Boolean(dependencies.chats?.messagesWindow),
             visuals: Boolean(dependencies.chats),
-            visualViewer:
-              Boolean(dependencies.chats?.visualDocument) &&
-              dependencies.chats?.supportsVisualViewer === true,
+            visualViewer: Boolean(dependencies.chats?.visualDocument) && dependencies.chats?.supportsVisualViewer === true,
             browserRecordings:
-              Boolean(dependencies.chats?.browserRecording) &&
-              dependencies.chats?.supportsBrowserRecordings === true,
+              Boolean(dependencies.chats?.browserRecording) && dependencies.chats?.supportsBrowserRecordings === true,
             fork: Boolean(dependencies.chats?.fork) && dependencies.chats?.supportsForks === true,
-            forkSummary:
-              Boolean(dependencies.chats?.fork) &&
-              dependencies.chats?.supportsForkSummaries === true,
-            contextPressure:
-              Boolean(dependencies.chats?.contextPressure) &&
-              dependencies.chats?.supportsContextPressure === true,
+            forkSummary: Boolean(dependencies.chats?.fork) && dependencies.chats?.supportsForkSummaries === true,
+            contextPressure: Boolean(dependencies.chats?.contextPressure) && dependencies.chats?.supportsContextPressure === true,
             hostEvents: hostCapabilitySupported(dependencies, "host:events"),
             runs: hostCapabilitySupported(dependencies, "runs:observe"),
             pairingRequests: Boolean(dependencies.pairingRequests),
@@ -4000,10 +3380,7 @@ export function createAidenRemoteRequestHandler(
             mobileSimulators: Boolean(dependencies.simulators?.host("mobile")),
           }),
           serverTime: new Date(dependencies.now()).toISOString(),
-          host: aidenRemoteServerHost(
-            dependencies.hostOs ?? process.platform,
-            dependencies.hostKind ?? "desktop",
-          ),
+          host: aidenRemoteServerHost(dependencies.hostOs ?? process.platform, dependencies.hostKind ?? "desktop"),
         };
         writeJson(response, 200, projection);
         return;
@@ -4013,7 +3390,11 @@ export function createAidenRemoteRequestHandler(
         route = "deviceIdentity";
         const device = await authenticate(request, dependencies.devices, "server:read");
         if (!dependencies.devices.updateDeviceName) {
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+          throw new AidenRemoteServiceError(
+            "not_found",
+            "This endpoint is unavailable.",
+            404,
+          );
         }
         const input = parseDeviceIdentityRequest(await readJsonBody(request, 1_024));
         const updated = await dependencies.devices.updateDeviceName(device.id, input.name);
@@ -4032,7 +3413,11 @@ export function createAidenRemoteRequestHandler(
         route = "deviceCapabilities";
         const device = await authenticate(request, dependencies.devices, "server:read");
         if (!dependencies.devices.upgradeDeviceCapabilities) {
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+          throw new AidenRemoteServiceError(
+            "not_found",
+            "This endpoint is unavailable.",
+            404,
+          );
         }
         const body = await readJsonBody(request, 1_024);
         let input;
@@ -4047,15 +3432,7 @@ export function createAidenRemoteRequestHandler(
         }
         const advertised = new Set<string>(advertisedServerCapabilities(device, dependencies));
         for (const capability of input.accepts) {
-          if (
-            capability.startsWith("app-controls:") &&
-            !(await dependencies.appControls?.enabled())
-          )
-            throw new AidenRemoteServiceError(
-              "capability_denied",
-              "Allow paired-device chat controls in Aiden Agent on your computer first.",
-              403,
-            );
+          if (capability.startsWith("app-controls:") && !await dependencies.appControls?.enabled()) throw new AidenRemoteServiceError("capability_denied", "Allow paired-device chat controls in Aiden Agent on your computer first.", 403);
           const optInGroup = OPT_IN_CAPABILITY_GROUP_BY_CAPABILITY.get(capability);
           if (optInGroup) {
             // The advertised check after this chain also requires a Bot
@@ -4063,135 +3440,79 @@ export function createAidenRemoteRequestHandler(
             if (!optInGroup.wired(dependencies)) {
               throw new AidenRemoteServiceError("not_found", optInGroup.unavailable, 404);
             }
-          } else if (
-            (AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 72: phones only, and only while Live is wired on this computer.
             if (isDesktopDevice(device)) {
-              throw new AidenRemoteServiceError(
-                "capability_denied",
-                "Live voice calls are made from a paired phone.",
-                403,
-              );
+              throw new AidenRemoteServiceError("capability_denied", "Live voice calls are made from a paired phone.", 403);
             }
             if (!liveVoiceWired(dependencies)) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Live voice is unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Live voice is unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: display-only worktree metadata on agent roster entries; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Agent worktree metadata is unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Agent worktree metadata is unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: background subagent execution metadata; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Background agent progress is unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Background agent progress is unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: live delegated agent controls; pairs with agents:read and chat:write.
             if (!agentControlSupported(dependencies)) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Delegated agent controls are unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Delegated agent controls are unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: delegated agent questions & answers; pairs with agents:read and chat:write.
             if (!agentQuestionsSupported(dependencies)) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Delegated agent questions are unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Delegated agent questions are unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: display-only verifying milestone and acceptance status; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Delegated agent acceptance status is unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Delegated agent acceptance status is unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: display-only sanitized custom agent slug; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Delegated custom agent names are unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Delegated custom agent names are unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: display-only modelLabel, effort, and numeric usage; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Delegated agent usage summaries are unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Delegated agent usage summaries are unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: display-only closed watchdogStatus enum; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Delegated agent watchdog status is unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Delegated agent watchdog status is unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: display-only closed workflow lane/stage summary & milestones; pairs with agents:read.
             if (!progressCapabilitySupported(dependencies, "agents:read")) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Delegated agent workflow summaries are unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Delegated agent workflow summaries are unavailable on this Aiden installation.", 404);
             }
-          } else if (
-            (AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES as readonly string[]).includes(
-              capability,
-            )
-          ) {
+          } else if ((AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES as readonly string[]).includes(capability)) {
             // Revision 73: workflow resume route, stage_reused milestone, and canResumeWorkflow flag.
             if (!agentWorkflowResumeSupported(dependencies)) {
-              throw new AidenRemoteServiceError(
-                "not_found",
-                "Delegated workflow resume is unavailable on this Aiden installation.",
-                404,
-              );
+              throw new AidenRemoteServiceError("not_found", "Delegated workflow resume is unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 74: phones only, and only while inbox hints are wired on this computer.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError("capability_denied", "Inbox hint streams are for paired phones.", 403);
+            }
+            if (!inboxEventsWired(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Inbox hints are unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 74: phones only, and only while host runs and chats are wired on this computer.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError("capability_denied", "Run prompt snapshots are for paired phones.", 403);
+            }
+            if (!runPromptSnapshotWired(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Run prompt snapshots are unavailable on this Aiden installation.", 404);
             }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
@@ -4203,9 +3524,7 @@ export function createAidenRemoteRequestHandler(
               );
             }
             if (!dependencies.simulators?.host()) throw simulatorsUnavailable();
-          } else if (
-            (AIDEN_REMOTE_MOBILE_SIMULATOR_CAPABILITIES as readonly string[]).includes(capability)
-          ) {
+          } else if ((AIDEN_REMOTE_MOBILE_SIMULATOR_CAPABILITIES as readonly string[]).includes(capability)) {
             // Desktops use simulators:control; refuse them before revealing the feature.
             if (isDesktopDevice(device)) {
               throw new AidenRemoteServiceError(
@@ -4238,9 +3557,7 @@ export function createAidenRemoteRequestHandler(
           } else if (AIDEN_REMOTE_BOT_OPT_IN_CAPABILITIES.includes(capability)) {
             // Watches, open work, routine models and peers: the advertised
             // list below is their only check.
-          } else if (
-            !progressCapabilitySupported(dependencies, capability as AidenRemoteProgressCapability)
-          ) {
+          } else if (!progressCapabilitySupported(dependencies, capability as AidenRemoteProgressCapability)) {
             throw new AidenRemoteServiceError(
               "not_found",
               "This progress capability is unavailable on this Aiden installation.",
@@ -4249,15 +3566,8 @@ export function createAidenRemoteRequestHandler(
           }
           // A Bot opt-in is granted only where `/server` advertises it to this
           // device, so its grants never exceed `serverCapabilities`.
-          if (
-            AIDEN_REMOTE_BOT_OPT_IN_CAPABILITIES.includes(capability) &&
-            !advertised.has(capability)
-          ) {
-            throw new AidenRemoteServiceError(
-              "not_found",
-              "This Bot capability is unavailable on this Aiden installation.",
-              404,
-            );
+          if (AIDEN_REMOTE_BOT_OPT_IN_CAPABILITIES.includes(capability) && !advertised.has(capability)) {
+            throw new AidenRemoteServiceError("not_found", "This Bot capability is unavailable on this Aiden installation.", 404);
           }
         }
         const updated = await dependencies.devices.upgradeDeviceCapabilities(
@@ -4274,15 +3584,10 @@ export function createAidenRemoteRequestHandler(
         // Negotiating a progress grant opts the device into `serverCapabilities`.
         const negotiated = {
           ...device,
-          acceptsProgressCapabilities:
-            device.acceptsProgressCapabilities === true ||
-            input.accepts.some((capability) =>
-              (AIDEN_REMOTE_PROGRESS_CAPABILITIES as readonly string[]).includes(capability),
-            ),
+          acceptsProgressCapabilities: device.acceptsProgressCapabilities === true ||
+            input.accepts.some((capability) => (AIDEN_REMOTE_PROGRESS_CAPABILITIES as readonly string[]).includes(capability)),
         };
-        writeJson(response, 200, {
-          capabilities: servedDeviceCapabilities(negotiated, updated.capabilities, dependencies),
-        });
+        writeJson(response, 200, { capabilities: servedDeviceCapabilities(negotiated, updated.capabilities, dependencies) });
         return;
       }
       if (path === "/bots/messaging" && request.method === "PUT") {
@@ -4290,19 +3595,11 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:messaging"]);
-        if (!botMessagingWired(dependencies))
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!botMessagingWired(dependencies)) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const body = await readJsonBody(request);
         let parsed;
-        try {
-          parsed = parseAidenRemoteBotMessagingSettings(body);
-        } catch {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            "The Bot messaging settings are invalid.",
-            400,
-          );
-        }
+        try { parsed = parseAidenRemoteBotMessagingSettings(body); }
+        catch { throw new AidenRemoteServiceError("invalid_request", "The Bot messaging settings are invalid.", 400); }
         writeJson(response, 200, await dependencies.bots!.updateMessaging!(parsed));
         return;
       }
@@ -4313,15 +3610,13 @@ export function createAidenRemoteRequestHandler(
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         requireNoQuery(query);
-        const { messaging, ...list } = await dependencies.bots.list();
+        const {messaging, ...list} = await dependencies.bots.list();
         writeJson(response, 200, {
           ...list,
-          ...(holdsBotMessaging(device, dependencies) && messaging ? { messaging } : {}),
+          ...(holdsBotMessaging(device, dependencies) && messaging ? {messaging} : {}),
           bots: await withBotRecency(
             await withBotNeedsYou(
-              await Promise.all(
-                list.bots.map((summary) => botSummaryForAudience(summary, device, dependencies)),
-              ),
+              await Promise.all(list.bots.map((summary) => botSummaryForAudience(summary, device, dependencies))),
               device,
               dependencies,
             ),
@@ -4346,21 +3641,12 @@ export function createAidenRemoteRequestHandler(
         // fills in an empty purpose and the starter text, and the new Bot then
         // introduces itself). Every other device keeps the earlier rule that
         // both are required.
-        const omitsLegacyField =
-          isRecord(body) &&
-          (!Object.prototype.hasOwnProperty.call(body, "purpose") ||
-            !Object.prototype.hasOwnProperty.call(body, "instructions"));
+        const omitsLegacyField = isRecord(body)
+          && (!Object.prototype.hasOwnProperty.call(body, "purpose") || !Object.prototype.hasOwnProperty.call(body, "instructions"));
         if (omitsLegacyField && !holdsBotTemplates(device, dependencies)) {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            "A Bot needs a purpose and instructions.",
-            400,
-          );
+          throw new AidenRemoteServiceError("invalid_request", "A Bot needs a purpose and instructions.", 400);
         }
-        const oneField =
-          omitsLegacyField &&
-          isRecord(body) &&
-          !Object.prototype.hasOwnProperty.call(body, "instructions");
+        const oneField = omitsLegacyField && isRecord(body) && !Object.prototype.hasOwnProperty.call(body, "instructions");
         const created = await dependencies.bots.create(device.id, key, body);
         if (oneField) dependencies.botSessions!.introduceCreated!(created.id);
         await writeBotDetail(response, 201, created, device, dependencies);
@@ -4386,7 +3672,10 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await dependencies.bots.listConversations(device.id, botConversationsQuery(query)),
+          await dependencies.bots.listConversations(
+            device.id,
+            botConversationsQuery(query),
+          ),
         );
         return;
       }
@@ -4408,9 +3697,7 @@ export function createAidenRemoteRequestHandler(
         return;
       }
       const botConversationFileMatch =
-        /^\/bot-conversations\/([A-Za-z0-9._:-]{1,128})\/files\/(file_[A-Za-z0-9_-]{43})$/u.exec(
-          path,
-        );
+        /^\/bot-conversations\/([A-Za-z0-9._:-]{1,128})\/files\/(file_[A-Za-z0-9_-]{43})$/u.exec(path);
       if (botConversationFileMatch && request.method === "GET") {
         requireNoQuery(query);
         route = "botFile";
@@ -4470,7 +3757,8 @@ export function createAidenRemoteRequestHandler(
         });
         return;
       }
-      const botAvatarMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/avatar$/u.exec(path);
+      const botAvatarMatch =
+        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/avatar$/u.exec(path);
       if (botAvatarMatch && request.method === "PUT") {
         requireNoQuery(query);
         route = "botAvatar";
@@ -4511,120 +3799,65 @@ export function createAidenRemoteRequestHandler(
         return;
       }
       // Revision 61 (`bot:settings-changes`): Apply, Dismiss or Undo a settings change.
-      const botSettingsChangeMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/settings-changes\/([A-Za-z0-9._:-]{1,160})\/respond$/u.exec(
-          path,
-        );
+      const botSettingsChangeMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/settings-changes\/([A-Za-z0-9._:-]{1,160})\/respond$/u.exec(path);
       if (botSettingsChangeMatch && request.method === "POST") {
-        route = "botSettingsChange";
-        requireNoQuery(query);
+        route = "botSettingsChange"; requireNoQuery(query);
         const device = await authenticate(request, dependencies.devices, "bot:write");
-        if (!botSettingsChangesWired(dependencies))
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!botSettingsChangesWired(dependencies)) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         requireDeviceCapabilities(device, ["bot:read", "bot:settings-changes"]);
         const body = await readJsonBody(request, 256);
-        writeJson(
-          response,
-          200,
-          await dependencies.botSessions!.respondSettingsChange!(
-            botSettingsChangeMatch[1]!,
-            botSettingsChangeMatch[2]!,
-            body,
-          ),
-        );
+        writeJson(response, 200, await dependencies.botSessions!.respondSettingsChange!(botSettingsChangeMatch[1]!, botSettingsChangeMatch[2]!, body));
         return;
       }
       // Revision 61 (`bot:suggestions`): skill and lesson cards, and Undo on learning receipts.
-      const botSkillProposalMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/skill-proposals\/([A-Za-z0-9._:-]{1,160})\/respond$/u.exec(
-          path,
-        );
-      const botLessonRespondMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/lessons\/([A-Za-z0-9._:-]{1,160})\/respond$/u.exec(
-          path,
-        );
-      const botLessonRemoveMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/lessons\/([A-Za-z0-9._:-]{1,160})\/remove$/u.exec(path);
-      const botLearningUndoMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/learning\/([A-Za-z0-9._:-]{1,160})\/undo$/u.exec(path);
-      const botSuggestion =
-        botSkillProposalMatch ??
-        botLessonRespondMatch ??
-        botLessonRemoveMatch ??
-        botLearningUndoMatch;
+      const botSkillProposalMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/skill-proposals\/([A-Za-z0-9._:-]{1,160})\/respond$/u.exec(path);
+      const botLessonRespondMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/lessons\/([A-Za-z0-9._:-]{1,160})\/respond$/u.exec(path);
+      const botLessonRemoveMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/lessons\/([A-Za-z0-9._:-]{1,160})\/remove$/u.exec(path);
+      const botLearningUndoMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/learning\/([A-Za-z0-9._:-]{1,160})\/undo$/u.exec(path);
+      const botSuggestion = botSkillProposalMatch ?? botLessonRespondMatch ?? botLessonRemoveMatch ?? botLearningUndoMatch;
       if (botSuggestion && request.method === "POST") {
-        route = "botSuggestion";
-        requireNoQuery(query);
+        route = "botSuggestion"; requireNoQuery(query);
         const device = await authenticate(request, dependencies.devices, "bot:write");
-        if (!botSuggestionsWired(dependencies))
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!botSuggestionsWired(dependencies)) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         requireDeviceCapabilities(device, ["bot:read", "bot:suggestions"]);
         const body = await readJsonBody(request, 256);
         const sessions = dependencies.botSessions!;
         const [botId, itemId] = [botSuggestion[1]!, botSuggestion[2]!];
-        writeJson(
-          response,
-          200,
-          botSkillProposalMatch
-            ? await sessions.respondSkillProposal!(botId, itemId, body)
-            : botLearningUndoMatch
-              ? await sessions.undoLearning!(botId, itemId, body)
-              : botLessonRemoveMatch
-                ? await sessions.removeLesson!(botId, itemId, body)
-                : await sessions.respondLesson!(botId, itemId, body),
-        );
+        writeJson(response, 200, botSkillProposalMatch
+          ? await sessions.respondSkillProposal!(botId, itemId, body)
+          : botLearningUndoMatch
+            ? await sessions.undoLearning!(botId, itemId, body)
+            : botLessonRemoveMatch
+              ? await sessions.removeLesson!(botId, itemId, body)
+              : await sessions.respondLesson!(botId, itemId, body));
         return;
       }
       // Revision 61 (`approvals:settings`): the Mac's approval mode and rules
       // page. Person-only and owner-only: a paired device answering approvals
       // (`approval:respond`) that opted in; nothing a Bot or agent can reach.
-      if (
-        path === "/approvals/mode" ||
-        path === "/approvals/rules" ||
-        path === "/approvals/rules/picker" ||
-        path === "/approvals/rules/change" ||
-        path === "/approvals/rules/remove"
-      ) {
-        const write =
-          path === "/approvals/mode"
-            ? request.method === "PUT"
-            : path === "/approvals/rules"
-              ? request.method === "POST"
-              : path !== "/approvals/rules/picker";
-        const allowed =
-          path === "/approvals/mode"
-            ? request.method === "GET" || request.method === "PUT"
-            : path === "/approvals/rules"
-              ? request.method === "GET" || request.method === "POST"
-              : path === "/approvals/rules/picker"
-                ? request.method === "GET"
-                : request.method === "POST";
+      if (path === "/approvals/mode" || path === "/approvals/rules" || path === "/approvals/rules/picker" || path === "/approvals/rules/change" || path === "/approvals/rules/remove") {
+        const write = path === "/approvals/mode" ? request.method === "PUT" : path === "/approvals/rules" ? request.method === "POST" : path !== "/approvals/rules/picker";
+        const allowed = path === "/approvals/mode"
+          ? request.method === "GET" || request.method === "PUT"
+          : path === "/approvals/rules"
+            ? request.method === "GET" || request.method === "POST"
+            : path === "/approvals/rules/picker" ? request.method === "GET" : request.method === "POST";
         if (allowed) {
-          route = "approvalSettings";
-          requireNoQuery(query);
+          route = "approvalSettings"; requireNoQuery(query);
           const body = write ? await readJsonBody(request, 8_192) : undefined;
           const device = await authenticate(request, dependencies.devices, "approval:respond");
           const settings = dependencies.approvalSettings;
-          if (!settings)
-            throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+          if (!settings) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
           requireDeviceCapabilities(device, ["approvals:settings"]);
-          writeJson(
-            response,
-            200,
-            path === "/approvals/mode"
-              ? write
-                ? await settings.setMode(body)
-                : await settings.mode()
-              : path === "/approvals/rules"
-                ? write
-                  ? await settings.addRule(body)
-                  : await settings.rules()
-                : path === "/approvals/rules/picker"
-                  ? await settings.picker()
-                  : path === "/approvals/rules/change"
-                    ? await settings.changeRule(body)
-                    : await settings.removeRule(body),
-          );
+          writeJson(response, 200, path === "/approvals/mode"
+            ? write ? await settings.setMode(body) : await settings.mode()
+            : path === "/approvals/rules"
+              ? write ? await settings.addRule(body) : await settings.rules()
+              : path === "/approvals/rules/picker"
+                ? await settings.picker()
+                : path === "/approvals/rules/change"
+                  ? await settings.changeRule(body)
+                  : await settings.removeRule(body));
           return;
         }
       }
@@ -4633,13 +3866,9 @@ export function createAidenRemoteRequestHandler(
         route = "botPresets";
         const device = await authenticate(request, dependencies.devices, "bot:read");
         // Revision 61: a `bot:templates` holder also gets each template's version, sample and Open.
-        writeJson(
-          response,
-          200,
-          holdsBotTemplates(device, dependencies)
-            ? await dependencies.botSessions!.templates!()
-            : botSessionsOrNotFound(dependencies).presets(),
-        );
+        writeJson(response, 200, holdsBotTemplates(device, dependencies)
+          ? await dependencies.botSessions!.templates!()
+          : botSessionsOrNotFound(dependencies).presets());
         return;
       }
       if (path === "/bots/from-preset" && request.method === "POST") {
@@ -4649,12 +3878,7 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read"]);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        const result = await botSessionsOrNotFound(dependencies).createFromPreset(
-          device.id,
-          key,
-          body,
-          { templates: holdsBotTemplates(device, dependencies) },
-        );
+        const result = await botSessionsOrNotFound(dependencies).createFromPreset(device.id, key, body, { templates: holdsBotTemplates(device, dependencies) });
         writeJson(response, result.created ? 201 : 200, {
           ...result,
           bot: await botSummaryForAudience(result.bot, device, dependencies),
@@ -4669,6 +3893,82 @@ export function createAidenRemoteRequestHandler(
         // The session is the Bot's transcript: reading it is a chat read.
         requireDeviceCapabilities(device, ["chat:read"]);
         const session = await botSessionsOrNotFound(dependencies).session(botSessionMatch[1]!, {
+            cards: device.capabilities.has("bot:cards"),
+            activity: device.capabilities.has("bot:activity") && botActivityWired(dependencies),
+            handoffs: holdsBotHandoffs(device, dependencies),
+            handoffNotes: holdsBotHandoffNotes(device, dependencies),
+            handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
+            images: holdsBotImages(device, dependencies),
+            memoryText: holdsBotMemoryText(device, dependencies),
+            issues: holdsBotIssues(device, dependencies),
+            accessRequests: holdsBotAccessRequests(device, dependencies),
+            plans: holdsBotPlans(device, dependencies),
+            allowed: holdsBotAllowed(device, dependencies),
+            peers: holdsBotPeers(device, dependencies),
+            approvalCards: holdsApprovalCards(device),
+            approvalPlainWords: holdsApprovalPlainWords(device),
+            settingsChanges: holdsBotSettingsChanges(device, dependencies),
+            suggestions: holdsBotSuggestions(device, dependencies),
+          });
+        const current = await authenticateCredential(request, dependencies.devices, "bot:read");
+        requireDeviceCapabilities(current, ["chat:read"]);
+        if (current.id !== device.id) throw new AidenRemoteServiceError("capability_denied", "Device authorization changed.", 403);
+        requireRetainedBotProjectionGrants(device, current, [
+          "bot:cards", "bot:activity", "bot:handoffs", "bot:handoff-notes", "bot:handoff-on-mac",
+          "bot:images", "bot:issues", "bot:access-requests", "bot:plans", "bot:allowed",
+          "approval:cards", "approval:plain-words", "bot:settings-changes", "bot:suggestions", "bot:memory-text",
+        ]);
+        writeJson(response, 200, holdsBotPeers(current, dependencies) ? session : { ...session, entries: session.entries.filter((entry) => entry.type !== "peer") });
+        return;
+      }
+      const botSessionEventsMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/session\/events$/u.exec(path);
+      if (botSessionEventsMatch && request.method === "GET") {
+        requireNoQuery(query);
+        route = "botSessionEvents";
+        const device = await authenticate(request, dependencies.devices, "bot:read");
+        requireDeviceCapabilities(device, ["chat:read"]);
+        const lastEventId = typeof request.headers["last-event-id"] === "string"
+          ? request.headers["last-event-id"].trim() || undefined
+          : undefined;
+        const openOptions = {
+          cards: device.capabilities.has("bot:cards"),
+          activity: device.capabilities.has("bot:activity") && botActivityWired(dependencies),
+          handoffs: holdsBotHandoffs(device, dependencies),
+          handoffNotes: holdsBotHandoffNotes(device, dependencies),
+          handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
+          images: holdsBotImages(device, dependencies),
+          memoryText: holdsBotMemoryText(device, dependencies),
+          issues: holdsBotIssues(device, dependencies),
+          peers: holdsBotPeers(device, dependencies),
+          accessRequests: holdsBotAccessRequests(device, dependencies),
+          plans: holdsBotPlans(device, dependencies),
+          allowed: holdsBotAllowed(device, dependencies),
+          approvalCards: holdsApprovalCards(device),
+          approvalPlainWords: holdsApprovalPlainWords(device),
+          settingsChanges: holdsBotSettingsChanges(device, dependencies),
+          suggestions: holdsBotSuggestions(device, dependencies),
+          ...(lastEventId ? { lastEventId } : {}),
+        };
+        // Registration crosses the revocation fence; revokeDevice closes it later.
+        await botSessionsOrNotFound(dependencies).openEvents(
+          device.id,
+          botSessionEventsMatch[1]!,
+          response,
+          admitDevice(device.id),
+          openOptions,
+        );
+        return;
+      }
+      const botSessionEntriesMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/session\/entries$/u.exec(path);
+      if (botSessionEntriesMatch && request.method === "GET") {
+        route = "botSessionEntries";
+        const page = botSessionPageQuery(query);
+        const device = await authenticate(request, dependencies.devices, "bot:read");
+        // Older entries are the Bot's transcript: reading them is a chat read.
+        requireDeviceCapabilities(device, ["chat:read"]);
+        if (!dependencies.botSessions?.olderEntries) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        // The same projection as the session: a page never shows what the snapshot would hide.
+        writeJson(response, 200, await dependencies.botSessions.olderEntries(botSessionEntriesMatch[1]!, page, {
           cards: device.capabilities.has("bot:cards"),
           activity: device.capabilities.has("bot:activity") && botActivityWired(dependencies),
           handoffs: holdsBotHandoffs(device, dependencies),
@@ -4682,116 +3982,12 @@ export function createAidenRemoteRequestHandler(
           allowed: holdsBotAllowed(device, dependencies),
           peers: holdsBotPeers(device, dependencies),
           approvalCards: holdsApprovalCards(device),
-          approvalPlainWords: holdsApprovalPlainWords(device),
           settingsChanges: holdsBotSettingsChanges(device, dependencies),
           suggestions: holdsBotSuggestions(device, dependencies),
-        });
-        const current = await authenticateCredential(request, dependencies.devices, "bot:read");
-        requireDeviceCapabilities(current, ["chat:read"]);
-        if (current.id !== device.id)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Device authorization changed.",
-            403,
-          );
-        requireRetainedBotProjectionGrants(device, current, [
-          "bot:cards",
-          "bot:activity",
-          "bot:handoffs",
-          "bot:handoff-notes",
-          "bot:handoff-on-mac",
-          "bot:images",
-          "bot:issues",
-          "bot:access-requests",
-          "bot:plans",
-          "bot:allowed",
-          "approval:cards",
-          "approval:plain-words",
-          "bot:settings-changes",
-          "bot:suggestions",
-          "bot:memory-text",
-        ]);
-        writeJson(
-          response,
-          200,
-          holdsBotPeers(current, dependencies)
-            ? session
-            : { ...session, entries: session.entries.filter((entry) => entry.type !== "peer") },
-        );
+        }));
         return;
       }
-      const botSessionEventsMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/session\/events$/u.exec(
-        path,
-      );
-      if (botSessionEventsMatch && request.method === "GET") {
-        requireNoQuery(query);
-        route = "botSessionEvents";
-        const device = await authenticate(request, dependencies.devices, "bot:read");
-        requireDeviceCapabilities(device, ["chat:read"]);
-        // Registration crosses the revocation fence; revokeDevice closes it later.
-        await botSessionsOrNotFound(dependencies).openEvents(
-          device.id,
-          botSessionEventsMatch[1]!,
-          response,
-          admitDevice(device.id),
-          {
-            cards: device.capabilities.has("bot:cards"),
-            activity: device.capabilities.has("bot:activity") && botActivityWired(dependencies),
-            handoffs: holdsBotHandoffs(device, dependencies),
-            handoffNotes: holdsBotHandoffNotes(device, dependencies),
-            handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
-            images: holdsBotImages(device, dependencies),
-            memoryText: holdsBotMemoryText(device, dependencies),
-            issues: holdsBotIssues(device, dependencies),
-            peers: holdsBotPeers(device, dependencies),
-            accessRequests: holdsBotAccessRequests(device, dependencies),
-            plans: holdsBotPlans(device, dependencies),
-            allowed: holdsBotAllowed(device, dependencies),
-            approvalCards: holdsApprovalCards(device),
-            approvalPlainWords: holdsApprovalPlainWords(device),
-            settingsChanges: holdsBotSettingsChanges(device, dependencies),
-            suggestions: holdsBotSuggestions(device, dependencies),
-          },
-        );
-        return;
-      }
-      const botSessionEntriesMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/session\/entries$/u.exec(
-        path,
-      );
-      if (botSessionEntriesMatch && request.method === "GET") {
-        route = "botSessionEntries";
-        const page = botSessionPageQuery(query);
-        const device = await authenticate(request, dependencies.devices, "bot:read");
-        // Older entries are the Bot's transcript: reading them is a chat read.
-        requireDeviceCapabilities(device, ["chat:read"]);
-        if (!dependencies.botSessions?.olderEntries)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        // The same projection as the session: a page never shows what the snapshot would hide.
-        writeJson(
-          response,
-          200,
-          await dependencies.botSessions.olderEntries(botSessionEntriesMatch[1]!, page, {
-            cards: device.capabilities.has("bot:cards"),
-            activity: device.capabilities.has("bot:activity") && botActivityWired(dependencies),
-            handoffs: holdsBotHandoffs(device, dependencies),
-            handoffNotes: holdsBotHandoffNotes(device, dependencies),
-            handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
-            images: holdsBotImages(device, dependencies),
-            memoryText: holdsBotMemoryText(device, dependencies),
-            issues: holdsBotIssues(device, dependencies),
-            accessRequests: holdsBotAccessRequests(device, dependencies),
-            plans: holdsBotPlans(device, dependencies),
-            allowed: holdsBotAllowed(device, dependencies),
-            peers: holdsBotPeers(device, dependencies),
-            approvalCards: holdsApprovalCards(device),
-            settingsChanges: holdsBotSettingsChanges(device, dependencies),
-            suggestions: holdsBotSuggestions(device, dependencies),
-          }),
-        );
-        return;
-      }
-      const botQueuedWithdrawMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/queued\/([A-Za-z0-9._:-]{1,64})\/withdraw$/u.exec(path);
+      const botQueuedWithdrawMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/queued\/([A-Za-z0-9._:-]{1,64})\/withdraw$/u.exec(path);
       if (botQueuedWithdrawMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botQueuedWithdraw";
@@ -4803,17 +3999,9 @@ export function createAidenRemoteRequestHandler(
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        writeJson(
-          response,
-          200,
-          await dependencies.botSessions.withdrawQueued(
-            device.id,
-            botQueuedWithdrawMatch[1]!,
-            botQueuedWithdrawMatch[2]!,
-            key,
-            body,
-          ),
-        );
+        writeJson(response, 200, await dependencies.botSessions.withdrawQueued(
+          device.id, botQueuedWithdrawMatch[1]!, botQueuedWithdrawMatch[2]!, key, body,
+        ));
         return;
       }
       const botSessionImageMatch =
@@ -4827,10 +4015,7 @@ export function createAidenRemoteRequestHandler(
         }
         // The image is part of the Bot's transcript: reading it is a chat read.
         requireDeviceCapabilities(device, ["chat:read", "bot:images"]);
-        const image = await dependencies.botSessions!.sharedImage!(
-          botSessionImageMatch[1]!,
-          botSessionImageMatch[2]!,
-        );
+        const image = await dependencies.botSessions!.sharedImage!(botSessionImageMatch[1]!, botSessionImageMatch[2]!);
         writeAttachmentContent(response, { bytes: image.bytes, mimeType: image.mimeType });
         return;
       }
@@ -4845,15 +4030,9 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await botSessionsOrNotFound(dependencies).send(
-            device.id,
-            botMessagesMatch[1]!,
-            key,
-            body,
-            {
-              handoffs: holdsBotHandoffs(device, dependencies),
-            },
-          ),
+          await botSessionsOrNotFound(dependencies).send(device.id, botMessagesMatch[1]!, key, body, {
+            handoffs: holdsBotHandoffs(device, dependencies),
+          }),
         );
         return;
       }
@@ -4865,33 +4044,18 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read", "chat:write"]);
         if (raw) requireDeviceCapabilities(device, AIDEN_REMOTE_RAW_UPLOAD_CAPABILITIES);
-        if (!botAttachmentsWired(dependencies))
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        writeJson(
-          response,
-          201,
-          await dependencies.botSessions!.uploadAttachment!(
-            device.id,
-            botAttachmentsMatch[1]!,
-            body,
-          ),
-        );
+        if (!botAttachmentsWired(dependencies)) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        writeJson(response, 201, await dependencies.botSessions!.uploadAttachment!(device.id, botAttachmentsMatch[1]!, body));
         return;
       }
-      const botAttachmentMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/attachments\/(att_[A-Za-z0-9_-]{43})$/u.exec(path);
+      const botAttachmentMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/attachments\/(att_[A-Za-z0-9_-]{43})$/u.exec(path);
       if (botAttachmentMatch && request.method === "DELETE") {
         requireNoQuery(query);
         route = "botAttachment";
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read", "chat:write"]);
-        if (!botAttachmentsWired(dependencies))
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        await dependencies.botSessions!.removeAttachment!(
-          device.id,
-          botAttachmentMatch[1]!,
-          botAttachmentMatch[2]!,
-        );
+        if (!botAttachmentsWired(dependencies)) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        await dependencies.botSessions!.removeAttachment!(device.id, botAttachmentMatch[1]!, botAttachmentMatch[2]!);
         response.writeHead(204, responseHeaders());
         response.end();
         return;
@@ -4903,26 +4067,12 @@ export function createAidenRemoteRequestHandler(
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read"]);
-        if (body && typeof body === "object" && "acknowledgeUnknownCost" in body)
-          requireDeviceCapabilities(device, ["chat:read", "bot:routine-models"]);
+        if (body && typeof body === "object" && "acknowledgeUnknownCost" in body) requireDeviceCapabilities(device, ["chat:read", "bot:routine-models"]);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        writeJson(
-          response,
-          200,
-          await botSessionsOrNotFound(dependencies).resume(
-            device.id,
-            botResumeMatch[1]!,
-            key,
-            body,
-            {
-              handoffs: holdsBotHandoffs(device, dependencies),
-              routineModels:
-                device.acceptsBotCapabilities === true &&
-                device.capabilities.has("bot:routine-models") &&
-                botRoutineModelsWired(dependencies),
-            },
-          ),
-        );
+        writeJson(response, 200, await botSessionsOrNotFound(dependencies).resume(device.id, botResumeMatch[1]!, key, body, {
+          handoffs: holdsBotHandoffs(device, dependencies),
+          routineModels: device.acceptsBotCapabilities === true && device.capabilities.has("bot:routine-models") && botRoutineModelsWired(dependencies),
+        }));
         return;
       }
       const botDismissMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/dismiss$/u.exec(path);
@@ -4933,23 +4083,12 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read"]);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        writeJson(
-          response,
-          200,
-          await botSessionsOrNotFound(dependencies).dismiss(
-            device.id,
-            botDismissMatch[1]!,
-            key,
-            body,
-            {
-              handoffs: holdsBotHandoffs(device, dependencies),
-            },
-          ),
-        );
+        writeJson(response, 200, await botSessionsOrNotFound(dependencies).dismiss(device.id, botDismissMatch[1]!, key, body, {
+          handoffs: holdsBotHandoffs(device, dependencies),
+        }));
         return;
       }
-      const botQuestionAnswerMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/questions\/([A-Za-z0-9-]{1,64})\/answer$/u.exec(path);
+      const botQuestionAnswerMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/questions\/([A-Za-z0-9-]{1,64})\/answer$/u.exec(path);
       if (botQuestionAnswerMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botQuestionAnswer";
@@ -4971,58 +4110,31 @@ export function createAidenRemoteRequestHandler(
         );
         return;
       }
-      const botPlanRespondMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/plans\/([A-Za-z0-9-]{1,64})\/respond$/u.exec(path);
+      const botPlanRespondMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/plans\/([A-Za-z0-9-]{1,64})\/respond$/u.exec(path);
       if (botPlanRespondMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botPlanRespond";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "bot:write");
-        if (!botPlansWired(dependencies))
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!botPlansWired(dependencies)) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         requireDeviceCapabilities(device, ["bot:read", "bot:plans"]);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        writeJson(
-          response,
-          200,
-          await dependencies.botSessions!.respondPlan!(
-            device.id,
-            botPlanRespondMatch[1]!,
-            botPlanRespondMatch[2]!,
-            key,
-            body,
-          ),
-        );
+        writeJson(response, 200, await dependencies.botSessions!.respondPlan!(device.id, botPlanRespondMatch[1]!, botPlanRespondMatch[2]!, key, body));
         return;
       }
-      const botAccessAnswerMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/access-requests\/([A-Za-z0-9-]{1,64})\/answer$/u.exec(
-          path,
-        );
+      const botAccessAnswerMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/access-requests\/([A-Za-z0-9-]{1,64})\/answer$/u.exec(path);
       if (botAccessAnswerMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botAccessRequestAnswer";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "bot:write");
-        if (!botAccessRequestsWired(dependencies))
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!botAccessRequestsWired(dependencies)) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         requireDeviceCapabilities(device, ["bot:read", "bot:access-requests"]);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        writeJson(
-          response,
-          200,
-          await dependencies.botSessions!.answerAccessRequest!(
-            device.id,
-            botAccessAnswerMatch[1]!,
-            botAccessAnswerMatch[2]!,
-            key,
-            body,
-          ),
-        );
+        writeJson(response, 200, await dependencies.botSessions!.answerAccessRequest!(device.id, botAccessAnswerMatch[1]!, botAccessAnswerMatch[2]!, key, body));
         return;
       }
-      const botHandoffAnswerMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/handoffs\/([A-Za-z0-9-]{1,64})\/answer$/u.exec(path);
+      const botHandoffAnswerMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/handoffs\/([A-Za-z0-9-]{1,64})\/answer$/u.exec(path);
       if (botHandoffAnswerMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botHandoffAnswer";
@@ -5033,23 +4145,13 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await sessions.answerHandoff!(
-            device.id,
-            botHandoffAnswerMatch[1]!,
-            botHandoffAnswerMatch[2]!,
-            key,
-            body,
-            {
-              handoffs: true,
-            },
-          ),
+          await sessions.answerHandoff!(device.id, botHandoffAnswerMatch[1]!, botHandoffAnswerMatch[2]!, key, body, {
+            handoffs: true,
+          }),
         );
         return;
       }
-      const botHandoffOpenOnMacMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/handoffs\/([A-Za-z0-9-]{1,64})\/open-on-mac$/u.exec(
-          path,
-        );
+      const botHandoffOpenOnMacMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/handoffs\/([A-Za-z0-9-]{1,64})\/open-on-mac$/u.exec(path);
       if (botHandoffOpenOnMacMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botHandoffOpenOnMac";
@@ -5060,18 +4162,11 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await sessions.openHandoffOnMac!(
-            device.id,
-            botHandoffOpenOnMacMatch[1]!,
-            botHandoffOpenOnMacMatch[2]!,
-            key,
-            body,
-          ),
+          await sessions.openHandoffOnMac!(device.id, botHandoffOpenOnMacMatch[1]!, botHandoffOpenOnMacMatch[2]!, key, body),
         );
         return;
       }
-      const botIssueActMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/issues\/([A-Za-z0-9._:-]{1,160})\/act$/u.exec(path);
+      const botIssueActMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/issues\/([A-Za-z0-9._:-]{1,160})\/act$/u.exec(path);
       if (botIssueActMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botIssueAct";
@@ -5082,14 +4177,7 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await sessions.actIssue!(
-            device.id,
-            botIssueActMatch[1]!,
-            botIssueActMatch[2]!,
-            key,
-            body,
-            { accessRequests: holdsBotAccessRequests(device, dependencies) },
-          ),
+          await sessions.actIssue!(device.id, botIssueActMatch[1]!, botIssueActMatch[2]!, key, body, { accessRequests: holdsBotAccessRequests(device, dependencies) }),
         );
         return;
       }
@@ -5115,51 +4203,28 @@ export function createAidenRemoteRequestHandler(
       if (botAllowedReadMatch && request.method === "GET") {
         route = "botAllowed";
         const device = await authenticate(request, dependencies.devices, "bot:read");
-        if (!botAllowedWired(dependencies))
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!botAllowedWired(dependencies)) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         requireDeviceCapabilities(device, ["bot:allowed"]);
         const cursor = botAllowedCursorQuery(query);
-        writeJson(
-          response,
-          200,
-          await dependencies.botAllowed!.list(device.id, botAllowedReadMatch[1]!, cursor),
-        );
+        writeJson(response, 200, await dependencies.botAllowed!.list(device.id, botAllowedReadMatch[1]!, cursor));
         return;
       }
-      const botAllowedRemoveMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/allowed\/([A-Za-z0-9_-]{1,80})\/remove$/u.exec(path);
+      const botAllowedRemoveMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/allowed\/([A-Za-z0-9_-]{1,80})\/remove$/u.exec(path);
       if (botAllowedRemoveMatch && request.method === "POST") {
-        route = "botAllowedRemove";
-        requireNoQuery(query);
+        route = "botAllowedRemove"; requireNoQuery(query);
         const device = await authenticate(request, dependencies.devices, "bot:write");
-        if (!botAllowedWired(dependencies))
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!botAllowedWired(dependencies)) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         requireDeviceCapabilities(device, ["bot:read", "bot:allowed"]);
         requireEmptyJsonObject(await readJsonBody(request, 64));
-        writeJson(
-          response,
-          200,
-          await dependencies.botAllowed!.remove(
-            device.id,
-            botAllowedRemoveMatch[1]!,
-            botAllowedRemoveMatch[2]!,
-          ),
-        );
+        writeJson(response, 200, await dependencies.botAllowed!.remove(device.id, botAllowedRemoveMatch[1]!, botAllowedRemoveMatch[2]!));
         return;
       }
       if (path === "/spending/bots" && request.method === "GET") {
         route = "spendingBots";
         const params = new URLSearchParams(query);
-        if (
-          [...params.keys()].some((key) => key !== "period") ||
-          params.getAll("period").length > 1 ||
-          (params.has("period") && params.get("period") !== "current")
-        ) {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            "Only the current spending period can be listed.",
-            400,
-          );
+        if ([...params.keys()].some((key) => key !== "period") || params.getAll("period").length > 1
+          || (params.has("period") && params.get("period") !== "current")) {
+          throw new AidenRemoteServiceError("invalid_request", "Only the current spending period can be listed.", 400);
         }
         await authenticate(request, dependencies.devices, "bot:read");
         const spending = dependencies.spending;
@@ -5172,27 +4237,16 @@ export function createAidenRemoteRequestHandler(
         return;
       }
       const botSpendingReadMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/spending$/u.exec(path);
-      const botSpendingAllowMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/spending\/allow-more$/u.exec(path);
-      const botSpendingMatch =
-        request.method === "GET"
-          ? botSpendingReadMatch
-          : request.method === "POST"
-            ? botSpendingAllowMatch
-            : null;
+      const botSpendingAllowMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/spending\/allow-more$/u.exec(path);
+      const botSpendingMatch = request.method === "GET" ? botSpendingReadMatch : request.method === "POST" ? botSpendingAllowMatch : null;
       if (botSpendingMatch) {
         requireNoQuery(query);
         route = "botSpending";
         const allowMore = botSpendingMatch === botSpendingAllowMatch;
         if (allowMore) requireEmptyJsonObject(await readJsonBody(request, 64));
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          allowMore ? "bot:write" : "bot:read",
-        );
+        const device = await authenticate(request, dependencies.devices, allowMore ? "bot:write" : "bot:read");
         if (allowMore) requireDeviceCapabilities(device, ["bot:read"]);
-        if (!dependencies.spending)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.spending) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(
           response,
           200,
@@ -5213,713 +4267,264 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read"]);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        writeJson(
-          response,
-          200,
-          await botSessionsOrNotFound(dependencies).stop(device.id, botStopMatch[1]!, key, body, {
-            handoffs: holdsBotHandoffs(device, dependencies),
-          }),
-        );
+        writeJson(response, 200, await botSessionsOrNotFound(dependencies).stop(device.id, botStopMatch[1]!, key, body, {
+          handoffs: holdsBotHandoffs(device, dependencies),
+        }));
         return;
       }
-      const routineModelDirectoryMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-models$/u.exec(
-        path,
-      );
+      const routineModelDirectoryMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-models$/u.exec(path);
       if (routineModelDirectoryMatch && request.method === "GET") {
-        requireNoQuery(query);
-        route = "botRoutineModels";
-        if (!botRoutineModelsWired(dependencies))
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Routine models are not available on this computer.",
-            404,
-          );
+        requireNoQuery(query); route = "botRoutineModels";
+        if (!botRoutineModelsWired(dependencies)) throw new AidenRemoteServiceError("not_found", "Routine models are not available on this computer.", 404);
         const device = await authenticate(request, dependencies.devices, "bot:read");
         requireDeviceCapabilities(device, ["chat:read", "bot:routine-models"]);
-        if (device.acceptsBotCapabilities !== true)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Negotiate Bot capabilities first.",
-            403,
-          );
-        const result = parseBotRoutineModelDirectory(
-          await dependencies.botRoutineModels!.listRoutines(routineModelDirectoryMatch[1]!),
-        );
+        if (device.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Negotiate Bot capabilities first.", 403);
+        const result = parseBotRoutineModelDirectory(await dependencies.botRoutineModels!.listRoutines(routineModelDirectoryMatch[1]!));
         dependencies.devices.acquireDeviceAuthorization(device.id, false)();
         const current = await authenticateCredential(request, dependencies.devices, "bot:read");
-        if (
-          current.id !== device.id ||
-          current.acceptsBotCapabilities !== true ||
-          result.botId !== routineModelDirectoryMatch[1]
-        )
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Device authorization changed.",
-            403,
-          );
+        if (current.id !== device.id || current.acceptsBotCapabilities !== true || result.botId !== routineModelDirectoryMatch[1]) throw new AidenRemoteServiceError("capability_denied", "Device authorization changed.", 403);
         requireDeviceCapabilities(current, ["chat:read", "bot:routine-models"]);
-        writeJson(response, 200, result);
-        return;
+        writeJson(response, 200, result); return;
       }
-      const routineResumeStatusMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-resume-status$/u.exec(path);
+      const routineResumeStatusMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-resume-status$/u.exec(path);
       if (routineResumeStatusMatch && request.method === "GET") {
-        requireNoQuery(query);
-        route = "botRoutineModels";
-        if (!botRoutineModelsWired(dependencies))
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Routine resume status is not available on this computer.",
-            404,
-          );
+        requireNoQuery(query); route = "botRoutineModels";
+        if (!botRoutineModelsWired(dependencies)) throw new AidenRemoteServiceError("not_found", "Routine resume status is not available on this computer.", 404);
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read", "chat:read", "bot:routine-models"]);
-        if (device.acceptsBotCapabilities !== true)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Negotiate Bot capabilities first.",
-            403,
-          );
-        const result = parseBotExecutionResumeStatus(
-          await dependencies.botRoutineModels!.resumeStatus(routineResumeStatusMatch[1]!),
-        );
+        if (device.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Negotiate Bot capabilities first.", 403);
+        const result = parseBotExecutionResumeStatus(await dependencies.botRoutineModels!.resumeStatus(routineResumeStatusMatch[1]!));
         dependencies.devices.acquireDeviceAuthorization(device.id, false)();
         const current = await authenticateCredential(request, dependencies.devices, "bot:write");
-        if (current.id !== device.id || current.acceptsBotCapabilities !== true)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Device authorization changed.",
-            403,
-          );
+        if (current.id !== device.id || current.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Device authorization changed.", 403);
         requireDeviceCapabilities(current, ["bot:read", "chat:read", "bot:routine-models"]);
-        writeJson(response, 200, result);
-        return;
+        writeJson(response, 200, result); return;
       }
-      const routineModelSettingsMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-models\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
-      const routineModelCatalogMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-models\/([A-Za-z0-9._:-]{1,160})\/catalog$/u.exec(
-          path,
-        );
-      const routineModelRunsMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-models\/([A-Za-z0-9._:-]{1,160})\/runs$/u.exec(
-          path,
-        );
-      const routineModelMatch =
-        routineModelSettingsMatch ?? routineModelCatalogMatch ?? routineModelRunsMatch;
-      if (
-        routineModelMatch &&
-        (request.method === "GET" || (request.method === "POST" && routineModelSettingsMatch))
-      ) {
-        requireNoQuery(query);
-        route = "botRoutineModels";
-        if (!botRoutineModelsWired(dependencies))
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Routine models are not available on this computer.",
-            404,
-          );
-        const editing = request.method === "POST",
-          catalog = Boolean(routineModelCatalogMatch);
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          editing || catalog ? "bot:write" : "bot:read",
-        );
+      const routineModelSettingsMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-models\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
+      const routineModelCatalogMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-models\/([A-Za-z0-9._:-]{1,160})\/catalog$/u.exec(path);
+      const routineModelRunsMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-models\/([A-Za-z0-9._:-]{1,160})\/runs$/u.exec(path);
+      const routineModelMatch = routineModelSettingsMatch ?? routineModelCatalogMatch ?? routineModelRunsMatch;
+      if (routineModelMatch && (request.method === "GET" || request.method === "POST" && routineModelSettingsMatch)) {
+        requireNoQuery(query); route = "botRoutineModels";
+        if (!botRoutineModelsWired(dependencies)) throw new AidenRemoteServiceError("not_found", "Routine models are not available on this computer.", 404);
+        const editing = request.method === "POST", catalog = Boolean(routineModelCatalogMatch);
+        const device = await authenticate(request, dependencies.devices, editing || catalog ? "bot:write" : "bot:read");
         requireDeviceCapabilities(device, ["bot:read", "chat:read", "bot:routine-models"]);
-        if (device.acceptsBotCapabilities !== true)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Negotiate Bot capabilities first.",
-            403,
-          );
-        const botId = routineModelMatch[1]!,
-          routineId = routineModelMatch[2]!,
-          service = dependencies.botRoutineModels!;
+        if (device.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Negotiate Bot capabilities first.", 403);
+        const botId = routineModelMatch[1]!, routineId = routineModelMatch[2]!, service = dependencies.botRoutineModels!;
         const assertCurrent = async () => {
           dependencies.devices.acquireDeviceAuthorization(device.id, false)();
-          const current = await authenticateCredential(
-            request,
-            dependencies.devices,
-            editing || catalog ? "bot:write" : "bot:read",
-          );
-          if (current.id !== device.id || current.acceptsBotCapabilities !== true)
-            throw new AidenRemoteServiceError(
-              "capability_denied",
-              "Device authorization changed.",
-              403,
-            );
+          const current = await authenticateCredential(request, dependencies.devices, editing || catalog ? "bot:write" : "bot:read");
+          if (current.id !== device.id || current.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Device authorization changed.", 403);
           requireDeviceCapabilities(current, ["bot:read", "chat:read", "bot:routine-models"]);
         };
         if (!editing) {
-          if (catalog) {
-            const result = parseBotRoutineModelCatalog(await service.catalog(botId, routineId));
-            await assertCurrent();
-            writeJson(response, 200, result);
-          } else if (routineModelRunsMatch) {
-            const result = parseBotRoutineModelRuns(await service.readRuns(botId, routineId));
-            await assertCurrent();
-            writeJson(response, 200, result);
-          } else {
+          if (catalog) { const result = parseBotRoutineModelCatalog(await service.catalog(botId, routineId)); await assertCurrent(); writeJson(response, 200, result); }
+          else if (routineModelRunsMatch) { const result = parseBotRoutineModelRuns(await service.readRuns(botId, routineId)); await assertCurrent(); writeJson(response, 200, result); }
+          else {
             const settings = parseBotRoutineModelSettings(await service.read(botId, routineId));
-            if (settings.botId !== botId || settings.routineId !== routineId)
-              throw new Error("Invalid routine model response identity.");
-            await assertCurrent();
-            writeJson(response, 200, settings);
+            if (settings.botId !== botId || settings.routineId !== routineId) throw new Error("Invalid routine model response identity.");
+            await assertCurrent(); writeJson(response, 200, settings);
           }
           return;
         }
         let input;
-        try {
-          input = parseBotRoutineModelSave(await readJsonBody(request, 16 * 1024));
-          if (input.botId !== botId || input.routineId !== routineId)
-            throw new Error("Identity mismatch.");
-        } catch {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            "Invalid routine model change.",
-            400,
-          );
-        }
+        try { input = parseBotRoutineModelSave(await readJsonBody(request, 16 * 1024)); if (input.botId !== botId || input.routineId !== routineId) throw new Error("Identity mismatch."); }
+        catch { throw new AidenRemoteServiceError("invalid_request", "Invalid routine model change.", 400); }
         const controller = new AbortController();
         try {
           await assertCurrent();
-          const result = parseBotRoutineModelResult(
-            await service.save(input, { signal: controller.signal, assertCurrent }),
-          );
+          const result = parseBotRoutineModelResult(await service.save(input, { signal: controller.signal, assertCurrent }));
           await assertCurrent();
-          if (
-            (result.settings &&
-              (result.settings.botId !== botId || result.settings.routineId !== routineId)) ||
-            (result.ok && result.mutationId !== input.mutationId)
-          )
-            throw new Error("Invalid routine model response identity.");
+          if (result.settings && (result.settings.botId !== botId || result.settings.routineId !== routineId) || result.ok && result.mutationId !== input.mutationId) throw new Error("Invalid routine model response identity.");
           writeJson(response, 200, result);
-        } finally {
-          controller.abort();
-        }
+        } finally { controller.abort(); }
         return;
       }
       const peerSettingsMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/peers$/u.exec(path);
       const peerCatalogMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/peers\/catalog$/u.exec(path);
       const peerListMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/peer-exchanges$/u.exec(path);
-      const peerDetailMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/peer-exchanges\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
-      const peerStopMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/peer-exchanges\/([A-Za-z0-9._:-]{1,160})\/stop$/u.exec(
-          path,
-        );
-      const peerEvidenceMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/peer-exchanges\/([A-Za-z0-9._:-]{1,160})\/evidence\/(source|result)$/u.exec(
-          path,
-        );
-      const peerMatch =
-        peerSettingsMatch ??
-        peerCatalogMatch ??
-        peerListMatch ??
-        peerDetailMatch ??
-        peerStopMatch ??
-        peerEvidenceMatch;
-      if (
-        peerMatch &&
-        ((request.method === "GET" && !peerStopMatch) ||
-          (request.method === "POST" && (peerSettingsMatch || peerStopMatch)))
-      ) {
-        requireNoQuery(query);
-        route = "botPeers";
-        if (!botPeersWired(dependencies))
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Bot messaging is not available on this computer.",
-            404,
-          );
-        const editing = request.method === "POST",
-          content = Boolean(peerListMatch || peerDetailMatch || peerStopMatch || peerEvidenceMatch);
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          editing ? "bot:write" : "bot:read",
-        );
-        const required: AidenRemoteCapability[] = [
-          "bot:read",
-          "bot:peers",
-          ...(content ? (["chat:read"] as const) : []),
-        ];
+      const peerDetailMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/peer-exchanges\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
+      const peerStopMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/peer-exchanges\/([A-Za-z0-9._:-]{1,160})\/stop$/u.exec(path);
+      const peerEvidenceMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/peer-exchanges\/([A-Za-z0-9._:-]{1,160})\/evidence\/(source|result)$/u.exec(path);
+      const peerMatch = peerSettingsMatch ?? peerCatalogMatch ?? peerListMatch ?? peerDetailMatch ?? peerStopMatch ?? peerEvidenceMatch;
+      if (peerMatch && (request.method === "GET" && !peerStopMatch || request.method === "POST" && (peerSettingsMatch || peerStopMatch))) {
+        requireNoQuery(query); route = "botPeers";
+        if (!botPeersWired(dependencies)) throw new AidenRemoteServiceError("not_found", "Bot messaging is not available on this computer.", 404);
+        const editing = request.method === "POST", content = Boolean(peerListMatch || peerDetailMatch || peerStopMatch || peerEvidenceMatch);
+        const device = await authenticate(request, dependencies.devices, editing ? "bot:write" : "bot:read");
+        const required: AidenRemoteCapability[] = ["bot:read", "bot:peers", ...(content ? ["chat:read"] as const : [])];
         requireDeviceCapabilities(device, required);
-        if (device.acceptsBotCapabilities !== true)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Negotiate Bot capabilities first.",
-            403,
-          );
-        const botId = peerMatch[1]!,
-          exchangeId = peerMatch[2],
-          service = dependencies.botPeers!,
-          controller = new AbortController();
-        const abort = () => controller.abort(),
-          closed = () => {
-            if (!response.writableEnded) abort();
-          };
-        request.once("aborted", abort);
-        response.once("close", closed);
+        if (device.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Negotiate Bot capabilities first.", 403);
+        const botId = peerMatch[1]!, exchangeId = peerMatch[2], service = dependencies.botPeers!, controller = new AbortController();
+        const abort = () => controller.abort(), closed = () => { if (!response.writableEnded) abort(); };
+        request.once("aborted", abort); response.once("close", closed);
         const assertCurrent = async () => {
           controller.signal.throwIfAborted();
           dependencies.devices.acquireDeviceAuthorization(device.id, false)();
-          const current = await authenticateCredential(
-            request,
-            dependencies.devices,
-            editing ? "bot:write" : "bot:read",
-          );
-          if (
-            current.id !== device.id ||
-            current.acceptsBotCapabilities !== true ||
-            !botPeersWired(dependencies)
-          )
-            throw new AidenRemoteServiceError(
-              "capability_denied",
-              "Device authorization changed.",
-              403,
-            );
-          requireDeviceCapabilities(current, required);
-          controller.signal.throwIfAborted();
+          const current = await authenticateCredential(request, dependencies.devices, editing ? "bot:write" : "bot:read");
+          if (current.id !== device.id || current.acceptsBotCapabilities !== true || !botPeersWired(dependencies)) throw new AidenRemoteServiceError("capability_denied", "Device authorization changed.", 403);
+          requireDeviceCapabilities(current, required); controller.signal.throwIfAborted();
         };
         const ownedExchange = (raw: unknown) => {
           const value = parseBotPeerExchangeDetail(raw);
-          if (
-            value.id !== exchangeId ||
-            (value.direction === "sent" ? value.sender : value.recipient).botId !== botId
-          )
-            throw new Error("Invalid peer exchange response identity.");
-          return value;
+          if (value.id !== exchangeId || (value.direction === "sent" ? value.sender : value.recipient).botId !== botId) throw new Error("Invalid peer exchange response identity."); return value;
         };
         try {
           await assertCurrent();
           if (!editing) {
             let value: unknown;
-            if (peerSettingsMatch) {
-              const result = parseBotPeerSettings(await service.settings(botId));
-              if (result.botId !== botId) throw new Error("Invalid pair settings identity.");
-              value = result;
-            } else if (peerCatalogMatch) {
-              const result = parseBotPeerCatalog(await service.catalog(botId));
-              if (result.botId !== botId) throw new Error("Invalid pair catalog identity.");
-              value = result;
-            } else if (peerListMatch) {
-              const result = parseBotPeerExchangeList(await service.exchanges(botId));
-              if (result.botId !== botId) throw new Error("Invalid peer list identity.");
-              value = result;
-            } else if (peerEvidenceMatch) {
-              const kind = peerEvidenceMatch[3] as "source" | "result",
-                raw = await service.evidence(botId, exchangeId!, kind);
-              if (!raw)
-                throw new AidenRemoteServiceError(
-                  "not_found",
-                  "This exchange has no retained evidence of that kind.",
-                  404,
-                );
-              const result = parseBotPeerEvidence(raw);
-              if (result.exchangeId !== exchangeId || result.kind !== kind)
-                throw new Error("Invalid exchange evidence identity.");
-              value = result;
+            if (peerSettingsMatch) { const result = parseBotPeerSettings(await service.settings(botId)); if (result.botId !== botId) throw new Error("Invalid pair settings identity."); value = result; }
+            else if (peerCatalogMatch) { const result = parseBotPeerCatalog(await service.catalog(botId)); if (result.botId !== botId) throw new Error("Invalid pair catalog identity."); value = result; }
+            else if (peerListMatch) { const result = parseBotPeerExchangeList(await service.exchanges(botId)); if (result.botId !== botId) throw new Error("Invalid peer list identity."); value = result; }
+            else if (peerEvidenceMatch) {
+              const kind = peerEvidenceMatch[3] as "source" | "result", raw = await service.evidence(botId, exchangeId!, kind);
+              if (!raw) throw new AidenRemoteServiceError("not_found", "This exchange has no retained evidence of that kind.", 404);
+              const result = parseBotPeerEvidence(raw); if (result.exchangeId !== exchangeId || result.kind !== kind) throw new Error("Invalid exchange evidence identity."); value = result;
             } else {
               const raw = await service.exchange(botId, exchangeId!);
-              if (!raw)
-                throw new AidenRemoteServiceError(
-                  "not_found",
-                  "This exchange is unavailable.",
-                  404,
-                );
-              value = ownedExchange(raw);
+              if (!raw) throw new AidenRemoteServiceError("not_found", "This exchange is unavailable.", 404); value = ownedExchange(raw);
             }
-            await assertCurrent();
-            writeJson(response, 200, value);
-            return;
+            await assertCurrent(); writeJson(response, 200, value); return;
           }
           const raw = await readJsonBody(request, BOT_PEER_LIMITS.mutationBytes);
           let result;
           if (peerStopMatch) {
             let command;
-            try {
-              command = parseBotPeerStopMutation(raw);
-              if (command.botId !== botId || command.exchangeId !== exchangeId)
-                throw new Error("Identity mismatch.");
-            } catch {
-              throw new AidenRemoteServiceError(
-                "invalid_request",
-                "Invalid exchange Stop request.",
-                400,
-              );
-            }
-            await assertCurrent();
-            result = parseBotPeerStopResult(
-              await service.stop(botId, exchangeId!, command, {
-                signal: controller.signal,
-                assertCurrent,
-              }),
-            );
-            if (result.ok && result.mutationId !== command.mutationId)
-              throw new Error("Invalid Stop decision receipt.");
+            try { command = parseBotPeerStopMutation(raw); if (command.botId !== botId || command.exchangeId !== exchangeId) throw new Error("Identity mismatch."); }
+            catch { throw new AidenRemoteServiceError("invalid_request", "Invalid exchange Stop request.", 400); }
+            await assertCurrent(); result = parseBotPeerStopResult(await service.stop(botId, exchangeId!, command, { signal: controller.signal, assertCurrent }));
+            if (result.ok && result.mutationId !== command.mutationId) throw new Error("Invalid Stop decision receipt.");
             if (result.exchange) ownedExchange(result.exchange);
           } else {
             let command;
-            try {
-              command = parseBotPeerMutation(raw);
-              if (command.botId !== botId) throw new Error("Identity mismatch.");
-            } catch {
-              throw new AidenRemoteServiceError("invalid_request", "Invalid pair change.", 400);
-            }
-            await assertCurrent();
-            result = parseBotPeerMutationResult(
-              await service.mutate(botId, command, { signal: controller.signal, assertCurrent }),
-            );
-            if (
-              (result.ok && result.mutationId !== command.mutationId) ||
-              (result.snapshot && result.snapshot.botId !== botId)
-            )
-              throw new Error("Invalid pair decision receipt.");
+            try { command = parseBotPeerMutation(raw); if (command.botId !== botId) throw new Error("Identity mismatch."); }
+            catch { throw new AidenRemoteServiceError("invalid_request", "Invalid pair change.", 400); }
+            await assertCurrent(); result = parseBotPeerMutationResult(await service.mutate(botId, command, { signal: controller.signal, assertCurrent }));
+            if (result.ok && result.mutationId !== command.mutationId || result.snapshot && result.snapshot.botId !== botId) throw new Error("Invalid pair decision receipt.");
           }
-          try {
-            await assertCurrent();
-          } catch (error) {
-            if (result.ok)
-              throw new AidenRemoteServiceError(
-                "idempotency_in_flight",
-                "The change may have completed. Retry the saved request when connected.",
-                409,
-              );
+          try { await assertCurrent(); } catch (error) {
+            if (result.ok) throw new AidenRemoteServiceError("idempotency_in_flight", "The change may have completed. Retry the saved request when connected.", 409);
             throw error;
           }
-          writeJson(response, 200, result);
-          return;
-        } finally {
-          request.removeListener("aborted", abort);
-          response.removeListener("close", closed);
-          controller.abort();
-        }
+          writeJson(response, 200, result); return;
+        } finally { request.removeListener("aborted", abort); response.removeListener("close", closed); controller.abort(); }
       }
-      const openWorkEvidenceMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/open-work\/([A-Za-z0-9._:-]{1,160})\/evidence\/(source|result)$/u.exec(
-          path,
-        );
+      const openWorkEvidenceMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/open-work\/([A-Za-z0-9._:-]{1,160})\/evidence\/(source|result)$/u.exec(path);
       if (openWorkEvidenceMatch && request.method === "GET") {
-        requireNoQuery(query);
-        route = "botOpenWork";
-        if (!botOpenWorkWired(dependencies))
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Open work is not available on this computer.",
-            404,
-          );
+        requireNoQuery(query); route = "botOpenWork";
+        if (!botOpenWorkWired(dependencies)) throw new AidenRemoteServiceError("not_found", "Open work is not available on this computer.", 404);
         const device = await authenticate(request, dependencies.devices, "bot:read");
         requireDeviceCapabilities(device, ["chat:read", "bot:open-work"]);
-        if (device.acceptsBotCapabilities !== true)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Negotiate Bot capabilities first.",
-            403,
-          );
+        if (device.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Negotiate Bot capabilities first.", 403);
         const before = await dependencies.botOpenWork!.snapshot(openWorkEvidenceMatch[1]!);
-        if (
-          !holdsBotPeers(device, dependencies) &&
-          !projectRemoteBotOpenWork(before, false).items.some(
-            (item) => item.id === openWorkEvidenceMatch[2],
-          )
-        )
-          throw new AidenRemoteServiceError("not_found", "This work item is unavailable.", 404);
-        const evidence = await dependencies.botOpenWork!.evidence(
-          openWorkEvidenceMatch[1]!,
-          openWorkEvidenceMatch[2]!,
-          openWorkEvidenceMatch[3] as "source" | "result",
-        );
-        if (!evidence)
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "This work item has no retained evidence of that kind.",
-            404,
-          );
+        if (!holdsBotPeers(device, dependencies) && !projectRemoteBotOpenWork(before, false).items.some((item) => item.id === openWorkEvidenceMatch[2])) throw new AidenRemoteServiceError("not_found", "This work item is unavailable.", 404);
+        const evidence = await dependencies.botOpenWork!.evidence(openWorkEvidenceMatch[1]!, openWorkEvidenceMatch[2]!, openWorkEvidenceMatch[3] as "source" | "result");
+        if (!evidence) throw new AidenRemoteServiceError("not_found", "This work item has no retained evidence of that kind.", 404);
         const current = await authenticateCredential(request, dependencies.devices, "bot:read");
         requireDeviceCapabilities(current, ["chat:read", "bot:open-work"]);
-        if (
-          current.id !== device.id ||
-          current.acceptsBotCapabilities !== true ||
-          (!holdsBotPeers(current, dependencies) &&
-            before.items.some((item) => item.id === evidence.itemId && item.source.kind === "peer"))
-        )
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Device authorization changed.",
-            403,
-          );
-        writeJson(response, 200, evidence);
-        return;
+        if (current.id !== device.id || current.acceptsBotCapabilities !== true || !holdsBotPeers(current, dependencies) && before.items.some((item) => item.id === evidence.itemId && item.source.kind === "peer")) throw new AidenRemoteServiceError("capability_denied", "Device authorization changed.", 403);
+        writeJson(response, 200, evidence); return;
       }
       const openWorkMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/open-work$/u.exec(path);
       if (openWorkMatch && (request.method === "GET" || request.method === "POST")) {
-        requireNoQuery(query);
-        route = "botOpenWork";
-        if (!botOpenWorkWired(dependencies))
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Open work is not available on this computer.",
-            404,
-          );
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          request.method === "GET" ? "bot:read" : "bot:write",
-        );
+        requireNoQuery(query); route = "botOpenWork";
+        if (!botOpenWorkWired(dependencies)) throw new AidenRemoteServiceError("not_found", "Open work is not available on this computer.", 404);
+        const device = await authenticate(request, dependencies.devices, request.method === "GET" ? "bot:read" : "bot:write");
         requireDeviceCapabilities(device, ["bot:read", "chat:read", "bot:open-work"]);
-        if (device.acceptsBotCapabilities !== true)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Negotiate Bot capabilities first.",
-            403,
-          );
+        if (device.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Negotiate Bot capabilities first.", 403);
         const currentAudience = async () => {
-          const current = await authenticateCredential(
-            request,
-            dependencies.devices,
-            request.method === "GET" ? "bot:read" : "bot:write",
-          );
+          const current = await authenticateCredential(request, dependencies.devices, request.method === "GET" ? "bot:read" : "bot:write");
           requireDeviceCapabilities(current, ["bot:read", "chat:read", "bot:open-work"]);
-          if (current.id !== device.id || current.acceptsBotCapabilities !== true)
-            throw new AidenRemoteServiceError(
-              "capability_denied",
-              "Device authorization changed.",
-              403,
-            );
+          if (current.id !== device.id || current.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Device authorization changed.", 403);
           return holdsBotPeers(current, dependencies);
         };
         if (request.method === "GET") {
           const snapshot = await dependencies.botOpenWork!.snapshot(openWorkMatch[1]!);
-          writeJson(response, 200, projectRemoteBotOpenWork(snapshot, await currentAudience()));
-          return;
+          writeJson(response, 200, projectRemoteBotOpenWork(snapshot, await currentAudience())); return;
         }
         let mutation: BotOpenWorkMutation;
-        try {
-          mutation = parseBotOpenWorkMutation(await readJsonBody(request));
-        } catch {
-          throw new AidenRemoteServiceError("invalid_request", "Invalid Open work change.", 400);
-        }
-        const beforeMutation =
-          mutation.action === "add"
-            ? undefined
-            : await dependencies.botOpenWork!.snapshot(openWorkMatch[1]!);
-        if (
-          !(await currentAudience()) &&
-          beforeMutation &&
-          !remoteBotOpenWorkMutationVisible(beforeMutation, mutation)
-        )
-          throw new AidenRemoteServiceError("not_found", "This work item is unavailable.", 404);
+        try { mutation = parseBotOpenWorkMutation(await readJsonBody(request)); }
+        catch { throw new AidenRemoteServiceError("invalid_request", "Invalid Open work change.", 400); }
+        const beforeMutation = mutation.action === "add" ? undefined : await dependencies.botOpenWork!.snapshot(openWorkMatch[1]!);
+        if (!await currentAudience() && beforeMutation && !remoteBotOpenWorkMutationVisible(beforeMutation, mutation)) throw new AidenRemoteServiceError("not_found", "This work item is unavailable.", 404);
         // An accepted mutation keeps its durable identity across disconnects.
         const result = await dependencies.botOpenWork!.mutateByPerson(openWorkMatch[1]!, mutation);
         let peers: boolean;
-        try {
-          peers = await currentAudience();
-        } catch (error) {
-          if (result.ok)
-            throw new AidenRemoteServiceError(
-              "idempotency_in_flight",
-              "The change may have completed. Retry the saved request when connected.",
-              409,
-            );
+        try { peers = await currentAudience(); } catch (error) {
+          if (result.ok) throw new AidenRemoteServiceError("idempotency_in_flight", "The change may have completed. Retry the saved request when connected.", 409);
           throw error;
         }
-        writeJson(response, 200, projectRemoteBotOpenWorkResult(result, peers));
-        return;
+        writeJson(response, 200, projectRemoteBotOpenWorkResult(result, peers)); return;
       }
       const watchListMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/watches$/u.exec(path);
       const watchSourcesMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/watches\/sources$/u.exec(path);
       const watchTestMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/watches\/test$/u.exec(path);
-      const watchItemMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/watches\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
-      const watchEnabledMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/watches\/([A-Za-z0-9._:-]{1,160})\/enabled$/u.exec(
-          path,
-        );
-      const watchRunMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/watches\/([A-Za-z0-9._:-]{1,160})\/run$/u.exec(path);
-      const botWatchesMatch = watchEnabledMatch
-        ? [...watchEnabledMatch, "enabled"]
-        : watchRunMatch
-          ? [...watchRunMatch, "run"]
-          : watchSourcesMatch
-            ? [...watchSourcesMatch, "sources"]
-            : watchTestMatch
-              ? [...watchTestMatch, "test"]
-              : (watchItemMatch ?? watchListMatch);
+      const watchItemMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/watches\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
+      const watchEnabledMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/watches\/([A-Za-z0-9._:-]{1,160})\/enabled$/u.exec(path);
+      const watchRunMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/watches\/([A-Za-z0-9._:-]{1,160})\/run$/u.exec(path);
+      const botWatchesMatch = watchEnabledMatch ? [...watchEnabledMatch, "enabled"] : watchRunMatch ? [...watchRunMatch, "run"]
+        : watchSourcesMatch ? [...watchSourcesMatch, "sources"] : watchTestMatch ? [...watchTestMatch, "test"] : watchItemMatch ?? watchListMatch;
       if (botWatchesMatch) {
-        requireNoQuery(query);
-        route = "botWatches";
-        if (!botWatchesWired(dependencies))
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Connector watches are not available on this computer.",
-            404,
-          );
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          request.method === "GET" ? "bot:read" : "bot:write",
-        );
+        requireNoQuery(query); route = "botWatches";
+        if (!botWatchesWired(dependencies)) throw new AidenRemoteServiceError("not_found", "Connector watches are not available on this computer.", 404);
+        const device = await authenticate(request, dependencies.devices, request.method === "GET" ? "bot:read" : "bot:write");
         requireDeviceCapabilities(device, ["bot:read", "bot:watches"]);
-        if (device.acceptsBotCapabilities !== true)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Negotiate Bot capabilities first.",
-            403,
-          );
-        const service = dependencies.botWatches!;
-        const botId = botWatchesMatch[1]!;
-        const id = botWatchesMatch[2];
-        const action = botWatchesMatch[3];
-        if (!id && request.method === "GET") {
-          writeJson(response, 200, await callBotWatch(() => service.list(botId)));
-          return;
-        }
+        if (device.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "Negotiate Bot capabilities first.", 403);
+        const service = dependencies.botWatches!; const botId = botWatchesMatch[1]!; const id = botWatchesMatch[2]; const action = botWatchesMatch[3];
+        if (!id && request.method === "GET") { writeJson(response, 200, await callBotWatch(() => service.list(botId))); return; }
         const body = await readJsonBody(request);
         if (id === "sources" && request.method === "POST" && !action) {
           connectorFields(body, []);
-          const controller = new AbortController();
-          const abort = () => controller.abort();
-          response.once("close", abort);
-          request.once("aborted", abort);
+          const controller = new AbortController(); const abort = () => controller.abort();
+          response.once("close", abort); request.once("aborted", abort);
           const assertCurrent = async () => {
-            controller.signal.throwIfAborted();
-            admitDevice(device.id)();
-            const current = await authenticateCredential(
-              request,
-              dependencies.devices,
-              "bot:write",
-            );
-            if (current.id !== device.id || current.acceptsBotCapabilities !== true)
-              throw new AidenRemoteServiceError(
-                "capability_denied",
-                "This source inspection is no longer authorized.",
-                403,
-              );
-            requireDeviceCapabilities(current, ["bot:read", "bot:watches"]);
-            admitDevice(device.id)();
-            controller.signal.throwIfAborted();
+            controller.signal.throwIfAborted(); admitDevice(device.id)();
+            const current = await authenticateCredential(request, dependencies.devices, "bot:write");
+            if (current.id !== device.id || current.acceptsBotCapabilities !== true) throw new AidenRemoteServiceError("capability_denied", "This source inspection is no longer authorized.", 403);
+            requireDeviceCapabilities(current, ["bot:read", "bot:watches"]); admitDevice(device.id)(); controller.signal.throwIfAborted();
           };
           if (response.destroyed || request.aborted) abort();
           try {
             await assertCurrent();
-            const result = await callBotWatch(() =>
-              service.discoverSources(botId, { signal: controller.signal, assertCurrent }),
-            );
+            const result = await callBotWatch(() => service.discoverSources(botId, { signal: controller.signal, assertCurrent }));
             await assertCurrent();
             if (!controller.signal.aborted) writeJson(response, 200, result);
-          } finally {
-            response.off("close", abort);
-            request.off("aborted", abort);
-          }
+          } finally { response.off("close", abort); request.off("aborted", abort); }
           return;
         }
         if (id === "test" && request.method === "POST" && !action) {
-          const fields = connectorFields(body, [
-            "id",
-            "expectedRevision",
-            "sourceChoiceId",
-            "condition",
-          ]);
-          writeJson(
-            response,
-            200,
-            await callBotWatch(() =>
-              service.testCheck({ ...fields, botId } as Parameters<typeof service.testCheck>[0]),
-            ),
-          );
-          return;
+          const fields = connectorFields(body, ["id", "expectedRevision", "sourceChoiceId", "condition"]);
+          writeJson(response, 200, await callBotWatch(() => service.testCheck({ ...fields, botId } as Parameters<typeof service.testCheck>[0]))); return;
         }
         if (!id && request.method === "POST") {
-          const fields = connectorFields(body, [
-            "mutationId",
-            "sourceChoiceId",
-            "name",
-            "prompt",
-            "condition",
-            "everyMinutes",
-          ]);
-          writeJson(
-            response,
-            201,
-            await callBotWatch(() =>
-              service.create({ ...fields, botId } as Parameters<typeof service.create>[0]),
-            ),
-          );
-          return;
+          const fields = connectorFields(body, ["mutationId", "sourceChoiceId", "name", "prompt", "condition", "everyMinutes"]);
+          writeJson(response, 201, await callBotWatch(() => service.create({ ...fields, botId } as Parameters<typeof service.create>[0]))); return;
         }
         if (id && !action && request.method === "PATCH") {
-          const fields = connectorFields(body, [
-            "expectedRevision",
-            "mutationId",
-            "sourceChoiceId",
-            "name",
-            "prompt",
-            "condition",
-            "everyMinutes",
-          ]);
-          writeJson(
-            response,
-            200,
-            await callBotWatch(() =>
-              service.update({ ...fields, botId, id } as Parameters<typeof service.update>[0]),
-            ),
-          );
-          return;
+          const fields = connectorFields(body, ["expectedRevision", "mutationId", "sourceChoiceId", "name", "prompt", "condition", "everyMinutes"]);
+          writeJson(response, 200, await callBotWatch(() => service.update({ ...fields, botId, id } as Parameters<typeof service.update>[0]))); return;
         }
         if (id && !action && request.method === "DELETE") {
           const fields = connectorFields(body, ["expectedRevision", "mutationId"]);
-          writeJson(
-            response,
-            200,
-            await callBotWatch(() =>
-              service.remove({ ...fields, botId, id } as Parameters<typeof service.remove>[0]),
-            ),
-          );
-          return;
+          writeJson(response, 200, await callBotWatch(() => service.remove({ ...fields, botId, id } as Parameters<typeof service.remove>[0]))); return;
         }
         if (id && action === "enabled" && request.method === "POST") {
           const fields = connectorFields(body, ["expectedRevision", "mutationId", "enabled"]);
-          writeJson(
-            response,
-            200,
-            await callBotWatch(() =>
-              service.setEnabled({ ...fields, botId, id } as Parameters<
-                typeof service.setEnabled
-              >[0]),
-            ),
-          );
-          return;
+          writeJson(response, 200, await callBotWatch(() => service.setEnabled({ ...fields, botId, id } as Parameters<typeof service.setEnabled>[0]))); return;
         }
         if (id && action === "run" && request.method === "POST") {
           const fields = connectorFields(body, ["expectedRevision", "mutationId"]);
-          writeJson(
-            response,
-            200,
-            await callBotWatch(() =>
-              service.runNow({ ...fields, botId, id } as Parameters<typeof service.runNow>[0]),
-            ),
-          );
-          return;
+          writeJson(response, 200, await callBotWatch(() => service.runNow({ ...fields, botId, id } as Parameters<typeof service.runNow>[0]))); return;
         }
-        throw new AidenRemoteServiceError(
-          "not_found",
-          "This connector watch route does not exist.",
-          404,
-        );
+        throw new AidenRemoteServiceError("not_found", "This connector watch route does not exist.", 404);
       }
       const botRoutinesMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routines$/u.exec(path);
       if (botRoutinesMatch && request.method === "GET") {
         requireNoQuery(query);
         route = "botRoutines";
         await authenticate(request, dependencies.devices, "bot:read");
-        writeJson(
-          response,
-          200,
-          await botSessionsOrNotFound(dependencies).listRoutines(botRoutinesMatch[1]!),
-        );
+        writeJson(response, 200, await botSessionsOrNotFound(dependencies).listRoutines(botRoutinesMatch[1]!));
         return;
       }
       if (botRoutinesMatch && request.method === "POST") {
@@ -5932,17 +4537,11 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           201,
-          await botSessionsOrNotFound(dependencies).createRoutine(
-            device.id,
-            botRoutinesMatch[1]!,
-            key,
-            body,
-          ),
+          await botSessionsOrNotFound(dependencies).createRoutine(device.id, botRoutinesMatch[1]!, key, body),
         );
         return;
       }
-      const botRoutineMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routines\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
+      const botRoutineMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routines\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
       if (botRoutineMatch && request.method === "PATCH") {
         requireNoQuery(query);
         route = "botRoutines";
@@ -5968,17 +4567,12 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "bot:write");
         requireDeviceCapabilities(device, ["bot:read"]);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
-        await botSessionsOrNotFound(dependencies).deleteRoutine(
-          botRoutineMatch[1]!,
-          botRoutineMatch[2]!,
-          revision,
-        );
+        await botSessionsOrNotFound(dependencies).deleteRoutine(botRoutineMatch[1]!, botRoutineMatch[2]!, revision);
         response.writeHead(204, responseHeaders());
         response.end();
         return;
       }
-      const botConnectionRequestMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/connection-requests$/u.exec(path);
+      const botConnectionRequestMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/connection-requests$/u.exec(path);
       if (botConnectionRequestMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botConnectionRequests";
@@ -5989,12 +4583,7 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await botSessionsOrNotFound(dependencies).requestConnection(
-            device.id,
-            botConnectionRequestMatch[1]!,
-            key,
-            body,
-          ),
+          await botSessionsOrNotFound(dependencies).requestConnection(device.id, botConnectionRequestMatch[1]!, key, body),
         );
         return;
       }
@@ -6005,44 +4594,20 @@ export function createAidenRemoteRequestHandler(
         // Previews quote the Bot's replies: reading them is a chat read.
         requireDeviceCapabilities(device, ["chat:read"]);
         const params = new URLSearchParams(query);
-        if (
-          [...params.keys()].some((name) => name !== "since") ||
-          params.getAll("since").length > 1
-        ) {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            "Only the since query is accepted.",
-            400,
-          );
+        if ([...params.keys()].some((name) => name !== "since") || params.getAll("since").length > 1) {
+          throw new AidenRemoteServiceError("invalid_request", "Only the since query is accepted.", 400);
         }
-        const feed = await botSessionFeature(dependencies, "routineNotificationFeed")(
-          params.get("since") ?? undefined,
-          {
+        const feed = await botSessionFeature(dependencies, "routineNotificationFeed")(params.get("since") ?? undefined, {
             issues: holdsBotIssues(device, dependencies),
             accessRequests: holdsBotAccessRequests(device, dependencies),
             messaging: holdsBotMessaging(device, dependencies),
             peers: holdsBotPeers(device, dependencies),
-          },
-        );
+          });
         const current = await authenticateCredential(request, dependencies.devices, "bot:read");
         requireDeviceCapabilities(current, ["chat:read"]);
-        if (current.id !== device.id)
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Device authorization changed.",
-            403,
-          );
-        requireRetainedBotProjectionGrants(device, current, [
-          "bot:issues",
-          "bot:access-requests",
-          "bot:messaging",
-        ]);
-        writeJson(response, 200, {
-          ...feed,
-          notifications: feed.notifications.filter(
-            (entry) => entry.kind !== "peer" || holdsBotPeers(current, dependencies),
-          ),
-        });
+        if (current.id !== device.id) throw new AidenRemoteServiceError("capability_denied", "Device authorization changed.", 403);
+        requireRetainedBotProjectionGrants(device, current, ["bot:issues", "bot:access-requests", "bot:messaging"]);
+        writeJson(response, 200, { ...feed, notifications: feed.notifications.filter((entry) => entry.kind !== "peer" || holdsBotPeers(current, dependencies)) });
         return;
       }
       const botMemoryMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/memory$/u.exec(path);
@@ -6052,11 +4617,7 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "bot:read");
         // Memory holds what the person said in chat: reading it is a chat read.
         requireDeviceCapabilities(device, ["chat:read"]);
-        writeJson(
-          response,
-          200,
-          await botSessionFeature(dependencies, "memory")(botMemoryMatch[1]!),
-        );
+        writeJson(response, 200, await botSessionFeature(dependencies, "memory")(botMemoryMatch[1]!));
         return;
       }
       const botMemoryEditsMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/memory\/edits$/u.exec(path);
@@ -6070,19 +4631,12 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await botSessionFeature(dependencies, "editMemory")(
-            device.id,
-            botMemoryEditsMatch[1]!,
-            key,
-            body,
-          ),
+          await botSessionFeature(dependencies, "editMemory")(device.id, botMemoryEditsMatch[1]!, key, body),
         );
         return;
       }
       const botProposalMatch =
-        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-proposals\/([A-Za-z0-9-]{1,64})\/respond$/u.exec(
-          path,
-        );
+        /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-proposals\/([A-Za-z0-9-]{1,64})\/respond$/u.exec(path);
       if (botProposalMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "botRoutineProposals";
@@ -6103,18 +4657,12 @@ export function createAidenRemoteRequestHandler(
         );
         return;
       }
-      const botSuggestionsMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-suggestions$/u.exec(
-        path,
-      );
+      const botSuggestionsMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/routine-suggestions$/u.exec(path);
       if (botSuggestionsMatch && request.method === "GET") {
         requireNoQuery(query);
         route = "botRoutineSuggestions";
         await authenticate(request, dependencies.devices, "bot:read");
-        writeJson(
-          response,
-          200,
-          await botSessionFeature(dependencies, "routineSuggestions")(botSuggestionsMatch[1]!),
-        );
+        writeJson(response, 200, await botSessionFeature(dependencies, "routineSuggestions")(botSuggestionsMatch[1]!));
         return;
       }
       const botChatsMatch = /^\/bots\/([A-Za-z0-9._:-]{1,160})\/chats$/u.exec(path);
@@ -6131,7 +4679,12 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           201,
-          await dependencies.bots.createChat(device.id, botChatsMatch[1]!, key, body),
+          await dependencies.bots.createChat(
+            device.id,
+            botChatsMatch[1]!,
+            key,
+            body,
+          ),
         );
         return;
       }
@@ -6149,7 +4702,12 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await dependencies.bots.updateAccess(device.id, botCapabilitiesMatch[1]!, revision, body),
+          await dependencies.bots.updateAccess(
+            device.id,
+            botCapabilitiesMatch[1]!,
+            revision,
+            body,
+          ),
         );
         return;
       }
@@ -6161,13 +4719,7 @@ export function createAidenRemoteRequestHandler(
         if (!dependencies.bots) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
-        await writeBotDetail(
-          response,
-          200,
-          await dependencies.bots.get(botMatch[1]!, device.id),
-          device,
-          dependencies,
-        );
+        await writeBotDetail(response, 200, await dependencies.bots.get(botMatch[1]!, device.id), device, dependencies);
         return;
       }
       if (botMatch && request.method === "PATCH") {
@@ -6179,19 +4731,8 @@ export function createAidenRemoteRequestHandler(
         if (!dependencies.bots) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
-        try {
-          parseAidenRemoteBotIdentityPatchRequest(body, {
-            allowChatActivity:
-              device.capabilities.has("bot:activity") && botActivityWired(dependencies),
-            allowBotMessaging: holdsBotMessaging(device, dependencies),
-          });
-        } catch {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            "The Bot identity update is invalid.",
-            400,
-          );
-        }
+        try { parseAidenRemoteBotIdentityPatchRequest(body, {allowChatActivity: device.capabilities.has("bot:activity") && botActivityWired(dependencies), allowBotMessaging: holdsBotMessaging(device, dependencies)}); }
+        catch { throw new AidenRemoteServiceError("invalid_request", "The Bot identity update is invalid.", 400); }
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         await writeBotDetail(
           response,
@@ -6223,8 +4764,7 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "workspaces";
         await authenticate(request, dependencies.devices, "workspace:read");
-        if (!dependencies.workspaces)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.workspaces) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.workspaces.list());
         return;
       }
@@ -6233,19 +4773,10 @@ export function createAidenRemoteRequestHandler(
         route = "workspaces";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "workspace:manage");
-        if (!dependencies.workspaces)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.workspaces) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        const cloning =
-          body !== null &&
-          typeof body === "object" &&
-          (body as { mode?: unknown }).mode === "clone";
-        if (cloning && (!isDesktopDevice(device) || !device.capabilities.has("workspace:browse")))
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Cloning projects requires a paired computer with folder browsing access.",
-            403,
-          );
+        const cloning = body !== null && typeof body === "object" && (body as { mode?: unknown }).mode === "clone";
+        if (cloning && (!isDesktopDevice(device) || !device.capabilities.has("workspace:browse"))) throw new AidenRemoteServiceError("capability_denied", "Cloning projects requires a paired computer with folder browsing access.", 403);
         const controller = new AbortController();
         const abort = () => controller.abort();
         if (cloning) {
@@ -6253,16 +4784,9 @@ export function createAidenRemoteRequestHandler(
           if (response.destroyed || request.aborted) abort();
         }
         try {
-          const result = await dependencies.workspaces.create(
-            device.id,
-            key,
-            body,
-            controller.signal,
-          );
+          const result = await dependencies.workspaces.create(device.id, key, body, controller.signal);
           if (!controller.signal.aborted) writeJson(response, 201, result);
-        } finally {
-          response.off("close", abort);
-        }
+        } finally { response.off("close", abort); }
         return;
       }
       const workspaceMatch = /^\/workspaces\/([A-Za-z0-9_-]{1,128})$/u.exec(path);
@@ -6270,14 +4794,11 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "workspace";
         await authenticate(request, dependencies.devices, "workspace:read");
-        if (!dependencies.workspaces)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.workspaces) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.workspaces.get(workspaceMatch[1]!));
         return;
       }
-      const workspaceArtifactsMatch = /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/artifacts$/u.exec(
-        path,
-      );
+      const workspaceArtifactsMatch = /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/artifacts$/u.exec(path);
       if (workspaceArtifactsMatch && request.method === "GET") {
         requireNoQuery(query);
         route = "workspaceArtifacts";
@@ -6287,17 +4808,10 @@ export function createAidenRemoteRequestHandler(
         }
         // The workspace must be one this device can read before its pages are named.
         await dependencies.workspaces.get(workspaceArtifactsMatch[1]!);
-        writeJson(
-          response,
-          200,
-          await dependencies.workspaceArtifacts.list(workspaceArtifactsMatch[1]!),
-        );
+        writeJson(response, 200, await dependencies.workspaceArtifacts.list(workspaceArtifactsMatch[1]!));
         return;
       }
-      const workspaceArtifactDocumentMatch =
-        /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/artifacts\/([A-Za-z0-9_-]{1,64})\/document$/u.exec(
-          path,
-        );
+      const workspaceArtifactDocumentMatch = /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/artifacts\/([A-Za-z0-9_-]{1,64})\/document$/u.exec(path);
       if (workspaceArtifactDocumentMatch && request.method === "GET") {
         route = "workspaceArtifactDocument";
         await authenticate(request, dependencies.devices, "workspace:read");
@@ -6309,21 +4823,13 @@ export function createAidenRemoteRequestHandler(
         try {
           appearance = parseVisualViewerQuery(new URLSearchParams(query));
         } catch (error) {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            error instanceof Error ? error.message : "The artifact document query is invalid.",
-            400,
-          );
+          throw new AidenRemoteServiceError("invalid_request", error instanceof Error ? error.message : "The artifact document query is invalid.", 400);
         }
         await dependencies.workspaces.get(workspaceArtifactDocumentMatch[1]!);
         writeVisualDocument(
           response,
           request,
-          await artifacts.document(
-            workspaceArtifactDocumentMatch[1]!,
-            workspaceArtifactDocumentMatch[2]!,
-            appearance,
-          ),
+          await artifacts.document(workspaceArtifactDocumentMatch[1]!, workspaceArtifactDocumentMatch[2]!, appearance),
         );
         return;
       }
@@ -6332,13 +4838,16 @@ export function createAidenRemoteRequestHandler(
         route = "workspace";
         const body = await readJsonBody(request);
         await authenticate(request, dependencies.devices, "workspace:manage");
-        if (!dependencies.workspaces)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.workspaces) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         writeJson(
           response,
           200,
-          await dependencies.workspaces.update(workspaceMatch[1]!, revision, body),
+          await dependencies.workspaces.update(
+            workspaceMatch[1]!,
+            revision,
+            body,
+          ),
         );
         return;
       }
@@ -6346,8 +4855,7 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "workspace";
         await authenticate(request, dependencies.devices, "workspace:manage");
-        if (!dependencies.workspaces)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.workspaces) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         await dependencies.workspaces.remove(workspaceMatch[1]!, revision);
         response.writeHead(204, responseHeaders());
@@ -6357,51 +4865,27 @@ export function createAidenRemoteRequestHandler(
       const workspaceFilesMatch = /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/files$/u.exec(path);
       if (workspaceFilesMatch && request.method === "GET") {
         const params = new URLSearchParams(query);
-        if (
-          query &&
-          (params.get("tree") !== "1" ||
-            [...params.keys()].some(
-              (key) =>
-                !["tree", "directory", "cursor"].includes(key) || params.getAll(key).length !== 1,
-            ) ||
-            (params.has("directory") &&
-              !/^file_[A-Za-z0-9_-]{43}$/u.test(params.get("directory")!)) ||
-            (params.has("cursor") && !/^cur_[A-Za-z0-9_-]{43}$/u.test(params.get("cursor")!)))
-        ) {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            "The file page request is invalid.",
-            400,
-          );
+        if (query && (params.get("tree") !== "1" || [...params.keys()].some(key =>
+          !["tree", "directory", "cursor"].includes(key) || params.getAll(key).length !== 1) ||
+          (params.has("directory") && !/^file_[A-Za-z0-9_-]{43}$/u.test(params.get("directory")!)) ||
+          (params.has("cursor") && !/^cur_[A-Za-z0-9_-]{43}$/u.test(params.get("cursor")!)))) {
+          throw new AidenRemoteServiceError("invalid_request", "The file page request is invalid.", 400);
         }
         route = "workspaceFiles";
         const device = await authenticate(request, dependencies.devices, "files:read");
-        if (!dependencies.files)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        if (query && !dependencies.files.children)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        writeJson(
-          response,
-          200,
-          query
-            ? await dependencies.files.children!(
-                device.id,
-                workspaceFilesMatch[1]!,
-                params.get("directory") ?? undefined,
-                params.get("cursor") ?? undefined,
-              )
-            : await dependencies.files.list(device.id, workspaceFilesMatch[1]!),
-        );
+        if (!dependencies.files) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (query && !dependencies.files.children) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        writeJson(response, 200, query
+          ? await dependencies.files.children!(device.id, workspaceFilesMatch[1]!, params.get("directory") ?? undefined, params.get("cursor") ?? undefined)
+          : await dependencies.files.list(device.id, workspaceFilesMatch[1]!));
         return;
       }
-      const workspaceFileMatch =
-        /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/files\/(file_[A-Za-z0-9_-]{43})$/u.exec(path);
+      const workspaceFileMatch = /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/files\/(file_[A-Za-z0-9_-]{43})$/u.exec(path);
       if (workspaceFileMatch && request.method === "GET") {
         requireNoQuery(query);
         route = "workspaceFile";
         const device = await authenticate(request, dependencies.devices, "files:read");
-        if (!dependencies.files)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.files) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(
           response,
           200,
@@ -6414,8 +4898,7 @@ export function createAidenRemoteRequestHandler(
         route = "workspaceFile";
         const body = await readJsonBody(request, MAX_FILE_REQUEST_BODY_BYTES);
         const device = await authenticate(request, dependencies.devices, "files:write");
-        if (!dependencies.files)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.files) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(
           response,
           200,
@@ -6428,10 +4911,7 @@ export function createAidenRemoteRequestHandler(
         );
         return;
       }
-      const gitBaseMatch =
-        /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/git\/(review|diff|branches|checkout|commit|push-capability|push|compare|comparison-diff|worktrees)$/u.exec(
-          path,
-        );
+      const gitBaseMatch = /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/git\/(review|diff|branches|checkout|commit|push-capability|push|compare|comparison-diff|worktrees)$/u.exec(path);
       if (gitBaseMatch) {
         requireNoQuery(query);
         route = "workspaceGit";
@@ -6458,8 +4938,7 @@ export function createAidenRemoteRequestHandler(
             dependencies.devices,
             writeRoute ? "git:write" : "git:read",
           );
-          if (!dependencies.git)
-            throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+          if (!dependencies.git) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
           if (action === "review" && request.method === "GET") {
             writeJson(response, 200, await dependencies.git.review(device.id, workspaceId));
             return;
@@ -6474,29 +4953,17 @@ export function createAidenRemoteRequestHandler(
           }
           if (action === "branches" && request.method === "POST") {
             const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-            writeJson(
-              response,
-              202,
-              await dependencies.git.createBranch(device.id, workspaceId, key, body),
-            );
+            writeJson(response, 202, await dependencies.git.createBranch(device.id, workspaceId, key, body));
             return;
           }
           if (action === "checkout" && request.method === "POST") {
             const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-            writeJson(
-              response,
-              202,
-              await dependencies.git.checkout(device.id, workspaceId, key, body),
-            );
+            writeJson(response, 202, await dependencies.git.checkout(device.id, workspaceId, key, body));
             return;
           }
           if (action === "commit" && request.method === "POST") {
             const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-            writeJson(
-              response,
-              202,
-              await dependencies.git.commit(device.id, workspaceId, key, body),
-            );
+            writeJson(response, 202, await dependencies.git.commit(device.id, workspaceId, key, body));
             return;
           }
           if (action === "push-capability" && request.method === "GET") {
@@ -6505,11 +4972,7 @@ export function createAidenRemoteRequestHandler(
           }
           if (action === "push" && request.method === "POST") {
             const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-            writeJson(
-              response,
-              202,
-              await dependencies.git.push(device.id, workspaceId, key, body),
-            );
+            writeJson(response, 202, await dependencies.git.push(device.id, workspaceId, key, body));
             return;
           }
           if (action === "compare" && request.method === "POST") {
@@ -6517,11 +4980,7 @@ export function createAidenRemoteRequestHandler(
             return;
           }
           if (action === "comparison-diff" && request.method === "POST") {
-            writeJson(
-              response,
-              200,
-              await dependencies.git.comparisonDiff(device.id, workspaceId, body),
-            );
+            writeJson(response, 200, await dependencies.git.comparisonDiff(device.id, workspaceId, body));
             return;
           }
           if (action === "worktrees" && request.method === "GET") {
@@ -6530,24 +4989,18 @@ export function createAidenRemoteRequestHandler(
           }
           if (action === "worktrees" && request.method === "POST") {
             const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-            writeJson(
-              response,
-              202,
-              await dependencies.git.createWorktree(device.id, workspaceId, key, body),
-            );
+            writeJson(response, 202, await dependencies.git.createWorktree(device.id, workspaceId, key, body));
             return;
           }
         }
       }
-      const managedWorktreeMatch =
-        /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/git\/managed-worktree$/u.exec(path);
+      const managedWorktreeMatch = /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/git\/managed-worktree$/u.exec(path);
       if (managedWorktreeMatch && request.method === "DELETE") {
         requireNoQuery(query);
         route = "workspaceGit";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "git:write");
-        if (!dependencies.git)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.git) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
         writeJson(
@@ -6567,8 +5020,7 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "scheduledTasks";
         const device = await authenticate(request, dependencies.devices, "schedule:read");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.schedules.list(device.id));
         return;
       }
@@ -6577,8 +5029,7 @@ export function createAidenRemoteRequestHandler(
         route = "scheduledTasks";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "schedule:write");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
         writeJson(response, 201, await dependencies.schedules.create(device.id, key, body));
         return;
@@ -6588,102 +5039,62 @@ export function createAidenRemoteRequestHandler(
         route = "scheduledTasks";
         const body = await readJsonBody(request);
         await authenticate(request, dependencies.devices, "schedule:read");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, dependencies.schedules.preview(body));
         return;
       }
       if (path === "/scheduled-tasks/scripts" && request.method === "GET") {
         route = "scheduledTasks";
         const device = await authenticate(request, dependencies.devices, "schedule:read");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        writeJson(
-          response,
-          200,
-          await dependencies.schedules.scripts(device.id, scheduledScriptsQuery(query).workspaceId),
-        );
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        writeJson(response, 200, await dependencies.schedules.scripts(device.id, scheduledScriptsQuery(query).workspaceId));
         return;
       }
       if (path === "/scheduled-tasks/mcp-servers" && request.method === "GET") {
         requireNoQuery(query);
         route = "scheduledTasks";
         await authenticate(request, dependencies.devices, "schedule:read");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.schedules.mcpServers());
         return;
       }
       if (path === "/scheduled-tasks/notifications" && request.method === "GET") {
         route = "scheduledTasks";
         await authenticate(request, dependencies.devices, "schedule:read");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        writeJson(
-          response,
-          200,
-          await dependencies.schedules.notifications(scheduledNotificationsQuery(query).since),
-        );
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        writeJson(response, 200, await dependencies.schedules.notifications(scheduledNotificationsQuery(query).since));
         return;
       }
       if (path === "/scheduled-tasks/settings" && request.method === "GET") {
         requireNoQuery(query);
         route = "scheduledTasks";
         await authenticate(request, dependencies.devices, "schedule:read");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.schedules.settings());
         return;
       }
-      const appControlMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/controls\/([A-Za-z0-9_-]{1,128})$/u.exec(path);
+      const appControlMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/controls\/([A-Za-z0-9_-]{1,128})$/u.exec(path);
       if (appControlMatch && (request.method === "GET" || request.method === "POST")) {
-        requireNoQuery(query);
-        route = "appControls";
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          request.method === "GET" ? "app-controls:read" : "app-controls:respond",
-        );
+        requireNoQuery(query); route = "appControls";
+        const device = await authenticate(request, dependencies.devices, request.method === "GET" ? "app-controls:read" : "app-controls:respond");
         requireDeviceCapabilities(device, ["chat:read", "app-controls:read"]);
-        if (!dependencies.appControls || !dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "Chat controls are unavailable.", 404);
-        const chatId = appControlMatch[1]!,
-          panelId = appControlMatch[2]!;
+        if (!dependencies.appControls || !dependencies.chats) throw new AidenRemoteServiceError("not_found", "Chat controls are unavailable.", 404);
+        const chatId = appControlMatch[1]!, panelId = appControlMatch[2]!;
         const chats = dependencies.chats;
-        const authority = {
-          deviceId: device.id,
-          capabilities: device.capabilities,
-          current: () => {
-            try {
-              dependencies.devices.acquireDeviceAuthorization(device.id, false)();
-              return true;
-            } catch {
-              return false;
-            }
-          },
-          authorize: async () => {
-            await requireChatAccess(chats, device, chatId, "read");
-          },
+        const authority = { deviceId: device.id, capabilities: device.capabilities,
+          current: () => { try { dependencies.devices.acquireDeviceAuthorization(device.id, false)(); return true; } catch { return false; } },
+          authorize: async () => { await requireChatAccess(chats, device, chatId, "read"); },
         };
-        const value =
-          request.method === "GET"
-            ? await dependencies.appControls.get(authority, chatId, panelId)
-            : await dependencies.appControls.apply(
-                authority,
-                chatId,
-                panelId,
-                await readJsonBody(request, 2048),
-              );
-        writeJson(response, 200, value);
-        return;
+        const value = request.method === "GET"
+          ? await dependencies.appControls.get(authority, chatId, panelId)
+          : await dependencies.appControls.apply(authority, chatId, panelId, await readJsonBody(request, 2048));
+        writeJson(response, 200, value); return;
       }
       if (path === "/memory/settings" && request.method === "GET") {
         requireNoQuery(query);
         route = "memorySettings";
         await authenticate(request, dependencies.devices, "workspace:read");
-        if (!dependencies.memorySettings)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.memorySettings) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.memorySettings.get());
         return;
       }
@@ -6692,8 +5103,7 @@ export function createAidenRemoteRequestHandler(
         route = "memorySettings";
         const body = await readJsonBody(request);
         await authenticate(request, dependencies.devices, "workspace:manage");
-        if (!dependencies.memorySettings)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.memorySettings) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         writeJson(response, 200, await dependencies.memorySettings.update(revision, body));
         return;
@@ -6703,31 +5113,19 @@ export function createAidenRemoteRequestHandler(
         route = "scheduledTasks";
         const body = await readJsonBody(request);
         await authenticate(request, dependencies.devices, "schedule:write");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         writeJson(response, 200, await dependencies.schedules.updateSettings(revision, body));
         return;
       }
-      if (
-        path === "/server/keep-awake" &&
-        (request.method === "GET" || request.method === "PATCH")
-      ) {
+      if (path === "/server/keep-awake" && (request.method === "GET" || request.method === "PATCH")) {
         requireNoQuery(query);
         route = "keepAwake";
         const write = request.method === "PATCH";
         const body = write ? await readJsonBody(request, 256) : undefined;
-        await authenticate(
-          request,
-          dependencies.devices,
-          write ? "schedule:write" : "schedule:read",
-        );
+        await authenticate(request, dependencies.devices, write ? "schedule:write" : "schedule:read");
         const schedules = dependencies.schedules;
-        if (
-          !schedules?.keepAwake ||
-          !schedules.updateKeepAwake ||
-          schedules.supportsKeepAwake !== true
-        ) {
+        if (!schedules?.keepAwake || !schedules.updateKeepAwake || schedules.supportsKeepAwake !== true) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         if (!write) {
@@ -6743,38 +5141,27 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "scheduledTasks";
         await authenticate(request, dependencies.devices, "schedule:read");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.schedules.runs(scheduledRunsMatch[1]!));
         return;
       }
-      const scheduledActionMatch =
-        /^\/scheduled-tasks\/([A-Za-z0-9._:-]{1,160})\/(pause|resume|run)$/u.exec(path);
+      const scheduledActionMatch = /^\/scheduled-tasks\/([A-Za-z0-9._:-]{1,160})\/(pause|resume|run)$/u.exec(path);
       if (scheduledActionMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "scheduledTasks";
         const device = await authenticate(request, dependencies.devices, "schedule:write");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const taskId = scheduledActionMatch[1]!;
         const action = scheduledActionMatch[2]!;
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         if (action === "run") {
-          writeJson(
-            response,
-            202,
-            await dependencies.schedules.run(device.id, taskId, revision, key),
-          );
+          writeJson(response, 202, await dependencies.schedules.run(device.id, taskId, revision, key));
           return;
         }
-        writeJson(
-          response,
-          202,
-          action === "pause"
-            ? await dependencies.schedules.pause(device.id, taskId, revision, key)
-            : await dependencies.schedules.resume(device.id, taskId, revision, key),
-        );
+        writeJson(response, 202, action === "pause"
+          ? await dependencies.schedules.pause(device.id, taskId, revision, key)
+          : await dependencies.schedules.resume(device.id, taskId, revision, key));
         return;
       }
       const scheduledTaskMatch = /^\/scheduled-tasks\/([A-Za-z0-9._:-]{1,160})$/u.exec(path);
@@ -6782,13 +5169,8 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "scheduledTasks";
         const device = await authenticate(request, dependencies.devices, "schedule:read");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        writeJson(
-          response,
-          200,
-          await dependencies.schedules.get(device.id, scheduledTaskMatch[1]!),
-        );
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        writeJson(response, 200, await dependencies.schedules.get(device.id, scheduledTaskMatch[1]!));
         return;
       }
       if (scheduledTaskMatch && request.method === "PATCH") {
@@ -6796,22 +5178,16 @@ export function createAidenRemoteRequestHandler(
         route = "scheduledTasks";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "schedule:write");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
-        writeJson(
-          response,
-          200,
-          await dependencies.schedules.update(device.id, scheduledTaskMatch[1]!, revision, body),
-        );
+        writeJson(response, 200, await dependencies.schedules.update(device.id, scheduledTaskMatch[1]!, revision, body));
         return;
       }
       if (scheduledTaskMatch && request.method === "DELETE") {
         requireNoQuery(query);
         route = "scheduledTasks";
         await authenticate(request, dependencies.devices, "schedule:write");
-        if (!dependencies.schedules)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.schedules) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         await dependencies.schedules.remove(scheduledTaskMatch[1]!, revision);
         response.writeHead(204, responseHeaders());
@@ -6822,16 +5198,14 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "workspaceBrowserRoots";
         const device = await authenticate(request, dependencies.devices, "workspace:browse");
-        if (!dependencies.workspaceBrowser)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.workspaceBrowser) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.workspaceBrowser.listRoots(device.id));
         return;
       }
       if (path === "/workspace-browser/children" && request.method === "GET") {
         route = "workspaceBrowserChildren";
         const device = await authenticate(request, dependencies.devices, "workspace:browse");
-        if (!dependencies.workspaceBrowser)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.workspaceBrowser) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const parsed = browserQuery(query);
         writeJson(
           response,
@@ -6849,12 +5223,14 @@ export function createAidenRemoteRequestHandler(
         route = "workspaceBrowserSelection";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "workspace:browse");
-        if (!dependencies.workspaceBrowser)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.workspaceBrowser) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(
           response,
           201,
-          await dependencies.workspaceBrowser.createSelection(device.id, selectionLocation(body)),
+          await dependencies.workspaceBrowser.createSelection(
+            device.id,
+            selectionLocation(body),
+          ),
         );
         return;
       }
@@ -6863,134 +5239,63 @@ export function createAidenRemoteRequestHandler(
         route = "providers";
         const device = await authenticate(request, dependencies.devices, "workspace:manage");
         requireDeviceCapabilities(device, ["server:read"]);
-        if (!dependencies.providers)
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Creating providers needs a newer Aiden Agent on your computer.",
-            404,
-          );
+        if (!dependencies.providers) throw new AidenRemoteServiceError("not_found", "Creating providers needs a newer Aiden Agent on your computer.", 404);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
         const body = await readJsonBody(request);
         const release = dependencies.devices.acquireDeviceAuthorization(device.id, true);
         try {
-          writeJson(
-            response,
-            201,
-            await dependencies.providers.create(device.id, key, body, () => {
-              try {
-                admitDevice(device.id)();
-                return true;
-              } catch {
-                return false;
-              }
-            }),
-          );
-        } finally {
-          release();
-        }
+          writeJson(response, 201, await dependencies.providers.create(device.id, key, body, () => {
+            try { admitDevice(device.id)(); return true; } catch { return false; }
+          }));
+        } finally { release(); }
         return;
       }
       if (path === "/models" && request.method === "GET") {
         requireNoQuery(query);
         route = "models";
         await authenticate(request, dependencies.devices, "chat:read");
-        if (!dependencies.models)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.models) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.models.list());
         return;
       }
       if (path === "/usage" && request.method === "GET") {
         route = "usage";
         await authenticate(request, dependencies.devices, "server:read");
-        if (!dependencies.usage)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.usage) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.usage.summary(usageQuery(query)));
         return;
       }
       const readAloudChatMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/read-aloud$/u.exec(path);
-      const readAloudStopMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/read-aloud\/stop$/u.exec(
-        path,
-      );
-      const readAloudAudioMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/read-aloud\/audio\/([A-Za-z0-9-]{1,128})\/(\d{1,5})\/(\d{1,9})$/u.exec(
-          path,
-        );
+      const readAloudStopMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/read-aloud\/stop$/u.exec(path);
+      const readAloudAudioMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/read-aloud\/audio\/([A-Za-z0-9-]{1,128})\/(\d{1,5})\/(\d{1,9})$/u.exec(path);
       const readAloudMatch = readAloudChatMatch ?? readAloudStopMatch ?? readAloudAudioMatch;
       if ((path === "/read-aloud" && request.method === "GET") || readAloudMatch) {
         requireNoQuery(query);
         route = "readAloud";
         const method = request.method;
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          method === "GET" ? "chat:read" : "chat:write",
-        );
+        const device = await authenticate(request, dependencies.devices, method === "GET" ? "chat:read" : "chat:write");
         const service = dependencies.readAloud;
-        if (!service || !dependencies.chats)
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Read Aloud needs a newer Aiden Agent on your computer.",
-            404,
-          );
-        if (!readAloudMatch) {
-          writeJson(response, 200, await service.status());
-          return;
-        }
+        if (!service || !dependencies.chats) throw new AidenRemoteServiceError("not_found", "Read Aloud needs a newer Aiden Agent on your computer.", 404);
+        if (!readAloudMatch) { writeJson(response, 200, await service.status()); return; }
         const chatId = readAloudMatch[1]!;
-        await requireChatAccess(
-          dependencies.chats,
-          device,
-          chatId,
-          method === "GET" ? "read" : "write",
-        );
+        await requireChatAccess(dependencies.chats, device, chatId, method === "GET" ? "read" : "write");
         const chats = dependencies.chats;
         const authority = {
-          deviceId: device.id,
-          chatId,
-          current: () => {
-            try {
-              dependencies.devices.acquireDeviceAuthorization(device.id, false)();
-              return true;
-            } catch {
-              return false;
-            }
-          },
-          authorize: async () => {
-            await requireChatAccess(chats, device, chatId, "write");
-          },
+          deviceId: device.id, chatId,
+          current: () => { try { dependencies.devices.acquireDeviceAuthorization(device.id, false)(); return true; } catch { return false; } },
+          authorize: async () => { await requireChatAccess(chats, device, chatId, "write"); },
         };
         if (method === "GET" && readAloudAudioMatch) {
-          writeJson(
-            response,
-            200,
-            await service.read(
-              authority,
-              readAloudAudioMatch[2]!,
-              Number(readAloudAudioMatch[3]),
-              Number(readAloudAudioMatch[4]),
-            ),
-          );
+          writeJson(response, 200, await service.read(authority, readAloudAudioMatch[2]!, Number(readAloudAudioMatch[3]), Number(readAloudAudioMatch[4])));
         } else if (method === "GET" && readAloudChatMatch) {
           writeJson(response, 200, await service.status(authority));
         } else if (method === "POST" && !readAloudAudioMatch) {
           const body = await readJsonBody(request, 4096);
-          writeJson(
-            response,
-            200,
-            readAloudStopMatch
-              ? service.stop(authority, body)
-              : await service.start(authority, body),
-          );
-        } else
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Read Aloud is set up in Aiden Agent on your computer.",
-            404,
-          );
+          writeJson(response, 200, readAloudStopMatch ? service.stop(authority, body) : await service.start(authority, body));
+        } else throw new AidenRemoteServiceError("not_found", "Read Aloud is set up in Aiden Agent on your computer.", 404);
         return;
       }
-      const liveSessionMatch =
-        /^\/live\/sessions\/(live_[A-Za-z0-9_-]{16,64})(?:\/(events|audio|frames))?$/u.exec(path);
+      const liveSessionMatch = /^\/live\/sessions\/(live_[A-Za-z0-9_-]{16,64})(?:\/(events|audio|frames))?$/u.exec(path);
       if (path === "/live" || path === "/live/sessions" || liveSessionMatch) {
         requireNoQuery(query);
         route = "liveVoice";
@@ -6998,79 +5303,34 @@ export function createAidenRemoteRequestHandler(
         if (!service) {
           // An unwired host has no Live routes at all, whatever the device holds.
           await authenticate(request, dependencies.devices, "server:read");
-          throw new AidenRemoteServiceError(
-            "not_found",
-            "Live voice is unavailable on this Aiden installation.",
-            404,
-          );
+          throw new AidenRemoteServiceError("not_found", "Live voice is unavailable on this Aiden installation.", 404);
         }
         const device = await authenticate(request, dependencies.devices, "live:voice");
-        if (isDesktopDevice(device))
-          throw new AidenRemoteServiceError(
-            "capability_denied",
-            "Live voice calls are made from a paired phone.",
-            403,
-          );
+        if (isDesktopDevice(device)) throw new AidenRemoteServiceError("capability_denied", "Live voice calls are made from a paired phone.", 403);
         const authority = {
           deviceId: device.id,
-          current: () => {
-            try {
-              dependencies.devices.acquireDeviceAuthorization(device.id, false)();
-              return true;
-            } catch {
-              return false;
-            }
-          },
+          current: () => { try { dependencies.devices.acquireDeviceAuthorization(device.id, false)(); return true; } catch { return false; } },
         };
         const method = request.method;
         const part = liveSessionMatch?.[2];
         if (path === "/live" && method === "GET") {
           writeJson(response, 200, await service.status());
         } else if (path === "/live/sessions" && method === "POST") {
-          writeJson(
-            response,
-            201,
-            await service.start(authority, await readJsonBody(request, 256)),
-          );
+          writeJson(response, 201, await service.start(authority, await readJsonBody(request, 256)));
         } else if (liveSessionMatch && part === undefined && method === "DELETE") {
           service.stop(authority, liveSessionMatch[1]!);
           response.writeHead(204, responseHeaders());
           response.end();
         } else if (liveSessionMatch && part === "events" && method === "GET") {
           service.serveEvents(authority, liveSessionMatch[1]!, response);
-        } else if (
-          liveSessionMatch &&
-          (part === "audio" || part === "frames") &&
-          method === "POST"
-        ) {
+        } else if (liveSessionMatch && (part === "audio" || part === "frames") && method === "POST") {
           const audio = part === "audio";
-          const type = String(request.headers["content-type"] ?? "")
-            .split(";")[0]!
-            .trim()
-            .toLowerCase();
+          const type = String(request.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
           if (type !== (audio ? "application/octet-stream" : "image/jpeg")) {
-            throw new AidenRemoteServiceError(
-              "invalid_request",
-              audio
-                ? "Live audio is sent as application/octet-stream."
-                : "A Live camera still is sent as image/jpeg.",
-              415,
-            );
+            throw new AidenRemoteServiceError("invalid_request", audio ? "Live audio is sent as application/octet-stream." : "A Live camera still is sent as image/jpeg.", 415);
           }
-          const body = await readRawBody(
-            request,
-            audio
-              ? AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES
-              : AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES,
-          );
-          if (!body)
-            throw new AidenRemoteServiceError(
-              "payload_too_large",
-              audio
-                ? "Post at most 400 ms of Live audio at a time."
-                : "That camera still is too large.",
-              413,
-            );
+          const body = await readRawBody(request, audio ? AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES : AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES);
+          if (!body) throw new AidenRemoteServiceError("payload_too_large", audio ? "Post at most 400 ms of Live audio at a time." : "That camera still is too large.", 413);
           if (audio) service.sendAudio(authority, liveSessionMatch[1]!, body);
           else service.sendFrame(authority, liveSessionMatch[1]!, body);
           response.writeHead(204, responseHeaders());
@@ -7084,8 +5344,7 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "speech";
         await authenticate(request, dependencies.devices, "server:read");
-        if (!dependencies.speech)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.speech) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.speech.status());
         return;
       }
@@ -7094,38 +5353,25 @@ export function createAidenRemoteRequestHandler(
         route = "speech";
         const body = await readJsonBody(request, 1_024);
         await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.speech)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.speech) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.speech.select(body));
         return;
       }
-      const speechModelDownloadMatch = /^\/speech\/models\/([A-Za-z0-9._-]{1,64})\/download$/u.exec(
-        path,
-      );
+      const speechModelDownloadMatch = /^\/speech\/models\/([A-Za-z0-9._-]{1,64})\/download$/u.exec(path);
       if (speechModelDownloadMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "speech";
         await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.speech)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        writeJson(
-          response,
-          202,
-          await dependencies.speech.startDownload(speechModelDownloadMatch[1]!),
-        );
+        if (!dependencies.speech) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        writeJson(response, 202, await dependencies.speech.startDownload(speechModelDownloadMatch[1]!));
         return;
       }
       if (speechModelDownloadMatch && request.method === "DELETE") {
         requireNoQuery(query);
         route = "speech";
         await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.speech)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
-        writeJson(
-          response,
-          200,
-          await dependencies.speech.cancelDownload(speechModelDownloadMatch[1]!),
-        );
+        if (!dependencies.speech) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        writeJson(response, 200, await dependencies.speech.cancelDownload(speechModelDownloadMatch[1]!));
         return;
       }
       const speechModelMatch = /^\/speech\/models\/([A-Za-z0-9._-]{1,64})$/u.exec(path);
@@ -7133,8 +5379,7 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "speech";
         await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.speech)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.speech) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.speech.deleteModel(speechModelMatch[1]!));
         return;
       }
@@ -7148,16 +5393,14 @@ export function createAidenRemoteRequestHandler(
         const encoding = speechRequestEncoding(request);
         const body = await readJsonBody(request, AIDEN_REMOTE_MAX_SPEECH_REQUEST_BYTES, encoding);
         await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.speech)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.speech) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.speech.transcribe(body));
         return;
       }
       if (path === "/chats" && request.method === "GET") {
         route = "chats";
         await authenticate(request, dependencies.devices, "chat:read");
-        if (!dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(response, 200, await dependencies.chats.list(chatsQuery(query).workspaceId));
         return;
       }
@@ -7168,7 +5411,11 @@ export function createAidenRemoteRequestHandler(
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         const input = chatSummariesQuery(query);
-        writeJson(response, 200, await dependencies.chats.listSummaries(input.limit, input.cursor));
+        writeJson(
+          response,
+          200,
+          await dependencies.chats.listSummaries(input.limit, input.cursor),
+        );
         return;
       }
       if (path === "/chats" && request.method === "POST") {
@@ -7176,8 +5423,7 @@ export function createAidenRemoteRequestHandler(
         route = "chats";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
         writeJson(response, 201, await dependencies.chats.create(device.id, key, body));
         return;
@@ -7187,9 +5433,20 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "chat";
         const device = await authenticate(request, dependencies.devices, "chat:read");
-        if (!dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         await requireChatAccess(dependencies.chats, device, chatMatch[1]!, "read");
+        if (dependencies.chats.getConditional) {
+          const result = await dependencies.chats.getConditional(chatMatch[1]!, {
+            ifNoneMatch: request.headers["if-none-match"],
+            appControls: device.capabilities.has("app-controls:read"),
+          });
+          if (result.notModified) {
+            writeNotModified(response, result.etag);
+            return;
+          }
+          writeJson(response, 200, withAppPanelFallback(device, result.value), result.etag);
+          return;
+        }
         const chat = await dependencies.chats.get(chatMatch[1]!);
         writeJson(response, 200, withAppPanelFallback(device, chat));
         return;
@@ -7199,15 +5456,13 @@ export function createAidenRemoteRequestHandler(
         route = "chat";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         writeJson(
           response,
           200,
           await runChatMutation(dependencies.chats, device, chatMatch[1]!, "chat", () =>
-            dependencies.chats!.rename(chatMatch[1]!, revision, body),
-          ),
+            dependencies.chats!.rename(chatMatch[1]!, revision, body)),
         );
         return;
       }
@@ -7215,12 +5470,10 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "chat";
         const device = await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         await runChatMutation(dependencies.chats, device, chatMatch[1]!, "chat", () =>
-          dependencies.chats!.remove(chatMatch[1]!, revision),
-        );
+          dependencies.chats!.remove(chatMatch[1]!, revision));
         response.writeHead(204, responseHeaders());
         response.end();
         return;
@@ -7257,8 +5510,7 @@ export function createAidenRemoteRequestHandler(
           response,
           200,
           await runChatMutation(chats, device, triageMatch[1]!, "chat", () =>
-            chats.setTriage!(device.id, triageMatch[1]!, key, body),
-          ),
+            chats.setTriage!(device.id, triageMatch[1]!, key, body)),
         );
         return;
       }
@@ -7268,16 +5520,14 @@ export function createAidenRemoteRequestHandler(
         route = "chatMove";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const revision = requiredHeader(request, "if-match", /^[\x21-\x7e]{1,128}$/u);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
         writeJson(
           response,
           200,
           await runChatMutation(dependencies.chats, device, moveMatch[1]!, "chat", () =>
-            dependencies.chats!.move(device.id, moveMatch[1]!, revision, key, body),
-          ),
+            dependencies.chats!.move(device.id, moveMatch[1]!, revision, key, body)),
         );
         return;
       }
@@ -7299,8 +5549,7 @@ export function createAidenRemoteRequestHandler(
           response,
           200,
           await runChatMutation(chats, device, newWorktreeMatch[1]!, "chat", () =>
-            chats.moveToNewWorktree!(device.id, newWorktreeMatch[1]!, revision, key, body),
-          ),
+            chats.moveToNewWorktree!(device.id, newWorktreeMatch[1]!, revision, key, body)),
         );
         return;
       }
@@ -7320,13 +5569,11 @@ export function createAidenRemoteRequestHandler(
           response,
           201,
           await runChatMutation(chats, device, forkMatch[1]!, "chat", () =>
-            chats.fork!(device.id, forkMatch[1]!, revision, key, body),
-          ),
+            chats.fork!(device.id, forkMatch[1]!, revision, key, body)),
         );
         return;
       }
-      const forkSummaryMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/fork-summary\/(retry|skip|cancel)$/u.exec(path);
+      const forkSummaryMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/fork-summary\/(retry|skip|cancel)$/u.exec(path);
       if (forkSummaryMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "chatForkSummary";
@@ -7350,8 +5597,7 @@ export function createAidenRemoteRequestHandler(
               ? chats.retryForkSummary!(chatId)
               : action === "skip"
                 ? chats.skipForkSummary!(chatId)
-                : chats.cancelForkSummary!(chatId),
-          ),
+                : chats.cancelForkSummary!(chatId)),
         );
         return;
       }
@@ -7361,16 +5607,16 @@ export function createAidenRemoteRequestHandler(
         route = "chatTasks";
         const device = await authenticate(request, dependencies.devices, "chat:read");
         const chatProgress = dependencies.chatProgress;
-        if (
-          !dependencies.chats ||
-          !chatProgress ||
-          !progressCapabilitySupported(dependencies, "tasks:read")
-        ) {
+        if (!dependencies.chats || !chatProgress || !progressCapabilitySupported(dependencies, "tasks:read")) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         requireNegotiatedProgressCapability(device, "tasks:read");
         await requireChatAccess(dependencies.chats, device, chatTasksMatch[1]!, "read");
-        writeJson(response, 200, await chatProgress.taskSnapshot(device.id, chatTasksMatch[1]!));
+        writeJson(
+          response,
+          200,
+          await chatProgress.taskSnapshot(device.id, chatTasksMatch[1]!),
+        );
         return;
       }
       const chatAgentsMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/agents$/u.exec(path);
@@ -7379,11 +5625,7 @@ export function createAidenRemoteRequestHandler(
         route = "chatAgents";
         const device = await authenticate(request, dependencies.devices, "chat:read");
         const chatProgress = dependencies.chatProgress;
-        if (
-          !dependencies.chats ||
-          !chatProgress ||
-          !progressCapabilitySupported(dependencies, "agents:read")
-        ) {
+        if (!dependencies.chats || !chatProgress || !progressCapabilitySupported(dependencies, "agents:read")) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         requireNegotiatedProgressCapability(device, "agents:read");
@@ -7401,19 +5643,13 @@ export function createAidenRemoteRequestHandler(
         return;
       }
       const chatAgentInterruptMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/agents\/([A-Za-z0-9._:-]{1,128})\/interrupt$/u.exec(
-          path,
-        );
+        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/agents\/([A-Za-z0-9._:-]{1,128})\/interrupt$/u.exec(path);
       if (chatAgentInterruptMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "chatAgentInterrupt";
         const device = await authenticate(request, dependencies.devices, "chat:write");
         const chatProgress = dependencies.chatProgress;
-        if (
-          !dependencies.chats ||
-          !chatProgress?.interruptAgent ||
-          !agentInterruptSupported(dependencies)
-        ) {
+        if (!dependencies.chats || !chatProgress?.interruptAgent || !agentInterruptSupported(dependencies)) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         // Targeting an agent requires being able to see it: the stop is
@@ -7429,8 +5665,7 @@ export function createAidenRemoteRequestHandler(
               chatId!,
               agentId!,
               agentRosterOptions(device, dependencies),
-            ),
-          ),
+            )),
         );
         return;
       }
@@ -7477,8 +5712,7 @@ export function createAidenRemoteRequestHandler(
           response,
           200,
           await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
-            chatProgress.resumeWorkflow!(device.id, chatId!, workflowId!, rosterOpts),
-          ),
+            chatProgress.resumeWorkflow!(device.id, chatId!, workflowId!, rosterOpts)),
         );
         return;
       }
@@ -7537,8 +5771,7 @@ export function createAidenRemoteRequestHandler(
                 agentId!,
                 parsedSteer.instruction,
                 rosterOpts,
-              ),
-            ),
+              )),
           );
           return;
         }
@@ -7574,8 +5807,7 @@ export function createAidenRemoteRequestHandler(
                 agentId!,
                 parsedDiscard.confirmed,
                 rosterOpts,
-              ),
-            ),
+              )),
           );
           return;
         }
@@ -7595,8 +5827,7 @@ export function createAidenRemoteRequestHandler(
             response,
             200,
             await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
-              chatProgress.retryAgent!(device.id, chatId!, agentId!, rosterOpts),
-            ),
+              chatProgress.retryAgent!(device.id, chatId!, agentId!, rosterOpts)),
           );
           return;
         }
@@ -7614,8 +5845,7 @@ export function createAidenRemoteRequestHandler(
           response,
           200,
           await runChatMutation(dependencies.chats, device, chatId!, "chat", () =>
-            chatProgress.detachAgent!(device.id, chatId!, agentId!, rosterOpts),
-          ),
+            chatProgress.detachAgent!(device.id, chatId!, agentId!, rosterOpts)),
         );
         return;
       }
@@ -7666,8 +5896,7 @@ export function createAidenRemoteRequestHandler(
               questionId!,
               parsedAnswer.reply,
               rosterOpts,
-            ),
-          ),
+            )),
         );
         return;
       }
@@ -7677,10 +5906,7 @@ export function createAidenRemoteRequestHandler(
         route = "chatSkills";
         const device = await authenticate(request, dependencies.devices, "chat:read");
         const skillChats = dependencies.chats;
-        if (
-          !skillChats?.chatSkillCatalog ||
-          !progressCapabilitySupported(dependencies, "skills:invoke")
-        ) {
+        if (!skillChats?.chatSkillCatalog || !progressCapabilitySupported(dependencies, "skills:invoke")) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         requireNegotiatedProgressCapability(device, "skills:invoke");
@@ -7688,11 +5914,7 @@ export function createAidenRemoteRequestHandler(
         writeJson(
           response,
           200,
-          await skillChats.chatSkillCatalog(
-            device.id,
-            chatSkillsMatch[1]!,
-            device.capabilities.has("app-controls:read"),
-          ),
+          await skillChats.chatSkillCatalog(device.id, chatSkillsMatch[1]!, device.capabilities.has("app-controls:read")),
         );
         return;
       }
@@ -7709,9 +5931,7 @@ export function createAidenRemoteRequestHandler(
         writeJson(response, 200, await chats.contextPressure(chatContextMatch[1]!, selection));
         return;
       }
-      const chatProgressEventsMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/progress\/events$/u.exec(
-        path,
-      );
+      const chatProgressEventsMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/progress\/events$/u.exec(path);
       if (chatProgressEventsMatch && request.method === "GET") {
         route = "chatProgressEvents";
         const device = await authenticate(request, dependencies.devices, "chat:read");
@@ -7726,21 +5946,15 @@ export function createAidenRemoteRequestHandler(
           device.acceptsProgressCapabilities === true &&
           device.capabilities.has("agents:read") &&
           progressCapabilitySupported(dependencies, "agents:read");
-        const classification = await requireChatAccess(
-          dependencies.chats,
-          device,
-          chatProgressEventsMatch[1]!,
-          "read",
-        );
-        const canReadControls =
-          !classification.botId &&
-          device.acceptsProgressCapabilities === true &&
-          device.capabilities.has("app-controls:read") &&
-          Boolean(dependencies.appControls) &&
-          (await dependencies.appControls!.enabled());
+        const classification = await requireChatAccess(dependencies.chats, device, chatProgressEventsMatch[1]!, "read");
+        const canReadControls = !classification.botId && device.acceptsProgressCapabilities === true &&
+          device.capabilities.has("app-controls:read") && Boolean(dependencies.appControls) &&
+          await dependencies.appControls!.enabled();
         if (!canReadTasks && !canReadAgents && !canReadControls) {
           throw new AidenRemoteServiceError(
-            device.acceptsProgressCapabilities === true ? "not_found" : "capability_denied",
+            device.acceptsProgressCapabilities === true
+              ? "not_found"
+              : "capability_denied",
             device.acceptsProgressCapabilities === true
               ? "This progress capability is unavailable on this Aiden installation."
               : "This device does not have access to that Aiden capability.",
@@ -7783,15 +5997,8 @@ export function createAidenRemoteRequestHandler(
         }
         if (canReadControls) progressGrants.add("app-controls:read");
         const progressEpoch = request.headers["aiden-progress-epoch"];
-        if (
-          progressEpoch !== undefined &&
-          (typeof progressEpoch !== "string" || !/^[A-Za-z0-9._:-]{1,64}$/u.test(progressEpoch))
-        ) {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            "The progress epoch is invalid.",
-            400,
-          );
+        if (progressEpoch !== undefined && (typeof progressEpoch !== "string" || !/^[A-Za-z0-9._:-]{1,64}$/u.test(progressEpoch))) {
+          throw new AidenRemoteServiceError("invalid_request", "The progress epoch is invalid.", 400);
         }
         await dependencies.chatProgress.openEvents(
           device.id,
@@ -7809,29 +6016,24 @@ export function createAidenRemoteRequestHandler(
         route = "turns";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
         writeJson(
           response,
           202,
           await runChatMutation(dependencies.chats, device, turnsMatch[1]!, "chat", () =>
-            dependencies.chats!.startTurn(device.id, turnsMatch[1]!, key, body),
-          ),
+            dependencies.chats!.startTurn(device.id, turnsMatch[1]!, key, body)),
         );
         return;
       }
-      const attachmentCollectionMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/attachments$/u.exec(
-        path,
-      );
+      const attachmentCollectionMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/attachments$/u.exec(path);
       if (attachmentCollectionMatch && request.method === "POST") {
         requireNoQuery(query);
         route = "chatAttachment";
         const { body, raw } = await readAttachmentUploadBody(request);
         const device = await authenticate(request, dependencies.devices, "chat:write");
         if (raw) requireDeviceCapabilities(device, AIDEN_REMOTE_RAW_UPLOAD_CAPABILITIES);
-        if (!dependencies.chats?.uploadAttachment)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.chats?.uploadAttachment) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(
           response,
           201,
@@ -7840,35 +6042,28 @@ export function createAidenRemoteRequestHandler(
             device,
             attachmentCollectionMatch[1]!,
             "chat",
-            () =>
-              dependencies.chats!.uploadAttachment!(device.id, attachmentCollectionMatch[1]!, body),
+            () => dependencies.chats!.uploadAttachment!(
+              device.id,
+              attachmentCollectionMatch[1]!,
+              body,
+            ),
           ),
         );
         return;
       }
-      const attachmentMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/attachments\/(att_[A-Za-z0-9_-]{43})$/u.exec(path);
+      const attachmentMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/attachments\/(att_[A-Za-z0-9_-]{43})$/u.exec(path);
       if (attachmentMatch && request.method === "DELETE") {
         requireNoQuery(query);
         route = "chatAttachment";
         const device = await authenticate(request, dependencies.devices, "chat:write");
-        if (!dependencies.chats?.removeAttachment)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.chats?.removeAttachment) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         await runChatMutation(dependencies.chats, device, attachmentMatch[1]!, "chat", () =>
-          dependencies.chats!.removeAttachment!(
-            device.id,
-            attachmentMatch[1]!,
-            attachmentMatch[2]!,
-          ),
-        );
+          dependencies.chats!.removeAttachment!(device.id, attachmentMatch[1]!, attachmentMatch[2]!));
         response.writeHead(204, responseHeaders());
         response.end();
         return;
       }
-      const attachmentContentMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/attachments\/([A-Za-z0-9._:-]{1,256})\/content$/u.exec(
-          path,
-        );
+      const attachmentContentMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/attachments\/([A-Za-z0-9._:-]{1,256})\/content$/u.exec(path);
       if (attachmentContentMatch && request.method === "GET") {
         requireNoQuery(query);
         route = "chatAttachment";
@@ -7886,92 +6081,56 @@ export function createAidenRemoteRequestHandler(
         );
         return;
       }
-      const browserRecordingMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/recordings\/([A-Za-z0-9._:-]{1,128})$/u.exec(path);
+      const browserRecordingMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/recordings\/([A-Za-z0-9._:-]{1,128})$/u.exec(path);
       if (browserRecordingMatch && request.method === "GET") {
         requireNoQuery(query);
         route = "chatBrowserRecording";
         const device = await authenticate(request, dependencies.devices, "chat:read");
-        if (
-          !dependencies.chats?.browserRecording ||
-          dependencies.chats.supportsBrowserRecordings !== true
-        ) {
+        if (!dependencies.chats?.browserRecording || dependencies.chats.supportsBrowserRecordings !== true) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         await requireChatAccess(dependencies.chats, device, browserRecordingMatch[1]!, "read");
         writeAttachmentContent(
           response,
-          await dependencies.chats.browserRecording(
-            browserRecordingMatch[1]!,
-            browserRecordingMatch[2]!,
-          ),
+          await dependencies.chats.browserRecording(browserRecordingMatch[1]!, browserRecordingMatch[2]!),
         );
         return;
       }
-      const visualDocumentMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/visuals\/([A-Za-z0-9._:-]{1,256})\/document$/u.exec(
-          path,
-        );
+      const visualDocumentMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/visuals\/([A-Za-z0-9._:-]{1,256})\/document$/u.exec(path);
       if (visualDocumentMatch && request.method === "GET") {
         route = "chatVisualDocument";
         const device = await authenticate(request, dependencies.devices, "chat:read");
-        if (
-          !dependencies.chats?.visualDocument ||
-          dependencies.chats.supportsVisualViewer !== true
-        ) {
+        if (!dependencies.chats?.visualDocument || dependencies.chats.supportsVisualViewer !== true) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         let appearance: VisualViewerAppearance;
         try {
           appearance = parseVisualViewerQuery(new URLSearchParams(query));
         } catch (error) {
-          throw new AidenRemoteServiceError(
-            "invalid_request",
-            error instanceof Error ? error.message : "The visual document query is invalid.",
-            400,
-          );
+          throw new AidenRemoteServiceError("invalid_request", error instanceof Error ? error.message : "The visual document query is invalid.", 400);
         }
         await requireChatAccess(dependencies.chats, device, visualDocumentMatch[1]!, "read");
         writeVisualDocument(
           response,
           request,
-          await dependencies.chats.visualDocument(
-            visualDocumentMatch[1]!,
-            visualDocumentMatch[2]!,
-            appearance,
-          ),
+          await dependencies.chats.visualDocument(visualDocumentMatch[1]!, visualDocumentMatch[2]!, appearance),
         );
         return;
       }
       const chatSpendingReadMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/spending$/u.exec(path);
-      const chatSpendingAllowMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/spending\/allow-more$/u.exec(path);
-      const chatSpendingMatch =
-        request.method === "GET"
-          ? chatSpendingReadMatch
-          : request.method === "POST"
-            ? chatSpendingAllowMatch
-            : null;
+      const chatSpendingAllowMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/spending\/allow-more$/u.exec(path);
+      const chatSpendingMatch = request.method === "GET" ? chatSpendingReadMatch : request.method === "POST" ? chatSpendingAllowMatch : null;
       if (chatSpendingMatch) {
         requireNoQuery(query);
         route = "chatSpending";
         const allowMore = chatSpendingMatch === chatSpendingAllowMatch;
         // Allow more takes `{}`: the If-Match revision is what it acts on.
         if (allowMore) requireEmptyJsonObject(await readJsonBody(request, 64));
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          allowMore ? "chat:write" : "chat:read",
-        );
+        const device = await authenticate(request, dependencies.devices, allowMore ? "chat:write" : "chat:read");
         if (!dependencies.spending || !dependencies.chats) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
-        await requireChatAccess(
-          dependencies.chats,
-          device,
-          chatSpendingMatch[1]!,
-          allowMore ? "write" : "read",
-        );
+        await requireChatAccess(dependencies.chats, device, chatSpendingMatch[1]!, allowMore ? "write" : "read");
         writeJson(
           response,
           200,
@@ -7985,34 +6144,19 @@ export function createAidenRemoteRequestHandler(
         return;
       }
       const chatJobsListMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/jobs$/u.exec(path);
-      const chatJobStopMatch =
-        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/jobs\/(job_[0-9a-f]{8})\/stop$/u.exec(path);
-      const chatJobsMatch =
-        request.method === "GET"
-          ? chatJobsListMatch
-          : request.method === "POST"
-            ? chatJobStopMatch
-            : null;
+      const chatJobStopMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/jobs\/(job_[0-9a-f]{8})\/stop$/u.exec(path);
+      const chatJobsMatch = request.method === "GET" ? chatJobsListMatch : request.method === "POST" ? chatJobStopMatch : null;
       if (chatJobsMatch) {
         requireNoQuery(query);
         route = "chatBackgroundJobs";
         const stop = chatJobsMatch === chatJobStopMatch;
         if (stop) requireEmptyJsonObject(await readJsonBody(request, 64));
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          stop ? "chat:write" : "chat:read",
-        );
+        const device = await authenticate(request, dependencies.devices, stop ? "chat:write" : "chat:read");
         if (!dependencies.backgroundJobs || !dependencies.chats) {
           throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         }
         requireDeviceCapabilities(device, ["chat:jobs"]);
-        await requireChatAccess(
-          dependencies.chats,
-          device,
-          chatJobsMatch[1]!,
-          stop ? "write" : "read",
-        );
+        await requireChatAccess(dependencies.chats, device, chatJobsMatch[1]!, stop ? "write" : "read");
         writeJson(
           response,
           200,
@@ -8027,8 +6171,7 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "stream";
         const device = await authenticate(request, dependencies.devices, "chat:read");
-        if (!dependencies.streams || !dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.streams || !dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const chatId = dependencies.streams.streamChatId(device.id, streamMatch[1]!);
         await requireChatAccess(dependencies.chats, device, chatId, "read", "stream");
         const status = dependencies.streams.status(device.id, streamMatch[1]!);
@@ -8039,8 +6182,7 @@ export function createAidenRemoteRequestHandler(
       if (eventsMatch && request.method === "GET") {
         route = "streamEvents";
         const device = await authenticate(request, dependencies.devices, "chat:read");
-        if (!dependencies.streams || !dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.streams || !dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const chatId = dependencies.streams.streamChatId(device.id, eventsMatch[1]!);
         await requireChatAccess(dependencies.chats, device, chatId, "read", "stream");
         dependencies.streams.openEvents(
@@ -8057,20 +6199,24 @@ export function createAidenRemoteRequestHandler(
         requireNoQuery(query);
         route = "streamApproval";
         const device = await authenticate(request, dependencies.devices, "chat:read");
-        if (!dependencies.streams || !dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.streams || !dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const chatId = dependencies.streams.streamChatId(device.id, streamApprovalMatch[1]!);
         await requireChatAccess(dependencies.chats, device, chatId, "read", "stream");
-        const pending = dependencies.streams.pendingApproval(device.id, streamApprovalMatch[1]!, {
-          scheduleCard: holdsScheduleCards(device),
-          card: holdsApprovalCards(device),
-          plainWords: holdsApprovalPlainWords(device),
-        });
+        const pending = dependencies.streams.pendingApproval(
+          device.id,
+          streamApprovalMatch[1]!,
+          { scheduleCard: holdsScheduleCards(device), card: holdsApprovalCards(device), plainWords: holdsApprovalPlainWords(device) },
+        );
         const requiredCapability = pending
-          ? dependencies.streams.approvalRequiredCapability(device.id, pending.approvalId)
+          ? dependencies.streams.approvalRequiredCapability(
+              device.id,
+              pending.approvalId,
+            )
           : undefined;
         const approval =
-          pending && requiredCapability && !device.capabilities.has(requiredCapability)
+          pending &&
+          requiredCapability &&
+          !device.capabilities.has(requiredCapability)
             ? { ...pending, canAllow: false }
             : pending;
         writeJson(response, 200, { approval });
@@ -8091,7 +6237,10 @@ export function createAidenRemoteRequestHandler(
         const chatId = dependencies.streams.streamChatId(device.id, streamQuestionMatch[1]!);
         await requireChatAccess(dependencies.chats, device, chatId, "read", "stream");
         writeJson(response, 200, {
-          question: dependencies.streams.pendingQuestion(device.id, streamQuestionMatch[1]!),
+          question: dependencies.streams.pendingQuestion(
+            device.id,
+            streamQuestionMatch[1]!,
+          ),
         });
         return;
       }
@@ -8101,15 +6250,13 @@ export function createAidenRemoteRequestHandler(
         route = "streamCancel";
         const device = await authenticate(request, dependencies.devices, "chat:write");
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        if (!dependencies.streams || !dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.streams || !dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         const chatId = dependencies.streams.streamChatId(device.id, cancelMatch[1]!);
         writeJson(
           response,
           202,
           await runChatMutation(dependencies.chats, device, chatId, "stream", () =>
-            dependencies.streams!.cancel(device.id, cancelMatch[1]!, key),
-          ),
+            dependencies.streams!.cancel(device.id, cancelMatch[1]!, key)),
         );
         return;
       }
@@ -8191,28 +6338,15 @@ export function createAidenRemoteRequestHandler(
         // approval bridge, by a device that may use Bots.
         if (dependencies.botSessions?.ownsApproval(approvalMatch[1]!)) {
           requireDeviceCapabilities(device, ["bot:read", "bot:write"]);
-          if (scope === "always" && !holdsBotAllowed(device, dependencies))
-            throw new AidenRemoteServiceError(
-              "invalid_request",
-              "This Bot approval cannot be remembered by this device.",
-              400,
-            );
+          if (scope === "always" && !holdsBotAllowed(device, dependencies)) throw new AidenRemoteServiceError("invalid_request", "This Bot approval cannot be remembered by this device.", 400);
           writeJson(
             response,
             200,
-            await dependencies.botSessions.respondApproval(
-              device.id,
-              approvalMatch[1]!,
-              decision,
-              key,
-              scope,
-              { allowed: holdsBotAllowed(device, dependencies) },
-            ),
+            await dependencies.botSessions.respondApproval(device.id, approvalMatch[1]!, decision, key, scope, { allowed: holdsBotAllowed(device, dependencies) }),
           );
           return;
         }
-        if (!dependencies.streams || !dependencies.chats)
-          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        if (!dependencies.streams || !dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         writeJson(
           response,
           200,
@@ -8223,10 +6357,11 @@ export function createAidenRemoteRequestHandler(
             key,
             (chatId, action) =>
               runChatMutation(dependencies.chats!, device, chatId, "approval", async () => {
-                const requiredCapability = dependencies.streams!.approvalRequiredCapability(
-                  device.id,
-                  approvalMatch[1]!,
-                );
+                const requiredCapability =
+                  dependencies.streams!.approvalRequiredCapability(
+                    device.id,
+                    approvalMatch[1]!,
+                  );
                 if (decision === "allow" && requiredCapability) {
                   requireDeviceCapabilities(device, [requiredCapability]);
                 }
@@ -8244,12 +6379,26 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "host:events");
         if (!dependencies.hostFeed) throw hostRunsUnavailable();
         await dependencies.hostFeed.open(
-          {
-            id: device.id,
-            capabilities: device.capabilities,
-            botHandoffs: holdsBotHandoffs(device, dependencies),
-          },
+          { id: device.id, capabilities: device.capabilities, botHandoffs: holdsBotHandoffs(device, dependencies) },
           cursor,
+          response,
+          admitDevice(device.id),
+        );
+        return;
+      }
+      if (path === "/inbox/events" && request.method === "GET") {
+        requireNoQuery(query);
+        route = "inboxEvents";
+        const device = await authenticate(request, dependencies.devices, "inbox:events");
+        deviceIdSuffix = device.id.slice(-8);
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError("capability_denied", "Inbox hint streams are for paired phones.", 403);
+        }
+        if (!dependencies.inboxHints) {
+          throw new AidenRemoteServiceError("not_found", "Inbox hints are unavailable on this Aiden installation.", 404);
+        }
+        dependencies.inboxHints.open(
+          { id: device.id, capabilities: device.capabilities },
           response,
           admitDevice(device.id),
         );
@@ -8262,19 +6411,46 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "chat:read");
         if (!dependencies.chats?.messagesWindow) throw hostRunsUnavailable();
         await requireChatAccess(dependencies.chats, device, chatMessagesMatch[1]!, "read");
+        if (dependencies.chats.messagesWindowConditional) {
+          const result = await dependencies.chats.messagesWindowConditional(
+            chatMessagesMatch[1]!,
+            input,
+            {
+              ifNoneMatch: request.headers["if-none-match"],
+              appControls: device.capabilities.has("app-controls:read"),
+            },
+          );
+          if (result.notModified) {
+            writeNotModified(response, result.etag);
+            return;
+          }
+          writeJson(response, 200, withAppPanelFallback(device, result.value), result.etag);
+          return;
+        }
         writeJson(
           response,
           200,
-          withAppPanelFallback(
-            device,
-            await dependencies.chats.messagesWindow(chatMessagesMatch[1]!, input),
-          ),
+          withAppPanelFallback(device, await dependencies.chats.messagesWindow(chatMessagesMatch[1]!, input)),
         );
         return;
       }
-      const currentRunMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/runs\/current\/events$/u.exec(
-        path,
-      );
+      const currentRunPromptMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/runs\/current\/prompt$/u.exec(path);
+      if (currentRunPromptMatch && request.method === "GET") {
+        requireNoQuery(query);
+        route = "chatCurrentRunPrompt";
+        const device = await authenticate(request, dependencies.devices, "runs:prompt-snapshot");
+        deviceIdSuffix = device.id.slice(-8);
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError("capability_denied", "Run prompt snapshots are for paired phones.", 403);
+        }
+        requirePhoneRunGrant(device, "runs:observe");
+        requirePhoneRunGrant(device, "chat:read");
+        if (!dependencies.hostRuns?.currentPendingPrompt || !dependencies.chats) throw hostRunsUnavailable();
+        await requireChatAccess(dependencies.chats, device, currentRunPromptMatch[1]!, "read", "stream");
+        writeJson(response, 200, dependencies.hostRuns.currentPendingPrompt(currentRunPromptMatch[1]!, device));
+        return;
+      }
+      const currentRunMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/runs\/current\/events$/u.exec(path);
       if (currentRunMatch && request.method === "GET") {
         route = "chatCurrentRunEvents";
         const after = streamAfter(request, query);
@@ -8291,14 +6467,7 @@ export function createAidenRemoteRequestHandler(
         }
         await requireChatAccess(dependencies.chats, device, currentRunMatch[1]!, "read", "stream");
         const runId = dependencies.hostRuns.currentRunId(currentRunMatch[1]!);
-        dependencies.hostRuns.openRunEvents(
-          device,
-          runId,
-          0,
-          response,
-          admitDevice(device.id),
-          request.headers["aiden-run-checkpoint"] === "1",
-        );
+        dependencies.hostRuns.openRunEvents(device, runId, 0, response, admitDevice(device.id), request.headers["aiden-run-checkpoint"] === "1");
         return;
       }
       const runEventsMatch = /^\/runs\/([A-Za-z0-9._:-]{1,128})\/events$/u.exec(path);
@@ -8310,32 +6479,23 @@ export function createAidenRemoteRequestHandler(
         if (!dependencies.hostRuns || !dependencies.chats) throw hostRunsUnavailable();
         const chatId = dependencies.hostRuns.chatIdForRun(runEventsMatch[1]!);
         await requireChatAccess(dependencies.chats, device, chatId, "read", "stream");
-        dependencies.hostRuns.openRunEvents(
-          device,
-          runEventsMatch[1]!,
-          after,
-          response,
-          admitDevice(device.id),
-          request.headers["aiden-run-checkpoint"] === "1",
-        );
+        dependencies.hostRuns.openRunEvents(device, runEventsMatch[1]!, after, response, admitDevice(device.id), request.headers["aiden-run-checkpoint"] === "1");
         return;
       }
       const runControlMatch =
-        /^\/runs\/([A-Za-z0-9._:-]{1,128})\/(cancel|inputs|approvals\/([A-Za-z0-9._:-]{1,128})\/respond|questions\/([A-Za-z0-9._:-]{1,128})\/respond)$/u.exec(
-          path,
-        );
+        /^\/runs\/([A-Za-z0-9._:-]{1,128})\/(cancel|inputs|approvals\/([A-Za-z0-9._:-]{1,128})\/respond|questions\/([A-Za-z0-9._:-]{1,128})\/respond)$/u
+          .exec(path);
       if (runControlMatch && request.method === "POST") {
         requireNoQuery(query);
         const runId = runControlMatch[1]!;
         const action = runControlMatch[2]!;
-        route =
-          action === "cancel"
-            ? "runCancel"
-            : action === "inputs"
-              ? "runInputs"
-              : runControlMatch[3] !== undefined
-                ? "runApprovalRespond"
-                : "runQuestionRespond";
+        route = action === "cancel"
+          ? "runCancel"
+          : action === "inputs"
+            ? "runInputs"
+            : runControlMatch[3] !== undefined
+              ? "runApprovalRespond"
+              : "runQuestionRespond";
         const body = await readJsonBody(request);
         const device = await authenticate(request, dependencies.devices, "runs:control");
         requirePhoneRunGrant(
@@ -8352,8 +6512,7 @@ export function createAidenRemoteRequestHandler(
         if (!hostRuns || !chats) throw hostRunsUnavailable();
         // Chat-level write access is still required, so a Bot chat's run
         // needs bot:write and the device's own Bot audience.
-        const access =
-          (resource: BotChatResource) =>
+        const access = (resource: BotChatResource) =>
           async <T>(chatId: string, effect: () => Promise<T>): Promise<T> => {
             await requireChatAccess(chats, device, chatId, "write", resource);
             return effect();
@@ -8366,8 +6525,7 @@ export function createAidenRemoteRequestHandler(
             response,
             200,
             await hostRuns.submitInput(device.id, runId, body, key, (chatId, effect) =>
-              runChatMutation(chats, device, chatId, "stream", effect),
-            ),
+              runChatMutation(chats, device, chatId, "stream", effect)),
           );
         } else if (route === "runApprovalRespond") {
           writeJson(
@@ -8404,17 +6562,10 @@ export function createAidenRemoteRequestHandler(
         route = path.startsWith(`${AIDEN_REMOTE_SIMULATOR_HUB_PREFIX}/`)
           ? "simulatorHub"
           : "simulators";
-        const device = await authenticate(
-          request,
-          dependencies.devices,
-          SIMULATOR_ROUTE_CAPABILITIES,
-        );
+        const device = await authenticate(request, dependencies.devices, SIMULATOR_ROUTE_CAPABILITIES);
         if (!relay) throw simulatorsUnavailable();
         // `GET /simulators?chatId=` also names the chat's simulators; the device must be able to read that chat.
-        const chatId =
-          request.method === "GET" && path === "/simulators"
-            ? simulatorListChatId(query)
-            : undefined;
+        const chatId = request.method === "GET" && path === "/simulators" ? simulatorListChatId(query) : undefined;
         if (chatId !== undefined) {
           if (!device.capabilities.has("chat:read")) {
             throw new AidenRemoteServiceError(
@@ -8424,11 +6575,7 @@ export function createAidenRemoteRequestHandler(
             );
           }
           if (!dependencies.chats) {
-            throw new AidenRemoteServiceError(
-              "not_found",
-              "This Aiden chat no longer exists.",
-              404,
-            );
+            throw new AidenRemoteServiceError("not_found", "This Aiden chat no longer exists.", 404);
           }
           await requireChatAccess(dependencies.chats, device, chatId, "read");
         }
@@ -8456,15 +6603,7 @@ export function createAidenRemoteRequestHandler(
         logRequest(response.statusCode);
       })
       .catch((error: unknown) => {
-        const safe = asAidenRemoteServiceError(
-          error instanceof BotConnectorWatchError
-            ? new AidenRemoteServiceError(
-                error.code === "unavailable" ? "capability_denied" : error.code,
-                error.message,
-                error.code === "invalid_request" ? 400 : 403,
-              )
-            : error,
-        );
+        const safe = asAidenRemoteServiceError(error instanceof BotConnectorWatchError ? new AidenRemoteServiceError(error.code === "unavailable" ? "capability_denied" : error.code, error.message, error.code === "invalid_request" ? 400 : 403) : error);
         if (!response.headersSent) writeError(response, id, safe);
         else response.destroy();
         logRequest(safe.status, { errorCode: safe.code });
@@ -8498,17 +6637,9 @@ export function createAidenRemoteUpgradeHandler(
       }
       const { path, query } = requestTarget(request, dependencies.acceptStrippedBasePath === true);
       if (request.method !== "GET" || !path.startsWith(`${AIDEN_REMOTE_SIMULATOR_HUB_PREFIX}/`)) {
-        throw new AidenRemoteServiceError(
-          "not_found",
-          "This Aiden Remote endpoint does not exist.",
-          404,
-        );
+        throw new AidenRemoteServiceError("not_found", "This Aiden Remote endpoint does not exist.", 404);
       }
-      const device = await authenticateCredential(
-        request,
-        dependencies.devices,
-        SIMULATOR_ROUTE_CAPABILITIES,
-      );
+      const device = await authenticateCredential(request, dependencies.devices, SIMULATOR_ROUTE_CAPABILITIES);
       deviceIdSuffix = device.id.slice(-8);
       // Cross the revocation fence; a long-lived socket must not delay revocation,
       // which closes it through `revokeDevice` instead.
@@ -8529,15 +6660,7 @@ export function createAidenRemoteUpgradeHandler(
         });
       })
       .catch((error: unknown) => {
-        const safe = asAidenRemoteServiceError(
-          error instanceof BotConnectorWatchError
-            ? new AidenRemoteServiceError(
-                error.code === "unavailable" ? "capability_denied" : error.code,
-                error.message,
-                error.code === "invalid_request" ? 400 : 403,
-              )
-            : error,
-        );
+        const safe = asAidenRemoteServiceError(error instanceof BotConnectorWatchError ? new AidenRemoteServiceError(error.code === "unavailable" ? "capability_denied" : error.code, error.message, error.code === "invalid_request" ? 400 : 403) : error);
         refuseUpgrade(socket, safe.status, safe.status === 404 ? "Not Found" : "Refused");
         dependencies.log({
           requestId: id,

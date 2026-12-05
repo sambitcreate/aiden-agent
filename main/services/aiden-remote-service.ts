@@ -202,6 +202,7 @@ export interface AidenRemoteServiceOptions {
         > &
           Partial<Pick<AidenRemoteChatService, "messagesWindow">>;
         hostFeed?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostFeed"];
+        inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
         hostRuns?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostRuns"];
         chatProgress?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["chatProgress"];
         models?: Pick<AidenRemoteModelService, "list">;
@@ -304,6 +305,7 @@ export interface AidenRemoteServiceOptions {
         > &
           Partial<Pick<AidenRemoteChatService, "messagesWindow">>;
         hostFeed?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostFeed"];
+        inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
         hostRuns?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostRuns"];
         chatProgress?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["chatProgress"];
         models?: Pick<AidenRemoteModelService, "list">;
