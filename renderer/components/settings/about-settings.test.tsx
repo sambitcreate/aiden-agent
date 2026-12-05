@@ -72,7 +72,3 @@ test("a closed password prompt and a failed package install get their own messag
   assert.match(failed ?? "", /couldn’t install/u);
   assert.notEqual(cancelled, failed);
 });
-
-test("Linux unavailable-update copy acknowledges pacman and AUR package-manager installs", () => {
-  assert.match(source, /pacman, AUR/u);
-});

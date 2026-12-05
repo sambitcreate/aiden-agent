@@ -381,47 +381,28 @@ sudo pacman -S avahi nss-mdns && sudo systemctl enable --now avahi-daemon
 
 Aiden uses the desktop class `com.sambitcreate.aiden-agent`. Add the rules
 below so the floating auxiliary windows (`Aiden Dictation`, `Aiden Quick Chat`,
-and `Browser Picture in Picture`) float cleanly without tiling borders or
-`hyprbars` title bars, and so the dictation pill never steals focus from the
-window you are dictating into.
+and `Browser Picture in Picture`) float cleanly without tiling borders, and so
+the dictation pill never steals focus from the window you are dictating into.
 
-**Omarchy `quattro` Lua (`~/.config/hypr/windows.lua`):**
+**Omarchy `quattro` (Lua):** add these `o.window` calls below the "personal
+Hyprland configuration" line at the end of `~/.config/hypr/hyprland.lua`, which
+Omarchy loads after its defaults. Omarchy's built-in picture-in-picture rule
+already floats and pins `Browser Picture in Picture`, so it needs no rule here.
 
 ```lua
--- Aiden Agent floating auxiliary windows (Omarchy quattro)
-{
-  match = {
-    class = "^com\\.sambitcreate\\.aiden-agent$",
-    title = "^Aiden Dictation$",
-  },
+-- Aiden Agent floating auxiliary windows
+o.window({ class = "^com\\.sambitcreate\\.aiden-agent$", title = "^Aiden Dictation$" }, {
   float = true,
   pin = true,
   no_initial_focus = true,
   no_focus = true,
   border_size = 0,
-  ["hyprbars:no_bar"] = true,
-},
-{
-  match = {
-    class = "^com\\.sambitcreate\\.aiden-agent$",
-    title = "^Aiden Quick Chat$",
-  },
+})
+o.window({ class = "^com\\.sambitcreate\\.aiden-agent$", title = "^Aiden Quick Chat$" }, {
   float = true,
   center = true,
   border_size = 0,
-  ["hyprbars:no_bar"] = true,
-},
-{
-  match = {
-    class = "^com\\.sambitcreate\\.aiden-agent$",
-    title = "^Browser Picture in Picture$",
-  },
-  float = true,
-  pin = true,
-  no_initial_focus = true,
-  border_size = 0,
-  ["hyprbars:no_bar"] = true,
-},
+})
 ```
 
 **Standard Hyprland (`~/.config/hypr/hyprland.conf`):**

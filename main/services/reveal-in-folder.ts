@@ -134,7 +134,9 @@ export async function revealItemInFolder(
     }
   }
 
-  await deps.openPath(path.dirname(target));
+  // Electron resolves openPath with an error string rather than rejecting.
+  const failure = await deps.openPath(path.dirname(target));
+  if (failure) throw new Error("The folder could not be opened.");
 }
 
 export async function showItemInFolderWithFallback(target: string): Promise<void> {

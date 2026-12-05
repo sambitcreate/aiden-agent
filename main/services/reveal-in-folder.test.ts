@@ -80,6 +80,21 @@ test("Linux falls back to openPath on parent folder when FileManager1 is unavail
   assert.deepEqual(opened, ["/home/aiden/Work"]);
 });
 
+test("Linux reports a failure when the parent folder cannot be opened either", async () => {
+  await assert.rejects(
+    revealItemInFolder("/home/aiden/Gone/photo.png", {
+      platform: "linux",
+      showItemInFolder: () => assert.fail("FileManager1 is unavailable"),
+      openPath: async () => "Failed to open path",
+      hasLinuxFileManagerService: async () => false,
+    }),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message === "The folder could not be opened." &&
+      !error.message.includes("/home/aiden"),
+  );
+});
+
 test("D-Bus FileManager1 probe detects owned, activatable, and missing services across gdbus and dbus-send", async () => {
   const ownedGdbus: ProbeCommand = async (file, args) => {
     assert.equal(file, "gdbus");

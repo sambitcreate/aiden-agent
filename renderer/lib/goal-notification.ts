@@ -1,6 +1,7 @@
 // The one desktop notification a keep-going goal gives: when it settles on its
 // own (Done, Needs you, or paused by the loop), and only if no focused window
-// shows that chat. The person's own Pause or Clear says nothing.
+// shows that chat. The person's own Pause or Clear says nothing. Main shows it
+// from the goal loop, so it arrives even when no window is open.
 
 import type { GoalView } from "../shared/goal";
 
@@ -11,30 +12,20 @@ export interface GoalNotification {
   body: string;
 }
 
-/** What to say when a chat's goal changes from `previous` to `next`, or undefined for nothing. */
-export function goalSettleNotification(
-  previous: GoalView | null | undefined,
-  next: GoalView | null,
-): GoalNotification | undefined {
-  if (
-    !next ||
-    !previous ||
-    previous.id !== next.id ||
-    previous.status !== "active" ||
-    next.status === "active"
-  )
-    return undefined;
-  if (next.status === "paused" && next.cause === "person") return undefined;
+/** What to say for a goal that has just left active, or undefined for nothing. */
+export function settledGoalNotification(goal: GoalView): GoalNotification | undefined {
+  if (goal.status === "active") return undefined;
+  if (goal.status === "paused" && goal.cause === "person") return undefined;
   const title =
-    next.status === "done"
+    goal.status === "done"
       ? "Goal done"
-      : next.status === "needs-you"
+      : goal.status === "needs-you"
         ? "Goal needs you"
         : "Goal paused";
   const detail = (
-    next.reason && next.reason !== "Done" && next.reason !== "Needs you"
-      ? next.reason
-      : next.objective
+    goal.reason && goal.reason !== "Done" && goal.reason !== "Needs you"
+      ? goal.reason
+      : goal.objective
   )
     .replace(/\s+/gu, " ")
     .trim();
@@ -43,12 +34,4 @@ export function goalSettleNotification(
       ? `${[...detail].slice(0, BODY_MAX_CHARS - 1).join("")}…`
       : detail;
   return { title, body };
-}
-
-/** Whether this window, focused, shows the chat right now. */
-export function windowShowsChat(
-  input: { focused: boolean; pathname: string },
-  chatId: string,
-): boolean {
-  return input.focused && input.pathname === `/chat/${encodeURIComponent(chatId)}`;
 }

@@ -176,13 +176,27 @@ test("native authority helper inherits only validated desktop bus context", asyn
   });
   for (const bus of [
     "tcp:host=remote",
-    "unix:path=/tmp/bus;tcp:host=remote",
+    "tcp:host=remote;unix:path=/tmp/invalid%xx",
     "unix:path=/tmp/invalid%xx",
     "unix:path=/tmp/bus\n",
   ]) {
     assert.equal(
       secretServiceAuthorityEnvironment({ DBUS_SESSION_BUS_ADDRESS: bus }).DBUS_SESSION_BUS_ADDRESS,
       undefined,
+    );
+  }
+  // An address list keeps every local Unix entry and drops remote or malformed ones.
+  for (const [bus, kept] of [
+    [
+      "unix:path=/run/user/1000/bus;unix:abstract=/tmp/fallback",
+      "unix:path=/run/user/1000/bus;unix:abstract=/tmp/fallback",
+    ],
+    ["unix:path=/tmp/bus;tcp:host=remote", "unix:path=/tmp/bus"],
+    ["tcp:host=remote;unix:path=/tmp/invalid%xx;unix:path=/tmp/bus", "unix:path=/tmp/bus"],
+  ]) {
+    assert.equal(
+      secretServiceAuthorityEnvironment({ DBUS_SESSION_BUS_ADDRESS: bus }).DBUS_SESSION_BUS_ADDRESS,
+      kept,
     );
   }
   for (const dir of ["relative", "/run/../tmp", "/tmp/bad\n"]) {
