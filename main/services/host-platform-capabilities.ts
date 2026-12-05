@@ -2,7 +2,11 @@ export interface HostPlatformCapabilities {
   platform: "darwin" | "linux" | "other";
   bots: boolean;
   computerUse: boolean;
-  /** A macOS VM per Bot: Apple silicon only, as Virtualization.framework requires. */
+  /**
+   * Linux (Debian 13 + XFCE) Bot computers in Lume: Apple silicon only, as
+   * Virtualization.framework requires; Set up also refuses macOS before 14.
+   * There are no macOS Bot computer VMs.
+   */
   botComputers: boolean;
   appleFoundationModels: boolean;
   accessibilityPaste: boolean;

@@ -9,7 +9,7 @@
 // from a phone the Mac's window comes forward on the Bot's chat first, whose
 // panel then shows the held tab (`bot-browser-tab.tsx`). A sign-in on the
 // Bot's computer takes the computer over for the person and opens the site in
-// Safari there (`bot-computer-handoff.ts`); the window brings the Computer
+// Chromium there (`bot-computer-handoff.ts`); the window brings the Computer
 // tab forward.
 
 import { logger, shell } from "../../platform.js";

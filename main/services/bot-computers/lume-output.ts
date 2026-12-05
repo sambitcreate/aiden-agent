@@ -2,11 +2,12 @@ import { isIP } from "node:net";
 
 /**
  * What Aiden reads from `lume get --format json` and `lume ls --format json`.
- * Lume 0.6.1 prints a pretty JSON array of `VMDetails` (src/VM/VMDetails.swift)
+ * Lume 0.8.0 prints a pretty JSON array of `VMDetails` (src/VM/VMDetails.swift)
  * and its logger may print `[timestamp] LEVEL: …` lines to stdout first.
  */
 export interface LumeVmInfo {
   name: string;
+  os?: "macOS" | "linux";
   state: "stopped" | "running" | "provisioning" | "unknown";
   ip?: string;
   vnc?: { host: string; port: number };
@@ -50,11 +51,9 @@ function parseVnc(value: unknown): LumeVmInfo["vnc"] {
 }
 
 function parseEntry(value: unknown): LumeVmInfo {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Lume VM details were not an object.");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Lume VM details were not an object.");
   const entry = value as Record<string, unknown>;
-  if (typeof entry.name !== "string" || entry.name.length === 0)
-    throw new Error("Lume VM details had no name.");
+  if (typeof entry.name !== "string" || entry.name.length === 0) throw new Error("Lume VM details had no name.");
   const status = typeof entry.status === "string" ? entry.status : "";
   let state: LumeVmInfo["state"] = "unknown";
   let stale = false;
@@ -65,18 +64,18 @@ function parseEntry(value: unknown): LumeVmInfo {
     stale = true;
   }
   const info: LumeVmInfo = { name: entry.name, state };
+  if (typeof entry.os === "string") {
+    const normalizedOs = entry.os.trim().toLowerCase();
+    if (normalizedOs === "macos") info.os = "macOS";
+    else if (normalizedOs === "linux") info.os = "linux";
+  }
   if (stale) info.stale = true;
   if (typeof entry.ipAddress === "string" && isIP(entry.ipAddress)) info.ip = entry.ipAddress;
   if (typeof entry.sshAvailable === "boolean") info.sshAvailable = entry.sshAvailable;
   const vnc = parseVnc(entry.vncUrl);
   if (vnc) info.vnc = vnc;
   const disk = entry.diskSize as { allocated?: unknown } | undefined;
-  if (
-    disk &&
-    typeof disk.allocated === "number" &&
-    Number.isSafeInteger(disk.allocated) &&
-    disk.allocated >= 0
-  ) {
+  if (disk && typeof disk.allocated === "number" && Number.isSafeInteger(disk.allocated) && disk.allocated >= 0) {
     info.diskAllocatedBytes = disk.allocated;
   }
   return info;
@@ -97,12 +96,17 @@ export function parseLumeVmInfo(stdout: string): LumeVmInfo {
   return parseEntry(entries[0]);
 }
 
-export type LumeErrorKind = "vm_limit" | "not_found" | "stale" | "not_running" | "other";
+export type LumeErrorKind = "vm_limit" | "low_disk" | "not_found" | "stale" | "not_running" | "other";
 
 /**
- * Map Lume's diagnostics to what Aiden does next. The VM-limit text comes from
- * Virtualization.framework (VZErrorDomain code 6, `virtualMachineLimitExceeded`)
- * and is assumed until recorded on the owner Mac.
+ * Map Lume's diagnostics to what Aiden does next.
+ * - `vm_limit`: Virtualization.framework (`VZErrorDomain` code 6,
+ *   `virtualMachineLimitExceeded`, and macOS's active-VM limit text) plus
+ *   Lume 0.7.0+'s own macOS guest limit refusal (`host limit of N running
+ *   macOS guests reached`).
+ * - `low_disk`: Lume 0.7.1+'s `VMError.insufficientHostSpace`
+ *   (`Not enough free space on host volume…`) plus a defensive match for
+ *   `DiskResizeError.insufficientHostSpace` (`Not enough host free space…`).
  */
 export function classifyLumeError(stderr: string, exitCode: number | null): LumeErrorKind {
   if (exitCode === 0) return "other";
@@ -111,16 +115,17 @@ export function classifyLumeError(stderr: string, exitCode: number | null): Lume
     /VZErrorDomain\W+Code=6\b/u.test(text) ||
     /virtual machines? exceeds? the limit/iu.test(text) ||
     /maximum supported number of active virtual machines/iu.test(text) ||
-    /virtualMachineLimitExceeded/u.test(text)
+    /virtualMachineLimitExceeded/u.test(text) ||
+    /host limit of \d+ running macOS guests reached/iu.test(text)
   ) {
     return "vm_limit";
   }
-  if (/Virtual machine not found\b/u.test(text) || /\bVM '[^'\n]*' not found\b/u.test(text))
-    return "not_found";
-  if (/still being provisioned/iu.test(text) || /provisioning \(stale\)/u.test(text))
-    return "stale";
-  if (/Virtual machine not running\b/u.test(text) || /\bis not running\b/iu.test(text))
-    return "not_running";
+  if (/Not enough free space on host volume\b/iu.test(text) || /Not enough host free space\b/iu.test(text)) {
+    return "low_disk";
+  }
+  if (/Virtual machine not found\b/u.test(text) || /\bVM '[^'\n]*' not found\b/u.test(text)) return "not_found";
+  if (/still being provisioned/iu.test(text) || /provisioning \(stale\)/u.test(text)) return "stale";
+  if (/Virtual machine not running\b/u.test(text) || /\bis not running\b/iu.test(text)) return "not_running";
   return "other";
 }
 

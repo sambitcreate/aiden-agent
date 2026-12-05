@@ -1,7 +1,7 @@
 // Redesigned Activity overview inside the Bot side panel:
 // 1. Suggested routine card (with Hide) when the Bot has no routines yet.
 // 2. Routines card with inline enable/disable Switches and click-to-edit.
-// 3. Computer preview card (macOS Apple Silicon when the Bot has a computer)
+// 3. Computer preview card (Apple silicon Macs, when the Bot has a Linux computer)
 //    with a compact sleeping/active Bot thumbnail; clicking opens the Computer view
 //    (and starts it if stopped — never starts automatically).
 // 4. Browser card when the Bot's browser has open tabs.
@@ -97,6 +97,8 @@ export function botComputerOverviewStatus(computer: BotComputerStatus): string {
       return "Asleep";
     case "running":
       if (computer.controller === "person") return "You’re using it";
+      // On a shared computer another Bot may hold the turn; this Bot waits in line.
+      if (computer.queuePosition !== undefined) return `Waiting its turn (#${computer.queuePosition})`;
       return computer.activity?.trim() || "Running";
     case "starting":
     case "waiting_for_slot":
@@ -485,7 +487,8 @@ function ComputerOverviewSection({
   const headingId = React.useId();
   const statusId = React.useId();
   const status = botComputerOverviewStatus(computer);
-  const title = `${bot.name}’s computer`;
+  // A shared computer is named for itself, not for this Bot.
+  const title = computer.shared ? computer.computerName : `${bot.name}’s computer`;
   return (
     <section aria-labelledby={headingId}>
       <SectionHeader id={headingId} title="Computer" />

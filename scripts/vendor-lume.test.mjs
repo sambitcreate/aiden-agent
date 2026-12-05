@@ -303,7 +303,7 @@ test("vendored Lume validation requires the bundle identity, the deep upstream s
     false,
   );
 
-  const otherVersion = recordingRunner({ version: "0.6.2" });
+  const otherVersion = recordingRunner({ version: "0.8.1" });
   assert.equal(await validateVendoredLume(app, otherVersion.runner, pinnedHash), false);
 });
 

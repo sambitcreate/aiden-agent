@@ -27,6 +27,7 @@
     "resources/aiden-help/manifest.json",
     "resources/bot-computers/lume-artifact.json",
     "resources/computer-use/cua-driver-artifact.json",
+    "resources/computer-use/cua-driver-linux-arm64-artifact.json",
     "docs/research/experiments/task-quality-fixtures/**",
     "main/services/design-canvas/app-server/fixtures/**",
     "scripts/pullfrog-runtime-preload.mjs",
