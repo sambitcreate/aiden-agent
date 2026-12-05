@@ -92,7 +92,11 @@ test("preflight registration makes stop reach the exact runtime hook", async () 
   assert.equal(result.changed, true);
   assert.equal(result.snapshot.state, "stopped");
   assert.equal(stopped, 1);
-  const afterStop = await controls.executeForDocument(scope, { version: 2, action: "status", runId: "run-one" });
+  const afterStop = await controls.executeForDocument(scope, {
+    version: 2,
+    action: "status",
+    runId: "run-one",
+  });
   assert.equal(afterStop.action, "status");
   if (afterStop.action !== "status") return;
   assert.equal(afterStop.snapshot.state, "stopped");

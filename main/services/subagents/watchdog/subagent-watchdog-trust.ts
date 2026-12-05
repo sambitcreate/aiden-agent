@@ -36,9 +36,11 @@ export const WATCHDOG_GUIDANCE_CANDIDATE_PATHS: readonly SubagentWatchdogRelativ
 
 // Reject NUL, C0/C1 control chars (except \t, \n, \r), and bidi overrides.
 /* eslint-disable no-control-regex */
-const DISALLOWED_WATCHDOG_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const DISALLOWED_WATCHDOG_CHARS =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 /* eslint-enable no-control-regex */
-const ENVELOPE_BREAKOUT_PATTERN = /<\/?(?:aiden_|trusted_watchdog_guidance|child_task|changed_files|lsp_diagnostics|recent_work)\b/iu;
+const ENVELOPE_BREAKOUT_PATTERN =
+  /<\/?(?:aiden_|trusted_watchdog_guidance|child_task|changed_files|lsp_diagnostics|recent_work)\b/iu;
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -358,9 +360,7 @@ export function createSubagentWatchdogService(
 
   const registerProtectedRoots = (): void => {
     const profileDir = input.profileRoot();
-    addProtectedAgentConfigRoots([
-      path.join(profileDir, WATCHDOG_GUIDANCE_TRUST_FILENAME),
-    ]);
+    addProtectedAgentConfigRoots([path.join(profileDir, WATCHDOG_GUIDANCE_TRUST_FILENAME)]);
   };
   registerProtectedRoots();
 
@@ -500,7 +500,9 @@ export function createSubagentWatchdogService(
       if (!ws?.folderPath) {
         throw new Error("WATCHDOG.md revocation requires a valid configured workspace.");
       }
-      const canonicalRoot = await fs.realpath(ws.folderPath).catch(() => path.resolve(ws.folderPath));
+      const canonicalRoot = await fs
+        .realpath(ws.folderPath)
+        .catch(() => path.resolve(ws.folderPath));
       await trustStore.revoke({
         canonicalWorkspaceRoot: canonicalRoot,
         relativePath: request.relativePath,

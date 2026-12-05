@@ -230,8 +230,17 @@ test("buildSubagentWorkflowTrees groups WorkflowNode -> LaneNode[] -> StageNode[
     }),
   );
 
-  const partitioned = buildSubagentWorkflowTrees([wfStage2, standalone, wfLaneB, wfStage0, wfStage1]);
-  assert.deepEqual(partitioned.standaloneRuns.map((r) => r.runId), ["standalone-1"]);
+  const partitioned = buildSubagentWorkflowTrees([
+    wfStage2,
+    standalone,
+    wfLaneB,
+    wfStage0,
+    wfStage1,
+  ]);
+  assert.deepEqual(
+    partitioned.standaloneRuns.map((r) => r.runId),
+    ["standalone-1"],
+  );
   assert.equal(partitioned.workflows.length, 1);
   const wf = partitioned.workflows[0]!;
   assert.equal(wf.workflowId, "wf-release");
@@ -240,14 +249,20 @@ test("buildSubagentWorkflowTrees groups WorkflowNode -> LaneNode[] -> StageNode[
   assert.equal(wf.blockedLanes, 1);
   assert.equal(wf.totalStages, 4);
   assert.equal(wf.completedStages, 1);
-  assert.deepEqual(wf.lanes.map((l) => l.laneId), ["lane-api", "lane-ui"]);
+  assert.deepEqual(
+    wf.lanes.map((l) => l.laneId),
+    ["lane-api", "lane-ui"],
+  );
 
   const laneApi = wf.lanes[0]!;
   assert.equal(laneApi.status, "blocked");
   assert.equal(laneApi.currentStageNumber, 2);
   assert.equal(laneApi.stageCount, 3);
   assert.equal(laneApi.blockedByStageKey, "review");
-  assert.deepEqual(laneApi.stages.map((s) => s.stageKey), ["implement", "review", "fix"]);
+  assert.deepEqual(
+    laneApi.stages.map((s) => s.stageKey),
+    ["implement", "review", "fix"],
+  );
   assert.equal(laneApi.stages[2]!.status, "skipped");
 
   const laneUi = wf.lanes[1]!;

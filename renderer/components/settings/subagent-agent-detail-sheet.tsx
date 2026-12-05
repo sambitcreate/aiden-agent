@@ -354,8 +354,7 @@ export function SubagentAgentDetailSheet({
       toast.success("Restored refinement snapshot.", {
         action: {
           label: "Undo",
-          onClick: () =>
-            void undoRefinementChange(rolled.previousText, rolled.previousRevisionId),
+          onClick: () => void undoRefinementChange(rolled.previousText, rolled.previousRevisionId),
         },
       });
     } catch (error) {
@@ -413,7 +412,8 @@ export function SubagentAgentDetailSheet({
             {memory && !memory.enabled ? (
               <div className="px-4 py-3">
                 <Callout color="warning">
-                  Per-agent memory is disabled for this launch (`AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED=0`).
+                  Per-agent memory is disabled for this launch
+                  (`AIDEN_SUBAGENT_AGENT_MEMORY_ENABLED=0`).
                 </Callout>
               </div>
             ) : null}
@@ -421,7 +421,8 @@ export function SubagentAgentDetailSheet({
             {memory && !memory.readable ? (
               <div className="px-4 py-3">
                 <Callout color="red">
-                  This agent&apos;s MEMORY.md is unreadable ({memory.unreadableReason ?? "corrupted"}). Clear memory to reset it.
+                  This agent&apos;s MEMORY.md is unreadable (
+                  {memory.unreadableReason ?? "corrupted"}). Clear memory to reset it.
                 </Callout>
               </div>
             ) : null}
@@ -510,10 +511,7 @@ export function SubagentAgentDetailSheet({
             {memory?.entries.map((entry) => {
               const isEditing = editingEntryId === entry.id;
               return (
-                <div
-                  key={entry.id}
-                  className="flex flex-col gap-2 px-4 py-3"
-                >
+                <div key={entry.id} className="flex flex-col gap-2 px-4 py-3">
                   {isEditing ? (
                     <div className="flex flex-col gap-2">
                       <Input
@@ -584,7 +582,8 @@ export function SubagentAgentDetailSheet({
             {refinement && !refinement.enabled ? (
               <div className="px-4 py-3">
                 <Callout color="warning">
-                  Refinement overlays are disabled for this launch (`AIDEN_SUBAGENT_REFINEMENTS_ENABLED=0`).
+                  Refinement overlays are disabled for this launch
+                  (`AIDEN_SUBAGENT_REFINEMENTS_ENABLED=0`).
                 </Callout>
               </div>
             ) : null}
@@ -592,7 +591,8 @@ export function SubagentAgentDetailSheet({
             {refinement && !refinement.readable ? (
               <div className="px-4 py-3">
                 <Callout color="red">
-                  Stored refinement overlay failed validation ({refinement.unreadableReason ?? "unreadable"}) and is not injected.
+                  Stored refinement overlay failed validation (
+                  {refinement.unreadableReason ?? "unreadable"}) and is not injected.
                 </Callout>
               </div>
             ) : null}
@@ -653,9 +653,7 @@ export function SubagentAgentDetailSheet({
                     </pre>
                   </div>
                   <div className="flex flex-col gap-1 rounded-lg bg-fill-2 p-3">
-                    <Text variant="small-strong">
-                      After (proposed overlay)
-                    </Text>
+                    <Text variant="small-strong">After (proposed overlay)</Text>
                     <pre className="m-0 whitespace-pre-wrap break-words font-mono text-xs">
                       {proposal.proposedText}
                     </pre>
@@ -683,9 +681,7 @@ export function SubagentAgentDetailSheet({
             ) : null}
 
             <div className="flex flex-col gap-2 px-4 py-3">
-              <Text variant="small-strong">
-                Active overlay
-              </Text>
+              <Text variant="small-strong">Active overlay</Text>
               {refinement?.activeText ? (
                 <pre className="m-0 whitespace-pre-wrap break-words rounded-lg bg-fill-2 p-3 font-mono text-xs">
                   {refinement.activeText}

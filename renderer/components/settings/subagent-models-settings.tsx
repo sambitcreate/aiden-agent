@@ -45,7 +45,11 @@ const BUILTIN_ROLES = [
   { id: "scout", label: "Scout", description: "Fast read-only exploration and search." },
   { id: "planner", label: "Planner", description: "Architecture analysis and step-by-step plans." },
   { id: "reviewer", label: "Reviewer", description: "Code review and independent verification." },
-  { id: "implementer", label: "Implementer", description: "Scoped code edits and shell verification." },
+  {
+    id: "implementer",
+    label: "Implementer",
+    description: "Scoped code edits and shell verification.",
+  },
 ] as const;
 
 type BuiltinRoleKey = (typeof BUILTIN_ROLES)[number]["id"];
@@ -79,9 +83,7 @@ function cleanOverride(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
-function normalizeForSave(
-  draft: SubagentModelSettings | undefined,
-): SubagentModelSettings | null {
+function normalizeForSave(draft: SubagentModelSettings | undefined): SubagentModelSettings | null {
   if (!draft) return null;
   const next: SubagentModelSettings = {};
   if (draft.defaultModel) next.defaultModel = draft.defaultModel;
@@ -108,9 +110,7 @@ function normalizeForSave(
     if (Object.keys(customAgents).length > 0) next.customAgents = customAgents;
   }
   if (draft.modelScope) {
-    const patterns = (draft.modelScope.patterns ?? [])
-      .map((item) => item.trim())
-      .filter(Boolean);
+    const patterns = (draft.modelScope.patterns ?? []).map((item) => item.trim()).filter(Boolean);
     const scope: SubagentModelScopeSetting = {
       mode: draft.modelScope.mode,
       ...(patterns.length > 0 ? { patterns } : {}),
@@ -194,11 +194,7 @@ export function SubagentModelsSettings(): React.ReactElement {
   );
 
   const commit = React.useCallback(
-    async (
-      nextDraft: SubagentModelSettings | undefined,
-      description: string,
-      allowUndo = true,
-    ) => {
+    async (nextDraft: SubagentModelSettings | undefined, description: string, allowUndo = true) => {
       const previousSettings = queryClient.getQueryData<AppSettings>(queryKeys.settings);
       const previousSubagentModels = previousSettings?.subagentModels;
       const payload = normalizeForSave(nextDraft);
@@ -220,11 +216,7 @@ export function SubagentModelsSettings(): React.ReactElement {
             action: {
               label: "Undo",
               onClick: () => {
-                void commit(
-                  previousSubagentModels,
-                  "Reverted subagent model settings.",
-                  false,
-                );
+                void commit(previousSubagentModels, "Reverted subagent model settings.", false);
               },
             },
           });
@@ -267,13 +259,18 @@ export function SubagentModelsSettings(): React.ReactElement {
     else delete next.allowCostlierModels;
     void commit(
       next,
-      checked ? "Allowed costlier models for subagents." : "Restricted subagents from costlier models.",
+      checked
+        ? "Allowed costlier models for subagents."
+        : "Restricted subagents from costlier models.",
     );
   };
 
   const updateRoleOverride = (
     role: BuiltinRoleKey,
-    patch: Omit<Partial<SubagentModelRoleSetting>, "model" | "effort"> & { model?: string | null; effort?: GenerationThinkingLevel | null },
+    patch: Omit<Partial<SubagentModelRoleSetting>, "model" | "effort"> & {
+      model?: string | null;
+      effort?: GenerationThinkingLevel | null;
+    },
   ) => {
     const existing = current.roles?.[role] ?? {};
     const merged: SubagentModelRoleSetting = {
@@ -302,7 +299,10 @@ export function SubagentModelsSettings(): React.ReactElement {
 
   const updateCustomAgentOverride = (
     agentName: string,
-    patch: Omit<Partial<SubagentModelRoleSetting>, "model" | "effort"> & { model?: string | null; effort?: GenerationThinkingLevel | null },
+    patch: Omit<Partial<SubagentModelRoleSetting>, "model" | "effort"> & {
+      model?: string | null;
+      effort?: GenerationThinkingLevel | null;
+    },
   ) => {
     const existing = current.customAgents?.[agentName] ?? {};
     const merged: SubagentModelRoleSetting = {
@@ -343,7 +343,9 @@ export function SubagentModelsSettings(): React.ReactElement {
     }
     void commit(
       next,
-      mode === "all" ? "Allowed all connected models for subagents." : "Limited subagents to matching model patterns.",
+      mode === "all"
+        ? "Allowed all connected models for subagents."
+        : "Limited subagents to matching model patterns.",
     );
   };
 
@@ -400,7 +402,9 @@ export function SubagentModelsSettings(): React.ReactElement {
     };
     void commit(
       next,
-      strict ? "Enabled strict model scope enforcement." : "Disabled strict model scope enforcement.",
+      strict
+        ? "Enabled strict model scope enforcement."
+        : "Disabled strict model scope enforcement.",
     );
   };
 
@@ -410,7 +414,9 @@ export function SubagentModelsSettings(): React.ReactElement {
     else next.verifyResponseModel = false;
     void commit(
       next,
-      enabled ? "Enabled response model ID verification." : "Disabled response model ID verification.",
+      enabled
+        ? "Enabled response model ID verification."
+        : "Disabled response model ID verification.",
     );
   };
 
@@ -472,7 +478,9 @@ export function SubagentModelsSettings(): React.ReactElement {
   const advancedSummary = [
     verifyEnabled ? "Verification on" : "Verification off",
     autoResumeEnabled ? "Auto-resume on" : "Auto-resume off",
-    aliases.length > 0 ? `${aliases.length} alias ${aliases.length === 1 ? "rule" : "rules"}` : null,
+    aliases.length > 0
+      ? `${aliases.length} alias ${aliases.length === 1 ? "rule" : "rules"}`
+      : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -585,10 +593,7 @@ export function SubagentModelsSettings(): React.ReactElement {
                   value={selectedEffort}
                   onValueChange={(value) =>
                     updateRoleOverride(role.id, {
-                      effort:
-                        value === "__inherit__"
-                          ? null
-                          : (value as GenerationThinkingLevel),
+                      effort: value === "__inherit__" ? null : (value as GenerationThinkingLevel),
                     })
                   }
                   disabled={saving}
@@ -608,9 +613,7 @@ export function SubagentModelsSettings(): React.ReactElement {
                   <Switch
                     aria-label={`Lock ${role.label} model`}
                     checked={override?.locked === true}
-                    onCheckedChange={(checked) =>
-                      updateRoleOverride(role.id, { locked: checked })
-                    }
+                    onCheckedChange={(checked) => updateRoleOverride(role.id, { locked: checked })}
                     disabled={saving}
                   />
                   <span>Lock</span>
@@ -665,10 +668,7 @@ export function SubagentModelsSettings(): React.ReactElement {
                   value={selectedEffort}
                   onValueChange={(value) =>
                     updateCustomAgentOverride(agent.name, {
-                      effort:
-                        value === "__inherit__"
-                          ? null
-                          : (value as GenerationThinkingLevel),
+                      effort: value === "__inherit__" ? null : (value as GenerationThinkingLevel),
                     })
                   }
                   disabled={saving}
@@ -740,7 +740,8 @@ export function SubagentModelsSettings(): React.ReactElement {
             <span className="flex flex-col gap-1">
               <Text>Only matching patterns</Text>
               <Text as="span" variant="small" color="secondary">
-                Limit subagents to explicit model globs (such as anthropic/claude-*), “inherit”, or “slider”.
+                Limit subagents to explicit model globs (such as anthropic/claude-*), “inherit”, or
+                “slider”.
               </Text>
             </span>
           </label>
@@ -870,7 +871,9 @@ export function SubagentModelsSettings(): React.ReactElement {
           <div className="flex flex-col gap-1">
             <Text variant="strong">Model response aliases</Text>
             <Text variant="small" color="secondary">
-              Exact, case-sensitive provider response IDs accepted for a requested provider/model (for dated snapshots or proxy mappings). Wildcards and regex are never used, and aliases stay local to this device.
+              Exact, case-sensitive provider response IDs accepted for a requested provider/model
+              (for dated snapshots or proxy mappings). Wildcards and regex are never used, and
+              aliases stay local to this device.
             </Text>
           </div>
 

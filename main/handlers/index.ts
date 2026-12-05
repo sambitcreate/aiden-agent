@@ -117,10 +117,7 @@ const CHAT_HISTORY_CHANNELS = [
   "chats:abandonTurn",
 ] as const;
 
-const DESIGN_WINDOW_CHANNELS = [
-  "app:widenForDesign",
-  "app:designWindowCanWiden",
-] as const;
+const DESIGN_WINDOW_CHANNELS = ["app:widenForDesign", "app:designWindowCanWiden"] as const;
 
 const CHAT_PENDING_ATTENTION_CHANNELS = [
   "chats:pendingAttention",
@@ -306,18 +303,11 @@ const TERMINAL_CHANNELS = [
   "terminal:foregroundCommand",
 ] as const;
 
-const TITLE_PROVIDER_CHANNELS = [
-  "titleProviders:status",
-  "titleProviders:refresh",
-] as const;
+const TITLE_PROVIDER_CHANNELS = ["titleProviders:status", "titleProviders:refresh"] as const;
 
 const USAGE_CHANNELS = ["usage:summary"] as const;
 
-const PROFILE_CHANNELS = [
-  "profile:get",
-  "profile:setName",
-  "profile:shareImage",
-] as const;
+const PROFILE_CHANNELS = ["profile:get", "profile:setName", "profile:shareImage"] as const;
 
 const COMPUTER_USE_CHANNELS = [
   "computerUse:status",
@@ -346,10 +336,7 @@ const IMAGE_GENERATION_CHANNELS = [
   "imageGeneration:fetchModels",
 ] as const;
 
-const USAGE_LIMIT_CHANNELS = [
-  "usageLimits:list",
-  "usageLimits:retryNow",
-] as const;
+const USAGE_LIMIT_CHANNELS = ["usageLimits:list", "usageLimits:retryNow"] as const;
 
 const SPENDING_CHANNELS = [
   "spending:status",
@@ -429,11 +416,7 @@ const SCHEDULED_TASK_CHANNELS = [
   "schedule:settings",
 ] as const;
 
-const SHORTCUT_CHANNELS = [
-  "shortcut:get",
-  "shortcut:set-recording",
-  "shortcut:set",
-] as const;
+const SHORTCUT_CHANNELS = ["shortcut:get", "shortcut:set-recording", "shortcut:set"] as const;
 
 const TELEGRAM_CHANNELS = [
   "telegram:get",
@@ -567,11 +550,7 @@ const LOCAL_RUN_CHANNELS = [
   "runs:settledLocal",
 ] as const;
 
-const BTW_CHANNELS = [
-  "chats:btwStart",
-  "chats:btwCancel",
-  "chats:btwClear",
-] as const;
+const BTW_CHANNELS = ["chats:btwStart", "chats:btwCancel", "chats:btwClear"] as const;
 
 const FOLLOW_THROUGH_CHANNELS = [
   "chats:followThrough",
@@ -878,20 +857,29 @@ export function registerHandlers(
           chatVisual: async (chatId, messageId, visualId) => {
             const chat = await chatStore.get(chatId);
             if (!chat) return null;
-            const message = chat.messages.find((entry) => entry.id === messageId && entry.role === "assistant");
+            const message = chat.messages.find(
+              (entry) => entry.id === messageId && entry.role === "assistant",
+            );
             return { chat, visual: message?.uiVisuals?.find((visual) => visual.id === visualId) };
           },
           files: workspaceArtifactFiles,
           owner: (event) => {
-            const owner = rendererDocumentOwner(event as IpcMainInvokeEvent, () => new Error("Artifacts need the active window."));
+            const owner = rendererDocumentOwner(
+              event as IpcMainInvokeEvent,
+              () => new Error("Artifacts need the active window."),
+            );
             return `${owner.id}:${owner.documentId}`;
           },
           runner: workspaceArtifactRunner,
           runInWorkspace: (event, workspaceId, operation) =>
             workspaceEnvironmentApplicationService.run(
-              rendererDocumentOwner(event as IpcMainInvokeEvent, () => new Error("Artifacts need the active window.")),
+              rendererDocumentOwner(
+                event as IpcMainInvokeEvent,
+                () => new Error("Artifacts need the active window."),
+              ),
               workspaceId,
-              ({ folderPath, workspace }, signal) => operation({ folderPath, permission: workspace.permission }, signal),
+              ({ folderPath, workspace }, signal) =>
+                operation({ folderPath, permission: workspace.permission }, signal),
             ),
         });
     }),
@@ -1040,8 +1028,13 @@ export function registerHandlers(
       return () => registerDictationHandlers();
     }),
     registerLazyIpcGroup("dictation-history", DICTATION_HISTORY_CHANNELS, async () => {
-      const [{ registerDictationHistoryHandlers }, { dictationHistory, retryDictationHistoryEntry }] =
-        await Promise.all([import("./dictation-history.js"), import("../services/dictation-history.js")]);
+      const [
+        { registerDictationHistoryHandlers },
+        { dictationHistory, retryDictationHistoryEntry },
+      ] = await Promise.all([
+        import("./dictation-history.js"),
+        import("../services/dictation-history.js"),
+      ]);
       return () =>
         registerDictationHistoryHandlers<IpcMainInvokeEvent>({
           handle: handleIpc,
@@ -1090,25 +1083,29 @@ export function registerHandlers(
           },
         });
     }),
-    registerLazyIpcGroup("subagent-memory-refinements", SUBAGENT_MEMORY_REFINEMENT_CHANNELS, async () => {
-      const [
-        { registerSubagentMemoryRefinementHandlers },
-        { getSubagentMemoryRefinementsService },
-      ] = await Promise.all([
-        import("./subagent-memory-refinements.js"),
-        import("../services/subagents/subagent-memory-refinements-main.js"),
-      ]);
-      return () =>
-        registerSubagentMemoryRefinementHandlers({
-          handle: handleIpc,
-          service: getSubagentMemoryRefinementsService,
-          requireSender: (event) => {
-            const inactive = () => new Error("Subagent settings need the active window.");
-            if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
-            rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
-          },
-        });
-    }),
+    registerLazyIpcGroup(
+      "subagent-memory-refinements",
+      SUBAGENT_MEMORY_REFINEMENT_CHANNELS,
+      async () => {
+        const [
+          { registerSubagentMemoryRefinementHandlers },
+          { getSubagentMemoryRefinementsService },
+        ] = await Promise.all([
+          import("./subagent-memory-refinements.js"),
+          import("../services/subagents/subagent-memory-refinements-main.js"),
+        ]);
+        return () =>
+          registerSubagentMemoryRefinementHandlers({
+            handle: handleIpc,
+            service: getSubagentMemoryRefinementsService,
+            requireSender: (event) => {
+              const inactive = () => new Error("Subagent settings need the active window.");
+              if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
+              rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+            },
+          });
+      },
+    ),
     registerLazyIpcGroup("subagent-watchdog", SUBAGENT_WATCHDOG_CHANNELS, async () => {
       const [{ registerSubagentWatchdogHandlers }, { getSubagentWatchdogService }] =
         await Promise.all([
@@ -1134,7 +1131,8 @@ export function registerHandlers(
       const { registerAidenRemoteHandlers } = await import("./aiden-remote.js");
       return () =>
         registerAidenRemoteHandlers({
-          beforeEnable: () => loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: devicesEnabled() }),
+          beforeEnable: () =>
+            loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: devicesEnabled() }),
         });
     }),
     registerLazyIpcGroup("aiden-mcp", AIDEN_MCP_CHANNELS, async () => {
@@ -1154,7 +1152,9 @@ export function registerHandlers(
       ]);
       return () =>
         registerAidenMcpHandlers<IpcMainInvokeEvent>({
-          owner: mainWindowOwner("Apps using Aiden can be changed only from the active Aiden window."),
+          owner: mainWindowOwner(
+            "Apps using Aiden can be changed only from the active Aiden window.",
+          ),
           handle: handleIpc,
           service: {
             status: aidenMcpServerStatus,
@@ -1247,7 +1247,14 @@ export function registerHandlers(
     registerLazyIpcGroup("goals", GOAL_CHANNELS, async () => {
       const [
         { registerGoalHandlers },
-        { declineGoalWindowRound, goalLoop, goalProposals, reportGoalWindowView, startGoalLoop, startGoalWindowRound },
+        {
+          declineGoalWindowRound,
+          goalLoop,
+          goalProposals,
+          reportGoalWindowView,
+          startGoalLoop,
+          startGoalWindowRound,
+        },
         { chatGenerationOwner },
       ] = await Promise.all([
         import("./goals.js"),
@@ -1282,7 +1289,11 @@ export function registerHandlers(
               );
             },
             start: (event, token, streamId) =>
-              startGoalWindowRound(chatGenerationOwner(event as IpcMainInvokeEvent), token, streamId),
+              startGoalWindowRound(
+                chatGenerationOwner(event as IpcMainInvokeEvent),
+                token,
+                streamId,
+              ),
             decline: (event, token) => {
               const owner = rendererDocumentOwner(
                 event as IpcMainInvokeEvent,

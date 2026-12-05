@@ -426,7 +426,10 @@ test("floating Quick Chat events accept allowlisted enums/booleans and drop inva
 
 test("subagent background launch and management events enforce closed enums and strip free text", () => {
   const { core, sent } = harness();
-  assert.equal(core.track("subagent_launched", { role: "implementer", execution: "background" }), true);
+  assert.equal(
+    core.track("subagent_launched", { role: "implementer", execution: "background" }),
+    true,
+  );
   assert.equal(core.track("subagent_managed", { action: "detach" }), true);
   assert.equal(
     (core.track as (event: string, props: Record<string, unknown>) => boolean)("subagent_managed", {

@@ -518,10 +518,7 @@ export function createSubagentMcpMutationBrokerV2(
         authority.execution === "background"
           ? SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS
           : SUBAGENT_MCP_MUTATION_APPROVAL_WINDOW_MS;
-      const expiresAt = Math.min(
-        authority.expiresAt,
-        now() + approvalWindowMs,
-      );
+      const expiresAt = Math.min(authority.expiresAt, now() + approvalWindowMs);
       if (typeof priorUnknownEffect !== "boolean") {
         throw new Error("Prior MCP mutation outcome lookup was invalid.");
       }

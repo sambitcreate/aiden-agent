@@ -276,13 +276,7 @@ test("a settled turn with active background runs renders Working in the backgrou
     role: "scout",
     activity: "Inspecting files",
   });
-  render(
-    <SubagentChips
-      runs={[bgRun]}
-      postTurn
-      onOpen={() => undefined}
-    />,
-  );
+  render(<SubagentChips runs={[bgRun]} postTurn onOpen={() => undefined} />);
   const toggle = screen.getByRole("button", {
     name: "Working in the background: 1 scout. 1 running.",
   });

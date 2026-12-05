@@ -965,7 +965,11 @@ test("Slice A4 inline SubagentEscalationCard renders helper question options & c
 
   const card = document.querySelector("[data-testid='subagent-escalation-card']");
   assert.ok(card, "renders inline escalation card");
-  assert.equal(document.querySelector("[data-subagent-helper-approval]"), null, "never mixes with tool approval card");
+  assert.equal(
+    document.querySelector("[data-subagent-helper-approval]"),
+    null,
+    "never mixes with tool approval card",
+  );
   assert.match(card.textContent ?? "", /Should I target staging or production\?/u);
 
   // Clicking a quick-choice option pill submits that option directly.
@@ -975,7 +979,9 @@ test("Slice A4 inline SubagentEscalationCard renders helper question options & c
   assert.deepEqual(answers, [{ escalationId: "esc-ui-1", reply: "Target staging" }]);
 
   // Submitting a custom free-form reply also works.
-  const input = within(card as HTMLElement).getByLabelText("Reply to Migration helper") as HTMLInputElement;
+  const input = within(card as HTMLElement).getByLabelText(
+    "Reply to Migration helper",
+  ) as HTMLInputElement;
   fireEvent.change(input, { target: { value: "Run dry-run first" } });
   await act(async () => {
     fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Reply" }));

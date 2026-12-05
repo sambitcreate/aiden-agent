@@ -28,14 +28,11 @@ export const LSP_SUPPORTED_EXTENSIONS: ReadonlySet<string> = new Set([
   ".cts",
 ]);
 
-const FORBIDDEN_PATH_SEGMENTS: ReadonlySet<string> = new Set([
-  ".git",
-  ".aiden",
-  "node_modules",
-]);
+const FORBIDDEN_PATH_SEGMENTS: ReadonlySet<string> = new Set([".git", ".aiden", "node_modules"]);
 
 /* eslint-disable no-control-regex */
-const DISALLOWED_CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
+const DISALLOWED_CONTROL_OR_BIDI =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
 /* eslint-enable no-control-regex */
 const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:/u;
 
@@ -273,14 +270,8 @@ export class SubagentDiagnosticLedger {
   private readonly findings: SubagentLspFinding[] = [];
 
   constructor(options: SubagentDiagnosticLedgerOptions = {}) {
-    this.maxPerFile = Math.max(
-      1,
-      Math.floor(options.maxPerFile ?? MAX_LSP_DIAGNOSTICS_PER_FILE),
-    );
-    this.maxTotal = Math.max(
-      1,
-      Math.floor(options.maxTotal ?? MAX_LSP_DIAGNOSTICS_TOTAL),
-    );
+    this.maxPerFile = Math.max(1, Math.floor(options.maxPerFile ?? MAX_LSP_DIAGNOSTICS_PER_FILE));
+    this.maxTotal = Math.max(1, Math.floor(options.maxTotal ?? MAX_LSP_DIAGNOSTICS_TOTAL));
   }
 
   get baselineSize(): number {

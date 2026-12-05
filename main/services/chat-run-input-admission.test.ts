@@ -689,17 +689,34 @@ test("input a run still takes is queued normally and never registered as an owed
 test("a notice only the selected run may answer is saved, never owed to a successor, when that run ends during its save", async () => {
   // A workflow resume notice needs the selected run's grant; an ordinary owed
   // successor could not act on it, so the caller must hear it was only saved.
-  const notice = agentNotice({ source: "subagent", tone: "info", title: "Workflow resume requested", summary: "Resume." });
+  const notice = agentNotice({
+    source: "subagent",
+    tone: "info",
+    title: "Workflow resume requested",
+    summary: "Resume.",
+  });
   for (const ends of ["left the active map", "closed its queue"] as const) {
     const app = fixture();
     const owed = owedTurnStub("accept");
     app.generation.owedTurn = owed.owedTurn;
     if (ends === "left the active map") app.setAfterAppend(() => app.active.delete("stream-1"));
-    else app.setDuringAppend(() => app.setFollowUpReceipt({ accepted: false, reason: "not-active" }));
-    const result = await app.admission.admit({ streamId: "stream-1", mode: "queue", text: "Resume wf_1.", notice, onlyThisRun: true });
+    else
+      app.setDuringAppend(() => app.setFollowUpReceipt({ accepted: false, reason: "not-active" }));
+    const result = await app.admission.admit({
+      streamId: "stream-1",
+      mode: "queue",
+      text: "Resume wf_1.",
+      notice,
+      onlyThisRun: true,
+    });
     assert.deepEqual(
       result,
-      { admitted: false, reason: "run_not_active", committed: true, messageId: "message_admitted_1" },
+      {
+        admitted: false,
+        reason: "run_not_active",
+        committed: true,
+        messageId: "message_admitted_1",
+      },
       `the run ${ends}`,
     );
     assert.equal(owed.holdsTaken(), 0, "the run's owed turn is never held for it");
@@ -711,8 +728,19 @@ test("a notice only the selected run may answer is saved, never owed to a succes
   const app = fixture();
   const owed = owedTurnStub("accept");
   app.generation.owedTurn = owed.owedTurn;
-  const queued = await app.admission.admit({ streamId: "stream-1", mode: "queue", text: "Resume wf_1.", notice, onlyThisRun: true });
-  assert.deepEqual(queued, { admitted: true, queue: "follow-up", committed: true, messageId: "message_admitted_1" });
+  const queued = await app.admission.admit({
+    streamId: "stream-1",
+    mode: "queue",
+    text: "Resume wf_1.",
+    notice,
+    onlyThisRun: true,
+  });
+  assert.deepEqual(queued, {
+    admitted: true,
+    queue: "follow-up",
+    committed: true,
+    messageId: "message_admitted_1",
+  });
   assert.equal(app.followedUp.length, 1);
   assert.equal(owed.holdsTaken(), 0);
 });

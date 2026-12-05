@@ -1529,7 +1529,10 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
         if (Array.isArray(payload.escalations)) {
           applyEscalations(payload.escalations);
         } else {
-          void subagentsApi.escalations(activeChatId).then(applyEscalations).catch(() => undefined);
+          void subagentsApi
+            .escalations(activeChatId)
+            .then(applyEscalations)
+            .catch(() => undefined);
         }
       },
     );

@@ -23,10 +23,7 @@ import type {
 } from "../../../../renderer/shared/subagent-runs.js";
 import type { ResolvedModelRuntime } from "../../model-runtime-core.js";
 import { canDispatchSubagentModel } from "../eligibility.js";
-import {
-  subagentResponseModelVerifyEnabled,
-  subagentWatchdogEnabled,
-} from "../feature-flag.js";
+import { subagentResponseModelVerifyEnabled, subagentWatchdogEnabled } from "../feature-flag.js";
 import type {
   SubagentInferenceDiagnosticContext,
   SubagentInferenceIsolation,
@@ -252,7 +249,9 @@ export async function runSubagentWatchdogCall(
     let onAbort: (() => void) | undefined;
     const timeoutGuard = new Promise<never>((_, reject) => {
       if (combinedSignal.aborted) {
-        reject(new Error(timedOut ? "Subagent watchdog timed out." : "Subagent watchdog cancelled."));
+        reject(
+          new Error(timedOut ? "Subagent watchdog timed out." : "Subagent watchdog cancelled."),
+        );
         return;
       }
       onAbort = () =>
@@ -296,8 +295,7 @@ export async function runSubagentWatchdogCall(
     }
 
     const shouldVerifyModel =
-      subagentResponseModelVerifyEnabled() &&
-      input.responseModelVerification?.enabled !== false;
+      subagentResponseModelVerifyEnabled() && input.responseModelVerification?.enabled !== false;
     if (shouldVerifyModel) {
       const verified = verifySubagentResponseModel({
         expectedProviderId: providerId,
@@ -403,10 +401,13 @@ export interface CreateSubagentWatchdogControllerInput {
   readonly childLabel: string;
   readonly childTask: string;
   readonly workspaceRoot: string;
-  readonly resolveWatchdogRuntime: () => Promise<{
-    readonly runtime: ResolvedModelRuntime;
-    readonly thinkingLevel?: ThinkingLevel;
-  } | undefined>;
+  readonly resolveWatchdogRuntime: () => Promise<
+    | {
+        readonly runtime: ResolvedModelRuntime;
+        readonly thinkingLevel?: ThinkingLevel;
+      }
+    | undefined
+  >;
   readonly inferenceIsolation?: SubagentInferenceIsolation;
   readonly diagnosticContext?: SubagentInferenceDiagnosticContext;
   readonly loadApprovedGuidance?: (
@@ -638,7 +639,8 @@ export function createSubagentWatchdogController(
             return {
               decision: "reject",
               watchdogStatus: "unavailable",
-              reason: "Subagent watchdog remained unavailable (fail-closed) and rejected acceptance.",
+              reason:
+                "Subagent watchdog remained unavailable (fail-closed) and rejected acceptance.",
             };
           }
           return {

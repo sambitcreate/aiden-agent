@@ -8,7 +8,11 @@ import test from "node:test";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { parse as parseAcorn } from "acorn";
 import { build } from "esbuild";
-import { assertNoEmptyMainChunks, cleanMainBuildOutput, electronBuildOptions } from "./build-electron.mjs";
+import {
+  assertNoEmptyMainChunks,
+  cleanMainBuildOutput,
+  electronBuildOptions,
+} from "./build-electron.mjs";
 
 const ENTRY_FIXTURE = `export class SessionLedger {
   record(entry: string) {
@@ -254,13 +258,19 @@ test("a shared pure re-export module fails the main build instead of shipping an
     const root = path.join(directory, name);
     await mkdir(root, { recursive: true });
     await Promise.all([
-      writeFile(path.join(root, "source.ts"), "export function clean(value: string) { return value.trim(); }\n"),
+      writeFile(
+        path.join(root, "source.ts"),
+        "export function clean(value: string) { return value.trim(); }\n",
+      ),
       writeFile(path.join(root, "reexport.ts"), 'export { clean } from "./source.ts";\n'),
       writeFile(
         path.join(root, "a.ts"),
         `import { clean } from "./${lazyImportSource}";\nexport const a = () => clean(" a ");\n`,
       ),
-      writeFile(path.join(root, "b.ts"), 'import { clean } from "./source.ts";\nexport const b = () => clean(" b ");\n'),
+      writeFile(
+        path.join(root, "b.ts"),
+        'import { clean } from "./source.ts";\nexport const b = () => clean(" b ");\n',
+      ),
       writeFile(
         path.join(root, "entry.ts"),
         [
@@ -273,12 +283,20 @@ test("a shared pure re-export module fails the main build instead of shipping an
       ),
     ]);
     const outdir = path.join(root, "out");
-    await build({ ...main, entryPoints: [path.join(root, "entry.ts")], outdir, logLevel: "silent" });
+    await build({
+      ...main,
+      entryPoints: [path.join(root, "entry.ts")],
+      outdir,
+      logLevel: "silent",
+    });
     return outdir;
   };
 
   const viaReexport = await buildGraph("reexport", "reexport.ts");
-  assert.throws(() => assertNoEmptyMainChunks(viaReexport), /empty chunk\(s\): chunk-[A-Za-z0-9_-]+\.js/u);
+  assert.throws(
+    () => assertNoEmptyMainChunks(viaReexport),
+    /empty chunk\(s\): chunk-[A-Za-z0-9_-]+\.js/u,
+  );
 
   const direct = await buildGraph("direct", "source.ts");
   assert.doesNotThrow(() => assertNoEmptyMainChunks(direct));

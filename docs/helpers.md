@@ -32,6 +32,7 @@ Clicking a helper (a row in the chat card, the tray's helper chat button, or the
 ## Cross-turn background controls and notifications
 
 Once a turn finishes while its background helpers are still working:
+
 - The saved transcript card reads **Working in the background** until all helpers in that batch settle, and updates live across all windows viewing the chat (hydrating immediately via `subagents:list` on chat open or window reload).
 - The floating composer pill stays latched with **Hide background subagents** (when nothing needs your attention) and **Stop all** in its tray while the parent chat is idle.
 - The sidebar chat row shows a subtle **Working** indicator while background helpers remain active on an idle chat, clearing automatically once they finish or are stopped.

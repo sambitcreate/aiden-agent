@@ -18,7 +18,8 @@ export const subagentTranscriptStore = createSubagentTranscriptStore(async () =>
 export const subagentRunStore = createProductionSubagentRunStore({
   resolveUserDataDirectory: userDataDirectory,
   deleteChatTranscripts: (chatId) => subagentTranscriptStore.deleteChat(chatId),
-  deleteChatForkOverflows: async (chatId) => deleteChatForkOverflows(await userDataDirectory(), chatId),
+  deleteChatForkOverflows: async (chatId) =>
+    deleteChatForkOverflows(await userDataDirectory(), chatId),
 });
 
 import { registerLoadedSubsystem } from "../../loaded-subsystems.js";

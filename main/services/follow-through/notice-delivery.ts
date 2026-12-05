@@ -380,7 +380,11 @@ export interface WorkflowResumeTurnDeps {
    * Start a turn run as `workflowResumeGeneration(workflowId)`. With `post`,
    * its notice is appended first; without, the newest saved message is it.
    */
-  startResumeTurn(chatId: string, post: AgentNoticePost | undefined, workflowId: string): Promise<StartTurnResult>;
+  startResumeTurn(
+    chatId: string,
+    post: AgentNoticePost | undefined,
+    workflowId: string,
+  ): Promise<StartTurnResult>;
 }
 
 /**
@@ -398,20 +402,37 @@ export async function startWorkflowResumeTurn(
   const queued = await deps.queueIntoResumingRun(post, workflowId);
   if (queued.kind === "queued") {
     // The handoff follows the run that took it until that run ends.
-    if (queued.streamId !== undefined) return { kind: "queued", messageId: queued.messageId, streamId: queued.streamId };
-    return { kind: "unavailable", reason: "The chat's running turn could not be followed. Resume again when it ends." };
+    if (queued.streamId !== undefined)
+      return { kind: "queued", messageId: queued.messageId, streamId: queued.streamId };
+    return {
+      kind: "unavailable",
+      reason: "The chat's running turn could not be followed. Resume again when it ends.",
+    };
   }
   if (queued.kind === "busy") {
-    return { kind: "unavailable", reason: "The chat is running a turn that cannot resume workflows. Resume again when it ends." };
+    return {
+      kind: "unavailable",
+      reason: "The chat is running a turn that cannot resume workflows. Resume again when it ends.",
+    };
   }
   if (queued.kind === "rejected") {
-    return { kind: "unavailable", reason: "The chat's running turn did not take the resume. Resume again when it ends." };
+    return {
+      kind: "unavailable",
+      reason: "The chat's running turn did not take the resume. Resume again when it ends.",
+    };
   }
   // Saved just as the run ended: a resume turn answers the saved notice.
-  const started = await deps.startResumeTurn(post.chatId, queued.kind === "saved" ? undefined : post, workflowId);
+  const started = await deps.startResumeTurn(
+    post.chatId,
+    queued.kind === "saved" ? undefined : post,
+    workflowId,
+  );
   if (started.kind === "started") return started;
   if (started.kind === "busy") {
-    return { kind: "unavailable", reason: "Another turn started in the chat. Resume again when it ends." };
+    return {
+      kind: "unavailable",
+      reason: "Another turn started in the chat. Resume again when it ends.",
+    };
   }
   return { kind: "unavailable", reason: started.reason };
 }

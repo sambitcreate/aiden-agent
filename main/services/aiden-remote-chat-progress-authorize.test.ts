@@ -388,5 +388,8 @@ test("agents:workflow-resume-v1 re-authorization enforces chat:write, agents:rea
     metadata: [{ ...meta, botId: "bot-1" }],
     authorizeBot: async () => true,
   });
-  await assert.rejects(botChat.authorize("device-1", "chat-1", "agents:workflow-resume-v1"), notFound);
+  await assert.rejects(
+    botChat.authorize("device-1", "chat-1", "agents:workflow-resume-v1"),
+    notFound,
+  );
 });

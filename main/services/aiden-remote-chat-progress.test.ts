@@ -1003,7 +1003,11 @@ test("revision 71: worktree summary is projected only for agents:worktrees holde
   });
 
   const legacySecond = await service.agentRoster("device-1", "chat-1");
-  assert.equal(legacySecond.revision, legacyFirst.revision, "modern reads must not thrash legacy roster revision");
+  assert.equal(
+    legacySecond.revision,
+    legacyFirst.revision,
+    "modern reads must not thrash legacy roster revision",
+  );
 });
 
 test("revision 72: background agents stay live after parent turn ends, project execution only for agents:background-v1, and support remote interrupt", async () => {
@@ -1993,7 +1997,11 @@ test("revision 79: agents:workflows-v1 gates closed workflow summary and 4 workf
   assert.ok(modern.agents[0]?.workflow);
   assert.notEqual(modern.agents[0]?.workflow?.workflowId, "wf-internal-secret-id");
   assert.equal(modern.agents[0]?.workflow?.workflowId, modern.agents[1]?.workflow?.workflowId);
-  assert.deepEqual(modern.agents[0]?.milestones, ["workflow_started", "reading", "stage_completed"]);
+  assert.deepEqual(modern.agents[0]?.milestones, [
+    "workflow_started",
+    "reading",
+    "stage_completed",
+  ]);
   assert.equal(modern.agents[1]?.workflow?.laneStatus, "skipped");
   assert.equal(modern.agents[1]?.workflow?.blockedByStageKey, "implement");
   assert.equal("skipReason" in (modern.agents[1]?.workflow ?? {}), false);

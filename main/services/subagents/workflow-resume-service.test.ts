@@ -41,7 +41,10 @@ import {
   chatTurnAudienceFor,
   type ChatTurnAudience,
 } from "../chat-turn-tool-policy.js";
-import { createChatRunInputAdmission, type ChatRunInputGenerationRef } from "../chat-run-input-admission.js";
+import {
+  createChatRunInputAdmission,
+  type ChatRunInputGenerationRef,
+} from "../chat-run-input-admission.js";
 import type { Chat } from "../types.js";
 import {
   startWorkflowResumeTurn,
@@ -112,7 +115,10 @@ function createInMemoryStorage(): SubagentRunStoreStorage {
 }
 
 function makeStep(overrides: Partial<WorkflowStepJournalEntryV2> = {}): WorkflowStepJournalEntryV2 {
-  const definitionDigest = computeWorkflowDefinitionDigest({ kind: "pipeline", payload: { lanes: [] } });
+  const definitionDigest = computeWorkflowDefinitionDigest({
+    kind: "pipeline",
+    payload: { lanes: [] },
+  });
   const fingerprint = computeWorkflowStepFingerprint({
     definitionDigest,
     laneId: "lane-a",
@@ -145,7 +151,10 @@ function makeStep(overrides: Partial<WorkflowStepJournalEntryV2> = {}): Workflow
 }
 
 function makeWorkflow(overrides: Partial<WorkflowRunRecordV2> = {}): WorkflowRunRecordV2 {
-  const definitionDigest = computeWorkflowDefinitionDigest({ kind: "pipeline", payload: { lanes: [] } });
+  const definitionDigest = computeWorkflowDefinitionDigest({
+    kind: "pipeline",
+    payload: { lanes: [] },
+  });
   return {
     version: WORKFLOW_RECORD_VERSION_V2,
     workflowId: "wf_resume_svc_1",
@@ -260,7 +269,10 @@ test("prepareWorkflowResumeV2 enforces all 5 security gates (rollback, cross-sco
         env: {},
         now: () => now,
         processRegistry: registry,
-        inspectWorktree: async () => ({ clean: true, currentHeadSha: stepWithWorktree.worktreeHeadSha }),
+        inspectWorktree: async () => ({
+          clean: true,
+          currentHeadSha: stepWithWorktree.worktreeHeadSha,
+        }),
         resolveLiveAuthority: async () => ({
           allowed: true,
           permittedCapabilities: {
@@ -291,7 +303,10 @@ test("prepareWorkflowResumeV2 enforces all 5 security gates (rollback, cross-sco
         env: {},
         now: () => now,
         processRegistry: registry,
-        inspectWorktree: async () => ({ clean: true, currentHeadSha: stepWithWorktree.worktreeHeadSha }),
+        inspectWorktree: async () => ({
+          clean: true,
+          currentHeadSha: stepWithWorktree.worktreeHeadSha,
+        }),
         resolveLiveAuthority: async () => ({
           allowed: false,
           reason: "Workspace permission downgraded to none.",
@@ -317,7 +332,10 @@ test("prepareWorkflowResumeV2 enforces all 5 security gates (rollback, cross-sco
         env: {},
         now: () => now,
         processRegistry: registry,
-        inspectWorktree: async () => ({ clean: false, currentHeadSha: stepWithWorktree.worktreeHeadSha }),
+        inspectWorktree: async () => ({
+          clean: false,
+          currentHeadSha: stepWithWorktree.worktreeHeadSha,
+        }),
         resolveLiveAuthority: async () => ({
           allowed: true,
           permittedCapabilities: {
@@ -346,7 +364,10 @@ test("prepareWorkflowResumeV2 enforces all 5 security gates (rollback, cross-sco
     env: {},
     now: () => now,
     processRegistry: registry,
-    inspectWorktree: async () => ({ clean: true, currentHeadSha: stepWithWorktree.worktreeHeadSha }),
+    inspectWorktree: async () => ({
+      clean: true,
+      currentHeadSha: stepWithWorktree.worktreeHeadSha,
+    }),
     resolveLiveAuthority: async () => ({
       allowed: true,
       permittedCapabilities: {
@@ -378,7 +399,10 @@ test("prepareWorkflowResumeV2 enforces all 5 security gates (rollback, cross-sco
         env: {},
         now: () => now,
         processRegistry: registry,
-        inspectWorktree: async () => ({ clean: true, currentHeadSha: stepWithWorktree.worktreeHeadSha }),
+        inspectWorktree: async () => ({
+          clean: true,
+          currentHeadSha: stepWithWorktree.worktreeHeadSha,
+        }),
         resolveLiveAuthority: async () => ({
           allowed: true,
           permittedCapabilities: {
@@ -531,11 +555,21 @@ async function createResumeHarness(
   });
   await store.initialize();
   await store.upsertWorkflowRun(
-    makeWorkflow({ workflowId: "wf_turn", updatedAt: clock.now - 60_000, finishedAt: clock.now - 60_000 }),
+    makeWorkflow({
+      workflowId: "wf_turn",
+      updatedAt: clock.now - 60_000,
+      finishedAt: clock.now - 60_000,
+    }),
   );
   const liveAuthority = async () => ({
     allowed: true as const,
-    permittedCapabilities: { workspaceRead: true, workspaceWrite: false, shell: false, web: false, delegation: false },
+    permittedCapabilities: {
+      workspaceRead: true,
+      workspaceWrite: false,
+      shell: false,
+      web: false,
+      delegation: false,
+    },
   });
   const state = {
     running: undefined as ChatTurnAudience | undefined,
@@ -575,7 +609,9 @@ async function createResumeHarness(
         if (behavior === "claims" || behavior === "slow_claims") {
           try {
             if (behavior === "slow_claims") {
-              const thinking = new Promise((resolve) => setTimeout(resolve, options.slowTurnMs ?? 0));
+              const thinking = new Promise((resolve) =>
+                setTimeout(resolve, options.slowTurnMs ?? 0),
+              );
               state.thinking += 1;
               await thinking;
             }
@@ -590,7 +626,9 @@ async function createResumeHarness(
               now: () => clock.now,
               resolveLiveAuthority: liveAuthority,
             });
-            state.eligibleWhenClaimed.push((await store.getWorkflowRun(workflowId))?.autoResumeEligible);
+            state.eligibleWhenClaimed.push(
+              (await store.getWorkflowRun(workflowId))?.autoResumeEligible,
+            );
             handoffs.claimed(workflowId);
             await prepared.releaseClaim();
             end();
@@ -629,7 +667,12 @@ async function createResumeHarness(
   const host: WorkflowResumeTurnDeps = {
     queueIntoResumingRun: async (post, workflowId) => {
       if (!state.running) return { kind: "no-run" };
-      if (chatTurnArgsToolRefusal(state.running)("subagent", { action: "resume_workflow", workflowId }) !== undefined) {
+      if (
+        chatTurnArgsToolRefusal(state.running)("subagent", {
+          action: "resume_workflow",
+          workflowId,
+        }) !== undefined
+      ) {
         return { kind: "busy", holder: "run-1" };
       }
       if (state.runEndsDuringSave) {
@@ -667,9 +710,18 @@ async function createResumeHarness(
           },
           readChat: async () => null,
         });
-        const result = await admission.admit({ streamId: "attended-run", mode: "queue", text: post.text, notice: post.notice, onlyThisRun: true });
-        if (result.admitted) return { kind: "queued", messageId: result.messageId ?? "", streamId: "attended-run" };
-        return result.committed && result.messageId ? { kind: "saved", messageId: result.messageId } : { kind: "rejected" };
+        const result = await admission.admit({
+          streamId: "attended-run",
+          mode: "queue",
+          text: post.text,
+          notice: post.notice,
+          onlyThisRun: true,
+        });
+        if (result.admitted)
+          return { kind: "queued", messageId: result.messageId ?? "", streamId: "attended-run" };
+        return result.committed && result.messageId
+          ? { kind: "saved", messageId: result.messageId }
+          : { kind: "rejected" };
       }
       state.queuedInto.push(workflowId);
       return { kind: "queued", messageId: "queued-1", streamId: runTurn(workflowId) };
@@ -677,7 +729,8 @@ async function createResumeHarness(
     startResumeTurn: async (_chatId, post, workflowId) => {
       if (!state.turnStarts) return { kind: "unavailable", reason: "The chat has no model yet." };
       // Without a post, the turn answers the notice already saved in the chat.
-      if (post) assert.match(post.text, new RegExp(`resume_workflow", workflowId: "${workflowId}"`, "u"));
+      if (post)
+        assert.match(post.text, new RegExp(`resume_workflow", workflowId: "${workflowId}"`, "u"));
       else state.answeredSavedNotice += 1;
       state.startedTurns.push(chatTurnAudienceFor(workflowResumeGeneration(workflowId), {}));
       return { kind: "started", streamId: runTurn(workflowId), messageId: "notice-1" };
@@ -733,14 +786,20 @@ const resumeBusy = (pattern: RegExp) => (error: unknown) =>
 
 test("a workflow resume counts only once its turn's resume_workflow takes the claim", async () => {
   const clock = { now: 1_700_200_000_000 };
-  const { state, reopen, explicit, eligible } = await createResumeHarness("/tmp/wf-resume-claim-test", clock);
+  const { state, reopen, explicit, eligible } = await createResumeHarness(
+    "/tmp/wf-resume-claim-test",
+    clock,
+  );
 
   // The resume turn ends without calling resume_workflow: not resumed, auto-resume
   // stays armed, and no hold blocks an immediate retry.
   state.turn = "no_call";
   const noCall = await reopen("startup_no_call");
   assert.deepEqual(noCall.resumedWorkflowIds, []);
-  assert.deepEqual(noCall.rejected.map((entry) => entry.code), [WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY]);
+  assert.deepEqual(
+    noCall.rejected.map((entry) => entry.code),
+    [WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY],
+  );
   assert.match(noCall.rejected[0]!.message, /ended without resuming/u);
   assert.equal(await eligible(), true);
   await assert.rejects(explicit("ui_retry"), resumeBusy(/ended without resuming/u));
@@ -776,7 +835,10 @@ test("a workflow resume counts only once its turn's resume_workflow takes the cl
 
 test("a workflow resume is handed only to a turn the chat turn policy lets call resume_workflow", async () => {
   const clock = { now: 1_700_300_000_000 };
-  const { state, reopen, explicit, eligible } = await createResumeHarness("/tmp/wf-resume-turn-test", clock);
+  const { state, reopen, explicit, eligible } = await createResumeHarness(
+    "/tmp/wf-resume-turn-test",
+    clock,
+  );
   const resumeCall = (workflowId: string) => ({ action: "resume_workflow", workflowId });
   const refusal = (audience: ChatTurnAudience, args: Record<string, unknown>) =>
     chatTurnArgsToolRefusal(audience)("subagent", args);
@@ -788,7 +850,10 @@ test("a workflow resume is handed only to a turn the chat turn policy lets call 
     assert.notEqual(refusal(state.running, resumeCall("wf_turn")), undefined);
     const result = await reopen(`startup_busy_${state.startedTurns.length}`);
     assert.deepEqual(result.resumedWorkflowIds, []);
-    assert.deepEqual(result.rejected.map((entry) => entry.code), [WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY]);
+    assert.deepEqual(
+      result.rejected.map((entry) => entry.code),
+      [WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY],
+    );
     assert.equal(await eligible(), true);
   }
   assert.equal(state.startedTurns.length, 0);
@@ -813,12 +878,24 @@ test("a workflow resume is handed only to a turn the chat turn policy lets call 
   assert.equal(resumeTurn.unattended, true);
   assert.equal(refusal(resumeTurn, resumeCall("wf_turn")), undefined);
   assert.notEqual(refusal(resumeTurn, resumeCall("wf_other")), undefined);
-  assert.notEqual(refusal(resumeTurn, { ...resumeCall("wf_turn"), execution: "background" }), undefined);
-  assert.notEqual(refusal(resumeTurn, { action: "run_pipeline", pipeline: { lanes: [] } }), undefined);
-  assert.notEqual(refusal(resumeTurn, { tasks: [{ role: "scout", label: "Look", task: "Look" }] }), undefined);
+  assert.notEqual(
+    refusal(resumeTurn, { ...resumeCall("wf_turn"), execution: "background" }),
+    undefined,
+  );
+  assert.notEqual(
+    refusal(resumeTurn, { action: "run_pipeline", pipeline: { lanes: [] } }),
+    undefined,
+  );
+  assert.notEqual(
+    refusal(resumeTurn, { tasks: [{ role: "scout", label: "Look", task: "Look" }] }),
+    undefined,
+  );
   assert.notEqual(refusal(resumeTurn, { action: "retry", runId: "run-1" }), undefined);
   // A plain unattended follow-up still refuses every resume.
-  assert.notEqual(refusal(chatTurnAudienceFor({ ...UNATTENDED_FOLLOW_UP_GENERATION }, {}), resumeCall("wf_turn")), undefined);
+  assert.notEqual(
+    refusal(chatTurnAudienceFor({ ...UNATTENDED_FOLLOW_UP_GENERATION }, {}), resumeCall("wf_turn")),
+    undefined,
+  );
 
   // Active turn the person started: it can call resume_workflow, so the
   // explicit Resume joins it, no new turn starts, and its call counts.
@@ -843,7 +920,10 @@ test("a workflow resume is handed only to a turn the chat turn policy lets call 
 
 test("a resume notice saved as its selected run ends goes to a granted resume turn, never the run's ordinary successor", async () => {
   const clock = { now: 1_700_350_000_000 };
-  const { state, reopen, eligible } = await createResumeHarness("/tmp/wf-resume-owed-race-test", clock);
+  const { state, reopen, eligible } = await createResumeHarness(
+    "/tmp/wf-resume-owed-race-test",
+    clock,
+  );
   state.runEndsDuringSave = true;
 
   // The person's turn could resume, but ends while the notice is saved. The
@@ -854,7 +934,10 @@ test("a resume notice saved as its selected run ends goes to a granted resume tu
   state.turnStarts = false;
   const missed = await reopen("startup_owed_race_busy");
   assert.deepEqual(missed.resumedWorkflowIds, []);
-  assert.deepEqual(missed.rejected.map((entry) => entry.code), [WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY]);
+  assert.deepEqual(
+    missed.rejected.map((entry) => entry.code),
+    [WORKFLOW_RESUME_ERROR_CODES.WORKFLOW_RESUME_BUSY],
+  );
   assert.equal(state.owedSuccessors, 0, "no ordinary successor was handed the notice");
   assert.equal(await eligible(), true);
 
@@ -868,7 +951,13 @@ test("a resume notice saved as its selected run ends goes to a granted resume tu
   assert.equal(state.answeredSavedNotice, 1);
   assert.deepEqual(state.queuedInto, []);
   assert.equal(state.startedTurns.length, 1);
-  assert.equal(chatTurnArgsToolRefusal(state.startedTurns[0]!)("subagent", { action: "resume_workflow", workflowId: "wf_turn" }), undefined);
+  assert.equal(
+    chatTurnArgsToolRefusal(state.startedTurns[0]!)("subagent", {
+      action: "resume_workflow",
+      workflowId: "wf_turn",
+    }),
+    undefined,
+  );
   assert.equal(await eligible(), false);
 });
 
@@ -877,12 +966,17 @@ test("a workflow resume follows a turn that is still thinking past the turn-end 
   try {
     const clock = { now: 1_700_400_000_000 };
     const slowTurnMs = TURN_PROBE_MS + 2_000;
-    const { state, reopen, explicit, eligible } = await createResumeHarness("/tmp/wf-resume-slow-turn-test", clock, {
-      claimWaitMs: WORKFLOW_RESUME_CLAIM_WAIT_MS,
-      slowTurnMs,
-    });
+    const { state, reopen, explicit, eligible } = await createResumeHarness(
+      "/tmp/wf-resume-slow-turn-test",
+      clock,
+      {
+        claimWaitMs: WORKFLOW_RESUME_CLAIM_WAIT_MS,
+        slowTurnMs,
+      },
+    );
     const until = async (what: string, ready: () => boolean) => {
-      for (let i = 0; i < 1_000 && !ready(); i += 1) await new Promise((resolve) => setImmediate(resolve));
+      for (let i = 0; i < 1_000 && !ready(); i += 1)
+        await new Promise((resolve) => setImmediate(resolve));
       assert.ok(ready(), what);
     };
     state.turn = "slow_claims";
@@ -893,7 +987,10 @@ test("a workflow resume follows a turn that is still thinking past the turn-end 
     const reopened = reopen("startup_slow").finally(() => {
       answered = true;
     });
-    await until("the resume turn is thinking and its run is followed", () => state.thinking === 1 && state.probing === 1);
+    await until(
+      "the resume turn is thinking and its run is followed",
+      () => state.thinking === 1 && state.probing === 1,
+    );
 
     // The first probe answers that the run is still going: the handoff asks
     // again instead of taking that as the turn's end.
@@ -917,7 +1014,6 @@ test("a workflow resume follows a turn that is still thinking past the turn-end 
     mock.timers.reset();
   }
 });
-
 
 test("executeWorkflowLanes skips launching cached steps in reusedSteps, emits onStageReused, and hands off replayed output to downstream stages", async () => {
   const pipeline = parseSubagentPipelineRequest(
@@ -1362,7 +1458,10 @@ test("SubagentSupervisor.runPipeline + reuseFrom hits verified cache, emits stag
   // Run 1: scout succeeds, plan fails -> workflow persisted as failed with scout journaled & secret redacted.
   const sup1 = makeSupervisor();
   await sup1.runPipeline(
-    parseSubagentPipelineRequest(basePipelineSpec, { allowPipelines: true, allowWorkflowResume: true }),
+    parseSubagentPipelineRequest(basePipelineSpec, {
+      allowPipelines: true,
+      allowWorkflowResume: true,
+    }),
   );
   assert.deepEqual(launchedTasks, ["scout", "plan"]);
 
@@ -1406,7 +1505,10 @@ test("SubagentSupervisor.runPipeline + reuseFrom hits verified cache, emits stag
   abortController.abort(new Error("User pressed stop"));
   await assert.rejects(() =>
     sup4.runPipeline(
-      parseSubagentPipelineRequest(basePipelineSpec, { allowPipelines: true, allowWorkflowResume: true }),
+      parseSubagentPipelineRequest(basePipelineSpec, {
+        allowPipelines: true,
+        allowWorkflowResume: true,
+      }),
       abortController.signal,
     ),
   );
@@ -1541,10 +1643,7 @@ test("SubagentSupervisor.runWorkflow journals steps, hits cache on reuseFrom/res
   await store.upsertWorkflowRun(probeWf);
   await executeWorkflowScript({
     workflowId: probeWf.workflowId,
-    request: parseWorkflowScriptRequest(
-      { script: "return 1;" },
-      { allowWorkflowScripts: true },
-    ),
+    request: parseWorkflowScriptRequest({ script: "return 1;" }, { allowWorkflowScripts: true }),
     processRegistry: registry,
     launchProcess: makeMockScriptLauncher({ id: probeWf.workflowId }),
     runChildCall: async ({ call }) => ({
@@ -1603,8 +1702,26 @@ test("SubagentSupervisor.runWorkflow journals steps, hits cache on reuseFrom/res
           contextRevision: "fresh",
           authorityRevision: 1,
           expiresAt: clock + 60_000,
-          capabilities: { workspaceRead: true, workspaceWrite: false, shell: false, web: false, delegation: false, mcp: [] },
-          budgets: { maxLaunches: 8, maxDepth: 1, maxActive: 4, maxQueued: 8, maxTurns: 16, maxToolCalls: 32, maxOutputChars: 100_000, maxTokens: 200_000, maxNetworkOperations: 8, deadlineMs: 60_000 },
+          capabilities: {
+            workspaceRead: true,
+            workspaceWrite: false,
+            shell: false,
+            web: false,
+            delegation: false,
+            mcp: [],
+          },
+          budgets: {
+            maxLaunches: 8,
+            maxDepth: 1,
+            maxActive: 4,
+            maxQueued: 8,
+            maxTurns: 16,
+            maxToolCalls: 32,
+            maxOutputChars: 100_000,
+            maxTokens: 200_000,
+            maxNetworkOperations: 8,
+            deadlineMs: 60_000,
+          },
         }),
         toolNames: ["read_file"],
         workspaceRoot: "/tmp/repo",
@@ -1637,7 +1754,8 @@ test("SubagentSupervisor.runWorkflow journals steps, hits cache on reuseFrom/res
   const scriptReq = parseWorkflowScriptRequest(
     {
       label: "Script Reuse Test",
-      script: 'await runs.run("step-a", { role: "scout", task: "Collect facts" }); await runs.run("step-b", { role: "planner", task: "Build plan" }); return { ok: true };',
+      script:
+        'await runs.run("step-a", { role: "scout", task: "Collect facts" }); await runs.run("step-b", { role: "planner", task: "Build plan" }); return { ok: true };',
     },
     { allowWorkflowScripts: true, allowWorkflowResume: true },
   );
@@ -1678,7 +1796,10 @@ test("SubagentSupervisor.runWorkflow journals steps, hits cache on reuseFrom/res
         payload: { resource: "secret-internal-tool", isolation: "shared" },
       }),
       isolation: "shared",
-      sanitizedPayloadJson: JSON.stringify({ resource: "secret-internal-tool", isolation: "shared" }),
+      sanitizedPayloadJson: JSON.stringify({
+        resource: "secret-internal-tool",
+        isolation: "shared",
+      }),
       reusableAuthority: false,
     },
     steps: [],

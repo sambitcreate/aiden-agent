@@ -77,8 +77,7 @@ export function createChatProgressAuthorizer(
               device.capabilities.includes("chat:write") &&
               device.capabilities.includes("agents:read") &&
               device.capabilities.includes(capability)
-            : device.capabilities.includes("chat:read") &&
-              device.capabilities.includes(capability);
+            : device.capabilities.includes("chat:read") && device.capabilities.includes(capability);
       if (!device.acceptsProgressCapabilities || !hasRequiredCaps) {
         throw new AidenRemoteServiceError(
           "capability_denied",

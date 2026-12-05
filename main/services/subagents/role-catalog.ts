@@ -145,7 +145,7 @@ export function subagentRoleSystemPrompt(
       : []),
     ...(authority.acceptanceAttestationRequired === true
       ? [
-          'End your final response with an explicit acceptance status line: `ACCEPTANCE: passed` if you verified your changes and no blockers remain, or `ACCEPTANCE: blocked - <reason>` if blocked.',
+          "End your final response with an explicit acceptance status line: `ACCEPTANCE: passed` if you verified your changes and no blockers remain, or `ACCEPTANCE: blocked - <reason>` if blocked.",
         ]
       : []),
     "Always return a final response. If blocked, return the useful evidence gathered so far and name the blocker explicitly; never fabricate completion.",

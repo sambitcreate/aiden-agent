@@ -3109,11 +3109,7 @@ test("SubagentRoster and SubagentDetail render Slice D1 WorkflowNode -> LaneNode
   assert.equal(merged.length, 4);
   const views = merged.map((snapshot) => view(snapshot));
   const rosterHtml = renderToStaticMarkup(
-    <SubagentRoster
-      runs={views}
-      selectedRunId="wf-run-1"
-      onSelect={() => undefined}
-    />,
+    <SubagentRoster runs={views} selectedRunId="wf-run-1" onSelect={() => undefined} />,
   );
 
   assert.match(rosterHtml, /data-subagent-workflow="wf-e2e-1"/u);

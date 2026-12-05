@@ -140,12 +140,7 @@ export function subagentAcceptanceStatusProgresses(
   return false;
 }
 
-export const SUBAGENT_WATCHDOG_STATUSES = [
-  "passed",
-  "concern",
-  "blocked",
-  "unavailable",
-] as const;
+export const SUBAGENT_WATCHDOG_STATUSES = ["passed", "concern", "blocked", "unavailable"] as const;
 export type SubagentWatchdogStatus = (typeof SUBAGENT_WATCHDOG_STATUSES)[number];
 const WATCHDOG_STATUSES = new Set<string>(SUBAGENT_WATCHDOG_STATUSES);
 
@@ -799,9 +794,7 @@ function isSafeRelativeWorktreePath(value: unknown): value is string {
   return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
-export function parseSubagentWorktreeSummary(
-  value: unknown,
-): SubagentWorktreeSummary | undefined {
+export function parseSubagentWorktreeSummary(value: unknown): SubagentWorktreeSummary | undefined {
   const record = snapshotPlainDataRecord(value);
   if (
     !record ||
@@ -896,14 +889,8 @@ export function parseSubagentRunUsageSummaryV2(
   if (!record || !hasExactKeys(record, USAGE_REQUIRED_KEYS, USAGE_OPTIONAL_KEYS)) {
     return undefined;
   }
-  const {
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheWriteTokens,
-    turns,
-    estimatedCostUsd,
-  } = record;
+  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, turns, estimatedCostUsd } =
+    record;
   if (
     !nonNegativeInteger(inputTokens) ||
     inputTokens > MAX_SUBAGENT_USAGE_TOKEN_COUNT ||
@@ -942,12 +929,7 @@ export function parseSubagentRunUsageSummaryV2(
 }
 
 export function subagentRunUsageTotalTokens(usage: SubagentRunUsageSummaryV2): number {
-  return (
-    usage.inputTokens +
-    usage.outputTokens +
-    usage.cacheReadTokens +
-    usage.cacheWriteTokens
-  );
+  return usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
 }
 
 /**
@@ -974,16 +956,16 @@ export function mergeMonotonicSubagentRunUsage(
 }
 
 /** Extract a numeric usage delta from a Pi `AssistantMessage`-shaped object. */
-export function subagentRunUsageDeltaFromAssistantMessage(
-  message: unknown,
-): {
-  readonly inputTokens?: number;
-  readonly outputTokens?: number;
-  readonly cacheReadTokens?: number;
-  readonly cacheWriteTokens?: number;
-  readonly turns?: number;
-  readonly estimatedCostUsd?: number;
-} | undefined {
+export function subagentRunUsageDeltaFromAssistantMessage(message: unknown):
+  | {
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly cacheReadTokens?: number;
+      readonly cacheWriteTokens?: number;
+      readonly turns?: number;
+      readonly estimatedCostUsd?: number;
+    }
+  | undefined {
   if (!message || typeof message !== "object") return undefined;
   const usage = (message as { usage?: unknown }).usage;
   if (!usage || typeof usage !== "object") return undefined;
@@ -995,9 +977,7 @@ export function subagentRunUsageDeltaFromAssistantMessage(
     cost?: { total?: unknown } | unknown;
   };
   const costTotal =
-    u.cost && typeof u.cost === "object"
-      ? (u.cost as { total?: unknown }).total
-      : undefined;
+    u.cost && typeof u.cost === "object" ? (u.cost as { total?: unknown }).total : undefined;
   return {
     inputTokens: typeof u.input === "number" ? u.input : undefined,
     outputTokens: typeof u.output === "number" ? u.output : undefined,
@@ -1025,14 +1005,29 @@ export function accumulateSubagentRunUsage(
   },
 ): SubagentRunUsageSummaryV2 {
   const clampInt = (prev: number, add: number | undefined, max: number): number => {
-    const inc =
-      typeof add === "number" && Number.isFinite(add) && add > 0 ? Math.floor(add) : 0;
+    const inc = typeof add === "number" && Number.isFinite(add) && add > 0 ? Math.floor(add) : 0;
     return Math.min(max, prev + inc);
   };
-  const inputTokens = clampInt(current?.inputTokens ?? 0, delta.inputTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
-  const outputTokens = clampInt(current?.outputTokens ?? 0, delta.outputTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
-  const cacheReadTokens = clampInt(current?.cacheReadTokens ?? 0, delta.cacheReadTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
-  const cacheWriteTokens = clampInt(current?.cacheWriteTokens ?? 0, delta.cacheWriteTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
+  const inputTokens = clampInt(
+    current?.inputTokens ?? 0,
+    delta.inputTokens,
+    MAX_SUBAGENT_USAGE_TOKEN_COUNT,
+  );
+  const outputTokens = clampInt(
+    current?.outputTokens ?? 0,
+    delta.outputTokens,
+    MAX_SUBAGENT_USAGE_TOKEN_COUNT,
+  );
+  const cacheReadTokens = clampInt(
+    current?.cacheReadTokens ?? 0,
+    delta.cacheReadTokens,
+    MAX_SUBAGENT_USAGE_TOKEN_COUNT,
+  );
+  const cacheWriteTokens = clampInt(
+    current?.cacheWriteTokens ?? 0,
+    delta.cacheWriteTokens,
+    MAX_SUBAGENT_USAGE_TOKEN_COUNT,
+  );
   const turns = clampInt(current?.turns ?? 0, delta.turns, MAX_SUBAGENT_USAGE_TURNS);
   const costAdd =
     typeof delta.estimatedCostUsd === "number" &&
@@ -1126,14 +1121,9 @@ function isSafeWorkflowSingleLineText(value: unknown, maxChars: number): value i
   );
 }
 
-export function parseSubagentWorkflowMetaV1(
-  value: unknown,
-): SubagentWorkflowMetaV1 | undefined {
+export function parseSubagentWorkflowMetaV1(value: unknown): SubagentWorkflowMetaV1 | undefined {
   const record = snapshotPlainDataRecord(value);
-  if (
-    !record ||
-    !hasExactKeys(record, WORKFLOW_META_REQUIRED_KEYS, WORKFLOW_META_OPTIONAL_KEYS)
-  ) {
+  if (!record || !hasExactKeys(record, WORKFLOW_META_REQUIRED_KEYS, WORKFLOW_META_OPTIONAL_KEYS)) {
     return undefined;
   }
   const {
@@ -1391,9 +1381,7 @@ function parseSubagentRunSnapshotV2Parts(
     milestones: rawMilestones,
   } = value;
   const worktreeSummary =
-    rawWorktreeSummary === undefined
-      ? undefined
-      : parseSubagentWorktreeSummary(rawWorktreeSummary);
+    rawWorktreeSummary === undefined ? undefined : parseSubagentWorktreeSummary(rawWorktreeSummary);
   const usageSummary =
     rawUsage === undefined ? undefined : parseSubagentRunUsageSummaryV2(rawUsage);
   const workflowMeta =

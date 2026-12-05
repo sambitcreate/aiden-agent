@@ -305,9 +305,7 @@ export function SubagentChips({
     (Boolean(reference) || postTurn) &&
     groupRuns.some(
       (item) =>
-        isActiveState(item.state) &&
-        item.run?.version === 2 &&
-        item.run.execution === "background",
+        isActiveState(item.state) && item.run?.version === 2 && item.run.execution === "background",
     );
   const groupHeadline = backgroundWorking
     ? "Working in the background"
@@ -362,9 +360,7 @@ export function SubagentChips({
           }))}
         />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-small-strong text-primary">
-            {groupHeadline}
-          </span>
+          <span className="truncate text-small-strong text-primary">{groupHeadline}</span>
           <span
             className={cn(
               "truncate text-mini",

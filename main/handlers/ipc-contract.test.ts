@@ -1611,7 +1611,10 @@ test("each single-module lazy IPC group declares every channel its handler modul
     if (ts.isCallExpression(node) && calleeName(node.expression) === "registerLazyIpcGroup") {
       const [nameArg, channelsArg, loader] = node.arguments;
       const groupName = nameArg && ts.isStringLiteral(nameArg) ? nameArg.text : undefined;
-      const declared = channelsArg && ts.isIdentifier(channelsArg) ? channelTables.get(channelsArg.text) : undefined;
+      const declared =
+        channelsArg && ts.isIdentifier(channelsArg)
+          ? channelTables.get(channelsArg.text)
+          : undefined;
       const handlerModules = new Set<string>();
       if (loader) {
         const findImports = (child: ts.Node): void => {
@@ -1640,7 +1643,9 @@ test("each single-module lazy IPC group declares every channel its handler modul
           // modules whose registrations overlap this group alone.
           const foreign = [...registered].filter((channel) => !declared.includes(channel));
           const sharedModule = foreign.some((channel) =>
-            [...channelTables.values()].some((table) => table !== declared && table.includes(channel)),
+            [...channelTables.values()].some(
+              (table) => table !== declared && table.includes(channel),
+            ),
           );
           if (!sharedModule) {
             checked.push(groupName);
@@ -1658,8 +1663,14 @@ test("each single-module lazy IPC group declares every channel its handler modul
     ts.forEachChild(node, visit);
   };
   visit(indexSource);
-  assert.ok(checked.includes("providers"), `the providers group was not checked (checked: ${checked.join(", ")})`);
-  assert.ok(checked.includes("subagents"), `the subagents group was not checked (checked: ${checked.join(", ")})`);
+  assert.ok(
+    checked.includes("providers"),
+    `the providers group was not checked (checked: ${checked.join(", ")})`,
+  );
+  assert.ok(
+    checked.includes("subagents"),
+    `the subagents group was not checked (checked: ${checked.join(", ")})`,
+  );
 });
 
 test("every live renderer-facing handler is covered by an INVOKE_PREFIX", () => {

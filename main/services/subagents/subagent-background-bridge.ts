@@ -11,9 +11,7 @@ import type {
   CompactionEngine,
   CompactionModelOverrides,
 } from "../../../renderer/shared/compaction.js";
-import {
-  MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS,
-} from "../../../renderer/shared/subagent-escalations.js";
+import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 import {
   isSafeSubagentIdentifier,
   isSubagentRunStateTerminal,
@@ -118,9 +116,7 @@ function modelFingerprint(runtime: ResolvedModelRuntime): string {
 
 function cumulativeTokenBudget(contextWindow: number | undefined): number {
   const perRequest =
-    Number.isSafeInteger(contextWindow) && (contextWindow ?? 0) > 0
-      ? contextWindow!
-      : 1_000_000;
+    Number.isSafeInteger(contextWindow) && (contextWindow ?? 0) > 0 ? contextWindow! : 1_000_000;
   return Math.min(
     MAX_SUBAGENT_CUMULATIVE_TOKENS,
     perRequest * SUBAGENT_CUMULATIVE_TOKEN_MULTIPLIER,
@@ -267,7 +263,10 @@ function formatWorktreeInfo(wt: SubagentWorktreeSummary): string {
 
 function formatRunStatusBlock(run: BackgroundSubagentRunV2): string {
   const snap = run.snapshot;
-  const label = sanitizeSubagentSnapshotText(snap.label).replace(/[\r\n]+/gu, " ").trim() || snap.role;
+  const label =
+    sanitizeSubagentSnapshotText(snap.label)
+      .replace(/[\r\n]+/gu, " ")
+      .trim() || snap.role;
   const lines = [
     `- **${label}** (runId: \`${snap.runId}\`, groupId: \`${run.groupId ?? snap.groupId}\`, role: ${snap.role}, execution: ${snap.execution}, state: ${snap.state})`,
     `  Activity: ${sanitizeSubagentSnapshotText(snap.activity ?? "")}`,
@@ -438,10 +437,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             task.role === "implementer" ||
             reqCaps.workspaceWrite === true ||
             reqCaps.shell === true;
-          return (
-            task.worktree?.mode === "isolated" ||
-            (isWriter && task.worktree?.mode !== "none")
-          );
+          return task.worktree?.mode === "isolated" || (isWriter && task.worktree?.mode !== "none");
         });
       const isGitRepo =
         needsGitProbe && input.worktreeManager && liveWorkspace.folderPath
@@ -535,11 +531,8 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
         const effectiveRequestedCaps = {
           ...requestedCaps,
           workspaceWrite:
-            requestedCaps.workspaceWrite === true &&
-            (!implicitImplementerWrite || writeAllowed),
-          shell:
-            requestedCaps.shell === true &&
-            (!implicitImplementerShell || shellAllowed),
+            requestedCaps.workspaceWrite === true && (!implicitImplementerWrite || writeAllowed),
+          shell: requestedCaps.shell === true && (!implicitImplementerShell || shellAllowed),
         };
         if (effectiveRequestedCaps.workspaceWrite && !writeAllowed) {
           throw new Error("Requested subagent workspace-write capability is unavailable.");
@@ -845,8 +838,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             thinkingLevel: entry.childThinking,
             workspaceRoot: entry.effectiveRoot,
             permission: effectivePermission,
-            inheritedCeiling:
-              entry.customAgent?.narrowed.readToolCeiling ?? input.inheritedCeiling,
+            inheritedCeiling: entry.customAgent?.narrowed.readToolCeiling ?? input.inheritedCeiling,
             request: entry.task,
             ...(entry.customAgent
               ? {
@@ -857,8 +849,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
                   },
                   ...(entry.customAgent.narrowed.allowedWriteTools
                     ? {
-                        customAgentAllowedWriteTools:
-                          entry.customAgent.narrowed.allowedWriteTools,
+                        customAgentAllowedWriteTools: entry.customAgent.narrowed.allowedWriteTools,
                       }
                     : {}),
                 }
@@ -888,8 +879,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             bindNeedsAttentionHooks: (hooks) => {
               needsAttentionHooks = hooks;
             },
-            consumeNetworkOperation: (currentAuthority) =>
-              networkBudgets.consume(currentAuthority),
+            consumeNetworkOperation: (currentAuthority) => networkBudgets.consume(currentAuthority),
             ...(wrappedRequestApproval
               ? {
                   prepareOutboundApproval: (bindings) =>
@@ -936,8 +926,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
                             bindings,
                             journal: store,
                             host: input.mcpMutationHost!,
-                            consumeNetworkOperation: (current) =>
-                              networkBudgets.consume(current),
+                            consumeNetworkOperation: (current) => networkBudgets.consume(current),
                             requestApproval: wrappedRequestApproval,
                             findPriorUnknownEffect: async (query) => {
                               const effects = await store.listEffectsByChat(query.chatId);
@@ -1002,8 +991,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
                     currentAuthority: () => entry.authority,
                     currentWorkspace: liveWorkspaceForRun,
                     validateWorkspace: validateWorkspaceForRun,
-                    requestApproval:
-                      wrappedRequestApproval ?? (async () => false),
+                    requestApproval: wrappedRequestApproval ?? (async () => false),
                     preGrantedShellRunGrant: entry.runGrants.shellRunGrant,
                     binary: input.shellBinary,
                     registry: input.workspaceOperationRegistry,
@@ -1478,10 +1466,13 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
                 resolve();
               };
               const check = () => {
-                void selectTargets().then((next) => {
-                  targets = next;
-                  if (allSettledOrAttention(next)) finish();
-                }, () => undefined);
+                void selectTargets().then(
+                  (next) => {
+                    targets = next;
+                    if (allSettledOrAttention(next)) finish();
+                  },
+                  () => undefined,
+                );
               };
               const offTerminal = input.backgroundRuntime.onTerminal(() => check());
               const offAttention = input.backgroundRuntime.onNeedsAttention(() => check());
@@ -1510,8 +1501,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
 
         case "stop": {
           const stopFn =
-            input.stopRun ??
-            ((s, runId) => input.backgroundRuntime.stopForChat(s, runId));
+            input.stopRun ?? ((s, runId) => input.backgroundRuntime.stopForChat(s, runId));
           const result = await stopFn(scope, action.runId);
           if (
             !result ||
@@ -1552,7 +1542,9 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             prior.snapshot.chatId !== input.chatId ||
             prior.snapshot.workspaceId !== input.workspace.id
           ) {
-            throw new Error(`No matching background subagent run \`${action.runId}\` was found in this chat.`);
+            throw new Error(
+              `No matching background subagent run \`${action.runId}\` was found in this chat.`,
+            );
           }
           if (!isSubagentRunStateTerminal(prior.snapshot.state)) {
             throw new Error("Only terminal background subagent runs can be retried.");
@@ -1601,7 +1593,10 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           }
           let retryCustomAgentName: string | undefined;
           let retryExpectedCustomAgentDigest: string | undefined;
-          if (prior.manifest.customAgentName !== undefined || prior.snapshot.agentName !== undefined) {
+          if (
+            prior.manifest.customAgentName !== undefined ||
+            prior.snapshot.agentName !== undefined
+          ) {
             if (
               prior.manifest.customAgentName === undefined ||
               prior.manifest.customAgentDigest === undefined ||
@@ -1672,7 +1667,9 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
             prior.snapshot.chatId !== input.chatId ||
             prior.snapshot.workspaceId !== input.workspace.id
           ) {
-            throw new Error(`No matching background subagent run \`${action.runId}\` was found in this chat.`);
+            throw new Error(
+              `No matching background subagent run \`${action.runId}\` was found in this chat.`,
+            );
           }
           if (!isSubagentRunStateTerminal(prior.snapshot.state)) {
             throw new Error("Only terminal background subagent runs can be resumed.");
@@ -1721,7 +1718,10 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           }
           let resumeCustomAgentName: string | undefined;
           let resumeExpectedCustomAgentDigest: string | undefined;
-          if (prior.manifest.customAgentName !== undefined || prior.snapshot.agentName !== undefined) {
+          if (
+            prior.manifest.customAgentName !== undefined ||
+            prior.snapshot.agentName !== undefined
+          ) {
             if (
               prior.manifest.customAgentName === undefined ||
               prior.manifest.customAgentDigest === undefined ||

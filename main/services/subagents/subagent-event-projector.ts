@@ -353,7 +353,9 @@ export class SubagentEventProjector {
     const current = this.require(runId);
     if (current.finishedAt !== undefined) return;
     this.update(runId, {
-      activity: boundedSingleLineProjection(activity, MAX_SUBAGENT_ACTIVITY_CHARS).text || "Verifying acceptance checks",
+      activity:
+        boundedSingleLineProjection(activity, MAX_SUBAGENT_ACTIVITY_CHARS).text ||
+        "Verifying acceptance checks",
     });
   }
 

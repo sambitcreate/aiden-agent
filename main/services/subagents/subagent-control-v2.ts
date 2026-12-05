@@ -502,7 +502,9 @@ export class SubagentControlRegistryV2 {
       case "discard_worktree":
         throw new Error("Subagent worktree discard must be executed through the worktree manager.");
       case "resume_workflow":
-        throw new Error("Workflow resume must be executed through the workflow resume coordinator.");
+        throw new Error(
+          "Workflow resume must be executed through the workflow resume coordinator.",
+        );
     }
   }
 

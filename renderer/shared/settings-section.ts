@@ -566,7 +566,12 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   { id: "providers", title: "Providers", group: "Models & Context", tabs: ["providers"] },
   { id: "agentSlider", title: "Agent Slider", group: "Models & Context", tabs: ["agentSlider"] },
   { id: "limits", title: "Context & Limits", group: "Models & Context", tabs: ["limits"] },
-  { id: "subagents", title: "Subagents", group: "Models & Context", tabs: ["subagentModels", "subagents", "subagentWatchdog"] },
+  {
+    id: "subagents",
+    title: "Subagents",
+    group: "Models & Context",
+    tabs: ["subagentModels", "subagents", "subagentWatchdog"],
+  },
   { id: "skills", title: "Skills", group: "Capabilities", tabs: ["skills"] },
   { id: "mcp", title: "Connectors", group: "Capabilities", tabs: ["mcp"] },
   { id: "hooks", title: "Hooks", group: "Capabilities", tabs: ["hooks"] },
