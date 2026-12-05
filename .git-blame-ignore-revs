@@ -18,3 +18,6 @@ e0d039659e4b4665376340c4ab79b39284e45648
 
 # Apply oxfmt after merging main (#928)
 c33bd328cb3342e76ce33303736344c4e1b14f0c
+
+# Post-merge oxfmt normalization after merging main (aecf7937e)
+9d2b300c84c1c406fd4338958a1cd4433189ee76
