@@ -6,8 +6,10 @@
  * comes back paused.
  */
 import { randomUUID } from "node:crypto";
-import { ipcMain, logger, powerMonitor } from "../../platform.js";
-import { goalLoopEnabled, type GoalView } from "../../../renderer/shared/goal.js";
+import { ipcMain, logger, Notification, powerMonitor } from "../../platform.js";
+import { goalLoopEnabled, goalView, type GoalView } from "../../../renderer/shared/goal.js";
+import { settledGoalNotification } from "../../../renderer/lib/goal-notification.js";
+import { requestAppPath } from "../app-navigation.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import {
   ATTENDED_TURN_PROMPT_LIFETIME_MS,
@@ -320,8 +322,28 @@ export const goalLoop = new GoalLoop({
     if (event.event === "goal_started") reportAnalyticsEvent("goal_started", event.properties);
     else reportAnalyticsEvent("goal_settled", event.properties);
   },
+  // Shown from main, so a goal that settles while no window is open (Aiden
+  // Remote keeping the app alive) still says so.
+  settled: (goal) => {
+    if (goalWindowRounds.showsFocused(goal.chatId)) return;
+    const notice = settledGoalNotification(goalView(goal));
+    if (notice) showGoalNotification(goal.chatId, notice);
+  },
   log: (message, error) => logger.warn("goal", message, error),
 });
+
+function showGoalNotification(chatId: string, notice: { title: string; body: string }): void {
+  try {
+    if (!Notification.isSupported()) return;
+    const notification = new Notification(notice);
+    notification.on("click", () => {
+      void requestAppPath(`/chat/${encodeURIComponent(chatId)}`).catch(() => undefined);
+    });
+    notification.show();
+  } catch {
+    logger.warn("goal", "The goal notification could not be shown.");
+  }
+}
 
 /** Goals the agent suggested with `propose_goal`, waiting for Start or Not now. */
 export const goalProposals = new GoalProposals({

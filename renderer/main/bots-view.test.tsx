@@ -2,11 +2,12 @@ import "./bots/test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { afterEach } from "node:test";
-import { cleanup, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import { installBotTestIpc } from "./bots/test-dom";
 import { mountWithBotRouter } from "./bots/test-providers";
 import { botFixture } from "./bots/test-fixtures";
 import { BotsView } from "./bots-view";
+import { BOT_SECRET_SERVICE_GUIDANCE } from "../shared/bot-secret-service-errors";
 afterEach(cleanup);
 import {
   BOT_CANONICAL_PHOTO_CACHE_MAX_BYTES,
@@ -245,4 +246,28 @@ test("an old allowed deep link opens Settings → Approvals instead", async () =
     initialPath: "/bots/bot%3Aa?page=allowed",
   });
   await waitFor(() => assert.equal(router.state.location.href, "/settings?section=approvals"));
+});
+
+test("BotsView surfaces safe Secret Service guidance and hides raw internal errors", async () => {
+  const lockedMessage = BOT_SECRET_SERVICE_GUIDANCE["secret-service-locked"];
+  installBotTestIpc({
+    "bots:list": () => {
+      throw new Error(`Error invoking remote method 'bots:list': Error: ${lockedMessage}`);
+    },
+  });
+  await mountWithBotRouter(<BotsView />, { initialPath: "/bots" });
+  assert.ok(await screen.findByText(lockedMessage));
+  // The guidance asks for a restart, so the page offers no Try again that can't deliver it.
+  assert.equal(screen.queryByRole("button", { name: "Try again" }), null);
+  cleanup();
+
+  installBotTestIpc({
+    "bots:list": () => {
+      throw new Error("Error invoking remote method 'bots:list': Error: ENOENT /run/user/1000/bus");
+    },
+  });
+  await mountWithBotRouter(<BotsView />, { initialPath: "/bots" });
+  assert.ok(await screen.findByText("Check that Aiden finished starting, then try again."));
+  assert.ok(screen.getByRole("button", { name: "Try again" }));
+  assert.equal(screen.queryByText(/\/run\/user/u), null);
 });

@@ -34,6 +34,16 @@ Copyright 2025 Mattt (https://mat.tt)
 
 MIT License. See https://github.com/mattt/iMCP/blob/main/LICENSE.md
 
+## Umami logo mark
+
+The Umami Analytics connector's icon (`renderer/components/settings/mcp-preset-icons.tsx`)
+is the circle and path from Umami's `src/assets/logo.svg`, drawn with `currentColor`.
+Source: https://github.com/umami-software/umami
+
+Copyright (c) 2022 Umami Software, Inc.
+
+MIT License. See https://github.com/umami-software/umami/blob/master/LICENSE
+
 ## Chart.js
 
 Chart.js is vendored into `resources/generative-ui` for sandboxed Generative UI artifacts.

@@ -366,7 +366,7 @@ export class AppUpdateService {
           title: "Updates unavailable in this build",
           message:
             process.platform === "linux"
-              ? "In-app updates need the Aiden Agent .deb or .rpm package (with pkexec), or a writable Aiden Agent AppImage. Otherwise, update with your package manager."
+              ? "In-app updates are supported on Aiden Agent .deb or .rpm packages (with pkexec) and writable AppImages. For pacman, AUR, or other package-manager installs, update through your package manager."
               : "Automatic updates are available in signed Aiden Agent distribution builds.",
           buttons: ["OK"],
           defaultId: 0,

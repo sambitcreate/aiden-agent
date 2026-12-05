@@ -28,6 +28,7 @@ import {
   lastNonBotRoute,
 } from "../../lib/bot-routes";
 import { isBotUnread } from "../../lib/bot-sidebar-preferences";
+import { botsLoadError } from "../../lib/bots-load-error";
 import { useProfile } from "../../lib/queries";
 import { cn } from "../../lib/ui-utils";
 import type { BotDefinition } from "../../shared/bots";
@@ -452,14 +453,15 @@ export function BotSidebar() {
   if (bots.isPending) {
     list = <RowsSkeleton />;
   } else if (bots.isError && !bots.data) {
+    const loadError = botsLoadError(bots.error);
     list = (
       <div role="alert" className="flex flex-col gap-1">
         <EmptyState
           placement="inline"
           title="Your Bots couldn’t be loaded"
-          description="Check that Aiden finished starting, then try again."
+          description={loadError.detail}
         />
-        {retry}
+        {loadError.retry ? retry : null}
       </div>
     );
   } else if (rows.length === 0) {

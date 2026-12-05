@@ -18,6 +18,7 @@ import {
 } from "../../lib/bot-sidebar-preferences";
 import type { BotLiveSnapshot, BotLiveSummary, BotTranscriptEntry } from "../../shared/bot-live";
 import type { BotDefinition } from "../../shared/bots";
+import { BOT_SECRET_SERVICE_GUIDANCE } from "../../shared/bot-secret-service-errors";
 import { BotRowMenus } from "./bot-menu";
 import { BotSidebar } from "./bot-sidebar";
 import { ChatSidebar } from "../../components/chat-sidebar";
@@ -600,6 +601,23 @@ test("while the Bots load the sidebar shows placeholders, and a failed load offe
   fail = false;
   fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
   await screen.findByRole("button", { name: /^Planner/u });
+});
+
+test("a keyring failure says the same safe guidance as the Bots page, without a Try again", async () => {
+  const locked = BOT_SECRET_SERVICE_GUIDANCE["secret-service-locked"];
+  sidebarIpc(
+    [],
+    {},
+    {
+      "bots:list": () => {
+        throw new Error(`Error invoking remote method 'bots:list': Error: ${locked}`);
+      },
+    },
+  );
+  await mountSidebar();
+  const alert = await screen.findByRole("alert");
+  assert.ok(within(alert).getByText(locked));
+  assert.equal(within(alert).queryByRole("button", { name: "Try again" }), null);
 });
 
 test("‹ returns to the last page outside Bots, and the footer opens Profile and Connect apps", async () => {

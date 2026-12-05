@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
 import { createHash, createPublicKey, randomBytes, X509Certificate } from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +9,20 @@ import type { AidenRemoteTlsEndpointErrorCode } from "../../renderer/shared/aide
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_OPENSSL_PATH = "/usr/bin/openssl";
+const FALLBACK_OPENSSL_COMMAND = "openssl";
+
+export async function resolveOpensslPath(
+  explicitPath?: string,
+  defaultPath = DEFAULT_OPENSSL_PATH,
+): Promise<string> {
+  if (explicitPath) return explicitPath;
+  try {
+    await fs.access(defaultPath, fsConstants.X_OK);
+    return defaultPath;
+  } catch {
+    return FALLBACK_OPENSSL_COMMAND;
+  }
+}
 const RENEW_BEFORE_MS = 7 * 24 * 60 * 60 * 1_000;
 const CERTIFICATE_DAYS = 90;
 const CA_CERTIFICATE_DAYS = 3_650;
@@ -374,7 +389,7 @@ async function issueServerCertificate(
 export async function loadOrCreateAidenRemoteTlsIdentity(
   options: AidenRemoteTlsIdentityOptions,
 ): Promise<AidenRemoteTlsIdentity> {
-  const opensslPath = options.opensslPath ?? DEFAULT_OPENSSL_PATH;
+  const opensslPath = await resolveOpensslPath(options.opensslPath);
   const now = options.now ?? new Date();
   const renewBeforeMs = options.renewBeforeMs ?? RENEW_BEFORE_MS;
   if (!path.isAbsolute(options.directory)) {

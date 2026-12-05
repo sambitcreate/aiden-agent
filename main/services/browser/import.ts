@@ -28,6 +28,15 @@ const chromiumDefinitions = [
     application: "chrome",
   },
   {
+    id: "chromium",
+    name: "Chromium",
+    mac: ["Chromium"],
+    linux: ["chromium"],
+    service: "Chromium Safe Storage",
+    account: "Chromium",
+    application: "chromium",
+  },
+  {
     id: "edge",
     name: "Microsoft Edge",
     mac: ["Microsoft Edge"],
@@ -100,6 +109,7 @@ async function runningBrowsers(): Promise<Set<string>> {
   const running = new Set<string>();
   const aliases: Record<string, string[]> = {
     Chrome: ["Google Chrome", "chrome", "google-chrome"],
+    Chromium: ["Chromium", "chromium", "chromium-browser"],
     "Microsoft Edge": ["Microsoft Edge", "msedge"],
     Brave: ["Brave Browser", "brave", "brave-browser"],
     Vivaldi: ["Vivaldi", "vivaldi-bin"],

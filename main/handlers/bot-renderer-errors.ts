@@ -1,4 +1,5 @@
 import { BotCapabilityValidationError } from "../../renderer/shared/bot-capabilities.js";
+import { botSecretServiceGuidance } from "../../renderer/shared/bot-secret-service-errors.js";
 import { BotApplicationUnavailableError } from "../services/bot-application-service.js";
 import { BotRuntimeInventoryLeaseInvalidError } from "../services/bot-runtime-inventory-lease.js";
 import {
@@ -29,6 +30,8 @@ export function botAccessUpdateRendererError(error: unknown): unknown {
     return new Error("This Bot cannot use more access than its policy allows.");
   }
   if (error instanceof BotCapabilityUnavailableError) {
+    const guidance = botSecretServiceGuidance(error.reason);
+    if (guidance) return new Error(guidance);
     return new Error("Some selected Bot access is unavailable. Refresh and review it.");
   }
   if (error instanceof BotCapabilityValidationError) {
@@ -48,4 +51,16 @@ export function botCreateRendererError(error: unknown): unknown {
     return new Error(BOT_CREATE_RETRY_MESSAGE);
   }
   return botAccessUpdateRendererError(error);
+}
+
+/**
+ * Surfaces safe Secret Service recovery guidance for read/load IPC calls
+ * without leaking internal filesystem paths, D-Bus addresses, or stderr.
+ */
+export function botLoadRendererError(error: unknown): unknown {
+  if (error instanceof BotCapabilityUnavailableError) {
+    const guidance = botSecretServiceGuidance(error.reason);
+    if (guidance) return new Error(guidance);
+  }
+  return error;
 }

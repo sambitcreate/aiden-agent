@@ -54,8 +54,6 @@ import {
 import { LIVE_LAUNCH_IDLE, liveLauncher } from "../lib/live-launcher";
 import { LiveAppControlLayer } from "../components/assistant/live-app-control-layer";
 import { queryKeys, upsertCreatedWorkspaceInCache, useSettings } from "../lib/queries";
-import { goalSettleNotification, windowShowsChat } from "../lib/goal-notification";
-import type { GoalView } from "../shared/goal";
 import { subscribeGitQuerySync } from "../lib/git-query-sync";
 import { subscribeWorkspaceFilesSync } from "../lib/workspace-files-sync";
 import {
@@ -564,31 +562,13 @@ function RootContent() {
     });
   }, [queryClient]);
 
-  const goalPathnameRef = React.useRef(pathname);
-  goalPathnameRef.current = pathname;
   React.useEffect(() => {
     // The change carries the goal's view, so the bar updates without a re-read.
+    // Main announces a goal that settles on its own, even with no window open.
     return chatsApi.onGoalChanged((chatId, goal) => {
-      const key = queryKeys.chatGoal(chatId);
-      const notice = goalSettleNotification(queryClient.getQueryData<GoalView | null>(key), goal);
-      queryClient.setQueryData(key, goal);
-      if (
-        !notice ||
-        windowShowsChat({ focused: document.hasFocus(), pathname: goalPathnameRef.current }, chatId)
-      )
-        return;
-      try {
-        if (typeof Notification === "undefined") return;
-        const notification = new Notification(notice.title, { body: notice.body });
-        notification.onclick = () => {
-          window.focus();
-          void navigate({ to: "/chat/$chatId", params: { chatId } });
-        };
-      } catch {
-        // A notification the system refuses is not worth a second message.
-      }
+      queryClient.setQueryData(queryKeys.chatGoal(chatId), goal);
     });
-  }, [navigate, queryClient]);
+  }, [queryClient]);
   // A goal the agent suggested, or the suggestion answered: the card updates without a re-read.
   React.useEffect(
     () =>
