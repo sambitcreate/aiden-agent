@@ -96,7 +96,7 @@ function replaces(same: DesignChip, chip: DesignChip): boolean {
   // Token and draft chips never replace: the same one again is "already" (S242).
   // 5c (S250): an adopt chip for another direction of the same set original
   // takes the first one's place; a second Explore of one page is "already".
-  if (chip.kind === "text-edit" || chip.kind === "consistency" || chip.kind === "adopt") return true;
+  if (chip.kind === "text-edit" || chip.kind === "consistency" || chip.kind === "adopt" || chip.kind === "handoff") return true;
   return chip.kind === "drift" && same.kind === "drift" && same.direction !== chip.direction;
 }
 

@@ -29,7 +29,9 @@ import { Tooltip } from "../../components/ui-primitives";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { toastAdoptLocked } from "../app-adopt";
 import { ADOPT_LOCKED_REASON, AppDeviceMenu, AppMoreMenu } from "../app-frame-menus";
+import { useFrameFeedback } from "../app-frame-feedback";
 import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
+import { latestSaveEpochMs, readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
 import type { DesignFrame, DesignPaper, DesignPrintMode } from "../../shared/design-canvas/schema";
 import { useDesignNodeContext } from "./design-node-context";
 
@@ -42,8 +44,15 @@ const FORMAT_LABELS: Readonly<Record<DesignExportFormat, string>> = {
 export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /** A narrow frame's header (3c). */ compact?: boolean }) {
   const canvas = useDesignNodeContext();
   const { designLive } = useAppCapabilities();
+  const feedback = useFrameFeedback(frame.id);
   const formats = designExportFormats(frame);
   const app = frame.kind === "app";
+  const readyStatus = app
+    ? readyForDevStatus(frame, {
+        lastSavedAtMs: latestSaveEpochMs(feedback.lastChangedEpochMs, canvas.appLastSavedAt?.(frame.appRoot)),
+        openComments: canvas.unresolvedCommentCount?.(frame.id) ?? 0,
+      })
+    : undefined;
   const pdf = formats.includes("pdf") && !app;
   const dark = frame.colorScheme === "dark";
   const name = frame.title || "frame";
@@ -168,6 +177,10 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
           onRemove={() => canvas.remove(frame.id)}
           {...(canvas.checkConsistency ? { onCheckConsistency: () => canvas.checkConsistency!(frame.id) } : {})}
           {...(canvas.exploreDirections ? { onExplore: () => canvas.exploreDirections!(frame.id) } : {})}
+          {...(canvas.toggleReadyForDev ? { onToggleReady: () => canvas.toggleReadyForDev!(frame.id) } : {})}
+          {...(canvas.reconfirmReadyForDev ? { onReconfirmReady: () => canvas.reconfirmReadyForDev!(frame.id) } : {})}
+          {...(canvas.handoffToPr ? { onHandoffPr: () => canvas.handoffToPr!(frame.id) } : {})}
+          {...(readyStatus ? { readyStatus } : {})}
           {...(adoptDirection && canvas.adoptActions
             ? {
                 onAdopt: (opener: "menu" | "header") => adoptDirection(frame.id, opener),
