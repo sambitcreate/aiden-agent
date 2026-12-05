@@ -262,6 +262,12 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   native helpers (`test:linux-native`), Arch Linux contracts (`test:linux-contracts`),
   installed package and shared-library resolution, `transcribe-cpp` CPU fallback
   without `vulkan-icd-loader`, and `.tar.bz2` extraction (`tar` + `bzip2`).
+  Unlike `Linux x64 · Fedora RPM`, the `Linux x64 · Arch Linux` check is
+  advisory: it is not in the `main` ruleset or any required aggregate, because
+  its rolling `pacman -Syu` image can break on upstream churn. Treat a red Arch
+  check as a real regression unless the log shows a mirror or keyring failure.
+  `scripts/linux-hyprland-smoke.sh` (headless Hyprland, PipeWire, portal, and
+  keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
 - Android retains unit tests, lint, test compilation and emulator coverage, with
   Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
   enabled and APK publication only on main. Hosted iOS compilation is not

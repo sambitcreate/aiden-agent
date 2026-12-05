@@ -1567,9 +1567,12 @@ jobs:
           trap 'rm -rf "$stage_root"' EXIT
           mkdir -p "$stage_root/src" "$stage_root/pkg"
           cp -- "${deb_files[0]}" "$stage_root/src/"
+          # makepkg would fetch the tagged LICENSE; this checkout is the same file.
+          cp -- LICENSE "$stage_root/src/LICENSE-$(node -p 'require("./package.json").version')"
           bash -euo pipefail -c 'source "$1"; CARCH="x86_64" srcdir="$2" pkgdir="$3" package' -- \
             packaging/aur/aiden-agent-bin/PKGBUILD "$stage_root/src" "$stage_root/pkg"
           test "$(cat "$stage_root/pkg/opt/Aiden Agent/resources/package-type")" = "pacman"
+          cmp -- LICENSE "$stage_root/pkg/usr/share/licenses/aiden-agent-bin/LICENSE"
           if [[ -e "$stage_root/pkg/opt/Aiden Agent/Helpers/aiden-package-install" ]]; then
             echo "AUR package() did not remove Helpers/aiden-package-install" >&2
             exit 1

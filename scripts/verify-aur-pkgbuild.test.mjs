@@ -18,6 +18,7 @@ import { findSharedWritableEntries } from "./verify-linux-package.mjs";
 
 const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const checkedInPkgbuild = readFileSync(DEFAULT_PKGBUILD_PATH, "utf8");
+const repositoryLicense = readFileSync(new URL("../LICENSE", import.meta.url), "utf8");
 
 function runOrThrow(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -132,6 +133,24 @@ test("PKGBUILD verifier rejects syntax errors, version drift, missing pacman ove
     },
   );
 
+  await withMutatedPkgbuild(
+    (source) =>
+      source.replace(/^sha256sums=\('[0-9a-f]{64}'\)$/mu, `sha256sums=('${"b".repeat(64)}')`),
+    async (file) => {
+      assert.throws(() => verifyAurPkgbuild({ pkgbuildPath: file }), /repository LICENSE digest/u);
+    },
+  );
+
+  await withMutatedPkgbuild(
+    (source) =>
+      source
+        .replace(/^source=\(.*\)$/mu, "source=()")
+        .replace(/^sha256sums=\(.*\)$/mu, "sha256sums=()"),
+    async (file) => {
+      assert.throws(() => verifyAurPkgbuild({ pkgbuildPath: file }), /Aiden's license/u);
+    },
+  );
+
   assert.throws(
     () => verifyAurPkgbuild({ requireChecksums: true }),
     /64-character lowercase SHA-256 hex digest/u,
@@ -197,7 +216,9 @@ test("PKGBUILD package() unpacks a .deb into /opt/Aiden Agent, forces pacman pac
 
     await writeFile(path.join(appDir, "aiden-agent"), "#!/bin/sh\necho aiden\n", { mode: 0o777 });
     await writeFile(path.join(appDir, "chrome-sandbox"), "sandbox", { mode: 0o4755 });
-    await writeFile(path.join(appDir, "LICENSE.electron.txt"), "MIT\n", { mode: 0o666 });
+    await writeFile(path.join(appDir, "LICENSE.electron.txt"), "Electron notice\n", {
+      mode: 0o666,
+    });
     await writeFile(path.join(appDir, "resources", "package-type"), "deb\n", { mode: 0o666 });
     await writeFile(path.join(appDir, "Helpers", "aiden-package-install"), "#!/bin/sh\nexit 0\n", {
       mode: 0o755,
@@ -247,6 +268,7 @@ test("PKGBUILD package() unpacks a .deb into /opt/Aiden Agent, forces pacman pac
     await mkdir(pkgdir, { recursive: true });
     const debName = `Aiden-Agent-${packageJson.version}-amd64-linux.deb`;
     const debPath = path.join(srcdir, debName);
+    await writeFile(path.join(srcdir, `LICENSE-${packageJson.version}`), repositoryLicense);
     runOrThrow("ar", ["rcS", debPath, path.join(debBuildDir, "debian-binary"), dataTar]);
 
     const envPath = shimDir
@@ -294,11 +316,12 @@ test("PKGBUILD package() unpacks a .deb into /opt/Aiden Agent, forces pacman pac
     );
     assert.equal(iconStat.mode & 0o022, 0);
 
-    const licenseText = await readFile(
-      path.join(pkgdir, "usr", "share", "licenses", "aiden-agent-bin", "LICENSE.electron.txt"),
-      "utf8",
+    const licenseDir = path.join(pkgdir, "usr", "share", "licenses", "aiden-agent-bin");
+    assert.equal(await readFile(path.join(licenseDir, "LICENSE"), "utf8"), repositoryLicense);
+    assert.equal(
+      await readFile(path.join(licenseDir, "LICENSE.electron.txt"), "utf8"),
+      "Electron notice\n",
     );
-    assert.equal(licenseText, "MIT\n");
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }

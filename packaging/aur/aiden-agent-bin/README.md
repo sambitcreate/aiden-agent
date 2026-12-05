@@ -17,6 +17,11 @@ This directory contains the canonical Arch User Repository (AUR) `PKGBUILD` for
   `.deb`/`.rpm` self-updates and defers upgrades to `pacman` / AUR helpers.
 - Strips group/other write bits (`go-w`) and keeps `chrome-sandbox` non-setuid
   (`0755`), relying on Arch's default unprivileged user namespaces.
+- Installs Aiden's MIT `LICENSE` from the release tag (checksum-pinned in the
+  common `source`/`sha256sums` arrays) at
+  `/usr/share/licenses/aiden-agent-bin/LICENSE`, beside the bundled Electron and
+  Chromium notices. If the repository `LICENSE` changes, update that digest in
+  the same PR; the verifier compares it with the repository file.
 
 ## Release update workflow
 
@@ -62,4 +67,4 @@ When bumping `version` in `package.json`, update `pkgver` in
 and `npm run test:linux-contracts` run `scripts/verify-aur-pkgbuild.test.mjs`,
 which enforces syntax validity (`bash -n`), version alignment with
 `package.json`, `package-type` = `pacman`, removal of `aiden-package-install`,
-permission hardening, and required `depends`/`optdepends`.
+permission hardening, the pinned Aiden license, and required `depends`/`optdepends`.

@@ -39,6 +39,11 @@ noextract=(
   "Aiden-Agent-${pkgver}-amd64-linux.deb"
   "Aiden-Agent-${pkgver}-arm64-linux.deb"
 )
+# Aiden's own MIT license text: the release DEB ships only Electron/Chromium
+# notices, so fetch the tagged LICENSE (its digest is stable across releases;
+# scripts/verify-aur-pkgbuild.mjs checks it against the repository LICENSE).
+source=("LICENSE-${pkgver}::https://raw.githubusercontent.com/sambitcreate/aiden-agent/v${pkgver}/LICENSE")
+sha256sums=('04345e25390759d21fcbb171239f51d7354dbc664e50cecf56571a8f4b63d943')
 source_x86_64=("Aiden-Agent-${pkgver}-amd64-linux.deb::${url}/releases/download/v${pkgver}/Aiden-Agent-${pkgver}-amd64-linux.deb")
 source_aarch64=("Aiden-Agent-${pkgver}-arm64-linux.deb::${url}/releases/download/v${pkgver}/Aiden-Agent-${pkgver}-arm64-linux.deb")
 # Replace 'SKIP' with the SLSA-verified SHA-256 digests from the release
@@ -110,10 +115,10 @@ package() {
     find "${pkgdir}/usr/share/icons" -not -type l -exec chmod go-w {} +
   fi
 
-  # Install bundled license notices per Arch MIT packaging guidelines.
-  if [[ -f "${pkgdir}/opt/Aiden Agent/LICENSE.electron.txt" || -f "${pkgdir}/opt/Aiden Agent/LICENSES.chromium.html" ]]; then
-    install -dm755 "${pkgdir}/usr/share/licenses/${pkgname}"
-  fi
+  # Install Aiden's MIT license (required by Arch for MIT packages) and the
+  # bundled Electron/Chromium notices.
+  install -dm755 "${pkgdir}/usr/share/licenses/${pkgname}"
+  install -m644 "${srcdir}/LICENSE-${pkgver}" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   if [[ -f "${pkgdir}/opt/Aiden Agent/LICENSE.electron.txt" ]]; then
     install -m644 "${pkgdir}/opt/Aiden Agent/LICENSE.electron.txt" \
       "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.electron.txt"

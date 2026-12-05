@@ -240,9 +240,14 @@ cleanup() {
   else
     rm -rf "$SMOKE_ROOT"
   fi
+  trap - EXIT
   exit "$exit_code"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# Signals exit nonzero so an interrupted smoke never reports success; the EXIT
+# trap then runs cleanup once with that status.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 wait_for() {
   local label="$1"

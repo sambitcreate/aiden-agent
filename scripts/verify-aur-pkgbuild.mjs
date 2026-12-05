@@ -1,5 +1,6 @@
 import console from "node:console";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -104,6 +105,8 @@ export function inspectPkgbuild(pkgbuildPath = DEFAULT_PKGBUILD_PATH) {
     'emit_array conflicts ${conflicts[@]+"${conflicts[@]}"}',
     'emit_array options ${options[@]+"${options[@]}"}',
     'emit_array noextract ${noextract[@]+"${noextract[@]}"}',
+    'emit_array source ${source[@]+"${source[@]}"}',
+    'emit_array sha256sums ${sha256sums[@]+"${sha256sums[@]}"}',
     'emit_array source_x86_64 ${source_x86_64[@]+"${source_x86_64[@]}"}',
     'emit_array source_aarch64 ${source_aarch64[@]+"${source_aarch64[@]}"}',
     'emit_array sha256sums_x86_64 ${sha256sums_x86_64[@]+"${sha256sums_x86_64[@]}"}',
@@ -145,6 +148,8 @@ export function inspectPkgbuild(pkgbuildPath = DEFAULT_PKGBUILD_PATH) {
     conflicts: fields.get("conflicts") ?? [],
     options: fields.get("options") ?? [],
     noextract: fields.get("noextract") ?? [],
+    source: fields.get("source") ?? [],
+    sha256sums: fields.get("sha256sums") ?? [],
     source_x86_64: fields.get("source_x86_64") ?? [],
     source_aarch64: fields.get("source_aarch64") ?? [],
     sha256sums_x86_64: fields.get("sha256sums_x86_64") ?? [],
@@ -178,6 +183,7 @@ export function verifyAurPkgbuild({
   expectedVersion = JSON.parse(readFileSync(path.join(repositoryRoot, "package.json"), "utf8"))
     .version,
   requireChecksums = false,
+  licensePath = path.join(repositoryRoot, "LICENSE"),
 } = {}) {
   const metadata = inspectPkgbuild(pkgbuildPath);
 
@@ -232,6 +238,29 @@ export function verifyAurPkgbuild({
     throw new Error(`PKGBUILD source_aarch64 must reference ${expectedArm64Url}.`);
   }
 
+  // Aiden's own MIT license is a checksum-pinned common source: the release DEB
+  // carries only Electron/Chromium notices.
+  const expectedLicenseUrl = `https://raw.githubusercontent.com/sambitcreate/aiden-agent/v${expectedVersion}/LICENSE`;
+  const licenseIndex = metadata.source.findIndex(
+    (entry) => entry === expectedLicenseUrl || entry.endsWith(`::${expectedLicenseUrl}`),
+  );
+  if (licenseIndex === -1) {
+    throw new Error(`PKGBUILD source must reference Aiden's license at ${expectedLicenseUrl}.`);
+  }
+  if (metadata.sha256sums.length !== metadata.source.length) {
+    throw new Error(
+      `PKGBUILD sha256sums must have one entry per source (${metadata.source.length}), found ${metadata.sha256sums.length}.`,
+    );
+  }
+  const expectedLicenseDigest = createHash("sha256")
+    .update(readFileSync(licensePath))
+    .digest("hex");
+  if (metadata.sha256sums[licenseIndex] !== expectedLicenseDigest) {
+    throw new Error(
+      `PKGBUILD sha256sums for the license must be the repository LICENSE digest ${expectedLicenseDigest} (got ${JSON.stringify(metadata.sha256sums[licenseIndex])}).`,
+    );
+  }
+
   assertChecksums("sha256sums_x86_64", metadata.sha256sums_x86_64, { requireChecksums });
   assertChecksums("sha256sums_aarch64", metadata.sha256sums_aarch64, { requireChecksums });
 
@@ -269,6 +298,11 @@ export function verifyAurPkgbuild({
   }
   if (!/chmod[^\n]*go-w/u.test(body)) {
     throw new Error("PKGBUILD package() must strip group/other write permissions (go-w).");
+  }
+  if (!/usr\/share\/licenses\/\$\{pkgname\}\/LICENSE"/u.test(body)) {
+    throw new Error(
+      "PKGBUILD package() must install Aiden's license as /usr/share/licenses/${pkgname}/LICENSE.",
+    );
   }
   if (!/usr\/bin\/aiden-agent/u.test(body)) {
     throw new Error("PKGBUILD package() must install the /usr/bin/aiden-agent launcher symlink.");
