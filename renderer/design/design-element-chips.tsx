@@ -11,42 +11,28 @@
 // Phase 5c (S244, S250): directions chips use the accent fill with a split
 // mark, and adopt chips the accent fill with a merge mark.
 
-import {
-  Component,
-  FilePlus,
-  Merge,
-  Palette,
-  Ruler,
-  ScanSearch,
-  Split,
-  TriangleAlert,
-  Type,
-  X,
-} from "lucide-react";
+import { Component, FilePlus, GitPullRequest, Merge, Palette, Ruler, ScanSearch, Split, TriangleAlert, Type, X } from "lucide-react";
 import * as React from "react";
-import {
-  designChipDetail,
-  designChipLabels,
-  type DesignChip,
-} from "../shared/design-canvas/element-chips";
+import { designChipDetail, designChipLabels, type DesignChip } from "../shared/design-canvas/element-chips";
 
 function ChipIcon({ chip }: { chip: DesignChip }) {
-  if (chip.kind === "error")
-    return <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-red" />;
-  if (chip.kind === "text-edit")
-    return <Type aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
-  if (chip.kind === "drift" || chip.kind === "consistency")
-    return <Ruler aria-hidden="true" className="size-3.5 shrink-0 text-status-warning" />;
-  if (chip.kind === "token")
-    return <Palette aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
-  if (chip.kind === "draft")
-    return <FilePlus aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
-  if (chip.kind === "directions")
-    return <Split aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
-  if (chip.kind === "adopt")
-    return <Merge aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
-  if (chip.kind === "components")
-    return <Component aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "error") return <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-red" />;
+  if (chip.kind === "text-edit") return <Type aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "drift" || chip.kind === "consistency") return <Ruler aria-hidden="true" className="size-3.5 shrink-0 text-status-warning" />;
+  if (chip.kind === "token") return <Palette aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "draft") return <FilePlus aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "directions") return <Split aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "adopt") return <Merge aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "components") return <Component aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "handoff") {
+    const tone =
+      chip.readyState === "ready"
+        ? "text-status-green"
+        : chip.readyState === "stale"
+          ? "text-status-warning"
+          : "text-accent-text";
+    return <GitPullRequest aria-hidden="true" className={`size-3.5 shrink-0 ${tone}`} />;
+  }
   return <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
 }
 import { removeDesignElementChip, useDesignElementChips } from "./element-chip-store";
@@ -72,9 +58,7 @@ export function DesignElementChips({
     const index = focusAfterRemove.current;
     if (index === null) return;
     focusAfterRemove.current = null;
-    const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>(
-      "button[data-element-chip-remove]",
-    );
+    const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>("button[data-element-chip-remove]");
     if (!buttons || buttons.length === 0) {
       onFocusComposer();
       return;
@@ -97,11 +81,7 @@ export function DesignElementChips({
   return (
     <>
       {chips.length > 0 ? (
-        <ul
-          ref={listRef}
-          aria-label="Design elements for Aiden"
-          className="mb-1.5 flex flex-wrap gap-2 px-1.5"
-        >
+        <ul ref={listRef} aria-label="Design elements for Aiden" className="mb-1.5 flex flex-wrap gap-2 px-1.5">
           {chips.map((chip, index) => {
             const label = labels[index]!;
             return (
@@ -114,9 +94,11 @@ export function DesignElementChips({
                 className={`flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-control pl-2 pr-0 text-small text-primary ${
                   chip.kind === "error"
                     ? "bg-status-red-surface"
-                    : chip.kind === "drift" || chip.kind === "consistency"
+                    : chip.kind === "drift" || chip.kind === "consistency" || (chip.kind === "handoff" && chip.readyState === "stale")
                       ? "bg-status-warning-surface"
-                      : "bg-status-accent-surface"
+                      : chip.kind === "handoff" && chip.readyState === "ready"
+                        ? "bg-status-green-surface"
+                        : "bg-status-accent-surface"
                 }`}
               >
                 <ChipIcon chip={chip} />
@@ -128,12 +110,7 @@ export function DesignElementChips({
                   aria-label={`Remove ${label}`}
                   onClick={() => remove(index)}
                   onKeyDown={(event) => {
-                    if (
-                      (event.key === "Backspace" || event.key === "Delete") &&
-                      !event.metaKey &&
-                      !event.ctrlKey &&
-                      !event.altKey
-                    ) {
+                    if ((event.key === "Backspace" || event.key === "Delete") && !event.metaKey && !event.ctrlKey && !event.altKey) {
                       event.preventDefault();
                       remove(index);
                     }

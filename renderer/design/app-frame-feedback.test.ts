@@ -6,11 +6,13 @@ import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 import {
   clearFrameUpdated,
+  fileLastChangedEpochMs,
   forgetFrameFeedback,
   frameFeedback,
   hideFrameError,
   markFrameCounted,
   markFrameUpdated,
+  noteFileSaved,
   noteFrameSignal,
   noteLoadFailed,
   notePageActionWrite,
@@ -130,6 +132,20 @@ test("signals record when they came; a mount's first ready doesn't, and listener
     ["f1", 20],
   ]);
   assert.equal(frameFeedback("f1").lastSignalAt, 30);
+  assert.equal(frameFeedback("f1").lastChangedEpochMs, null, "mount/reload signals do not mark a Ready for Dev frame code-saved");
+});
+
+test("H7: only markFrameUpdated sets lastChangedEpochMs, and noteFileSaved tracks static file saves per workspace", () => {
+  noteFrameSignal("f1", "ready", 10);
+  noteFrameSignal("f1", "hmr", 20);
+  assert.equal(frameFeedback("f1").lastChangedEpochMs, null);
+  markFrameUpdated("f1");
+  assert.equal(typeof frameFeedback("f1").lastChangedEpochMs, "number");
+
+  assert.equal(fileLastChangedEpochMs("ws-1", "design/landing.html"), null);
+  noteFileSaved("ws-1", "design/landing.html", 1700000000000);
+  assert.equal(fileLastChangedEpochMs("ws-1", "design/landing.html"), 1700000000000);
+  assert.equal(fileLastChangedEpochMs("ws-2", "design/landing.html"), null);
 });
 
 test("updated, counted and forgetting: a remount keeps the entry, a route change or removal forgets it", () => {
@@ -137,6 +153,7 @@ test("updated, counted and forgetting: a remount keeps the entry, a route change
   markFrameCounted("f1", 42);
   notePageError("f1", page("Boom"), 1);
   assert.equal(frameFeedback("f1").updated, true);
+  assert.equal(typeof frameFeedback("f1").lastChangedEpochMs, "number");
   assert.equal(frameFeedback("f1").lastCountedAt, 42);
   clearFrameUpdated("f1");
   assert.equal(frameFeedback("f1").updated, false);
@@ -147,6 +164,7 @@ test("updated, counted and forgetting: a remount keeps the entry, a route change
     errorHidden: false,
     updated: false,
     lastSignalAt: null,
+    lastChangedEpochMs: null,
     lastCountedAt: null,
     lastErrorAt: null,
   });

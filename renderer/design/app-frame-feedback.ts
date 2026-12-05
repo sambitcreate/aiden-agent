@@ -31,6 +31,8 @@ export type FrameFeedback = {
   updated: boolean;
   /** `performance.now()` of the last hmr, reload ready or settled-changed. */
   lastSignalAt: number | null;
+  /** Wall-clock epoch ms of the last counted update or save signal (for Ready for Dev staleness). */
+  lastChangedEpochMs: number | null;
   /** The signal the last counted save used (S176). */
   lastCountedAt: number | null;
   /** When the frame last reported an error (S170). */
@@ -53,6 +55,7 @@ const EMPTY: FrameFeedback = Object.freeze({
   errorHidden: false,
   updated: false,
   lastSignalAt: null,
+  lastChangedEpochMs: null,
   lastCountedAt: null,
   lastErrorAt: null,
 });
@@ -259,7 +262,8 @@ export function showFrameError(frameId: string): void {
 }
 
 export function markFrameUpdated(frameId: string): void {
-  update(frameId, (current) => (current.updated ? current : { ...current, updated: true }));
+  const changedEpochMs = Date.now();
+  update(frameId, (current) => ({ ...current, updated: true, lastChangedEpochMs: changedEpochMs }));
 }
 
 /** A save counted this frame on the signal at `at` (S176). */
@@ -322,6 +326,22 @@ export function pageActionWrote(workspaceId: string, appRoot: string, at: number
   return windows !== undefined && [...windows].some((span) => at >= span.from && at <= span.until);
 }
 
+// Session-scoped last-saved timestamps for static file frames, keyed by
+// (workspaceId, path), so file frames match app/component frames across chat
+// switches and canvas remounts without persisting to the canvas document.
+const fileSavedAt = new Map<string, number>();
+const fileSaveKey = (workspaceId: string, filePath: string) => `${workspaceId}\u0000${filePath}`;
+
+export function noteFileSaved(workspaceId: string, filePath: string, at: number = Date.now()): void {
+  fileSavedAt.set(fileSaveKey(workspaceId, filePath), at);
+  emit();
+}
+
+export function fileLastChangedEpochMs(workspaceId: string, filePath: string | undefined): number | null {
+  if (!filePath) return null;
+  return fileSavedAt.get(fileSaveKey(workspaceId, filePath)) ?? null;
+}
+
 /** A route change or the frame's removal from the canvas; a remount keeps the entry (S181). */
 export function forgetFrameFeedback(frameId: string): void {
   cancelClear(frameId);
@@ -335,6 +355,7 @@ export function resetFrameFeedbackForTests(): void {
   for (const timer of clears.values()) clearTimeout(timer);
   clears.clear();
   entries.clear();
+  fileSavedAt.clear();
   signalListeners.clear();
   pageActionWrites.clear();
   withErrors = NO_ERRORS;

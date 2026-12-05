@@ -17,11 +17,12 @@ import {
 } from "./tweaks.js";
 import { clippedUnicode } from "../unicode-prefix.js";
 import {
-  canKeepMeasures,
-  DESIGN_MEASURE_LIMITS,
-  parseDesignMeasureList,
-  type DesignMeasure,
-} from "./measures.js";
+  canMarkReadyForDev,
+  parseReadyForDev,
+  type DesignReadyForDev,
+} from "./ready-for-dev.js";
+export { canMarkReadyForDev, type DesignReadyForDev };
+import { canKeepMeasures, DESIGN_MEASURE_LIMITS, parseDesignMeasureList, type DesignMeasure } from "./measures.js";
 import {
   APP_FRAME_LIMITS,
   appFrameBox,
@@ -58,16 +59,7 @@ export type DesignFrameKind =
 export type DesignWidth = 390 | 768 | 1280 | 1440;
 
 /** The fixed colours a drawn item can use; each follows the theme (`designColorVar`). */
-export type DesignColor =
-  | "ink"
-  | "gray"
-  | "blue"
-  | "green"
-  | "yellow"
-  | "red"
-  | "purple"
-  | "teal"
-  | "pink";
+export type DesignColor = "ink" | "gray" | "blue" | "green" | "yellow" | "red" | "purple" | "teal" | "pink";
 export const DESIGN_COLORS = [
   "ink",
   "gray",
@@ -86,12 +78,7 @@ export type DesignPrintMode = "flow" | "fixed";
 export type DesignPaper = "letter" | "a4";
 /** A layout guide drawn over a page, artifact or artboard: equal columns, or a square grid, in design pixels. */
 export type DesignGuide = "columns-4" | "columns-8" | "columns-12" | "grid-8";
-export const DESIGN_GUIDES = [
-  "columns-4",
-  "columns-8",
-  "columns-12",
-  "grid-8",
-] as const satisfies readonly DesignGuide[];
+export const DESIGN_GUIDES = ["columns-4", "columns-8", "columns-12", "grid-8"] as const satisfies readonly DesignGuide[];
 export type DesignTextSize = "small" | "medium" | "large";
 export type DesignSide = "top" | "right" | "bottom" | "left";
 
@@ -175,6 +162,8 @@ export type DesignFrame = {
   variantOf?: string;
   /** app, component and file: the measurements the person kept with ⌥S (4c, S195), in CSS px. */
   measures?: DesignMeasure[];
+  /** app, component and file (H7): approval stamp for engineering handoff. */
+  readyForDev?: DesignReadyForDev;
   /** Not drawn on the canvas (it stays in the layer list). */
   hidden?: true;
   /** Cannot be moved, resized or removed until it is unlocked. */
@@ -191,13 +180,7 @@ export function isDesignPrintable(kind: DesignFrameKind): boolean {
 
 /** Kinds a layout guide can be drawn over: pages, artifacts, artboards, app frames and component cards. */
 export function canDesignGuide(kind: DesignFrameKind): boolean {
-  return (
-    kind === "file" ||
-    kind === "artifact" ||
-    kind === "frame" ||
-    kind === "app" ||
-    kind === "component"
-  );
+  return kind === "file" || kind === "artifact" || kind === "frame" || kind === "app" || kind === "component";
 }
 
 /** Kinds other frames can sit in, with `groupId`: a group, or an empty artboard drawn with the Frame tool. */
@@ -216,8 +199,7 @@ export function designMinSize(kind: DesignFrameKind): number {
   if (kind === "text" || kind === "shape") return 8;
   // The smallest app box (a 200 px viewport at scale 0.05), so the clamp never moves a recomputed one.
   if (kind === "app") return APP_FRAME_LIMITS.minViewport * APP_FRAME_LIMITS.minScale;
-  if (kind === "component")
-    return COMPONENT_FRAME_LIMITS.minHeight * COMPONENT_FRAME_LIMITS.minScale;
+  if (kind === "component") return COMPONENT_FRAME_LIMITS.minHeight * COMPONENT_FRAME_LIMITS.minScale;
   return DESIGN_CANVAS_LIMITS.minSize;
 }
 
@@ -241,14 +223,8 @@ export function designMinBox(kind: DesignFrameKind): { w: number; h: number } {
 }
 
 /** The Styles frame for `appRoot` on `pageId` (5b, S235: at most one per app root on a page). */
-export function stylesFrameOn(
-  doc: Pick<DesignCanvas, "frames">,
-  pageId: string,
-  appRoot: string,
-): DesignFrame | undefined {
-  return doc.frames.find(
-    (frame) => frame.kind === "styles" && frame.pageId === pageId && frame.appRoot === appRoot,
-  );
+export function stylesFrameOn(doc: Pick<DesignCanvas, "frames">, pageId: string, appRoot: string): DesignFrame | undefined {
+  return doc.frames.find((frame) => frame.kind === "styles" && frame.pageId === pageId && frame.appRoot === appRoot);
 }
 
 /**
@@ -256,19 +232,13 @@ export function stylesFrameOn(
  * what the canvas draws and Aiden reads with design live off (5b, S235). The
  * same object when it has none, so a view of it can be memoised. Never saved.
  */
-export function withoutStylesFrames<T extends Pick<DesignCanvas, "frames" | "comments">>(
-  doc: T,
-): T {
+export function withoutStylesFrames<T extends Pick<DesignCanvas, "frames" | "comments">>(doc: T): T {
   if (!doc.frames.some((frame) => frame.kind === "styles")) return doc;
-  const gone = new Set(
-    doc.frames.filter((frame) => frame.kind === "styles").map((frame) => frame.id),
-  );
+  const gone = new Set(doc.frames.filter((frame) => frame.kind === "styles").map((frame) => frame.id));
   return {
     ...doc,
     frames: doc.frames.filter((frame) => !gone.has(frame.id)),
-    comments: doc.comments.filter(
-      (comment) => comment.frameId === undefined || !gone.has(comment.frameId),
-    ),
+    comments: doc.comments.filter((comment) => comment.frameId === undefined || !gone.has(comment.frameId)),
   };
 }
 
@@ -390,10 +360,7 @@ const DEFAULT_FILE_BOXES: Record<DesignWidth, { w: number; h: number }> = {
   1440: { w: 720, h: 486 },
 };
 
-export function defaultFileBox(designWidth: DesignWidth = DESIGN_DEFAULT_FILE_WIDTH): {
-  w: number;
-  h: number;
-} {
+export function defaultFileBox(designWidth: DesignWidth = DESIGN_DEFAULT_FILE_WIDTH): { w: number; h: number } {
   return { ...(DEFAULT_FILE_BOXES[designWidth] ?? DEFAULT_FILE_BOXES[DESIGN_DEFAULT_FILE_WIDTH]) };
 }
 
@@ -460,18 +427,11 @@ export function designPagePath(path: string): string {
  * `pageId` when that page shows it, else the first frame showing it on any
  * page, in document order. Undefined when no frame shows it.
  */
-export function frameShowingDesignPage(
-  doc: DesignCanvas,
-  path: string,
-  pageId?: string,
-): DesignFrame | undefined {
+export function frameShowingDesignPage(doc: DesignCanvas, path: string, pageId?: string): DesignFrame | undefined {
   const wanted = designPagePath(path);
   if (!wanted) return undefined;
   const showing = doc.frames.filter((frame) => frame.kind === "file" && frame.path === wanted);
-  return (
-    (pageId === undefined ? undefined : showing.find((frame) => frame.pageId === pageId)) ??
-    showing[0]
-  );
+  return (pageId === undefined ? undefined : showing.find((frame) => frame.pageId === pageId)) ?? showing[0];
 }
 
 /**
@@ -479,15 +439,9 @@ export function frameShowingDesignPage(
  * page it shows (see `frameShowingDesignPage`), preferring the one on
  * `pageId`. Undefined when neither matches.
  */
-export function designFrameByIdOrPath(
-  doc: DesignCanvas,
-  value: unknown,
-  pageId?: string,
-): DesignFrame | undefined {
+export function designFrameByIdOrPath(doc: DesignCanvas, value: unknown, pageId?: string): DesignFrame | undefined {
   if (typeof value !== "string" || !value) return undefined;
-  return (
-    doc.frames.find((frame) => frame.id === value) ?? frameShowingDesignPage(doc, value, pageId)
-  );
+  return doc.frames.find((frame) => frame.id === value) ?? frameShowingDesignPage(doc, value, pageId);
 }
 
 /** The frames on one page, in document order. */
@@ -554,16 +508,10 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
   for (const raw of value.frames as unknown[]) {
     const pageId = pageOf(raw);
     const room =
-      frames.length < DESIGN_CANVAS_LIMITS.frames &&
-      (perPage.get(pageId) ?? 0) < DESIGN_CANVAS_LIMITS.framesPerPage;
+      frames.length < DESIGN_CANVAS_LIMITS.frames && (perPage.get(pageId) ?? 0) < DESIGN_CANVAS_LIMITS.framesPerPage;
     const frame = room ? parseFrame(raw, pageId) : null;
-    const stylesKey =
-      frame?.kind === "styles" ? `${frame.pageId}\u0000${frame.appRoot}` : undefined;
-    if (
-      !frame ||
-      frameIds.has(frame.id) ||
-      (stylesKey !== undefined && stylesKeys.has(stylesKey))
-    ) {
+    const stylesKey = frame?.kind === "styles" ? `${frame.pageId}\u0000${frame.appRoot}` : undefined;
+    if (!frame || frameIds.has(frame.id) || (stylesKey !== undefined && stylesKeys.has(stylesKey))) {
       dropped += 1;
       continue;
     }
@@ -585,9 +533,7 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
   }
   // A frame belongs to a group or artboard on its own page only, and those do not nest.
   const groupPages = new Map(
-    frames
-      .filter((frame) => isDesignContainer(frame.kind))
-      .map((frame) => [frame.id, frame.pageId]),
+    frames.filter((frame) => isDesignContainer(frame.kind)).map((frame) => [frame.id, frame.pageId]),
   );
   for (const frame of frames) {
     if (
@@ -602,8 +548,7 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
   const comments: DesignComment[] = [];
   const commentIds = new Set<string>();
   for (const raw of value.comments as unknown[]) {
-    const comment =
-      comments.length < DESIGN_CANVAS_LIMITS.comments ? parseComment(raw, pageOf(raw)) : null;
+    const comment = comments.length < DESIGN_CANVAS_LIMITS.comments ? parseComment(raw, pageOf(raw)) : null;
     if (!comment || commentIds.has(comment.id)) {
       dropped += 1;
       continue;
@@ -616,14 +561,10 @@ export function parseDesignCanvas(value: unknown): DesignCanvasParseResult {
   }
 
   const removedAppRoutes = Array.isArray(value.removedAppRoutes)
-    ? [...new Set((value.removedAppRoutes as unknown[]).filter(isAppRouteKey))].slice(
-        -DESIGN_CANVAS_LIMITS.removedAppRoutes,
-      )
+    ? [...new Set((value.removedAppRoutes as unknown[]).filter(isAppRouteKey))].slice(-DESIGN_CANVAS_LIMITS.removedAppRoutes)
     : [];
   const removedComponentCards = Array.isArray(value.removedComponentCards)
-    ? [...new Set((value.removedComponentCards as unknown[]).filter(isComponentCardKey))].slice(
-        -DESIGN_CANVAS_LIMITS.removedComponentCards,
-      )
+    ? [...new Set((value.removedComponentCards as unknown[]).filter(isComponentCardKey))].slice(-DESIGN_CANVAS_LIMITS.removedComponentCards)
     : [];
 
   return {
@@ -655,20 +596,13 @@ export function isAppRouteKey(value: unknown): value is string {
   if (typeof value !== "string" || value.length > APP_ROUTE_KEY_CHARS) return false;
   const split = value.indexOf("\u0000");
   if (split < 0 || value.indexOf("\u0000", split + 1) >= 0) return false;
-  return (
-    isAppRoot(value.slice(0, split)) &&
-    appRouteFrom(value.slice(split + 1)) === value.slice(split + 1)
-  );
+  return isAppRoot(value.slice(0, split)) && appRouteFrom(value.slice(split + 1)) === value.slice(split + 1);
 }
 
 /** The app routes the frames of `doc` show. */
 export function shownAppRoutes(doc: Pick<DesignCanvas, "frames">): Set<string> {
   return new Set(
-    doc.frames.flatMap((frame) =>
-      frame.kind === "app" && frame.appRoot !== undefined && frame.route !== undefined
-        ? [appRouteKey(frame.appRoot, frame.route)]
-        : [],
-    ),
+    doc.frames.flatMap((frame) => (frame.kind === "app" && frame.appRoot !== undefined && frame.route !== undefined ? [appRouteKey(frame.appRoot, frame.route)] : [])),
   );
 }
 
@@ -686,12 +620,8 @@ export function withRemovedAppRoutes<T extends DesignCanvas>(
   undone: ReadonlySet<string> = new Set(),
 ): T {
   const shown = shownAppRoutes(after);
-  const gone = byPerson
-    ? [...shownAppRoutes(before)].filter((entry) => !shown.has(entry) && !undone.has(entry))
-    : [];
-  const kept = (before.removedAppRoutes ?? []).filter(
-    (entry) => !shown.has(entry) && !gone.includes(entry),
-  );
+  const gone = byPerson ? [...shownAppRoutes(before)].filter((entry) => !shown.has(entry) && !undone.has(entry)) : [];
+  const kept = (before.removedAppRoutes ?? []).filter((entry) => !shown.has(entry) && !gone.includes(entry));
   const removedAppRoutes = [...kept, ...gone].slice(-DESIGN_CANVAS_LIMITS.removedAppRoutes);
   const { removedAppRoutes: _ignored, ...rest } = after;
   return (removedAppRoutes.length > 0 ? { ...rest, removedAppRoutes } : rest) as T;
@@ -722,15 +652,9 @@ export function withRemovedComponentCards<T extends DesignCanvas>(
   undone: ReadonlySet<string> = new Set(),
 ): T {
   const shown = shownComponentCards(after);
-  const gone = byPerson
-    ? [...shownComponentCards(before)].filter((entry) => !shown.has(entry) && !undone.has(entry))
-    : [];
-  const kept = (before.removedComponentCards ?? []).filter(
-    (entry) => !shown.has(entry) && !gone.includes(entry),
-  );
-  const removedComponentCards = [...kept, ...gone].slice(
-    -DESIGN_CANVAS_LIMITS.removedComponentCards,
-  );
+  const gone = byPerson ? [...shownComponentCards(before)].filter((entry) => !shown.has(entry) && !undone.has(entry)) : [];
+  const kept = (before.removedComponentCards ?? []).filter((entry) => !shown.has(entry) && !gone.includes(entry));
+  const removedComponentCards = [...kept, ...gone].slice(-DESIGN_CANVAS_LIMITS.removedComponentCards);
   const { removedComponentCards: _ignored, ...rest } = after;
   return (removedComponentCards.length > 0 ? { ...rest, removedComponentCards } : rest) as T;
 }
@@ -760,8 +684,7 @@ function parsePages(value: unknown): { pages: DesignPage[]; dropped: number } {
 }
 
 function pageName(value: unknown, index: number): string {
-  const name =
-    typeof value === "string" ? value.trim().slice(0, DESIGN_CANVAS_LIMITS.pageNameChars) : "";
+  const name = typeof value === "string" ? value.trim().slice(0, DESIGN_CANVAS_LIMITS.pageNameChars) : "";
   return name || `Page ${index + 1}`;
 }
 
@@ -789,11 +712,7 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
   };
   const groupId = identifier(value.groupId);
   if (groupId) frame.groupId = groupId;
-  if (
-    frame.kind !== "app" &&
-    frame.kind !== "component" &&
-    (DESIGN_WIDTHS as readonly unknown[]).includes(value.designWidth)
-  ) {
+  if (frame.kind !== "app" && frame.kind !== "component" && (DESIGN_WIDTHS as readonly unknown[]).includes(value.designWidth)) {
     frame.designWidth = value.designWidth as DesignWidth;
   }
   if (frame.kind === "file" || frame.kind === "image") {
@@ -816,32 +735,29 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
     frame.text =
       typeof value.text === "string" ? value.text.slice(0, DESIGN_CANVAS_LIMITS.noteChars) : "";
   }
-  if (
-    (frame.kind === "text" || frame.kind === "note") &&
-    typeof value.size === "string" &&
-    TEXT_SIZES.has(value.size)
-  ) {
+  if ((frame.kind === "text" || frame.kind === "note") && typeof value.size === "string" && TEXT_SIZES.has(value.size)) {
     frame.size = value.size as DesignTextSize;
   }
   if (frame.kind === "shape") {
     if (value.shape !== "rect" && value.shape !== "oval") return null;
     frame.shape = value.shape;
-    if (typeof value.text === "string" && value.text)
-      frame.text = value.text.slice(0, DESIGN_CANVAS_LIMITS.noteChars);
+    if (typeof value.text === "string" && value.text) frame.text = value.text.slice(0, DESIGN_CANVAS_LIMITS.noteChars);
     if (isColor(value.fill)) frame.fill = value.fill;
   }
-  if ((frame.kind === "note" || frame.kind === "frame") && isColor(value.fill))
-    frame.fill = value.fill;
+  if ((frame.kind === "note" || frame.kind === "frame") && isColor(value.fill)) frame.fill = value.fill;
   if (frame.kind === "frame" || (frame.kind === "shape" && frame.shape === "rect")) {
     const radius = finite(value.radius);
-    if (radius !== undefined)
-      frame.radius = clamp(Math.round(radius), 0, DESIGN_CANVAS_LIMITS.maxRadius);
+    if (radius !== undefined) frame.radius = clamp(Math.round(radius), 0, DESIGN_CANVAS_LIMITS.maxRadius);
   }
   if (canDesignGuide(frame.kind) && typeof value.guide === "string" && GUIDES.has(value.guide)) {
     frame.guide = value.guide as DesignGuide;
   }
   if (value.hidden === true) frame.hidden = true;
   if (value.locked === true) frame.locked = true;
+  if (canMarkReadyForDev(frame.kind) && value.readyForDev !== undefined) {
+    const readyForDev = parseReadyForDev(value.readyForDev);
+    if (readyForDev) frame.readyForDev = readyForDev;
+  }
   if (isDesignPrintable(frame.kind) && value.dark === true) frame.dark = true;
   if (frame.kind === "file") {
     const tweaks = parseDesignTweakValues(value.tweaks);
@@ -849,22 +765,13 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
     const versions = parseDesignTweakVersions(value.tweakVersions);
     if (versions) frame.tweakVersions = versions;
   }
-  if (
-    frame.kind === "shape" ||
-    frame.kind === "text" ||
-    frame.kind === "note" ||
-    isDesignLine(frame.kind)
-  ) {
+  if (frame.kind === "shape" || frame.kind === "text" || frame.kind === "note" || isDesignLine(frame.kind)) {
     if (isColor(value.color)) frame.color = value.color;
   }
   if (frame.kind === "shape" || isDesignLine(frame.kind)) {
     const width = finite(value.strokeWidth);
     if (width !== undefined) {
-      frame.strokeWidth = clamp(
-        width,
-        DESIGN_CANVAS_LIMITS.minStrokeWidth,
-        DESIGN_CANVAS_LIMITS.maxStrokeWidth,
-      );
+      frame.strokeWidth = clamp(width, DESIGN_CANVAS_LIMITS.minStrokeWidth, DESIGN_CANVAS_LIMITS.maxStrokeWidth);
     }
   }
   if (frame.kind === "connector") {
@@ -876,8 +783,7 @@ function parseFrame(value: unknown, pageId: string): DesignFrame | null {
     if (value.arrow === "end" || value.arrow === "both") frame.arrow = value.arrow;
   }
   if (isDesignPrintable(frame.kind)) {
-    if (value.printMode === "flow" || value.printMode === "fixed")
-      frame.printMode = value.printMode;
+    if (value.printMode === "flow" || value.printMode === "fixed") frame.printMode = value.printMode;
     if (value.paper === "letter" || value.paper === "a4") frame.paper = value.paper;
   }
   if (frame.kind === "stroke") {
@@ -897,12 +803,7 @@ function parseAppFields(frame: DesignFrame, value: Record<string, unknown>): boo
   const route = appRouteFrom(value.route);
   if (route === null) return false;
   const viewport = value.viewport;
-  if (
-    !isRecord(viewport) ||
-    !isAppViewportSide(viewport.width) ||
-    !isAppViewportSide(viewport.height)
-  )
-    return false;
+  if (!isRecord(viewport) || !isAppViewportSide(viewport.width) || !isAppViewportSide(viewport.height)) return false;
   if (!isAppScale(value.scale)) return false;
   frame.appRoot = value.appRoot;
   frame.route = route;
@@ -911,10 +812,8 @@ function parseAppFields(frame: DesignFrame, value: Record<string, unknown>): boo
   const box = appFrameBox(frame.viewport, frame.scale);
   frame.w = box.w;
   frame.h = box.h;
-  if (value.colorScheme === "light" || value.colorScheme === "dark")
-    frame.colorScheme = value.colorScheme;
-  if (typeof value.label === "string" && value.label.trim())
-    frame.label = value.label.slice(0, APP_FRAME_LIMITS.labelChars);
+  if (value.colorScheme === "light" || value.colorScheme === "dark") frame.colorScheme = value.colorScheme;
+  if (typeof value.label === "string" && value.label.trim()) frame.label = value.label.slice(0, APP_FRAME_LIMITS.labelChars);
   const variantOf = identifier(value.variantOf);
   if (variantOf) frame.variantOf = variantOf;
   return true;
@@ -926,12 +825,7 @@ function parseComponentFields(frame: DesignFrame, value: Record<string, unknown>
   if (!isComponentCanvasFile(value.componentFile)) return false;
   if (!isComponentExportName(value.exportName)) return false;
   const viewport = value.viewport;
-  if (
-    !isRecord(viewport) ||
-    !isComponentViewportWidth(viewport.width) ||
-    !isComponentViewportHeight(viewport.height)
-  )
-    return false;
+  if (!isRecord(viewport) || !isComponentViewportWidth(viewport.width) || !isComponentViewportHeight(viewport.height)) return false;
   if (!isAppScale(value.scale)) return false;
   frame.appRoot = value.appRoot;
   frame.componentFile = value.componentFile;
@@ -941,10 +835,8 @@ function parseComponentFields(frame: DesignFrame, value: Record<string, unknown>
   const box = appFrameBox(frame.viewport, frame.scale);
   frame.w = box.w;
   frame.h = box.h;
-  if (value.colorScheme === "light" || value.colorScheme === "dark")
-    frame.colorScheme = value.colorScheme;
-  if (typeof value.label === "string" && value.label.trim())
-    frame.label = value.label.slice(0, APP_FRAME_LIMITS.labelChars);
+  if (value.colorScheme === "light" || value.colorScheme === "dark") frame.colorScheme = value.colorScheme;
+  if (typeof value.label === "string" && value.label.trim()) frame.label = value.label.slice(0, APP_FRAME_LIMITS.labelChars);
   return true;
 }
 
@@ -961,8 +853,7 @@ function parseEnd(value: unknown): DesignConnectorEnd | null {
   const frameId = identifier(value.frameId);
   if (frameId) {
     end.frameId = frameId;
-    if (typeof value.side === "string" && SIDES.has(value.side))
-      end.side = value.side as DesignSide;
+    if (typeof value.side === "string" && SIDES.has(value.side)) end.side = value.side as DesignSide;
   }
   return end;
 }
@@ -1015,8 +906,7 @@ function parseComment(value: unknown, pageId: string): DesignComment | null {
   if (resolvedAt && comment.state === "resolved") comment.resolvedAt = resolvedAt;
   if (isRecord(value.reply) && typeof value.reply.text === "string" && value.reply.text.trim()) {
     const at = timestamp(value.reply.at);
-    if (at)
-      comment.reply = { text: value.reply.text.slice(0, DESIGN_CANVAS_LIMITS.replyChars), at };
+    if (at) comment.reply = { text: value.reply.text.slice(0, DESIGN_CANVAS_LIMITS.replyChars), at };
   }
   if (isDesignChatId(value.chatId)) comment.chatId = value.chatId;
   return comment;
@@ -1040,8 +930,7 @@ function parseAnchor(value: unknown): DesignCommentAnchor | undefined {
     text: text.slice(0, DESIGN_CANVAS_LIMITS.noteChars),
     tag: tag.slice(0, MAX_TAG_CHARS),
   };
-  if (typeof value.sourcePath === "string" && isSourceStamp(value.sourcePath))
-    anchor.sourcePath = value.sourcePath;
+  if (typeof value.sourcePath === "string" && isSourceStamp(value.sourcePath)) anchor.sourcePath = value.sourcePath;
   const rect = parseRect(value.rect);
   if (rect) anchor.rect = rect;
   if (Array.isArray(value.point) && value.point.length === 2) {
@@ -1049,8 +938,7 @@ function parseAnchor(value: unknown): DesignCommentAnchor | undefined {
     const py = finite(value.point[1]);
     if (px !== undefined && py !== undefined) anchor.point = [clampCoord(px), clampCoord(py)];
   }
-  if (typeof value.html === "string" && value.html)
-    anchor.html = clippedUnicode(value.html, DESIGN_CANVAS_LIMITS.anchorHtmlChars, "");
+  if (typeof value.html === "string" && value.html) anchor.html = clippedUnicode(value.html, DESIGN_CANVAS_LIMITS.anchorHtmlChars, "");
   return anchor;
 }
 
@@ -1061,18 +949,11 @@ function parseRect(value: unknown): DesignRect | undefined {
   const w = finite(value.w);
   const h = finite(value.h);
   if (x === undefined || y === undefined || w === undefined || h === undefined) return undefined;
-  return {
-    x: clampCoord(x),
-    y: clampCoord(y),
-    w: Math.max(0, clampCoord(w)),
-    h: Math.max(0, clampCoord(h)),
-  };
+  return { x: clampCoord(x), y: clampCoord(y), w: Math.max(0, clampCoord(w)), h: Math.max(0, clampCoord(h)) };
 }
 
 function timestamp(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 && value.length <= MAX_TIMESTAMP_CHARS
-    ? value
-    : undefined;
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_TIMESTAMP_CHARS ? value : undefined;
 }
 
 /**

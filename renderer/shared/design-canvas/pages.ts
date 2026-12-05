@@ -76,7 +76,8 @@ export function duplicatePage(
   const ids = new Map(frames.map((frame) => [frame.id, newFrameId()]));
   const copies = frames.map((frame): DesignFrame => {
     const groupId = frame.groupId ? ids.get(frame.groupId) : undefined;
-    const { groupId: _groupId, ...rest } = frame;
+    // A duplicated page holds fresh copies that haven't been approved Ready for Dev yet (H7).
+    const { groupId: _groupId, readyForDev: _readyForDev, ...rest } = frame;
     // An arrow on the page joins the copies of the frames it joined.
     const ends = frame.ends?.map((end): DesignConnectorEnd => {
       const target = end.frameId !== undefined ? ids.get(end.frameId) : undefined;

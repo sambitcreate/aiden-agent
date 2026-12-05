@@ -47,6 +47,7 @@ import {
   type DesignAppFrameError,
 } from "../../shared/design-canvas/app-frame-errors";
 import { designMinSize, type DesignFrame } from "../../shared/design-canvas/schema";
+import { latestSaveEpochMs } from "../../shared/design-canvas/ready-for-dev";
 import {
   consentDisplayText,
   designAppProblemMessage,
@@ -100,6 +101,7 @@ import {
 } from "./frame-parts";
 import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
+import { ReadyForDevBadge } from "./ready-for-dev-badge";
 
 /** At most this many bridge messages are read per second per frame; the rest are dropped (D12). */
 export const APP_BRIDGE_MESSAGES_PER_SECOND = 60;
@@ -691,6 +693,10 @@ export type AppFrameProps = {
   busy?: boolean;
   /** Settles once the canvas holding this frame is saved, before main is asked to mount it. */
   beforeMount?: () => Promise<unknown>;
+  /** H7: count of unresolved comments anchored to this frame, for Ready for Dev staleness. */
+  openComments?: number;
+  /** H7: session-level app-root save timestamp (survives canvas unmount). */
+  appSavedAtMs?: number | null;
 };
 
 /** An app frame's body and title row. */
@@ -710,6 +716,8 @@ export function AppFrame({
   ruler,
   busy = false,
   beforeMount,
+  openComments = 0,
+  appSavedAtMs = null,
 }: AppFrameProps) {
   const { designLive } = useAppCapabilities();
   const snapshotOfApps = useDesignAppsSnapshot(chatId, designLive);
@@ -1380,6 +1388,11 @@ export function AppFrame({
 
   const statusRow = (
     <>
+      <ReadyForDevBadge
+        frame={frame}
+        lastSavedAtMs={latestSaveEpochMs(feedback.lastChangedEpochMs, appSavedAtMs)}
+        openComments={openComments}
+      />
       {pageState.path !== null && pageState.path !== route ? (
         <span className="max-w-48 truncate" title={consentDisplayText(pageState.path)}>
           {shownPath(pageState.path)}
@@ -1618,6 +1631,8 @@ export function AppNode({ id, data, selected }: NodeProps<DesignNode>) {
         ruler={designLive ? ruler : undefined}
         busy={designLive && canvas.trashing.has(id)}
         beforeMount={canvas.flushCanvas}
+        openComments={canvas.unresolvedCommentCount?.(id) ?? 0}
+        appSavedAtMs={canvas.appLastSavedAt?.(frame.appRoot) ?? null}
       />
       {designLive ? (
         <span role="status" aria-live="polite" className="sr-only">

@@ -9,6 +9,7 @@ import { CanvasNodeChrome } from "../../canvas";
 import { FrameActions } from "./frame-actions";
 import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
+import { ReadyForDevBadge } from "./ready-for-dev-badge";
 import { cn } from "../../lib/ui-utils";
 import {
   parseDesignBridgeMessage,
@@ -68,6 +69,10 @@ export type FileFrameProps = {
   canvasVisible?: boolean;
   /** Editing words inside the entered page; without it, a double-click there edits nothing. */
   onEditMessage?(message: Extract<DesignBridgeMessage, { type: "edit-start" | "edit-end" }>): void;
+  /** H7: wall-clock epoch ms when this file last changed on disk. */
+  lastSavedAtMs?: number | null;
+  /** H7: count of unresolved comments anchored to this frame. */
+  openComments?: number;
 };
 
 export function FileFrame({
@@ -84,6 +89,8 @@ export function FileFrame({
   titleSlot,
   actions,
   onEditMessage,
+  lastSavedAtMs,
+  openComments = 0,
 }: FileFrameProps) {
   const designWidth = frame.designWidth ?? DESIGN_DEFAULT_WIDTH;
   const scale = frame.w / designWidth;
@@ -297,7 +304,12 @@ export function FileFrame({
         titleSlot={titleSlot}
         selected={selected}
         flush
-        status={docHeight === null ? `${designWidth}` : `${designWidth} × ${docHeight}`}
+        status={
+          <>
+            <ReadyForDevBadge frame={frame} lastSavedAtMs={lastSavedAtMs} openComments={openComments} />
+            <span>{docHeight === null ? `${designWidth}` : `${designWidth} × ${docHeight}`}</span>
+          </>
+        }
         toolbar={actions}
       >
         <div ref={contentRef} className="relative h-full w-full overflow-hidden rounded-b-button">
@@ -330,6 +342,8 @@ export function FileNode({ id, data, selected }: NodeProps<DesignNode>) {
         titleSlot={<FrameTitle frame={frame} />}
         actions={<FrameActions frame={frame} />}
         onEditMessage={(message) => canvas.onPageEdit(id, message)}
+        lastSavedAtMs={canvas.fileLastChangedAt?.(frame.path) ?? null}
+        openComments={canvas.unresolvedCommentCount?.(id) ?? 0}
       />
       {canvas.pageEditing?.frameId === id ? (
         <PageTextBar

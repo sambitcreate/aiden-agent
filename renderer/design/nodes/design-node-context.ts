@@ -44,6 +44,7 @@ export type DesignFramePatch = Partial<
     | "tweaks"
     | "tweakVersions"
     | "colorScheme"
+    | "readyForDev"
   >
 >;
 
@@ -161,6 +162,18 @@ export type DesignNodeContextValue = {
   /** 5c (S343): the Adopt dialog, which belongs to one frame at a time. */
   adoptState?: AppMoreAdopt["state"];
   adoptActions?: Omit<AppMoreAdopt, "state">;
+  /** H7: toggles Ready for Dev on an eligible frame (marks ready if unmarked, clears if marked). */
+  toggleReadyForDev?(id: string): void;
+  /** H7: refreshes Ready for Dev timestamp & fingerprint after review on a stale frame. */
+  reconfirmReadyForDev?(id: string): void;
+  /** H8: adds or updates an "Implement & open PR" handoff chip for this frame; returns true when composer should take focus. */
+  handoffToPr?(id: string): boolean;
+  /** H7: count of unresolved (open or sent) comments anchored to `frameId`. */
+  unresolvedCommentCount?(frameId: string): number;
+  /** H7: wall-clock epoch ms when a watched workspace file last changed on disk. */
+  fileLastChangedAt?(path: string | undefined): number | null;
+  /** H7: session-level wall-clock epoch ms when an app root last saved (survives canvas unmount). */
+  appLastSavedAt?(appRoot: string | undefined): number | null;
   /**
    * Saves the canvas's pending edits now. A live app frame waits for it before
    * asking main for its origin, since main finds the frame on the saved canvas:
