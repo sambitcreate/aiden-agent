@@ -30,3 +30,6 @@ a0d391943498824d57d0edd0533a2c8e761ebb3f
 
 # Apply oxfmt after merging main (#1069)
 ef8296b7b670d3d22389f3884be27421a3c83246
+
+# Apply oxfmt after merging main (#1075 and #1063)
+c490eaa1510252fa6d4ad3d14f55d38d7d3627a5
