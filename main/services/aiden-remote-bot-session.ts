@@ -230,6 +230,9 @@ const SNAPSHOT_BUDGET_BYTES = AIDEN_REMOTE_MAX_SSE_FRAME_BYTES - 64 * 1_024;
  */
 const MAX_QUEUED_JSON_BYTES = 256 * 1_024;
 const MAX_PENDING_FRAMES = 256;
+/** Bounded SSE replay journal limits for `Last-Event-ID` reconnects (revision 73). */
+export const BOT_SESSION_REPLAY_MAX_FRAMES = 128;
+export const BOT_SESSION_REPLAY_MAX_BYTES = 512 * 1_024;
 const PROJECTOR_IDLE_MS = 60_000;
 /** Pause before a failed queued-input classification is tried again (the desktop's throttle). */
 const CLASSIFY_RETRY_MS = 1_000;
@@ -1010,6 +1013,31 @@ interface Audience {
   memoryText: boolean;
 }
 
+/** Deterministic key over every field of `Audience` for broadcast dedupe and per-device replay checks. */
+function audienceKeyOf(audience: Audience): string {
+  return `${audience.cards}:${audience.activity}:${audience.handoffs}:${audience.notes}:${audience.onMac}:${audience.images}:${audience.issues}:${audience.accessRequests}:${audience.plans}:${audience.allowed}:${audience.peers}:${audience.approvalCards}:${audience.approvalPlainWords}:${audience.settingsChanges}:${audience.suggestions}:${audience.memoryText}`;
+}
+
+/** Strictly parse `Last-Event-ID` as `<epoch>:<seq>` where `seq` is a non-negative safe integer; malformed returns undefined. */
+function parseBotSessionLastEventId(value: string | undefined): { epoch: string; seq: number } | undefined {
+  if (typeof value !== "string") return undefined;
+  const separator = value.indexOf(":");
+  if (separator <= 0 || value.indexOf(":", separator + 1) !== -1) return undefined;
+  const epoch = value.slice(0, separator);
+  const seqText = value.slice(separator + 1);
+  if (!/^[0-9]+$/u.test(seqText)) return undefined;
+  const seq = Number(seqText);
+  if (!Number.isSafeInteger(seq) || seq < 0) return undefined;
+  return { epoch, seq };
+}
+
+interface BotSessionJournalEntry {
+  seq: number;
+  render: (audience: Audience) => string;
+  bytes: number;
+  snapshotBarrier?: (audience: Audience) => boolean;
+}
+
 /**
  * A hand-off as `audience` reads it: `takesNote` only for a device that holds
  * `bot:handoff-notes`, and `onMac` only for one that holds
@@ -1076,6 +1104,12 @@ class BotLiveProjector {
   /** The person's messages waiting for the running turn. */
   queued: AidenRemoteBotQueuedMessage[] = [];
   readonly subscribers = new Set<Subscriber>();
+  private readonly journal: BotSessionJournalEntry[] = [];
+  private journalBytes = 0;
+  /** Lowest seq still available to replay from `journal`; older cursors fall back to a snapshot. */
+  private journalFloor = 1;
+  /** Last audience key served on `openEvents` per device in this epoch. */
+  private readonly lastAudienceByDevice = new Map<string, string>();
   private view: ActiveConversationView | undefined;
   private stopWatch: (() => Promise<unknown>) | undefined;
   private lane: Promise<void> = Promise.resolve();
@@ -1293,6 +1327,72 @@ class BotLiveProjector {
     });
   }
 
+  /** Lightweight `state` frame at the current `(epoch, seq)` for a zero-missed-frames reconnect. */
+  stateFrameAtCurrentSeq(audience: Audience): string {
+    return sseFrame(`${this.epoch}:${this.seq}`, "state", {
+      protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+      botId: this.botId,
+      epoch: this.epoch,
+      seq: this.seq,
+      type: "state",
+      payload: stateViewForAudience(this.state, audience),
+    });
+  }
+
+  lastAudienceKey(deviceId: string): string | undefined {
+    return this.lastAudienceByDevice.get(deviceId);
+  }
+
+  recordAudienceKey(deviceId: string, key: string): void {
+    this.lastAudienceByDevice.set(deviceId, key);
+  }
+
+  private recordJournal(entry: BotSessionJournalEntry): void {
+    this.journal.push(entry);
+    this.journalBytes += entry.bytes;
+    while (
+      this.journal.length > BOT_SESSION_REPLAY_MAX_FRAMES ||
+      this.journalBytes > BOT_SESSION_REPLAY_MAX_BYTES
+    ) {
+      const evicted = this.journal.shift();
+      if (!evicted) break;
+      this.journalBytes = Math.max(0, this.journalBytes - evicted.bytes);
+      this.journalFloor = Math.max(this.journalFloor, evicted.seq + 1);
+    }
+  }
+
+  private clearJournal(): void {
+    this.journal.length = 0;
+    this.journalBytes = 0;
+    this.journalFloor = this.seq + 1;
+  }
+
+  /**
+   * Frames needed to resume a client that last applied `(this.epoch, afterSeq)`.
+   * Returns a single lightweight `state` frame when caught up at `this.seq`,
+   * the rendered frames for `(afterSeq, this.seq]` when all are retained and
+   * barrier-free for `audience`, or `undefined` when the caller must fall back
+   * to a full `snapshotFrame(audience)`.
+   */
+  replayFrames(afterSeq: number, audience: Audience): string[] | undefined {
+    if (afterSeq < 0 || afterSeq > this.seq) return undefined;
+    if (afterSeq === this.seq) return [this.stateFrameAtCurrentSeq(audience)];
+    const firstNeeded = afterSeq + 1;
+    if (firstNeeded < this.journalFloor) return undefined;
+    const startIndex = this.journal.findIndex((entry) => entry.seq === firstNeeded);
+    if (startIndex < 0) return undefined;
+    const expectedCount = this.seq - afterSeq;
+    if (this.journal.length - startIndex !== expectedCount) return undefined;
+    const frames: string[] = [];
+    for (let index = startIndex; index < this.journal.length; index += 1) {
+      const entry = this.journal[index]!;
+      if (entry.seq !== firstNeeded + (index - startIndex)) return undefined;
+      if (entry.snapshotBarrier?.(audience)) return undefined;
+      frames.push(entry.render(audience));
+    }
+    return frames;
+  }
+
   /** Renders a frame once per kind of audience and queues it for every subscriber. */
   private broadcast(render: (audience: Audience) => string): void {
     const rendered = new Map<string, string>();
@@ -1301,7 +1401,7 @@ class BotLiveProjector {
         // A stalled client is dropped; it reconnects and gets a fresh snapshot.
         subscriber.overflowed = true;
       } else {
-        const key = `${subscriber.cards}:${subscriber.activity}:${subscriber.handoffs}:${subscriber.notes}:${subscriber.onMac}:${subscriber.images}:${subscriber.issues}:${subscriber.accessRequests}:${subscriber.plans}:${subscriber.allowed}:${subscriber.peers}:${subscriber.approvalCards}:${subscriber.approvalPlainWords}:${subscriber.settingsChanges}:${subscriber.suggestions}:${subscriber.memoryText}`;
+        const key = audienceKeyOf(subscriber);
         let text = rendered.get(key);
         if (text === undefined) {
           text = render(subscriber);
@@ -1327,14 +1427,15 @@ class BotLiveProjector {
     legacy?: AidenRemoteBotSessionEntry | "snapshot",
   ): void {
     this.seq += 1;
+    const seq = this.seq;
     const data = {
       protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
       botId: this.botId,
       epoch: this.epoch,
-      seq: this.seq,
+      seq,
       ...event,
     };
-    const id = `${this.epoch}:${this.seq}`;
+    const id = `${this.epoch}:${seq}`;
     const text = sseFrame(id, event.type, data);
     const card =
       event.type === "entry" &&
@@ -1345,13 +1446,18 @@ class BotLiveProjector {
     const handoffOnly = event.type === "handoff";
     const accessOnly = event.type === "access_request";
     const issuesOnly = event.type === "issues";
+    // Capture immutable state/issues at this seq so replaying an older frame
+    // never leaks later mutations.
+    const stateAtSeq: AidenRemoteBotSessionStateView = { ...this.state };
+    const issuesAtSeq = [...this.issues];
+    const legacyIssuesAtSeq = [...this.legacyIssues];
     // A frame a device can't parse (a card entry before revision 27, an
     // activity or queued frame without `bot:activity`, a hand-off without
     // `bot:handoffs`) must still reach it as its seq: clients refetch on any
     // gap. That device gets the state it already holds under that seq
     // instead, which changes nothing it shows.
     const noOp = (audience: Audience) =>
-      sseFrame(id, "state", { ...data, type: "state", payload: stateViewForAudience(this.state, audience) });
+      sseFrame(id, "state", { ...data, type: "state", payload: stateViewForAudience(stateAtSeq, audience) });
     // A bubble tagged with its submission id reaches other devices without the key.
     const entry = event.type === "entry" ? (event.payload as { entry: AidenRemoteBotSessionEntry }).entry : undefined;
     const bare = entry && withoutSubmissionId(entry);
@@ -1364,7 +1470,7 @@ class BotLiveProjector {
     const memoryLine = entry?.type === "memory_update" && entry.text !== undefined
       ? sseFrame(id, "entry", { ...data, payload: { entry: withoutMemoryText(entry) } })
       : undefined;
-    this.broadcast((audience) => {
+    const render = (audience: Audience): string => {
       if ((card && !audience.cards) || (activityOnly && !audience.activity)) return noOp(audience);
       if (entry?.type === "peer" && !audience.peers) return noOp(audience);
       if (!botUxEntryVisible(entry, audience)) return noOp(audience);
@@ -1378,7 +1484,9 @@ class BotLiveProjector {
       }
       if (event.type === "plan" && !audience.plans) return noOp(audience);
       if (issuesOnly && !audience.issues) return noOp(audience);
-      if (issuesOnly && !audience.accessRequests) return sseFrame(id, "issues", { ...data, payload: { issues: this.issuesFor(audience) } });
+      if (issuesOnly) {
+        return sseFrame(id, "issues", { ...data, payload: { issues: audience.accessRequests ? issuesAtSeq : legacyIssuesAtSeq } });
+      }
       if (accessOnly && !audience.accessRequests) {
         if (legacy === "snapshot") return this.snapshotFrame(audience);
         return legacy ? sseFrame(id, "entry", { ...data, type: "entry", payload: { entry: legacy } }) : noOp(audience);
@@ -1399,7 +1507,20 @@ class BotLiveProjector {
         return payload === event.payload ? text : sseFrame(id, "state", { ...data, payload });
       }
       return audience.activity ? text : untagged;
-    });
+    };
+    if (!this.closed) {
+      const snapshotBarrier =
+        legacy === "snapshot"
+          ? (audience: Audience) => (accessOnly && !audience.accessRequests) || (handoffOnly && !audience.handoffs)
+          : undefined;
+      this.recordJournal({
+        seq,
+        render,
+        bytes: Buffer.byteLength(text, "utf8"),
+        ...(snapshotBarrier ? { snapshotBarrier } : {}),
+      });
+    }
+    this.broadcast(render);
   }
 
   /**
@@ -1716,6 +1837,7 @@ class BotLiveProjector {
         this.issues = issues;
         this.legacyIssues = legacyIssues;
         this.seq += 1;
+        this.clearJournal();
         this.broadcast((audience) => this.snapshotFrame(audience));
         return;
       }
@@ -1805,6 +1927,8 @@ class BotLiveProjector {
     clearTimeout(this.idleTimer);
     this.classifier?.close();
     this.frame({ type: "closed", payload: {} });
+    this.clearJournal();
+    this.lastAudienceByDevice.clear();
     this.onClosed();
     await this.stopWatch?.().catch(() => undefined);
   }
@@ -2069,7 +2193,7 @@ function routineError(error: unknown): never {
 const HOLDER_AUDIENCE: AidenRemoteBotHandoffAudience = { handoffs: true };
 
 /** The opt-ins a route was called with, from the device's grants. */
-type AudienceOptions = { cards?: boolean; activity?: boolean; handoffs?: boolean; handoffNotes?: boolean; handoffOnMac?: boolean; images?: boolean; issues?: boolean; peers?: boolean; accessRequests?: boolean; plans?: boolean; allowed?: boolean; approvalCards?: boolean; approvalPlainWords?: boolean; settingsChanges?: boolean; suggestions?: boolean; memoryText?: boolean };
+type AudienceOptions = { cards?: boolean; activity?: boolean; handoffs?: boolean; handoffNotes?: boolean; handoffOnMac?: boolean; images?: boolean; issues?: boolean; peers?: boolean; accessRequests?: boolean; plans?: boolean; allowed?: boolean; approvalCards?: boolean; approvalPlainWords?: boolean; settingsChanges?: boolean; suggestions?: boolean; memoryText?: boolean; lastEventId?: string };
 
 /** Ledger route of each session control. */
 const CONTROL_ROUTES = {
@@ -3014,7 +3138,17 @@ export class AidenRemoteBotSessionService {
     }
     admit();
     const audience = this.audience(options);
-    const subscriber: Subscriber = { frames: [projector.snapshotFrame(audience)], overflowed: false, ...audience };
+    const audienceKey = audienceKeyOf(audience);
+    const previousAudience = projector.lastAudienceKey(deviceId);
+    const parsedCursor = parseBotSessionLastEventId(options.lastEventId);
+    const initialFrames =
+      parsedCursor !== undefined &&
+      parsedCursor.epoch === projector.epoch &&
+      parsedCursor.seq <= projector.seq &&
+      previousAudience === audienceKey
+        ? (projector.replayFrames(parsedCursor.seq, audience) ?? [projector.snapshotFrame(audience)])
+        : [projector.snapshotFrame(audience)];
+    const subscriber: Subscriber = { frames: initialFrames, overflowed: false, ...audience };
     const unsubscribe = projector.subscribe(subscriber);
     const handle = openCursorSse(response, {
       pull: () => {
@@ -3032,6 +3166,7 @@ export class AidenRemoteBotSessionService {
     });
     subscriber.handle = handle;
     if (handle.closed) return;
+    projector.recordAudienceKey(deviceId, audienceKey);
     const owned = this.subscriptions.get(deviceId) ?? new Set<CursorSseHandle>();
     owned.add(handle);
     this.subscriptions.set(deviceId, owned);

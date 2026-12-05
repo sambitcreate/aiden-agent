@@ -249,6 +249,7 @@ const appSourcePaths = [
   "AidenOnTheGo/Persistence/AidenChatCache.swift",
   "AidenOnTheGo/Persistence/AidenChatDraftStore.swift",
   "AidenOnTheGo/Persistence/AidenModelPreferenceStore.swift",
+  "AidenOnTheGo/Persistence/AidenReadSnapshotCache.swift",
   "AidenOnTheGo/Features/Bots/AidenBotChatCards.swift",
   "AidenOnTheGo/Features/Bots/AidenBotDeleteQueue.swift",
   "AidenOnTheGo/Features/Bots/AidenBotHatchModel.swift",
@@ -399,6 +400,7 @@ async function readWorkspaceShellSources() {
 
 const testSources = [
   "AidenBotCacheTests.swift",
+  "AidenReadSnapshotCacheTests.swift",
   "AidenBotAllowedTests.swift",
   "AidenDemoHostsTests.swift",
   "AidenHostConnectionTests.swift",

@@ -595,8 +595,22 @@ export const AIDEN_REMOTE_AGENT_WORKFLOWS_CONTRACT_REVISION = 73 as const;
  * revision-<=72 decoders never receive `"stage_reused"` or `canResumeWorkflow`.
  */
 export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION = 73 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION =
-  AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION;
+/**
+ * Contract revision 74 (re-claimed after main moved to 73;
+ * constant and the fixture literals): seamless desktop ↔ mobile sync. Adds two
+ * phone-only opt-in capabilities (never in `/server.features`, which is at its
+ * 32-token ceiling, and never in `AIDEN_REMOTE_HOST_CAPABILITIES`):
+ * - `inbox:events`: lightweight phone invalidation hint stream
+ *   (`GET /inbox/events`) emitting `ready` and capability-filtered `hint`
+ *   events.
+ * - `runs:prompt-snapshot`: direct pending approval/question snapshot
+ *   (`GET /chats/{chatId}/runs/current/prompt`) without opening an SSE run
+ *   stream.
+ * Bot session event streams (`GET /bots/{botId}/session/events`) also accept
+ * an optional `Last-Event-ID: <epoch>:<seq>` header for ring-journal resume.
+ */
+export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -1065,6 +1079,22 @@ export const AIDEN_REMOTE_AGENT_QUESTION_MAX_OPTIONS = 5 as const;
 export const AIDEN_REMOTE_AGENT_QUESTION_OPTION_MAX_CHARS = 120 as const;
 
 /**
+ * Revision 74: phone-only lightweight invalidation hint stream
+ * (`GET /inbox/events`). Offered only to phones (never paired desktops) while
+ * wired; emitted domain hints are strictly filtered by the device's own grants
+ * and widen no authority.
+ */
+export const AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES = ["inbox:events"] as const;
+
+/**
+ * Revision 74: phone-only direct pending approval/question snapshot
+ * (`GET /chats/{chatId}/runs/current/prompt`). Offered only to phones (never
+ * paired desktops) while host runs and chats are wired; the route still needs
+ * `runs:observe`, `chat:read`, and per-chat access.
+ */
+export const AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES = ["runs:prompt-snapshot"] as const;
+
+/**
  * Every opt-in a paired device may persist. Each changes what a device is
  * shown; `chat:jobs` also opens its two routes, which still need the chat
  * grant (`chat:read`, `chat:write`); `attachments:raw` opens a second body
@@ -1097,6 +1127,8 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
+  ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
+  ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -1145,6 +1177,8 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES,
   ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
+  ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
+  ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability =
@@ -2989,6 +3023,8 @@ export interface AidenRemoteContractFixture {
   agentWorkflows?: AidenRemoteAgentWorkflowsFixture;
   /** Revision 73 (`agents:workflow-resume-v1`): stage_reused milestone and canResumeWorkflow flag. */
   agentWorkflowResume?: AidenRemoteAgentWorkflowResumeFixture;
+  /** Revision 74 (`inbox:events`, `runs:prompt-snapshot`): phone invalidation hints and direct prompt snapshots. */
+  seamlessSync?: AidenRemoteSeamlessSyncFixture;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -9664,6 +9700,13 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     }
     agentWorkflowResume = parseAgentWorkflowResumeFixture(value.agentWorkflowResume);
   }
+  let seamlessSync: AidenRemoteSeamlessSyncFixture | undefined;
+  if (value.seamlessSync !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION) {
+      throw new Error(`Seamless sync fixtures require contract revision ${AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION}.`);
+    }
+    seamlessSync = parseAidenRemoteSeamlessSyncFixture(value.seamlessSync);
+  }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
     if (contractRevision < AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION) {
@@ -9830,6 +9873,7 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
     ...(agentWatchdog ? { agentWatchdog } : {}),
     ...(agentWorkflows ? { agentWorkflows } : {}),
     ...(agentWorkflowResume ? { agentWorkflowResume } : {}),
+    ...(seamlessSync ? { seamlessSync } : {}),
   };
 }
 
@@ -12071,5 +12115,201 @@ export function parseAidenRemotePhoneDirectionFixture(value: unknown): AidenRemo
     keepAwakeUnsupported,
     botSpending,
     workspaceArtifacts,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Contract revision 73: seamless desktop ↔ mobile sync.
+// ---------------------------------------------------------------------------
+
+/** Revision 73: invalidation hint domains emitted on `GET /inbox/events`. */
+export const AIDEN_REMOTE_INBOX_HINT_DOMAINS = [
+  "chats",
+  "bots",
+  "workspaces",
+  "runs",
+  "models",
+  "schedules",
+  "keep_awake",
+  "routine_feed",
+] as const;
+
+export type AidenRemoteInboxHintDomain = (typeof AIDEN_REMOTE_INBOX_HINT_DOMAINS)[number];
+
+/** Revision 73: one event frame on `GET /inbox/events`. */
+export type AidenRemoteInboxHintEvent =
+  | {
+      protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
+      type: "ready";
+    }
+  | {
+      protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
+      type: "hint";
+      domains: AidenRemoteInboxHintDomain[];
+    };
+
+export function parseAidenRemoteInboxHintEvent(value: unknown): AidenRemoteInboxHintEvent {
+  if (!isRecord(value)) throw new Error("Inbox hint event must be an object.");
+  if (value.protocolVersion !== AIDEN_REMOTE_PROTOCOL_VERSION) {
+    throw new Error("Inbox hint event protocolVersion is invalid.");
+  }
+  if (value.type === "ready") {
+    assertExactKeys(value, ["protocolVersion", "type"], "Inbox hint ready event");
+    return {
+      protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+      type: "ready",
+    };
+  }
+  if (value.type === "hint") {
+    assertExactKeys(value, ["protocolVersion", "type", "domains"], "Inbox hint event");
+    if (
+      !Array.isArray(value.domains) ||
+      value.domains.length < 1 ||
+      value.domains.length > AIDEN_REMOTE_INBOX_HINT_DOMAINS.length
+    ) {
+      throw new Error("Inbox hint event domains must be a non-empty bounded list.");
+    }
+    const seen = new Set<AidenRemoteInboxHintDomain>();
+    const domains: AidenRemoteInboxHintDomain[] = [];
+    for (const entry of value.domains) {
+      const domain = enumMember(entry, AIDEN_REMOTE_INBOX_HINT_DOMAINS, "Inbox hint domain");
+      if (seen.has(domain)) throw new Error(`Inbox hint domain "${domain}" is duplicated.`);
+      seen.add(domain);
+      domains.push(domain);
+    }
+    return {
+      protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+      type: "hint",
+      domains,
+    };
+  }
+  throw new Error("Inbox hint event type is invalid.");
+}
+
+/** Revision 73: `GET /chats/{chatId}/runs/current/prompt` response. */
+export interface AidenRemoteCurrentRunPromptProjection {
+  protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
+  chatId: string;
+  runId: string | null;
+  state: AidenRemoteRunState | null;
+  approvals: Record<string, unknown>[];
+  questions: Record<string, unknown>[];
+}
+
+export function parseAidenRemoteCurrentRunPromptProjection(
+  value: unknown,
+): AidenRemoteCurrentRunPromptProjection {
+  if (!isRecord(value)) throw new Error("Current run prompt snapshot must be an object.");
+  assertExactKeys(
+    value,
+    ["protocolVersion", "chatId", "runId", "state", "approvals", "questions"],
+    "Current run prompt snapshot",
+  );
+  if (value.protocolVersion !== AIDEN_REMOTE_PROTOCOL_VERSION) {
+    throw new Error("Current run prompt snapshot protocolVersion is invalid.");
+  }
+  const chatId = boundedText(
+    value.chatId,
+    "Current run prompt chatId",
+    AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
+  );
+  const runId = value.runId === null
+    ? null
+    : boundedText(value.runId, "Current run prompt runId", AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH);
+  const state = value.state === null
+    ? null
+    : enumMember(value.state, AIDEN_REMOTE_RUN_STATES, "Current run prompt state");
+  if ((runId === null) !== (state === null)) {
+    throw new Error("Current run prompt runId and state must both be null or both be present.");
+  }
+  if (!Array.isArray(value.approvals) || !value.approvals.every((item) => isRecord(item))) {
+    throw new Error("Current run prompt approvals must be a list of objects.");
+  }
+  if (!Array.isArray(value.questions) || !value.questions.every((item) => isRecord(item))) {
+    throw new Error("Current run prompt questions must be a list of objects.");
+  }
+  if (runId === null && (value.approvals.length > 0 || value.questions.length > 0)) {
+    throw new Error("Current run prompt without an active run must carry no prompts.");
+  }
+  assertNoForbiddenWireKeys(value, "Current run prompt snapshot");
+  return {
+    protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+    chatId,
+    runId,
+    state,
+    approvals: value.approvals as Record<string, unknown>[],
+    questions: value.questions as Record<string, unknown>[],
+  };
+}
+
+export interface AidenRemoteSeamlessSyncFixture {
+  capabilities: [
+    (typeof AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES)[number],
+    (typeof AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES)[number],
+  ];
+  inboxEvents: AidenRemoteInboxHintEvent[];
+  currentRunPrompt: {
+    waiting: AidenRemoteCurrentRunPromptProjection;
+    idle: AidenRemoteCurrentRunPromptProjection;
+  };
+}
+
+export function parseAidenRemoteSeamlessSyncFixture(
+  value: unknown,
+): AidenRemoteSeamlessSyncFixture {
+  const section = requiredFixtureRecord(value, "Seamless sync fixture", [
+    "capabilities",
+    "inboxEvents",
+    "currentRunPrompt",
+  ]);
+  const expectedCapabilities = [
+    ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
+    ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
+  ];
+  if (
+    !Array.isArray(section.capabilities) ||
+    section.capabilities.join(",") !== expectedCapabilities.join(",")
+  ) {
+    throw new Error("Seamless sync fixture must name inbox:events and runs:prompt-snapshot.");
+  }
+  if (!Array.isArray(section.inboxEvents) || section.inboxEvents.length < 2) {
+    throw new Error("Seamless sync fixture inboxEvents must include ready and hint events.");
+  }
+  const inboxEvents = section.inboxEvents.map((event) => parseAidenRemoteInboxHintEvent(event));
+  if (inboxEvents[0]?.type !== "ready") {
+    throw new Error("Seamless sync fixture inboxEvents must start with a ready event.");
+  }
+  if (!inboxEvents.some((event) => event.type === "hint")) {
+    throw new Error("Seamless sync fixture inboxEvents must include a hint event.");
+  }
+  const promptSection = requiredFixtureRecord(
+    section.currentRunPrompt,
+    "Seamless sync currentRunPrompt fixture",
+    ["waiting", "idle"],
+  );
+  const waiting = parseAidenRemoteCurrentRunPromptProjection(promptSection.waiting);
+  if (
+    waiting.runId === null ||
+    waiting.state === null ||
+    (waiting.approvals.length === 0 && waiting.questions.length === 0)
+  ) {
+    throw new Error("Seamless sync waiting prompt fixture must carry an active run and pending prompt.");
+  }
+  const idle = parseAidenRemoteCurrentRunPromptProjection(promptSection.idle);
+  if (
+    idle.runId !== null ||
+    idle.state !== null ||
+    idle.approvals.length > 0 ||
+    idle.questions.length > 0
+  ) {
+    throw new Error("Seamless sync idle prompt fixture must carry null runId/state and empty prompt lists.");
+  }
+  return {
+    capabilities: [
+      AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES[0],
+      AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES[0],
+    ],
+    inboxEvents,
+    currentRunPrompt: { waiting, idle },
   };
 }

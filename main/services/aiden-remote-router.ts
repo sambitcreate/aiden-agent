@@ -109,6 +109,8 @@ import {
   AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
   AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES,
   AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
+  AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
+  AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
   parseAidenRemoteAgentSteerRequest,
   parseAidenRemoteAgentDiscardWorktreeRequest,
   parseAidenRemoteAgentQuestionAnswerRequest,
@@ -155,6 +157,7 @@ import {
 } from "./aiden-remote-protocol.js";
 import type { AidenRemoteHostRunService } from "./aiden-remote-host-runs.js";
 import type { AidenRemoteHostFeedService } from "./aiden-remote-host-feed.js";
+import type { AidenRemoteInboxHintService } from "./aiden-remote-inbox-hints.js";
 import {
   AidenRemoteServiceError,
   asAidenRemoteServiceError,
@@ -171,9 +174,10 @@ import { mayHoldMobileSimulatorCapabilities, normalizeAidenRemoteDisplayName } f
 import type { AidenRemoteWorkspaceBrowserService } from "./aiden-remote-workspace-browser.js";
 import type { AidenRemoteWorkspaceService } from "./aiden-remote-workspaces.js";
 import type { AidenRemoteWorkspaceArtifactService } from "./aiden-remote-workspace-artifacts.js";
-import type {
-  AidenRemoteChatClassification,
-  AidenRemoteChatService,
+import {
+  ifNoneMatchSatisfied,
+  type AidenRemoteChatClassification,
+  type AidenRemoteChatService,
 } from "./aiden-remote-chats.js";
 import type { AidenRemoteModelService } from "./aiden-remote-models.js";
 import type { AidenRemoteStreamService } from "./aiden-remote-streams.js";
@@ -289,7 +293,7 @@ export interface AidenRemoteRouterDependencies {
   chats?: Pick<
     AidenRemoteChatService,
     "list" | "classify" | "authorizeRetainedBotChat" | "runMutation" | "get" | "create" | "rename" | "move" | "remove" | "startTurn"
-  > & Partial<Pick<AidenRemoteChatService, "listSummaries" | "uploadAttachment" | "removeAttachment" | "attachmentContent" | "visualDocument" | "supportsVisualViewer" | "browserRecording" | "supportsBrowserRecordings" | "chatSkillCatalog" | "supportsSkills" | "markRead" | "supportsReadMarkers" | "messagesWindow" | "fork" | "supportsForks" | "supportsForkSummaries" | "retryForkSummary" | "skipForkSummary" | "cancelForkSummary" | "contextPressure" | "supportsContextPressure" | "moveToNewWorktree" | "supportsNewWorktrees" | "supportsContinueInNewChat" | "supportsAgentSlider" | "setTriage" | "supportsTriage">>;
+  > & Partial<Pick<AidenRemoteChatService, "getConditional" | "listSummaries" | "uploadAttachment" | "removeAttachment" | "attachmentContent" | "visualDocument" | "supportsVisualViewer" | "browserRecording" | "supportsBrowserRecordings" | "chatSkillCatalog" | "supportsSkills" | "markRead" | "supportsReadMarkers" | "messagesWindow" | "messagesWindowConditional" | "fork" | "supportsForks" | "supportsForkSummaries" | "retryForkSummary" | "skipForkSummary" | "cancelForkSummary" | "contextPressure" | "supportsContextPressure" | "moveToNewWorktree" | "supportsNewWorktrees" | "supportsContinueInNewChat" | "supportsAgentSlider" | "setTriage" | "supportsTriage">>;
   /**
    * Chat-scoped task/agent progress projections (Phase 2 runtime). When
    * absent, the contract routes return `not_found` and `/server` omits the
@@ -629,6 +633,12 @@ export interface AidenRemoteRouterDependencies {
    */
   hostFeed?: Pick<AidenRemoteHostFeedService, "open">;
   /**
+   * Phone-only invalidation hint feed (`inbox:events`, contract revision 73).
+   * Absent: `/inbox/events` is `not_found` and `inbox:events` is neither
+   * offered nor negotiable.
+   */
+  inboxHints?: Pick<AidenRemoteInboxHintService, "open">;
+  /**
    * Host-wide run streams (`runs:observe`) and controls (`runs:control`).
    * Absent: `/runs/*` is `not_found` and neither grant is advertised.
    */
@@ -641,7 +651,8 @@ export interface AidenRemoteRouterDependencies {
     | "respondApproval"
     | "respondQuestion"
     | "submitInput"
-  >;
+  > &
+    Partial<Pick<AidenRemoteHostRunService, "currentPendingPrompt">>;
   /** The host platform published by the opt-in `/health?detail=host` descriptor. */
   platform?: AidenRemoteHostPlatform;
   /** Revision 71: `GET /server`'s `host.kind`; the desktop app unless `aiden serve` says otherwise. */
@@ -777,9 +788,11 @@ export type AidenRemoteRouteLabel =
   | "simulators"
   | "simulatorHub"
   | "hostEvents"
+  | "inboxEvents"
   | "chatMessages"
   | "runEvents"
   | "chatCurrentRunEvents"
+  | "chatCurrentRunPrompt"
   | "runCancel"
   | "runApprovalRespond"
   | "runQuestionRespond"
@@ -922,9 +935,11 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<Record<AidenRemoteRouteLabel
   simulators: ["/simulators", "/simulators/:action"],
   simulatorHub: ["/simulators/hub/:path"],
   hostEvents: ["/host/events"],
+  inboxEvents: ["/inbox/events"],
   chatMessages: ["/chats/:id/messages"],
   runEvents: ["/runs/:runId/events"],
   chatCurrentRunEvents: ["/chats/:id/runs/current/events"],
+  chatCurrentRunPrompt: ["/chats/:id/runs/current/prompt"],
   runCancel: ["/runs/:runId/cancel"],
   runApprovalRespond: ["/runs/:runId/approvals/:approvalId/respond"],
   runQuestionRespond: ["/runs/:runId/questions/:promptId/respond"],
@@ -1030,7 +1045,7 @@ const negotiatedRequests = new WeakMap<ServerResponse, IncomingMessage>();
 /** Smaller bodies gain little from gzip and pay its fixed framing cost. */
 const GZIP_MIN_RESPONSE_BYTES = 1024;
 
-/** Members of a comma-separated header list such as `Accept-Encoding` or `If-None-Match`. */
+/** Members of a comma-separated header list such as `Accept-Encoding`. */
 function listMembers(header: string | string[] | undefined): string[] {
   const value = Array.isArray(header) ? header.join(",") : header;
   return value ? value.split(",").map((member) => member.trim()).filter(Boolean) : [];
@@ -1052,15 +1067,13 @@ function acceptsGzipEncoding(header: string | string[] | undefined): boolean {
   return (gzip ?? wildcard ?? 0) > 0;
 }
 
-/** Weak comparison (RFC 9110 §13.1.2) of `If-None-Match` against the response ETag. */
-function ifNoneMatchSatisfied(header: string | string[] | undefined, etag: string): boolean {
-  const opaque = etag.replace(/^W\//u, "");
-  return listMembers(header).some(
-    (member) => member === "*" || member.replace(/^W\//u, "") === opaque,
-  );
+function writeNotModified(response: ServerResponse, etag: string): void {
+  const { "content-type": _contentType, ...headers } = responseHeaders();
+  response.writeHead(304, { ...headers, etag, vary: "accept-encoding" });
+  response.end();
 }
 
-function writeJson(response: ServerResponse, status: number, value: unknown): void {
+function writeJson(response: ServerResponse, status: number, value: unknown, precomputedEtag?: string): void {
   const body = JSON.stringify(value);
   const length = body === undefined ? 0 : Buffer.byteLength(body, "utf8");
   if (body === undefined || length > AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES) {
@@ -1082,11 +1095,9 @@ function writeJson(response: ServerResponse, status: number, value: unknown): vo
   // Successful reads are revalidatable and compressible. Both are opt-in:
   // a client that sends neither `If-None-Match` nor a gzip-accepting
   // `Accept-Encoding` receives the same identity body as before.
-  const etag = `W/"${createHash("sha256").update(body).digest("base64url")}"`;
+  const etag = precomputedEtag ?? `W/"${createHash("sha256").update(body).digest("base64url")}"`;
   if (ifNoneMatchSatisfied(request.headers["if-none-match"], etag)) {
-    const { "content-type": _contentType, ...headers } = responseHeaders();
-    response.writeHead(304, { ...headers, etag, vary: "accept-encoding" });
-    response.end();
+    writeNotModified(response, etag);
     return;
   }
   const headers = { ...responseHeaders(), etag, vary: "accept-encoding" };
@@ -1973,6 +1984,16 @@ function streamSnapshotReasonsWired(dependencies: AidenRemoteRouterDependencies)
 /** Revision 72: whether this host holds Live voice calls for phones (`live:voice`). */
 function liveVoiceWired(dependencies: AidenRemoteRouterDependencies): boolean {
   return Boolean(dependencies.liveVoice);
+}
+
+/** Revision 73: whether this host serves the phone-only invalidation hint stream (`inbox:events`). */
+function inboxEventsWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return Boolean(dependencies.inboxHints);
+}
+
+/** Revision 73: whether this host serves direct pending prompt snapshots for phones (`runs:prompt-snapshot`). */
+function runPromptSnapshotWired(dependencies: AidenRemoteRouterDependencies): boolean {
+  return Boolean(dependencies.hostRuns?.currentPendingPrompt && dependencies.chats);
 }
 
 /** Revision 70: whether a turn can save its selection as the chat's own (`chat:agent-slider`). */
@@ -2944,6 +2965,9 @@ function advertisedServerCapabilities(
     ),
     // Revision 72: offered to phones while Live is wired on this computer.
     ...(liveVoiceWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES : []),
+    // Revision 73: offered to phones while inbox hints or direct prompt snapshots are wired.
+    ...(inboxEventsWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES : []),
+    ...(runPromptSnapshotWired(dependencies) && !isDesktopDevice(device) ? AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES : []),
     ...(device.acceptsProgressCapabilities === true
       ? AIDEN_REMOTE_PROGRESS_CAPABILITIES.filter((capability) =>
           progressCapabilitySupported(dependencies, capability),
@@ -3474,6 +3498,22 @@ export function createAidenRemoteRequestHandler(
             if (!agentWorkflowResumeSupported(dependencies)) {
               throw new AidenRemoteServiceError("not_found", "Delegated workflow resume is unavailable on this Aiden installation.", 404);
             }
+          } else if ((AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 74: phones only, and only while inbox hints are wired on this computer.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError("capability_denied", "Inbox hint streams are for paired phones.", 403);
+            }
+            if (!inboxEventsWired(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Inbox hints are unavailable on this Aiden installation.", 404);
+            }
+          } else if ((AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES as readonly string[]).includes(capability)) {
+            // Revision 74: phones only, and only while host runs and chats are wired on this computer.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError("capability_denied", "Run prompt snapshots are for paired phones.", 403);
+            }
+            if (!runPromptSnapshotWired(dependencies)) {
+              throw new AidenRemoteServiceError("not_found", "Run prompt snapshots are unavailable on this Aiden installation.", 404);
+            }
           } else if (capability === "simulators:control") {
             // Refuse non-desktops first so they never learn whether this Mac has simulators.
             if (device.type !== "mac" && device.type !== "linux") {
@@ -3887,30 +3927,35 @@ export function createAidenRemoteRequestHandler(
         route = "botSessionEvents";
         const device = await authenticate(request, dependencies.devices, "bot:read");
         requireDeviceCapabilities(device, ["chat:read"]);
+        const lastEventId = typeof request.headers["last-event-id"] === "string"
+          ? request.headers["last-event-id"].trim() || undefined
+          : undefined;
+        const openOptions = {
+          cards: device.capabilities.has("bot:cards"),
+          activity: device.capabilities.has("bot:activity") && botActivityWired(dependencies),
+          handoffs: holdsBotHandoffs(device, dependencies),
+          handoffNotes: holdsBotHandoffNotes(device, dependencies),
+          handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
+          images: holdsBotImages(device, dependencies),
+          memoryText: holdsBotMemoryText(device, dependencies),
+          issues: holdsBotIssues(device, dependencies),
+          peers: holdsBotPeers(device, dependencies),
+          accessRequests: holdsBotAccessRequests(device, dependencies),
+          plans: holdsBotPlans(device, dependencies),
+          allowed: holdsBotAllowed(device, dependencies),
+          approvalCards: holdsApprovalCards(device),
+          approvalPlainWords: holdsApprovalPlainWords(device),
+          settingsChanges: holdsBotSettingsChanges(device, dependencies),
+          suggestions: holdsBotSuggestions(device, dependencies),
+          ...(lastEventId ? { lastEventId } : {}),
+        };
         // Registration crosses the revocation fence; revokeDevice closes it later.
         await botSessionsOrNotFound(dependencies).openEvents(
           device.id,
           botSessionEventsMatch[1]!,
           response,
           admitDevice(device.id),
-          {
-            cards: device.capabilities.has("bot:cards"),
-            activity: device.capabilities.has("bot:activity") && botActivityWired(dependencies),
-            handoffs: holdsBotHandoffs(device, dependencies),
-            handoffNotes: holdsBotHandoffNotes(device, dependencies),
-            handoffOnMac: holdsBotHandoffOnMac(device, dependencies),
-            images: holdsBotImages(device, dependencies),
-            memoryText: holdsBotMemoryText(device, dependencies),
-            issues: holdsBotIssues(device, dependencies),
-            peers: holdsBotPeers(device, dependencies),
-            accessRequests: holdsBotAccessRequests(device, dependencies),
-            plans: holdsBotPlans(device, dependencies),
-            allowed: holdsBotAllowed(device, dependencies),
-            approvalCards: holdsApprovalCards(device),
-            approvalPlainWords: holdsApprovalPlainWords(device),
-            settingsChanges: holdsBotSettingsChanges(device, dependencies),
-            suggestions: holdsBotSuggestions(device, dependencies),
-          },
+          openOptions,
         );
         return;
       }
@@ -5390,6 +5435,18 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "chat:read");
         if (!dependencies.chats) throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
         await requireChatAccess(dependencies.chats, device, chatMatch[1]!, "read");
+        if (dependencies.chats.getConditional) {
+          const result = await dependencies.chats.getConditional(chatMatch[1]!, {
+            ifNoneMatch: request.headers["if-none-match"],
+            appControls: device.capabilities.has("app-controls:read"),
+          });
+          if (result.notModified) {
+            writeNotModified(response, result.etag);
+            return;
+          }
+          writeJson(response, 200, withAppPanelFallback(device, result.value), result.etag);
+          return;
+        }
         const chat = await dependencies.chats.get(chatMatch[1]!);
         writeJson(response, 200, withAppPanelFallback(device, chat));
         return;
@@ -6329,6 +6386,24 @@ export function createAidenRemoteRequestHandler(
         );
         return;
       }
+      if (path === "/inbox/events" && request.method === "GET") {
+        requireNoQuery(query);
+        route = "inboxEvents";
+        const device = await authenticate(request, dependencies.devices, "inbox:events");
+        deviceIdSuffix = device.id.slice(-8);
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError("capability_denied", "Inbox hint streams are for paired phones.", 403);
+        }
+        if (!dependencies.inboxHints) {
+          throw new AidenRemoteServiceError("not_found", "Inbox hints are unavailable on this Aiden installation.", 404);
+        }
+        dependencies.inboxHints.open(
+          { id: device.id, capabilities: device.capabilities },
+          response,
+          admitDevice(device.id),
+        );
+        return;
+      }
       const chatMessagesMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/messages$/u.exec(path);
       if (chatMessagesMatch && request.method === "GET") {
         route = "chatMessages";
@@ -6336,11 +6411,43 @@ export function createAidenRemoteRequestHandler(
         const device = await authenticate(request, dependencies.devices, "chat:read");
         if (!dependencies.chats?.messagesWindow) throw hostRunsUnavailable();
         await requireChatAccess(dependencies.chats, device, chatMessagesMatch[1]!, "read");
+        if (dependencies.chats.messagesWindowConditional) {
+          const result = await dependencies.chats.messagesWindowConditional(
+            chatMessagesMatch[1]!,
+            input,
+            {
+              ifNoneMatch: request.headers["if-none-match"],
+              appControls: device.capabilities.has("app-controls:read"),
+            },
+          );
+          if (result.notModified) {
+            writeNotModified(response, result.etag);
+            return;
+          }
+          writeJson(response, 200, withAppPanelFallback(device, result.value), result.etag);
+          return;
+        }
         writeJson(
           response,
           200,
           withAppPanelFallback(device, await dependencies.chats.messagesWindow(chatMessagesMatch[1]!, input)),
         );
+        return;
+      }
+      const currentRunPromptMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/runs\/current\/prompt$/u.exec(path);
+      if (currentRunPromptMatch && request.method === "GET") {
+        requireNoQuery(query);
+        route = "chatCurrentRunPrompt";
+        const device = await authenticate(request, dependencies.devices, "runs:prompt-snapshot");
+        deviceIdSuffix = device.id.slice(-8);
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError("capability_denied", "Run prompt snapshots are for paired phones.", 403);
+        }
+        requirePhoneRunGrant(device, "runs:observe");
+        requirePhoneRunGrant(device, "chat:read");
+        if (!dependencies.hostRuns?.currentPendingPrompt || !dependencies.chats) throw hostRunsUnavailable();
+        await requireChatAccess(dependencies.chats, device, currentRunPromptMatch[1]!, "read", "stream");
+        writeJson(response, 200, dependencies.hostRuns.currentPendingPrompt(currentRunPromptMatch[1]!, device));
         return;
       }
       const currentRunMatch = /^\/chats\/([A-Za-z0-9._:-]{1,128})\/runs\/current\/events$/u.exec(path);

@@ -1,5 +1,5 @@
 {
-  "contractRevision": 73,
+  "contractRevision": 74,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -2303,7 +2303,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 73,
+    "contractRevision": 74,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -8488,6 +8488,55 @@
           "canResumeWorkflow": true
         }
       ]
+    }
+  },
+  "seamlessSync": {
+    "capabilities": [
+      "inbox:events",
+      "runs:prompt-snapshot"
+    ],
+    "inboxEvents": [
+      {
+        "protocolVersion": 1,
+        "type": "ready"
+      },
+      {
+        "protocolVersion": 1,
+        "type": "hint",
+        "domains": [
+          "chats",
+          "runs"
+        ]
+      }
+    ],
+    "currentRunPrompt": {
+      "waiting": {
+        "protocolVersion": 1,
+        "chatId": "chat_fixture_01",
+        "runId": "run_fixture_01",
+        "state": "needs_approval",
+        "approvals": [
+          {
+            "approvalId": "approval_fixture_01",
+            "toolCallId": "tool_fixture_01",
+            "toolName": "bash",
+            "summary": "Run npm test",
+            "canAllow": true,
+            "scopes": [
+              "once"
+            ]
+          }
+        ],
+        "questions": []
+      },
+      "idle": {
+        "protocolVersion": 1,
+        "chatId": "chat_fixture_01",
+        "runId": null,
+        "state": null,
+        "approvals": [],
+        "questions": []
+      }
     }
   }
 }

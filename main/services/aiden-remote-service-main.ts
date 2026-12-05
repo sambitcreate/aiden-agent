@@ -25,6 +25,10 @@ import { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import { buildVisualViewerDocument, type VisualViewerAppearance, type VisualViewerSource } from "./visual-viewer-document.js";
 import { loadVisualViewerBundle, loadVisualViewerLibraries, visualViewerInstalled } from "./visual-viewer-main.js";
 import { AidenRemoteWorkspaceArtifactService } from "./aiden-remote-workspace-artifacts.js";
+import {
+  AidenRemoteInboxHintService,
+  createAidenRemoteInboxHintTracker,
+} from "./aiden-remote-inbox-hints.js";
 import type { AidenRemoteBotRecency } from "./aiden-remote-protocol.js";
 import os from "node:os";
 import path from "node:path";
@@ -480,6 +484,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
   let activeProgress: AidenRemoteChatProgressService | undefined;
   let activeHostRuns: AidenRemoteHostRunService | undefined;
   let activeHostFeed: AidenRemoteHostFeedService | undefined;
+  let activeInboxHints: AidenRemoteInboxHintService | undefined;
   let activeBotSessions: AidenRemoteBotSessionService | undefined;
   // A connect card a phone shows as pending turns Connected once the app is set up here.
   mcpLiveStatus.subscribe(() => void activeBotSessions?.refreshConnectCards());
@@ -515,6 +520,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     simulatorShareRelay.revokeDevice(deviceId);
     // Revocation drains host-wide subscriptions; it never cancels a run.
     activeHostFeed?.revokeDevice(deviceId);
+    activeInboxHints?.revokeDevice(deviceId);
     activeHostRuns?.revokeDevice(deviceId);
     activeBotSessions?.revokeDevice(deviceId);
     const revoked = await revokeAidenRemoteRuntimeDevice({
@@ -530,6 +536,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     activeProgress?.revokeDevice(deviceId);
     simulatorShareRelay.revokeDevice(deviceId);
     activeHostFeed?.revokeDevice(deviceId);
+    activeInboxHints?.revokeDevice(deviceId);
     activeHostRuns?.revokeDevice(deviceId);
     activeBotSessions?.revokeDevice(deviceId);
     // Cleanup is intentionally idempotent: a retry after a crash between the
@@ -1318,6 +1325,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           activeHostRuns = hostRuns;
           detachHostFeed?.();
           activeHostFeed?.close();
+          activeInboxHints?.close();
           const isEphemeralOnlyNoWorkspace = async (workspace: { id: string; noWorkspace?: boolean }): Promise<boolean> => {
             if (workspace.noWorkspace !== true || workspace.id === "default") return false;
             const wsChats = await chatStore.list(workspace.id);
@@ -1354,6 +1362,15 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             }),
           });
           activeHostFeed = hostFeed;
+          let seedInboxHintBaseline: (() => void) | undefined;
+          const inboxHints = new AidenRemoteInboxHintService({
+            onSubscribe: () => seedInboxHintBaseline?.(),
+          });
+          activeInboxHints = inboxHints;
+          const inboxHintTracker = createAidenRemoteInboxHintTracker(inboxHints, chats);
+          seedInboxHintBaseline = () => {
+            void inboxHintTracker.seedBaseline();
+          };
           const hostFeedChannels = new Set([
             "chats:changed",
             "chats:metadata-updated",
@@ -1366,14 +1383,55 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             // A Bot's wait began or ended: its row's `needsYou` changed (revision 52).
             "bots:attention",
           ]);
+          const chatHintChannels = new Set([
+            "chats:changed",
+            "chats:metadata-updated",
+            "chats:activity-changed",
+            "chats:read-markers-changed",
+            "chats:triage-changed",
+            "chats:fork-summary-changed",
+          ]);
+          const botHintChannels = new Set([
+            "bots:changed",
+            "bots:attention",
+            "botComputers:changed",
+            "bots:memory:changed",
+          ]);
+          const workspaceHintChannels = new Set([
+            "workspaces:changed",
+            "workspaces:artifacts-changed",
+          ]);
+          const modelHintChannels = new Set([
+            "app:config-externally-changed",
+            "providers:auth:done",
+            "providers:auth:status-changed",
+            "providers:harness:changed",
+            "settings:new-chat-model-changed",
+          ]);
           const detachers = [
             onBroadcast((channel, botId) => {
               if (channel === "bots:changed" || channel === "bots:attention") botSignalsCache.invalidate(botId);
               if (hostFeedChannels.has(channel)) hostFeed.invalidate();
+              if (chatHintChannels.has(channel)) void inboxHintTracker.noteChatsChanged();
+              if (botHintChannels.has(channel)) inboxHints.notify("bots");
+              if (channel === "bots:changed" || channel === "bots:attention") inboxHints.notify("routine_feed");
+              if (workspaceHintChannels.has(channel)) inboxHints.notify("workspaces");
+              if (modelHintChannels.has(channel)) inboxHints.notify("models");
+              if (channel === "schedule:updated") inboxHints.notify("schedules");
+              if (channel === "schedule:keep-awake-changed") inboxHints.notify("keep_awake");
             }),
-            chatStore.onIndexChanged(() => hostFeed.invalidate()),
-            configStore.onWorkspacesChanged(() => hostFeed.invalidate()),
-            hostRunRegistry.onChange((summary, removed) => hostFeed.noteRun(summary, removed)),
+            chatStore.onIndexChanged(() => {
+              hostFeed.invalidate();
+              void inboxHintTracker.noteChatsChanged();
+            }),
+            configStore.onWorkspacesChanged(() => {
+              hostFeed.invalidate();
+              inboxHints.notify("workspaces");
+            }),
+            hostRunRegistry.onChange((summary, removed) => {
+              hostFeed.noteRun(summary, removed);
+              void inboxHintTracker.noteRunChanged(summary.chatId, removed);
+            }),
           ];
           detachHostFeed = () => {
             for (const detach of detachers) detach();
@@ -1493,6 +1551,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 }
               : {}),
             hostFeed,
+            inboxHints,
             hostRuns,
             // Revision 71: a workspace's saved pages, opened on phones as read-only snapshots.
             workspaceArtifacts: new AidenRemoteWorkspaceArtifactService({
@@ -1504,7 +1563,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                   }
                 : {}),
             }),
-            settle: () => { readAloud.suspend(); liveVoice?.endAll(); return streams.settlePersistence(); },
+            settle: () => { readAloud.suspend(); liveVoice?.endAll(); inboxHints.disconnectAll(); return streams.settlePersistence(); },
             workspaces: new AidenRemoteWorkspaceService({
               clone: workspaceIntakeService.clone,
               application: workspaceApplicationService,

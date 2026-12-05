@@ -45,6 +45,10 @@ import { createCliRemoteWorktrees } from "./remote-worktrees.ts";
 import { AidenRemoteHostFeedService } from "../../../main/services/aiden-remote-host-feed.js";
 import { createAidenRemoteHostFeedSource } from "../../../main/services/aiden-remote-host-feed-source.js";
 import { AidenRemoteHostRunService } from "../../../main/services/aiden-remote-host-runs.js";
+import {
+  AidenRemoteInboxHintService,
+  createAidenRemoteInboxHintTracker,
+} from "../../../main/services/aiden-remote-inbox-hints.js";
 import { AidenRemoteChatProgressService } from "../../../main/services/aiden-remote-chat-progress.js";
 import { createChatProgressAuthorizer } from "../../../main/services/aiden-remote-chat-progress-authorize.js";
 import { ChatProgressEvents } from "../../../main/services/chat-progress-events.js";
@@ -217,12 +221,27 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
   const persistIdempotency = (snapshot: AidenIdempotencySnapshot) => operations.save(snapshot);
   const settings = new JsonStore<AppSettings>(join(agentDir, "aiden.json"), {});
   const scheduledMcp = createCliMcpPool(agentDir);
+  // Host-wide runs and the `/host/events` feed for paired desktops, plus `/inbox/events` hints for phones.
+  let hostFeed: AidenRemoteHostFeedService | undefined;
+  let inboxHints: AidenRemoteInboxHintService | undefined;
+  let hostRuns: AidenRemoteHostRunService | undefined;
+  let chatProgress: AidenRemoteChatProgressService | undefined;
+  let detachHostFeed: (() => void) | undefined;
+  const closeHostFeed = () => {
+    detachHostFeed?.();
+    detachHostFeed = undefined;
+    hostFeed?.close();
+    hostFeed = undefined;
+    inboxHints?.close();
+    inboxHints = undefined;
+    chatProgress = undefined;
+  };
   const scheduleApplication = createScheduledTaskApplicationService({ store: scheduler.store, service: scheduler.service,
     getSettings: () => settings.load(), setSettings: (patch) => settings.update((value) => { Object.assign(value, patch); return value; }),
     getWorkspace: workspaces.configStore.getWorkspace, listMcpServers: scheduledMcp.listServers,
     validateMcpSelection: (configured, selected) => { selectedMcpServers(configured, selected); },
     listScripts: listScheduledScripts, nextRuns: nextScheduledRuns, systemTimezone, validateTimezone,
-    settingsPatch: (input) => scheduledSettingsPatch(input, validateTimezone), notifyChanged: () => {},
+    settingsPatch: (input) => scheduledSettingsPatch(input, validateTimezone), notifyChanged: () => { inboxHints?.notify("schedules"); },
   });
   let botSessions: import("../../../main/services/aiden-remote-bot-session.js").AidenRemoteBotSessionService | undefined;
   let botSignals: ReturnType<typeof import("./remote-bots.ts").createCliBotSignals> | undefined;
@@ -231,12 +250,6 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
   let chatApiLoad: Promise<Awaited<ReturnType<typeof createCliRemoteChats>>> | undefined;
   const loadChatApi = () => chatApiLoad ??= createCliRemoteChats(agentDir, chats, workspaces, state, idempotency, persistIdempotency, bots)
     .then((api) => { chatApi = api; return api; }, (error: unknown) => { chatApiLoad = undefined; throw error; });
-  // Host-wide runs and the `/host/events` feed for paired desktops, rebuilt with each Remote start as on the desktop.
-  let hostFeed: AidenRemoteHostFeedService | undefined;
-  let hostRuns: AidenRemoteHostRunService | undefined;
-  let chatProgress: AidenRemoteChatProgressService | undefined;
-  let detachHostFeed: (() => void) | undefined;
-  const closeHostFeed = () => { detachHostFeed?.(); detachHostFeed = undefined; hostFeed?.close(); hostFeed = undefined; chatProgress = undefined; };
   const tailscale = new AidenRemoteTailscaleController(await createSystemTailscaleCommandRunner(), { outcomeStore: {
     begin: (outcome) => state.beginTailscalePendingOutcome(outcome), snapshot: async () => (await state.snapshot()).tailscalePendingOutcome,
     commit: (ownership) => state.commitTailscaleOutcome(ownership), clear: () => state.clearTailscalePendingOutcome(),
@@ -279,6 +292,15 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
           ...(signals ? { botSignals: signals.botSignals } : {}) }),
       });
       hostFeed = feed;
+      let seedInboxHintBaseline: (() => void) | undefined;
+      const hints = new AidenRemoteInboxHintService({
+        onSubscribe: () => seedInboxHintBaseline?.(),
+      });
+      inboxHints = hints;
+      const hintTracker = createAidenRemoteInboxHintTracker(hints, api.chats);
+      seedInboxHintBaseline = () => {
+        void hintTracker.seedBaseline();
+      };
       let activeProgress: AidenRemoteChatProgressService | undefined;
       const progressEvents = new ChatProgressEvents();
       const chatProgressService = new AidenRemoteChatProgressService({
@@ -351,21 +373,21 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
       activeProgress = chatProgressService;
       chatProgress = chatProgressService;
       const detachers = [
-        chats.onActivityChange(() => feed.invalidate()),
-        chats.chatStore.onIndexChanged(() => feed.invalidate()),
-        api.onInboxChanged(() => feed.invalidate()),
-        workspaces.configStore.onWorkspacesChanged(() => feed.invalidate()),
-        chats.runs.onChange((summary, removed) => feed.noteRun(summary, removed)),
+        chats.onActivityChange(() => { feed.invalidate(); void hintTracker.noteChatsChanged(); }),
+        chats.chatStore.onIndexChanged(() => { feed.invalidate(); void hintTracker.noteChatsChanged(); }),
+        api.onInboxChanged(() => { feed.invalidate(); void hintTracker.noteChatsChanged(); }),
+        workspaces.configStore.onWorkspacesChanged(() => { feed.invalidate(); hints.notify("workspaces"); }),
+        chats.runs.onChange((summary, removed) => { feed.noteRun(summary, removed); void hintTracker.noteRunChanged(summary.chatId, removed); }),
         chats.backgroundSubagents.onSnapshot((snapshot) => progressEvents.changed(snapshot.chatId)),
         chats.backgroundSubagents.onEscalationChanged((chatId) => progressEvents.changed(chatId)),
         () => activeProgress?.close(),
         // A turn started or ended (a new reply), a pause, or an approval opened or settled.
-        ...(signals ? [signals.onChange(() => feed.invalidate())] : []),
+        ...(signals ? [signals.onChange(() => { feed.invalidate(); hints.notify("bots"); hints.notify("routine_feed"); })] : []),
       ];
       detachHostFeed = () => { for (const detach of detachers) detach(); };
       return {
         ...botApi,
-        chats: remoteChats.chats, streams: remoteChats.streams, models: remoteChats.models, hostFeed: feed, hostRuns,
+        chats: remoteChats.chats, streams: remoteChats.streams, models: remoteChats.models, hostFeed: feed, inboxHints: hints, hostRuns,
         chatProgress: chatProgressService,
         schedules: new AidenRemoteScheduleService({ application: scheduleApplication, models: remoteChats.models, idempotency, persistIdempotency }),
         workspaceBrowser: browser,
@@ -378,13 +400,13 @@ export async function createCliRemote(agentDir: string, chats: ReturnType<typeof
         memorySettings: new AidenRemoteMemorySettingsService({ getSettings: () => settings.load(), setSettings: (patch) => settings.update((value) => { Object.assign(value, patch); return value; }) }),
         usage: createUsageStore({ load: async () => readJson(join(agentDir, "usage.json"), createEmptyUsageDatabase()), save: async (value) => atomicJson(join(agentDir, "usage.json"), value) }),
         speech: speech.service,
-        settle: () => remoteChats.streams.settlePersistence(),
+        settle: () => { hints.disconnectAll(); return remoteChats.streams.settlePersistence(); },
       };
     },
   });
   // As on the desktop: drain host-wide and Bot subscriptions before and after the revocation fence; no run is cancelled.
   const revokeDevice = async (id: string, botNotices: BotNoticeRevokePolicy = "required") => {
-    const drain = () => { hostFeed?.revokeDevice(id); hostRuns?.revokeDevice(id); chatProgress?.revokeDevice(id); botSessions?.revokeDevice(id); chats.releaseDeviceAttendance(id); };
+    const drain = () => { hostFeed?.revokeDevice(id); inboxHints?.revokeDevice(id); hostRuns?.revokeDevice(id); chatProgress?.revokeDevice(id); botSessions?.revokeDevice(id); chats.releaseDeviceAttendance(id); };
     drain();
     const revoked = await revokeAidenRemoteRuntimeDevice({ state, streams: chatApi?.streams, chats: chatApi?.chats, workspaceOwners: owners }, id);
     drain();

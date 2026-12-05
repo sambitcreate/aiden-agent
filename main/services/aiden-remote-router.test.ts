@@ -165,6 +165,8 @@ async function fixture(options: {
   keepAwake?: Pick<NonNullable<import("./aiden-remote-router.js").AidenRemoteRouterDependencies["schedules"]>, "keepAwake" | "updateKeepAwake" | "supportsKeepAwake">;
   /** Contract revision 72: the host relays Live voice calls for phones. */
   liveVoice?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["liveVoice"];
+  /** Contract revision 73: phone-only invalidation hint stream. */
+  inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
 } = {}) {
   const logs: unknown[] = [];
   const calls: string[] = [];
@@ -349,7 +351,9 @@ async function fixture(options: {
               capability !== "chat:agent-slider" &&
               capability !== "live:voice" &&
               capability !== "agents:worktrees" &&
-              capability !== "agents:background-v1",
+              capability !== "agents:background-v1" &&
+              capability !== "inbox:events" &&
+              capability !== "runs:prompt-snapshot",
           )
         ) {
           return null;
@@ -774,6 +778,7 @@ async function fixture(options: {
     ...(options.hostKind ? { hostKind: options.hostKind } : {}),
     ...(options.hostOs ? { hostOs: options.hostOs } : {}),
     ...(options.liveVoice ? { liveVoice: options.liveVoice } : {}),
+    ...(options.inboxHints ? { inboxHints: options.inboxHints } : {}),
     models: {
       list: async () => ({
         providers: [{
@@ -1256,6 +1261,26 @@ async function fixture(options: {
               return "chat-1";
             },
             currentRunId: () => "run-1",
+            currentPendingPrompt: (chatId) => {
+              calls.push(`run-prompt:${chatId}`);
+              return {
+                protocolVersion: 1 as const,
+                chatId,
+                runId: "run-1",
+                state: "needs_approval" as const,
+                approvals: [
+                  {
+                    approvalId: "approval-1",
+                    toolCallId: "tool-1",
+                    toolName: "bash",
+                    summary: "Run npm test",
+                    canAllow: true,
+                    scopes: ["once"],
+                  },
+                ],
+                questions: [],
+              };
+            },
             openRunEvents: (device, runId, after, response, _admit, checkpoint) => {
               calls.push(`run-events:${device.id}:${runId}:${after}${checkpoint ? ":checkpoint" : ""}`);
               response.writeHead(200, { "content-type": "text/event-stream" });
@@ -8612,6 +8637,254 @@ test("live:voice is offered to phones while Live is wired, and a holder relays a
   }
 });
 
+test("revision 74: inbox:events and runs:prompt-snapshot are phone-only opt-ins, enforce grants, and serve hints and prompt snapshots", async () => {
+  const { AidenRemoteInboxHintService } = await import("./aiden-remote-inbox-hints.js");
+  const { AidenRemoteHostRunService } = await import("./aiden-remote-host-runs.js");
+  const { HostRunRegistry } = await import("./host-run-registry.js");
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+  };
+  const jsonHeaders = { ...headers, "content-type": "application/json" };
+
+  // 1. Advertisement and negotiation matrix for inbox:events and runs:prompt-snapshot.
+  for (const [deviceType, wired, offered, negotiated] of [
+    ["iphone", true, true, 200],
+    ["android", true, true, 200],
+    ["mac", true, false, 403],
+    ["linux", true, false, 403],
+    ["iphone", false, false, 404],
+  ] as const) {
+    const hints = wired ? new AidenRemoteInboxHintService({ heartbeatMs: 60_000, debounceMs: 10 }) : undefined;
+    const app = await fixture({
+      capabilities: ["server:read", "chat:read"],
+      acceptsProgressCapabilities: true,
+      deviceType,
+      ...(wired ? { inboxHints: hints, hostRuns: true } : {}),
+    });
+    try {
+      const server = await (await fetch(`${app.base}/server`, { headers })).json();
+      assert.equal(server.serverCapabilities.includes("inbox:events"), offered, `inbox:events ${deviceType} wired=${wired}`);
+      assert.equal(server.serverCapabilities.includes("runs:prompt-snapshot"), offered, `runs:prompt-snapshot ${deviceType} wired=${wired}`);
+      assert.equal(server.features.length <= 32, true, "never exceeds 32-token server.features ceiling");
+      assert.equal(server.features.some((feature: string) => feature.includes("inbox") || feature.includes("prompt-snapshot")), false);
+
+      const negInbox = await fetch(`${app.base}/device/capabilities`, {
+        method: "POST",
+        headers: jsonHeaders,
+        body: JSON.stringify({ accepts: ["inbox:events"] }),
+      });
+      assert.equal(negInbox.status, negotiated, `negotiate inbox:events ${deviceType} wired=${wired}`);
+
+      const negPrompt = await fetch(`${app.base}/device/capabilities`, {
+        method: "POST",
+        headers: jsonHeaders,
+        body: JSON.stringify({ accepts: ["runs:prompt-snapshot"] }),
+      });
+      assert.equal(negPrompt.status, negotiated, `negotiate runs:prompt-snapshot ${deviceType} wired=${wired}`);
+    } finally {
+      hints?.close();
+      await app.close();
+    }
+  }
+
+  // 2. GET /inbox/events: phone streams ready + capability-filtered hint; rejects query, desktop, missing grant, and unwired.
+  const hints = new AidenRemoteInboxHintService({ heartbeatMs: 60_000, debounceMs: 10 });
+  const phoneHintsApp = await fixture({
+    capabilities: ["server:read", "chat:read", "inbox:events"],
+    deviceType: "iphone",
+    inboxHints: hints,
+  });
+  try {
+    // Rejects query string.
+    const withQuery = await fetch(`${phoneHintsApp.base}/inbox/events?after=1`, { headers });
+    assert.equal(withQuery.status, 400);
+
+    const controller = new AbortController();
+    const res = await fetch(`${phoneHintsApp.base}/inbox/events`, { headers, signal: controller.signal });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") ?? "", /^text\/event-stream/u);
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const readUntil = async (needle: string) => {
+      while (!buffer.includes(needle)) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+      }
+    };
+    await readUntil('event: ready\ndata: {"protocolVersion":1,"type":"ready"}\n\n');
+    // Notify bots (ungranted) + chats (granted): only chats arrives.
+    hints.notify("bots");
+    hints.notify("chats");
+    await readUntil('event: hint\ndata: {"protocolVersion":1,"type":"hint","domains":["chats"]}\n\n');
+    assert.equal(buffer.includes('"bots"'), false, "ungranted domain must not be leaked");
+    controller.abort();
+    await reader.cancel().catch(() => {});
+  } finally {
+    hints.close();
+    await phoneHintsApp.close();
+  }
+
+  // Desktop holding inbox:events is still refused with 403.
+  const desktopHints = new AidenRemoteInboxHintService({ heartbeatMs: 60_000, debounceMs: 10 });
+  const desktopHintsApp = await fixture({
+    capabilities: ["server:read", "chat:read", "inbox:events"],
+    deviceType: "mac",
+    inboxHints: desktopHints,
+  });
+  try {
+    const res = await fetch(`${desktopHintsApp.base}/inbox/events`, { headers });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error.code, "capability_denied");
+  } finally {
+    desktopHints.close();
+    await desktopHintsApp.close();
+  }
+
+  // Unwired inboxHints returns 404 for a phone holding inbox:events.
+  const unwiredHintsApp = await fixture({
+    capabilities: ["server:read", "chat:read", "inbox:events"],
+    deviceType: "iphone",
+  });
+  try {
+    const res = await fetch(`${unwiredHintsApp.base}/inbox/events`, { headers });
+    assert.equal(res.status, 404);
+  } finally {
+    await unwiredHintsApp.close();
+  }
+
+  // 3. GET /chats/:id/runs/current/prompt: real HostRunRegistry + projection + full auth chain.
+  const registry = new HostRunRegistry({ now: () => 1_000 });
+  registry.begin({ runId: "run-snap-1", chatId: "chat-1", origin: "renderer" });
+  registry.publish("run-snap-1", "chat:approval", {
+    approvalId: "approval-snap-1",
+    toolCallId: "tool-1",
+    toolName: "run_command",
+    summary: "Run command: npm test",
+    scopes: ["once", "chat", "workspace"],
+    reading: { explanation: "Runs the test suite", tags: [{ label: "Local", tone: "calm" }] },
+  });
+  const realHostRuns = new AidenRemoteHostRunService({
+    registry,
+    now: () => 1_000,
+    controls: {
+      cancel: () => false,
+      approve: () => false,
+      answer: () => "rejected",
+      admitInput: async () => ({ admitted: false, reason: "run_not_active", committed: false }),
+    },
+  });
+
+  const phonePromptApp = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "runs:observe",
+      "runs:prompt-snapshot",
+      "approval:cards",
+      "approval:plain-words",
+    ],
+    deviceType: "iphone",
+    hostRuns: realHostRuns,
+  });
+  try {
+    const queryBad = await fetch(`${phonePromptApp.base}/chats/chat-1/runs/current/prompt?after=0`, { headers });
+    assert.equal(queryBad.status, 400);
+
+    const res = await fetch(`${phonePromptApp.base}/chats/chat-1/runs/current/prompt`, { headers });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.protocolVersion, 1);
+    assert.equal(body.chatId, "chat-1");
+    assert.equal(body.runId, "run-snap-1");
+    assert.equal(body.state, "needs_approval");
+    assert.equal(body.approvals.length, 1);
+    assert.equal(body.approvals[0].card.explanation, "Runs the test suite");
+    assert.equal("details" in body.approvals[0], false, "phone never sees raw details");
+    assert.equal("reading" in body.approvals[0], false, "phone never sees raw reading");
+    assert.deepEqual(body.questions, []);
+  } finally {
+    await phonePromptApp.close();
+  }
+
+  // Missing runs:observe or chat:read or runs:prompt-snapshot or desktop -> 403; Bot chat without bot:read -> 404 (not_found).
+  const deniedCases: Array<{
+    label: string;
+    capabilities: AidenRemoteCapability[];
+    deviceType: "iphone" | "mac";
+    botChat?: boolean;
+    expectedStatus: number;
+  }> = [
+    { label: "missing runs:prompt-snapshot", capabilities: ["server:read", "chat:read", "runs:observe"], deviceType: "iphone", expectedStatus: 403 },
+    { label: "missing runs:observe", capabilities: ["server:read", "chat:read", "runs:prompt-snapshot"], deviceType: "iphone", expectedStatus: 403 },
+    { label: "missing chat:read", capabilities: ["server:read", "runs:observe", "runs:prompt-snapshot"], deviceType: "iphone", expectedStatus: 403 },
+    { label: "desktop refused", capabilities: ["server:read", "chat:read", "runs:observe", "runs:prompt-snapshot"], deviceType: "mac", expectedStatus: 403 },
+    { label: "bot chat without bot:read", capabilities: ["server:read", "chat:read", "runs:observe", "runs:prompt-snapshot"], deviceType: "iphone", botChat: true, expectedStatus: 404 },
+  ];
+  for (const denied of deniedCases) {
+    const app = await fixture({
+      capabilities: denied.capabilities,
+      deviceType: denied.deviceType,
+      hostRuns: realHostRuns,
+      ...(denied.botChat ? { botChat: true } : {}),
+    });
+    try {
+      const res = await fetch(`${app.base}/chats/chat-1/runs/current/prompt`, { headers });
+      assert.equal(res.status, denied.expectedStatus, `${denied.label} must be ${denied.expectedStatus}`);
+    } finally {
+      await app.close();
+    }
+  }
+});
+
+test("revision 73: GET /bots/:botId/session/events keeps requireNoQuery and forwards Last-Event-ID header in options", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+  };
+  const receivedOptions: Array<Record<string, unknown>> = [];
+  const app = await fixture({
+    capabilities: ["server:read", "chat:read", "bot:read"],
+    acceptsBotCapabilities: true,
+    deviceType: "iphone",
+    botSessions: {
+      openEvents: async (
+        _deviceId: string,
+        _botId: string,
+        response: import("node:http").ServerResponse,
+        _admit?: () => void,
+        options?: Record<string, unknown>,
+      ) => {
+        receivedOptions.push({ ...(options ?? {}) });
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end();
+      },
+    } as never,
+  });
+  try {
+    // Query strings remain rejected (requireNoQuery intact).
+    const withQuery = await fetch(`${app.base}/bots/bot-1/session/events?after=epoch:1`, { headers });
+    assert.equal(withQuery.status, 400);
+
+    // Trimmed Last-Event-ID header is passed through in options.
+    const withHeader = await fetch(`${app.base}/bots/bot-1/session/events`, {
+      headers: { ...headers, "last-event-id": "  epoch_1:42  " },
+    });
+    assert.equal(withHeader.status, 200);
+    assert.equal(receivedOptions[0]?.lastEventId, "epoch_1:42");
+
+    // Whitespace-only or absent Last-Event-ID omits lastEventId from options.
+    const blankHeader = await fetch(`${app.base}/bots/bot-1/session/events`, {
+      headers: { ...headers, "last-event-id": "   " },
+    });
+    assert.equal(blankHeader.status, 200);
+    assert.equal("lastEventId" in (receivedOptions[1] ?? {}), false);
+  } finally {
+    await app.close();
+  }
+});
 
 test("revision 71: agents:worktrees is offered only with agents:read and gates worktree metadata on roster and progress streams", async () => {
   const headers = {
@@ -8947,7 +9220,7 @@ test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via
     const server = await (await fetch(`${withAcceptance.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:acceptance-v1"), true);
     const hostHealth = await (await fetch(`${withAcceptance.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 73);
+    assert.equal(hostHealth.contractRevision, 74);
   } finally {
     await withAcceptance.close();
   }
@@ -8972,7 +9245,7 @@ test("revision 76: agents:custom-v1 advertises on /server and negotiates via /de
     const server = await (await fetch(`${withCustom.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:custom-v1"), true);
     const hostHealth = await (await fetch(`${withCustom.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 73);
+    assert.equal(hostHealth.contractRevision, 74);
   } finally {
     await withCustom.close();
   }
@@ -8997,7 +9270,7 @@ test("revision 77: agents:usage-v1 advertises on /server and negotiates via /dev
     const server = await (await fetch(`${withUsage.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:usage-v1"), true);
     const hostHealth = await (await fetch(`${withUsage.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 73);
+    assert.equal(hostHealth.contractRevision, 74);
   } finally {
     await withUsage.close();
   }
@@ -9022,7 +9295,7 @@ test("revision 78: agents:watchdog-v1 advertises on /server and negotiates via /
     const server = await (await fetch(`${withWatchdog.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:watchdog-v1"), true);
     const hostHealth = await (await fetch(`${withWatchdog.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 73);
+    assert.equal(hostHealth.contractRevision, 74);
   } finally {
     await withWatchdog.close();
   }
@@ -9047,7 +9320,7 @@ test("revision 79: agents:workflows-v1 advertises on /server and negotiates via 
     const server = await (await fetch(`${withWorkflows.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:workflows-v1"), true);
     const hostHealth = await (await fetch(`${withWorkflows.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 73);
+    assert.equal(hostHealth.contractRevision, 74);
   } finally {
     await withWorkflows.close();
   }
@@ -9092,7 +9365,7 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     const server = await (await fetch(`${withResume.base}/server`, { headers })).json();
     assert.equal(server.serverCapabilities.includes("agents:workflow-resume-v1"), true);
     const hostHealth = await (await fetch(`${withResume.base}/health?detail=host`, { headers })).json();
-    assert.equal(hostHealth.contractRevision, 73);
+    assert.equal(hostHealth.contractRevision, 74);
 
     const ok = await fetch(`${withResume.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
       method: "POST",

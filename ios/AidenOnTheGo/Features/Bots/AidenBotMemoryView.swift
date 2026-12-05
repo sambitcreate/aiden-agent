@@ -98,31 +98,65 @@ final class AidenBotMemoryModel {
     /// A failed delete or erase, shown as an alert on the page.
     var errorMessage: String?
 
+    @ObservationIgnored private let cacheScope: (instanceId: String, deviceId: String)?
+    @ObservationIgnored private let readSnapshotCache: AidenReadSnapshotCache
     @ObservationIgnored private var retainedEdit: (edit: AidenBotMemoryEdit, key: UUID)?
     /// The newest edit; the next one waits for it. Leaving the page doesn't
     /// stop edits already made: each one still goes to the Mac in order.
     @ObservationIgnored private var lane: Task<String?, Never>?
 
-    init(botID: String, botName: String, transport: any AidenBotMemoryTransport) {
+    init(
+        botID: String,
+        botName: String,
+        transport: any AidenBotMemoryTransport,
+        cacheScope: (instanceId: String, deviceId: String)? = nil,
+        readSnapshotCache: AidenReadSnapshotCache = .shared
+    ) {
         self.botID = botID
         self.botName = botName
         self.transport = transport
+        self.cacheScope = cacheScope
+        self.readSnapshotCache = readSnapshotCache
     }
 
     func rename(_ name: String) { botName = name }
 
     var countSummary: String? { memory.map(AidenBotMemoryCopy.count) }
 
+    private func persistMemory(_ value: AidenBotMemory, expectedFence: UInt64?) {
+        guard let cacheScope else { return }
+        readSnapshotCache.enqueueSave(
+            value,
+            key: AidenReadSnapshotKey.botMemory(botId: botID),
+            instanceId: cacheScope.instanceId,
+            deviceId: cacheScope.deviceId,
+            expectedFence: expectedFence
+        )
+    }
+
     /// Returns true when the Mac's view replaced what showed.
     @discardableResult
     func load() async -> Bool {
         isLoading = true
         defer { isLoading = false }
+        let requestFence = cacheScope.map { readSnapshotCache.currentFence(for: $0.instanceId) }
+        if memory == nil, let cacheScope,
+           let cached = await readSnapshotCache.load(
+               AidenBotMemory.self,
+               key: AidenReadSnapshotKey.botMemory(botId: botID),
+               instanceId: cacheScope.instanceId,
+               deviceId: cacheScope.deviceId
+           ),
+           memory == nil, cached.payload.botId == botID {
+            memory = cached.payload
+            loadError = nil
+        }
         do {
             let loaded = try await transport.botMemory(botId: botID)
             guard loaded.botId == botID else { return false }
             memory = loaded
             loadError = nil
+            persistMemory(loaded, expectedFence: requestFence)
             return true
         } catch is CancellationError {
             return false
@@ -193,6 +227,7 @@ final class AidenBotMemoryModel {
             key = UUID()
             retainedEdit = (edit, key)
         }
+        let requestFence = cacheScope.map { readSnapshotCache.currentFence(for: $0.instanceId) }
         do {
             let updated = try await aidenBotWithin(.seconds(12)) { [transport, botID] in
                 try await transport.editBotMemory(
@@ -202,7 +237,10 @@ final class AidenBotMemoryModel {
                 )
             }
             retainedEdit = nil
-            if updated.botId == botID { memory = updated }
+            if updated.botId == botID {
+                memory = updated
+                persistMemory(updated, expectedFence: requestFence)
+            }
             return nil
         } catch {
             if !aidenBotSessionFailureIsAmbiguous(error) { retainedEdit = nil }

@@ -403,11 +403,40 @@ final class AidenUsageOverviewModel {
         )
     }
 
+    /// Hydrates cached disk usage snapshots for `targetWindow` before network
+    /// fetches so cold launches render saved usage immediately with zero
+    /// skeleton flash. Month snapshots saved in an earlier calendar month are
+    /// skipped so last month's spend never renders as this month's.
+    private func hydrateCachedSummaries(for targetWindow: AidenUsageWindow, now: Date = Date()) async {
+        let snapshotCache = coordinator.readSnapshotCache
+        var hydratedAny = false
+        for machine in scopedMachines {
+            guard let connection = coordinator.hosts.connection(for: machine.id),
+                  AidenHomeLoadPlan(installation: connection.installation).loadsUsage,
+                  memory.summary(for: machine.id, range: targetWindow.range) == nil else { continue }
+            guard let cached = await snapshotCache.load(
+                AidenUsageSummary.self,
+                key: AidenReadSnapshotKey.usage(range: targetWindow.range),
+                instanceId: machine.id,
+                deviceId: connection.installation.deviceId
+            ), cached.payload.range == targetWindow.range else { continue }
+            if targetWindow == .month,
+               !Calendar.current.isDate(cached.savedAt, equalTo: now, toGranularity: .month) {
+                continue
+            }
+            memory.remember(cached.payload, for: machine.id)
+            hydratedAny = true
+        }
+        if hydratedAny { revision += 1 }
+    }
+
     /// Asks every reachable computer in scope that hasn't answered yet, all at
     /// once; `refresh` asks the ones that have, too. Figures already shown stay
     /// until the new ones land.
     func load(refresh: Bool = false) async {
         memory.keepOnly(Set(coordinator.hosts.ordered.map(\.instanceId)))
+        let initialWindow = window
+        await hydrateCachedSummaries(for: initialWindow)
         for machine in machines {
             let connection = coordinator.hosts.connection(for: machine.id)
             if connection?.connectionState == .connected, let supported = AidenUsageWindow.supportsMonth(connection?.server) {
@@ -415,6 +444,9 @@ final class AidenUsageOverviewModel {
             }
         }
         let window = window
+        if window != initialWindow {
+            await hydrateCachedSummaries(for: window)
+        }
         var due: [String] = []
         for reading in readings where reading.phase != .notShared {
             let key = RequestKey(instanceId: reading.id, window: window)
@@ -458,6 +490,12 @@ final class AidenUsageOverviewModel {
             memory.remember(summary, for: instanceId)
             requests[key] = .answered
             revision += 1
+            coordinator.readSnapshotCache.enqueueSave(
+                summary,
+                key: AidenReadSnapshotKey.usage(range: window.range),
+                instanceId: instanceId,
+                deviceId: owner.deviceId
+            )
         } catch let error where aidenIsCancellation(error) {
             if isCurrent(), requests[key] == .loading { requests[key] = nil }
         } catch {
