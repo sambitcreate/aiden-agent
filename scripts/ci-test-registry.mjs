@@ -1847,6 +1847,48 @@ function collectWorkflowScriptCoverage(
   };
 }
 
+/**
+ * True only when the helper module's executable code calls
+ * `buildSwiftHelperApp(...)`. Parsing the module (instead of scanning text)
+ * keeps comments, strings, template and regular-expression literals from
+ * satisfying the coverage gate; unparsable sources fail closed.
+ */
+let cachedParseAcorn = null;
+
+function invokesSharedSwiftHelperBuild(scriptSource) {
+  // Loaded lazily, like `yaml`, so pre-`npm ci` jobs can import this module.
+  if (!cachedParseAcorn) {
+    const require = createRequire(import.meta.url);
+    ({ parse: cachedParseAcorn } = require("acorn"));
+  }
+  let program;
+  try {
+    program = cachedParseAcorn(scriptSource, { ecmaVersion: "latest", sourceType: "module" });
+  } catch {
+    return false;
+  }
+  const pending = [program];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!node || typeof node.type !== "string") continue;
+    if (
+      (node.type === "CallExpression" || node.type === "NewExpression") &&
+      node.callee.type === "Identifier" &&
+      node.callee.name === "buildSwiftHelperApp"
+    ) {
+      return true;
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const child of value) if (child && typeof child.type === "string") pending.push(child);
+      } else if (value && typeof value.type === "string") {
+        pending.push(value);
+      }
+    }
+  }
+  return false;
+}
+
 function parseSwiftHelperBuildScript(scriptSource, scriptPath) {
   const packageJoin = scriptSource.match(/packagePath\s*=\s*path\.join\(\s*projectRoot\s*,\s*["']native["']\s*,\s*["']([^"']+)["']\s*\)/u);
   const directPackage = scriptSource.match(/--package-path["']?\s*,\s*["']([^"']+)["']/u);
@@ -1943,7 +1985,12 @@ function validateSwiftPackages({
         const helperSource =
           helperScriptSources?.[helperRelPath] ??
           (existsSync(path.join(root, helperRelPath)) ? readFileSync(path.join(root, helperRelPath), "utf8") : null);
-        if (typeof helperSource === "string" && (helperSource.includes('"swift"') || helperSource.includes("'swift'"))) {
+        if (
+          typeof helperSource === "string" &&
+          (helperSource.includes('"swift"') ||
+            helperSource.includes("'swift'") ||
+            invokesSharedSwiftHelperBuild(helperSource))
+        ) {
           const parsed = parseSwiftHelperBuildScript(helperSource, helperRelPath);
           if (parsed.product) recordBuiltProduct(parsed.packagePath, parsed.product);
           if (parsed.target) recordBuiltTarget(parsed.packagePath, parsed.target);

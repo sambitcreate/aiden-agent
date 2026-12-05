@@ -1,10 +1,13 @@
 /* global structuredClone */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import process from "node:process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   collectSourceTests,
   discoverCliTestFiles,
@@ -410,6 +413,33 @@ test("Swift package manifests are statically inventoried and fail closed on unwi
     "node scripts/build-foundation-models-helper.mjs --optional && node scripts/build-cua-s1-forms-helper.mjs --optional";
   assert.throws(
     () => validateRegistry({ packageManifest: optionalBuildManifest }),
+    /Swift package targets never run in CI: \["native\/apple-foundation-models:AidenFoundationModelsHelper","native\/cua-s1-forms:AidenCuaS1FormsHelper"\]/u,
+  );
+
+  // A shared Swift helper build only counts when executable code calls it:
+  // a commented-out, quoted, templated or regex-literal buildSwiftHelperApp(
+  // must not keep targets covered.
+  const inertHelperSource = (folder, product) =>
+    [
+      `const packagePath = path.join(projectRoot, "native", "${folder}");`,
+      `const product = "${product}";`,
+      "// buildSwiftHelperApp({ projectRoot, packagePath, product });",
+      'const note = "buildSwiftHelperApp(";',
+      "/* buildSwiftHelperApp( */",
+      "const matcher = /buildSwiftHelperApp(foo)/u;",
+      "const label = `buildSwiftHelperApp(${matcher.source})`;",
+    ].join("\n");
+  assert.throws(
+    () =>
+      validateRegistry({
+        helperScriptSources: {
+          "scripts/build-foundation-models-helper.mjs": inertHelperSource(
+            "apple-foundation-models",
+            "AidenFoundationModelsHelper",
+          ),
+          "scripts/build-cua-s1-forms-helper.mjs": inertHelperSource("cua-s1-forms", "AidenCuaS1FormsHelper"),
+        },
+      }),
     /Swift package targets never run in CI: \["native\/apple-foundation-models:AidenFoundationModelsHelper","native\/cua-s1-forms:AidenCuaS1FormsHelper"\]/u,
   );
 
@@ -915,4 +945,30 @@ test("root package.json test:* scripts and build:native fail closed when unwired
     () => validateRegistry({ registry: missingManualScript }),
     /Manual script allowlist references a missing or unsupported package script: test:deleted-packaged-check/u,
   );
+});
+
+test("the CI selection scripts import without node_modules, as the pre-npm-ci change-detection job runs them", () => {
+  const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+  const sandbox = mkdtempSync(path.join(os.tmpdir(), "aiden-ci-registry-no-deps-"));
+  try {
+    const sandboxScripts = path.join(sandbox, "scripts");
+    mkdirSync(sandboxScripts);
+    for (const name of readdirSync(scriptsDir)) {
+      if (name.endsWith(".mjs") || name.endsWith(".json")) {
+        cpSync(path.join(scriptsDir, name), path.join(sandboxScripts, name));
+      }
+    }
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        'const m = await import("./scripts/ci-test-registry.mjs"); m.readRegistry(); await import("./scripts/ci-changes.mjs");',
+      ],
+      { cwd: sandbox, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
 });
