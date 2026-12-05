@@ -6,7 +6,10 @@ import { useRouter, useRouterState } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useEnvironmentPanelCore } from "./environment-panel";
 import { Button, toast } from "./ui";
-import { environmentWorkBlockedReason, historyNavigationAvailability } from "../lib/history-navigation";
+import {
+  environmentWorkBlockedReason,
+  historyNavigationAvailability,
+} from "../lib/history-navigation";
 import { useShortcutBinding } from "../lib/command-system";
 import { ariaKeyShortcut, prettyAccelerator } from "../shared/keybindings";
 

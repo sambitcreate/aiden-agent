@@ -1509,7 +1509,6 @@ export function WebSearchSettings() {
         description="Compare reviewed search services, then open one to configure it. Saving credentials never selects a provider or makes a network request."
         headingRef={browserHeadingRef}
       >
-
         <section aria-label="Current Web Search route" className="rounded-card bg-well px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <Text variant="small-strong">Current route</Text>

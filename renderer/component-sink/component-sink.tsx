@@ -107,7 +107,11 @@ import { ListSearchField } from "../components/list-search-field";
 import { MemoryCardIcon } from "../components/memory-card-icon";
 import { ProviderIcon } from "../components/provider-icon";
 import { InfoHint } from "../components/ui-info-hint";
-import { SettingsPage, SettingsPageHeading, SettingsPageTabs } from "../components/settings/settings-page";
+import {
+  SettingsPage,
+  SettingsPageHeading,
+  SettingsPageTabs,
+} from "../components/settings/settings-page";
 import { ResilientImage } from "../images/resilient-image";
 import {
   APPEARANCE_STORAGE_KEY,

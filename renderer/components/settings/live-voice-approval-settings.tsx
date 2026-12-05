@@ -66,7 +66,10 @@ export function LiveVoiceApprovalSettings(): React.ReactElement {
             checked={enabled}
             disabled={settings.isLoading || saving}
             onCheckedChange={(checked) =>
-              void save({ aidenLiveVoiceApprovals: checked }, "Couldn’t update Aiden Live settings.")
+              void save(
+                { aidenLiveVoiceApprovals: checked },
+                "Couldn’t update Aiden Live settings.",
+              )
             }
           />
         </Field>

@@ -66,7 +66,9 @@ import { localComputerNoun } from "../../shared/computer-noun";
 export const HOOKS_QUERY_KEY = ["hooks", "overview"] as const;
 const runLogKey = (hookId: string) => ["hooks", "runLog", hookId] as const;
 
-function eventAndMatcher(listing: Pick<HookListing, "event" | "configuredEvent" | "matcher">): string {
+function eventAndMatcher(
+  listing: Pick<HookListing, "event" | "configuredEvent" | "matcher">,
+): string {
   const event = listing.event === "unknown" ? listing.configuredEvent : listing.event;
   const matcher = hookMatcherLabel(listing);
   return matcher ? `${event} · ${matcher}` : event;
@@ -1222,7 +1224,13 @@ function HooksHeading({ canAdd, onAdd }: { canAdd: boolean; onAdd: () => void })
       description="Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it."
       descriptionAs="p"
       actions={
-        <Button variant="filled" size="small" className="shrink-0" disabled={!canAdd} onClick={onAdd}>
+        <Button
+          variant="filled"
+          size="small"
+          className="shrink-0"
+          disabled={!canAdd}
+          onClick={onAdd}
+        >
           <Plus className="size-4" aria-hidden="true" />
           Add hook
         </Button>

@@ -10,7 +10,10 @@ import {
 } from "./chat-activity";
 import { applyChatReadMarkersSnapshot } from "./chat-read-markers";
 import { parseChatActivitySnapshot } from "../shared/chat-activity";
-import { parseChatReadMarkersSnapshot, type ChatReadMarkersSnapshot } from "../shared/chat-row-state";
+import {
+  parseChatReadMarkersSnapshot,
+  type ChatReadMarkersSnapshot,
+} from "../shared/chat-row-state";
 import { parseChatTriageSnapshot, type ChatTriageSnapshot } from "../shared/chat-triage";
 
 function selectChatIds(chats: ChatMeta[]): string[] {
@@ -97,7 +100,10 @@ export function useChatTriage(): ChatTriageSnapshot | null {
   const [triage, setTriage] = React.useState<ChatTriageSnapshot | null>(null);
   const apply = React.useCallback((payload: unknown) => {
     const snapshot = parseChatTriageSnapshot(payload);
-    if (snapshot) setTriage((current) => (current && snapshot.revision < current.revision ? current : snapshot));
+    if (snapshot)
+      setTriage((current) =>
+        current && snapshot.revision < current.revision ? current : snapshot,
+      );
   }, []);
   useNotificationSnapshot("chats:triage-changed", chatsApi.triage, apply);
 

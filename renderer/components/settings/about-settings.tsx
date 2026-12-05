@@ -69,7 +69,6 @@ export function softwareUpdateDescription(
   }
 }
 
-
 export function AboutSettings() {
   const capabilities = useAppCapabilities();
   const showUpdateControls = capabilities.platform === "darwin" || capabilities.appUpdates;
