@@ -34,6 +34,7 @@ import { cn } from "../../lib/ui-utils";
 import { ListSearchField } from "../list-search-field";
 import { MoreHorizontal, Plus } from "lucide-react";
 import { mcpApi } from "../../lib/ipc";
+import { errorMessage } from "../../lib/ipc-error";
 import {
   mcpConnectionChanged,
   mcpDependentsSummary,
@@ -65,7 +66,7 @@ import { McpPresetIcon } from "./mcp-preset-icons";
 import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpSignInControls } from "./mcp-sign-in-controls";
 import { McpConnectorDetail } from "./mcp-connector-detail";
-import { SettingsOpenContext } from "./settings-page";
+import { SettingsOpenContext, SettingsPageHeading } from "./settings-page";
 import type { McpAccessPatch } from "./mcp-exposure-controls";
 import { McpSecretFields, mcpSecretFieldDrafts, mcpSecretFieldRecord } from "./mcp-secret-fields";
 import { McpProviderAuthFields, mcpShareableProviders } from "./mcp-provider-auth-fields";
@@ -99,10 +100,6 @@ function linesToArgs(text: string): string[] {
     .split("\n")
     .map((line) => line.replace(/\r$/u, ""))
     .filter((line) => line.trim().length > 0);
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -446,21 +443,17 @@ export function McpSettings() {
         />
       ) : (
         <>
-        <div className="settings-page-heading flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <span className="flex items-center gap-1.5">
-              <Text as="h1" variant="heading1" id="connectors-heading" tabIndex={-1} className="outline-none">
-                Connectors
-              </Text>
-              <InfoHint topic="connectors">
-                <p>Enabled connectors give the assistant their tools. Tool inputs are sent to that service.</p>
-                <p>Folder access in a workspace is a separate permission.</p>
-              </InfoHint>
-            </span>
-            <Text variant="small" color="secondary" className="mt-0.5 block">
-              Connect apps and tool servers the assistant can use.
-            </Text>
-          </div>
+        <SettingsPageHeading
+          title="Connectors"
+          headingId="connectors-heading"
+          description="Connect apps and tool servers the assistant can use."
+          hint={
+            <InfoHint topic="connectors">
+              <p>Enabled connectors give the assistant their tools. Tool inputs are sent to that service.</p>
+              <p>Folder access in a workspace is a separate permission.</p>
+            </InfoHint>
+          }
+          actions={
           <div className="flex shrink-0 items-center gap-1">
             <Button variant="filled" size="small" onClick={() => setEditing(newServer())}>
               <Plus className="size-4" />
@@ -479,7 +472,8 @@ export function McpSettings() {
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
-        </div>
+          }
+        />
 
         {loadErrors.map(({ label, query }) => (
           <Callout key={label} color="red" role="alert" className="flex-row items-center justify-between gap-3">

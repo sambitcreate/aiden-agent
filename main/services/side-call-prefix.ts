@@ -66,6 +66,12 @@ export interface SideCallPrefix {
   readonly response: AssistantMessage;
   /** Reads the facts the chat may be told now, when the request was recorded with it. */
   readonly approvedMemoryFacts?: ApprovedMemoryFacts;
+  /** Optional live workspace/permission revision bound when this parent request ran. */
+  readonly workspaceRevision?: string;
+}
+
+export interface SideCallPrefixBeginMetadata {
+  readonly workspaceRevision?: string;
 }
 
 /**
@@ -97,6 +103,7 @@ export interface SideCallPrefixLedger {
     context: TranscriptContext,
     options?: SimpleStreamOptions,
     approvedMemoryFacts?: ApprovedMemoryFacts,
+    metadata?: SideCallPrefixBeginMetadata,
   ): (message: AssistantMessage) => void;
   /**
    * The chat's last completed request while its cache is still live and every
@@ -220,7 +227,7 @@ export function createSideCallPrefixLedger(
   };
 
   return {
-    begin(chatKey, model, context, options, approvedMemoryFacts) {
+    begin(chatKey, model, context, options, approvedMemoryFacts, metadata) {
       entries.delete(chatKey);
       sweep();
       // The parent's entry lives as long as the retention it was written with.
@@ -238,6 +245,7 @@ export function createSideCallPrefixLedger(
         context: declarationsOnly(context),
         memoryFacts: memoryFactLinesIn(context),
         ...(approvedMemoryFacts ? { approvedMemoryFacts } : {}),
+        ...(metadata?.workspaceRevision ? { workspaceRevision: metadata.workspaceRevision } : {}),
         options: {
           sessionId: options?.sessionId,
           reasoning: options?.reasoning,
@@ -288,16 +296,24 @@ export function createSideCallPrefixLedger(
 /** Records each foreground request on the ledger as it is dispatched. */
 export function withSideCallPrefixLedger(
   streamFn: StreamFn,
-  { ledger, chatKey, approvedMemoryFacts }: {
+  { ledger, chatKey, approvedMemoryFacts, workspaceRevision }: {
     ledger: SideCallPrefixLedger;
     chatKey: string;
     approvedMemoryFacts?: ApprovedMemoryFacts;
+    workspaceRevision?: string;
   },
 ): StreamFn {
   return async (model, context, options) => {
     let finished: (message: AssistantMessage) => void = () => {};
     try {
-      finished = ledger.begin(chatKey, model, context, options, approvedMemoryFacts);
+      finished = ledger.begin(
+        chatKey,
+        model,
+        context,
+        options,
+        approvedMemoryFacts,
+        workspaceRevision ? { workspaceRevision } : undefined,
+      );
     } catch {
       ledger.forget(chatKey);
     }

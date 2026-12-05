@@ -11,7 +11,7 @@
 // Phase 5c (S244, S250): directions chips use the accent fill with a split
 // mark, and adopt chips the accent fill with a merge mark.
 
-import { Component, FilePlus, Merge, Palette, Ruler, ScanSearch, Split, TriangleAlert, Type, X } from "lucide-react";
+import { Component, FilePlus, GitPullRequest, Merge, Palette, Ruler, ScanSearch, Split, TriangleAlert, Type, X } from "lucide-react";
 import * as React from "react";
 import { designChipDetail, designChipLabels, type DesignChip } from "../shared/design-canvas/element-chips";
 
@@ -24,6 +24,15 @@ function ChipIcon({ chip }: { chip: DesignChip }) {
   if (chip.kind === "directions") return <Split aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
   if (chip.kind === "adopt") return <Merge aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
   if (chip.kind === "components") return <Component aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
+  if (chip.kind === "handoff") {
+    const tone =
+      chip.readyState === "ready"
+        ? "text-status-green"
+        : chip.readyState === "stale"
+          ? "text-status-warning"
+          : "text-accent-text";
+    return <GitPullRequest aria-hidden="true" className={`size-3.5 shrink-0 ${tone}`} />;
+  }
   return <ScanSearch aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />;
 }
 import { removeDesignElementChip, useDesignElementChips } from "./element-chip-store";
@@ -85,9 +94,11 @@ export function DesignElementChips({
                 className={`flex min-h-10 min-w-0 max-w-full items-center gap-1.5 rounded-control pl-2 pr-0 text-small text-primary ${
                   chip.kind === "error"
                     ? "bg-status-red-surface"
-                    : chip.kind === "drift" || chip.kind === "consistency"
+                    : chip.kind === "drift" || chip.kind === "consistency" || (chip.kind === "handoff" && chip.readyState === "stale")
                       ? "bg-status-warning-surface"
-                      : "bg-status-accent-surface"
+                      : chip.kind === "handoff" && chip.readyState === "ready"
+                        ? "bg-status-green-surface"
+                        : "bg-status-accent-surface"
                 }`}
               >
                 <ChipIcon chip={chip} />

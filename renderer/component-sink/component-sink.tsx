@@ -95,7 +95,7 @@ import { ListSearchField } from "../components/list-search-field";
 import { MemoryCardIcon } from "../components/memory-card-icon";
 import { ProviderIcon } from "../components/provider-icon";
 import { InfoHint } from "../components/ui-info-hint";
-import { SettingsPage, SettingsPageTabs } from "../components/settings/settings-page";
+import { SettingsPage, SettingsPageHeading, SettingsPageTabs } from "../components/settings/settings-page";
 import { ResilientImage } from "../images/resilient-image";
 import {
   APPEARANCE_STORAGE_KEY,
@@ -974,6 +974,18 @@ function SettingsCases({ worst }: { worst: boolean }) {
           </Field>
         </SettingsDisclosure>
       </SettingsPage>
+      <div data-sink="SettingsPageHeading" className="mt-8">
+        <SettingsPageHeading
+          title="Custom page heading"
+          description="Pages with their own hint or trailing actions share this layout."
+          hint={<InfoHint topic="custom page heading">A hint beside the page title.</InfoHint>}
+          actions={
+            <Button size="small" variant="muted">
+              Page action
+            </Button>
+          }
+        />
+      </div>
     </div>
   );
 }

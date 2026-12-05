@@ -19,7 +19,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // Preserve larger historical weights; partial cancelled windows never lower them.
 // Independent completed run 41778188548 validates the allocation and budget reserve.
 // Weights affect scheduling only; newly discovered specs always run.
-export const E2E_SHARD_COUNT = 5;
+export const E2E_SHARD_COUNT = 6;
 export const FILE_SECONDS = Object.freeze({
   "accessibility.spec.ts": 15,
   "agent-slider-settings.spec.ts": 14,
@@ -109,8 +109,10 @@ export const FILE_SECONDS = Object.freeze({
   "settings-simulator-ssh-hosts.spec.ts": 16,
   "settings-unification.spec.ts": 156,
   "studio-foundation.spec.ts": 30,
+  "subagent-background.spec.ts": 18,
   "subagent-helper-chat.spec.ts": 14,
   "subagent-pill.spec.ts": 14,
+  "subagent-workflows.spec.ts": 22,
   "svg-code-preview.spec.ts": 14,
   "terminal.spec.ts": 11,
   "transcript-image-consent.spec.ts": 30,

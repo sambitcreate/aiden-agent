@@ -1796,6 +1796,17 @@ function useOpener(open: boolean): React.RefObject<HTMLElement | null> {
   return openerRef;
 }
 
+function dialogCloseAutoFocus(
+  openerRef: React.RefObject<HTMLElement | null>,
+  returnFocus?: DialogProps["returnFocus"],
+): (event: Event) => void {
+  return (event) => {
+    const opener = openerRef.current;
+    openerRef.current = null;
+    if (restoreFocus([returnFocus, opener])) event.preventDefault();
+  };
+}
+
 export function Dialog({
   open,
   onOpenChange,
@@ -1828,6 +1839,17 @@ export function Dialog({
   );
   useLayer(open, "modal");
   const openerRef = useOpener(open);
+  const cancelButton = (
+    <Button
+      ref={cancelRef}
+      variant="filled"
+      className={actionClassName}
+      disabled={dismissBlocked}
+      onClick={() => void onCancel?.()}
+    >
+      {cancelLabel ?? (confirmHidden ? "Close" : "Cancel")}
+    </Button>
+  );
 
   return (
     <DialogPrimitive.Root
@@ -1845,11 +1867,7 @@ export function Dialog({
           {...liveGuard}
           data-slot="dialog-content"
           aria-busy={busy || undefined}
-          onCloseAutoFocus={(event) => {
-            const opener = openerRef.current;
-            openerRef.current = null;
-            if (restoreFocus([returnFocus, opener])) event.preventDefault();
-          }}
+          onCloseAutoFocus={dialogCloseAutoFocus(openerRef, returnFocus)}
           onEscapeKeyDown={keepOpenWhileComposing((event) => {
             onEscapeKeyDown?.(event);
             if (dismissBlocked) event.preventDefault();
@@ -1897,27 +1915,9 @@ export function Dialog({
             <div className={cn("mt-4 min-h-0 overflow-y-auto px-0.5", size === "full" && "flex-1")}>{children}</div>
             <div className="mt-5 flex shrink-0 justify-end gap-2">
               {cancelKeepsOpen ? (
-                <Button
-                  ref={cancelRef}
-                  variant="filled"
-                  className={actionClassName}
-                  disabled={dismissBlocked}
-                  onClick={() => void onCancel?.()}
-                >
-                  {cancelLabel ?? (confirmHidden ? "Close" : "Cancel")}
-                </Button>
+                cancelButton
               ) : (
-                <DialogPrimitive.Close asChild>
-                  <Button
-                    ref={cancelRef}
-                    variant="filled"
-                    className={actionClassName}
-                    disabled={dismissBlocked}
-                    onClick={() => void onCancel?.()}
-                  >
-                    {cancelLabel ?? (confirmHidden ? "Close" : "Cancel")}
-                  </Button>
-                </DialogPrimitive.Close>
+                <DialogPrimitive.Close asChild>{cancelButton}</DialogPrimitive.Close>
               )}
               {confirmHidden ? null : (
                 <Button
@@ -1995,11 +1995,7 @@ export function AlertDialog({
           {...liveGuard}
           data-slot="dialog-content"
           aria-busy={busy}
-          onCloseAutoFocus={(event) => {
-            const opener = openerRef.current;
-            openerRef.current = null;
-            if (restoreFocus([returnFocus, opener])) event.preventDefault();
-          }}
+          onCloseAutoFocus={dialogCloseAutoFocus(openerRef, returnFocus)}
           onEscapeKeyDown={keepOpenWhileComposing((event) => busy && event.preventDefault())}
           className={cn(
             "fixed left-1/2 top-1/2 w-[min(92vw,420px)] -translate-x-1/2 -translate-y-1/2 rounded-dialog bg-popover px-6 py-5 outline-none",
@@ -2045,6 +2041,17 @@ const destructiveHighlightClass =
   "data-[highlighted]:bg-fill-danger data-[highlighted]:text-fill-danger-foreground";
 const menuItemClass =
   "relative flex min-h-7 cursor-default select-none items-center gap-2 rounded-lg px-2 py-1 text-regular outline-none transition-colors duration-(--motion-duration) ease-standard data-[highlighted]:bg-fill-accent data-[highlighted]:text-fill-accent-foreground data-[highlighted]:**:text-current data-[disabled]:pointer-events-none data-[disabled]:opacity-45";
+type MenuItemColorProps = { icon?: string; color?: string };
+// Red rows ask for confirmation under Live and keep their red when highlighted.
+function menuItemTone(color: string | undefined, className: string | undefined) {
+  const destructive = color === "red" || color === "status-red";
+  return {
+    "data-live-guard": destructive ? ("confirm" as const) : undefined,
+    className: cn(menuItemClass, color === "red" && "text-red",
+      color === "status-red" && "text-status-red",
+      destructive && destructiveHighlightClass, className),
+  };
+}
 
 export function DropdownMenu(props: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
   return <DropdownMenuPrimitive.Root {...props} {...useRootLayer(props, "menu")} />;
@@ -2125,20 +2132,8 @@ export function DropdownMenuItem({
   color,
   ref,
   ...props
-}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.Item> & {
-  icon?: string;
-  color?: string;
-}) {
-  return (
-    <DropdownMenuPrimitive.Item
-      ref={ref}
-      data-live-guard={color === "red" || color === "status-red" ? "confirm" : undefined}
-      className={cn(menuItemClass, color === "red" && "text-red",
-        color === "status-red" && "text-status-red",
-        (color === "red" || color === "status-red") && destructiveHighlightClass, className)}
-      {...props}
-    />
-  );
+}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.Item> & MenuItemColorProps) {
+  return <DropdownMenuPrimitive.Item ref={ref} {...menuItemTone(color, className)} {...props} />;
 }
 // A submenu row: its trigger highlights while the submenu is open, and its
 // chevron points the way the submenu opens.
@@ -2431,20 +2426,8 @@ export function ContextMenuItem({
   color,
   ref,
   ...props
-}: React.ComponentPropsWithRef<typeof ContextMenuPrimitive.Item> & {
-  icon?: string;
-  color?: string;
-}) {
-  return (
-    <ContextMenuPrimitive.Item
-      ref={ref}
-      data-live-guard={color === "red" || color === "status-red" ? "confirm" : undefined}
-      className={cn(menuItemClass, color === "red" && "text-red",
-        color === "status-red" && "text-status-red",
-        (color === "red" || color === "status-red") && destructiveHighlightClass, className)}
-      {...props}
-    />
-  );
+}: React.ComponentPropsWithRef<typeof ContextMenuPrimitive.Item> & MenuItemColorProps) {
+  return <ContextMenuPrimitive.Item ref={ref} {...menuItemTone(color, className)} {...props} />;
 }
 
 export const ContextMenuSub = ContextMenuPrimitive.Sub;

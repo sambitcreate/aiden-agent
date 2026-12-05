@@ -45,7 +45,7 @@ import { SubagentChatBatch } from "./subagent-chat-batch.js";
 import { createSubagentTool } from "./subagent-tool.js";
 import { SUBAGENT_PARENT_SECURITY_GUIDANCE, subagentRoleSystemPrompt } from "./role-catalog.js";
 import { normalizeSubagentModelText } from "./model-text.js";
-import { sanitizeSubagentText } from "./safe-text.js";
+import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
 import { SubagentEventProjector } from "./subagent-event-projector.js";
 import { createSubagentChildModelResolver } from "./subagent-model-runtime.js";
 import type { SubagentModelPolicy } from "./subagent-model-selection.js";
@@ -1986,6 +1986,59 @@ test("only a user-renewed single helper can continue after the shared ceiling", 
   assert.deepEqual(launches, ["Original", "Original"]);
 });
 
+test("a helper follow-up in a background-default chat continues the saved conversation in the foreground", async () => {
+  const backgroundLaunches: string[] = [];
+  const children: Array<{ label: string; previousRunId?: string; evidence: string }> = [];
+  const supervisor = new SubagentSupervisor({
+    generationId: "generation-follow-up-background", ...TEST_SUPERVISOR_SCOPE, runtime: runtime(),
+    thinkingLevel: "high", workspaceRoot: "/workspace", permission: "full",
+    inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
+    allowExecution: true,
+    defaultExecution: "background",
+    launchBackgroundBatch: async ({ request: batch }) => {
+      backgroundLaunches.push(...batch.tasks.map((task) => task.label));
+      return "Started 1 background helper.";
+    },
+    loadHelperContext: async (id) => ({
+      runId: id, role: "scout", label: "Read the notes",
+      capture: capturePersistedSubagentContext({ id: TEST_SUPERVISOR_SCOPE.chatId, updatedAt: 1,
+        messages: [{ role: "assistant", content: "The notes are fine.", createdAt: 1 }] }),
+    }),
+    runChild: async (child) => {
+      children.push({
+        label: child.request.label,
+        ...(child.request.previousRunId ? { previousRunId: child.request.previousRunId } : {}),
+        evidence: JSON.stringify(child.context.messages),
+      });
+      return { role: "scout", label: child.request.label, status: "completed", summary: "I inspected the earlier notes." };
+    },
+  });
+  const followUp = (extra: Record<string, unknown> = {}, role = "scout") => ({
+    ...extra,
+    tasks: [{ role, label: "Renamed", task: "Which notes did you inspect?", previousRunId: "run-earlier" }],
+  });
+
+  // No execution field: the background default must not start a fresh helper.
+  const result = await supervisor.execute(followUp());
+  assert.match(result, /Status: completed[\s\S]*I inspected the earlier notes/u);
+  assert.deepEqual(backgroundLaunches, []);
+  assert.equal(children.length, 1);
+  assert.equal(children[0]!.previousRunId, "run-earlier");
+  assert.equal(children[0]!.label, "Read the notes");
+  assert.match(children[0]!.evidence, /The notes are fine\./u);
+
+  // An explicit background follow-up is refused rather than losing the conversation.
+  await assert.rejects(supervisor.execute(followUp({ execution: "background" })), /runs in the foreground/u);
+  // The foreground path's validation still applies to the routed follow-up.
+  await assert.rejects(supervisor.execute(followUp({}, "planner")), /same role/u);
+  assert.deepEqual(backgroundLaunches, []);
+  assert.equal(children.length, 1);
+
+  // Ordinary tasks still take the background default.
+  assert.match(await supervisor.execute(request(["Fresh"])), /Started 1 background helper/u);
+  assert.deepEqual(backgroundLaunches, ["Fresh"]);
+});
+
 test("an older helper card resumes only its own linked rounds, including an old run without a transcript", async () => {
   const saved = (runId: string, chatId: string, startedAt: number, summary: string) => ({
     version: 1 as const, groupId: "group", generationId: "generation", childId: runId,
@@ -2036,6 +2089,22 @@ test("steering delivers guidance while helpers finish, then delivers their order
   assert.equal(await batch.finishTurn(turn), undefined);
   assert.equal(await batch.run("follow", true, async (_signal, renewed) => String(renewed)), "true");
   assert.equal(await batch.run("automatic", true, async (_signal, renewed) => String(renewed)), "false");
+  await batch.close();
+});
+
+test("a helper call that cannot queue behind a running batch says it started nothing", async () => {
+  const batch = new SubagentChatBatch();
+  let finish!: (value: string) => void;
+  const original = batch.run("audit", false, async () => new Promise<string>((resolve) => { finish = resolve; }));
+  batch.userInput();
+  assert.match(await original, /still working/u);
+  // A mixed batch (a follow-up plus a new helper) is not a single follow-up, so
+  // it does not queue behind the running helpers: it must not read as accepted.
+  let launches = 0;
+  const mixed = await batch.run("mixed", false, async () => { launches += 1; return "ran"; });
+  assert.match(mixed, /^Nothing was started/u);
+  assert.equal(launches, 0);
+  finish("done");
   await batch.close();
 });
 
@@ -3913,7 +3982,13 @@ test("each foreground subagent counts once, and a batch over budget counts nothi
   });
   const batch = request(["1", "2"]);
   await supervisor.execute(batch);
-  assert.deepEqual(sent, batch.tasks.map((task) => ({ event: "subagent_launched", props: { role: task.role } })));
+  assert.deepEqual(
+    sent,
+    batch.tasks.map((task) => ({
+      event: "subagent_launched",
+      props: { role: task.role, execution: "foreground" },
+    })),
+  );
 
   sent.length = 0;
   await assert.rejects(supervisor.execute(request(["3"])), /launch budget exceeded/i);

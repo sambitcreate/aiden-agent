@@ -88,6 +88,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "chat:subagent-context",
   /** One helper's conversation changed: `{streamId, update}` (see `subagent-transcript.ts`). */
   "chat:subagent-transcript",
+  /** Pending `contact_supervisor` questions for a chat changed: `{chatId, escalations}`. */
+  "chat:subagent-escalations",
   "chat:subagents",
   "chat:timeline",
   "chat:todo",

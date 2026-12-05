@@ -7,6 +7,7 @@ import * as React from "react";
 import { Button, Switch, Text } from "../ui";
 import { Segmented, type ChoiceOption } from "../ui-primitives";
 import { mcpApi } from "../../lib/ipc";
+import { errorMessage } from "../../lib/ipc-error";
 import { useMcpToolList } from "../../lib/queries";
 import type { McpServer, McpToolSummary } from "../../lib/types";
 import { mcpServerExposure, type McpExposure } from "../../shared/mcp-exposure";
@@ -26,10 +27,6 @@ const EXPOSURE_HELP: Record<McpExposure, string> = {
 
 /** Tools shown per group before "Show all". */
 const TOOLS_SHOWN_FIRST = 5;
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /** Inventory tools first, then hidden names the server no longer lists (so they can be shown again). */
 function toolRows(inventory: readonly McpToolSummary[], hidden: readonly string[]): McpToolSummary[] {

@@ -27,6 +27,7 @@ import {
   HardDrive,
   MessageCircle,
   Webhook,
+  Users,
 } from "lucide-react";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
@@ -66,6 +67,9 @@ function ApprovalsSettings() {
 }
 import { LimitsSettings } from "../components/settings/limits-settings";
 import { HooksSettings } from "../components/settings/hooks-settings";
+import { SubagentAgentsSettings } from "../components/settings/subagent-agents-settings";
+import { SubagentModelsSettings } from "../components/settings/subagent-models-settings";
+import { SubagentWatchdogSettings } from "../components/settings/subagent-watchdog-settings";
 import {
   availableSettingsPages,
   firstMatchingSettingsSection,
@@ -94,6 +98,7 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   providers: <Server className="size-5" />,
   agentSlider: <SlidersHorizontal className="size-5" />,
   limits: <Hourglass className="size-5" />,
+  subagents: <Users className="size-5" />,
   skills: <Wand2 className="size-5" />,
   mcp: <Plug className="size-5" />,
   hooks: <Webhook className="size-5" />,
@@ -128,6 +133,9 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   providers: ProvidersSettings,
   agentSlider: AgentSliderSettings,
   limits: LimitsSettings,
+  subagentModels: SubagentModelsSettings,
+  subagents: SubagentAgentsSettings,
+  subagentWatchdog: SubagentWatchdogSettings,
   skills: SkillsSettings,
   telegram: TelegramSettings,
   remoteAccess: RemoteAccessSettings,
@@ -184,6 +192,9 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "mcp",
   "scheduledTasks",
   "limits",
+  "subagentModels",
+  "subagents",
+  "subagentWatchdog",
   "hooks",
   "storage",
 ]);
@@ -209,6 +220,9 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   providers: "Connect models to Aiden and manage the providers you use.",
   agentSlider: "Choose the model and effort behind each stop of the composer’s slider. Changes save as you make them.",
   limits: "Choose how long chats stay manageable, how replies wait out usage limits, and how much chats and Bots may spend.",
+  subagentModels: "Choose default models for subagent roles, constrain allowed models, and verify response model IDs.",
+  subagents: "Review built-in subagent roles and approve custom Markdown agents by digest.",
+  subagentWatchdog: "Configure local LSP verification, the opt-in second-model subagent watchdog, and digest-approved WATCHDOG.md rules.",
   skills: "Choose the reusable instructions Aiden can load in chats.",
   mcp: "Connect tools and services to extend what Aiden can do.",
   hooks: "Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it.",
