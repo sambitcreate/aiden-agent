@@ -45,7 +45,8 @@ test("navigation normalizes public and loopback hosts but refuses privileged sch
   }
 });
 test("guest user-agent drops Electron and Aiden product tokens and reduces Chrome to its major", () => {
-  const electron = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Aiden Agent/0.43.0 Chrome/142.0.7444.175 Electron/43.1.1 Safari/537.36";
+  const electron =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Aiden Agent/0.43.0 Chrome/142.0.7444.175 Electron/43.1.1 Safari/537.36";
   const guest = browserGuestUserAgent(electron);
   // Shipping Chrome's reduced User-Agent: the build number is never exposed.
   assert.equal(
@@ -86,13 +87,20 @@ test("guest identity headers rewrite Client Hints without dropping preview grant
   assert.equal(headers["sec-ch-ua-mobile"], "?0");
   // Stale or high-entropy hints are dropped, never forged or passed through.
   assert.deepEqual(
-    Object.keys(headers).filter((name) => /^sec-ch-ua/iu.test(name)).sort(),
+    Object.keys(headers)
+      .filter((name) => /^sec-ch-ua/iu.test(name))
+      .sort(),
     ["sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"],
   );
   const linux = applyBrowserGuestIdentityHeaders({}, ua, "http://localhost:3000/", "linux");
   assert.equal(linux["sec-ch-ua-platform"], '"Linux"');
   // Chromium never sends UA-CH to insecure origins.
-  const insecure = applyBrowserGuestIdentityHeaders({ "sec-ch-ua": "x" }, ua, "http://example.com/", "darwin");
+  const insecure = applyBrowserGuestIdentityHeaders(
+    { "sec-ch-ua": "x" },
+    ua,
+    "http://example.com/",
+    "darwin",
+  );
   assert.deepEqual(insecure, { "User-Agent": ua });
 });
 
@@ -110,7 +118,8 @@ test("Google's sign-in host alone gets a current Firefox identity with no Client
   );
   assert.deepEqual(signIn, {
     Cookie: "SID=1",
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:157.0) Gecko/20100101 Firefox/157.0",
+    "User-Agent":
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:157.0) Gecko/20100101 Firefox/157.0",
   });
   // Every other host, including other Google hosts and look-alikes, stays Chromium.
   for (const url of [
@@ -124,22 +133,36 @@ test("Google's sign-in host alone gets a current Firefox identity with no Client
 
 test("Google sign-in Firefox version follows the four-week release train without running ahead", () => {
   // Firefox 144 shipped 2025-10-14 and 157 is due 2026-10-13 on the four-week train.
-  assert.match(browserGoogleSignInUserAgent("linux", Date.UTC(2025, 9, 20)), /^Mozilla\/5\.0 \(X11; Linux x86_64; rv:(\d+)\.0\) Gecko\/20100101 Firefox\/\1\.0$/u);
-  const version = (when: number) => Number(browserGoogleSignInUserAgent("win32", when).match(/Firefox\/(\d+)/u)?.[1]);
+  assert.match(
+    browserGoogleSignInUserAgent("linux", Date.UTC(2025, 9, 20)),
+    /^Mozilla\/5\.0 \(X11; Linux x86_64; rv:(\d+)\.0\) Gecko\/20100101 Firefox\/\1\.0$/u,
+  );
+  const version = (when: number) =>
+    Number(browserGoogleSignInUserAgent("win32", when).match(/Firefox\/(\d+)/u)?.[1]);
   assert.ok(version(Date.UTC(2025, 9, 20)) <= 144);
   assert.ok(version(Date.UTC(2025, 9, 20)) >= 142);
   assert.ok(version(Date.UTC(2026, 9, 20)) > version(Date.UTC(2025, 9, 20)));
-  assert.match(browserGoogleSignInUserAgent("win32", Date.UTC(2026, 9, 20)), /Windows NT 10\.0; Win64; x64/u);
+  assert.match(
+    browserGoogleSignInUserAgent("win32", Date.UTC(2026, 9, 20)),
+    /Windows NT 10\.0; Win64; x64/u,
+  );
 });
 
 test("guest brands follow Chromium's GREASE spelling and order for each major", () => {
-  const brands = (major: number) => browserGuestBrands(`Mozilla/5.0 (X11) Chrome/${major}.0.0.0 Safari/537.36`);
+  const brands = (major: number) =>
+    browserGuestBrands(`Mozilla/5.0 (X11) Chrome/${major}.0.0.0 Safari/537.36`);
   // Verified against Electron 43.1.1 (Chromium 150) navigator.userAgentData.brands.
-  assert.deepEqual(brands(150), [{ brand: "Not;A=Brand", version: "8" }, { brand: "Chromium", version: "150" }]);
+  assert.deepEqual(brands(150), [
+    { brand: "Not;A=Brand", version: "8" },
+    { brand: "Chromium", version: "150" },
+  ]);
   // Known Chrome releases: the GREASE brand of 120 and 124.
   assert.equal(brands(120)[0].brand, "Not_A Brand");
   assert.deepEqual(brands(124)[0], { brand: "Not-A.Brand", version: "99" });
-  assert.deepEqual(brands(151).map(({ brand }) => brand), ["Chromium", "Not=A?Brand"]);
+  assert.deepEqual(
+    brands(151).map(({ brand }) => brand),
+    ["Chromium", "Not=A?Brand"],
+  );
 });
 
 test("profile partitions isolate persistent, ephemeral, and unusual identity bytes", () => {
@@ -161,9 +184,27 @@ test("local preview capabilities are omitted from exported URLs without changing
 });
 test("viewport measurements reject unsafe dimensions and retain small fill slots", () => {
   assert.deepEqual(browserMeasuredViewport({ width: 120, height: 90 }), { width: 120, height: 90 });
-  assert.deepEqual(browserMeasuredViewport({ width: 3840, height: 2160 }), { width: 3840, height: 2160 });
-  assert.deepEqual(browserMeasuredViewport({ width: 7680, height: 4320 }), { width: 7680, height: 4320 });
-  for (const dimension of [0, -1, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, 1e100, 1.5, "640", null, undefined]) {
+  assert.deepEqual(browserMeasuredViewport({ width: 3840, height: 2160 }), {
+    width: 3840,
+    height: 2160,
+  });
+  assert.deepEqual(browserMeasuredViewport({ width: 7680, height: 4320 }), {
+    width: 7680,
+    height: 4320,
+  });
+  for (const dimension of [
+    0,
+    -1,
+    NaN,
+    Infinity,
+    -Infinity,
+    Number.MAX_SAFE_INTEGER + 1,
+    1e100,
+    1.5,
+    "640",
+    null,
+    undefined,
+  ]) {
     assert.equal(browserMeasuredViewport({ width: dimension, height: 480 }), undefined);
     assert.equal(browserMeasuredViewport({ width: 640, height: dimension }), undefined);
   }
@@ -197,7 +238,10 @@ test("responsive captures exclude mismatched-aspect native slot letterboxing", (
 test("fill crops keep their requested size when the page has not laid out a native resize yet", () => {
   // The native slot has grown to 912x520 but the page still reports its earlier 400x400 layout.
   const region = { x: 20, y: 20, width: 60, height: 40 };
-  const page = browserPageCaptureBounds({ width: 912, height: 520 }, { mode: "fill", width: 400, height: 400 });
+  const page = browserPageCaptureBounds(
+    { width: 912, height: 520 },
+    { mode: "fill", width: 400, height: 400 },
+  );
   const stale = { width: 400, height: 400 };
   assert.deepEqual(browserCropBounds(region, page, "fill", 1, stale), region);
   // Any reading, fresh or stale, gives the same crop: fill maps CSS pixels through guest zoom alone.
@@ -216,16 +260,23 @@ test("zoomed fill crops scale by guest zoom and stay inside the native page", ()
     { x: 995, y: 695, width: 5, height: 5 },
   );
   assert.throws(
-    () => browserCropBounds({ x: 4020, y: 20, width: 40, height: 40 }, page, "fill", 0.25, measured),
+    () =>
+      browserCropBounds({ x: 4020, y: 20, width: 40, height: 40 }, page, "fill", 0.25, measured),
     /outside the browser viewport/,
   );
 });
 
 test("responsive crops map the emulated layout onto its scaled native page", () => {
   // A 1280x720 preset letterboxed into a 400-wide slot shows the page at 0.3125 scale.
-  const page = browserPageCaptureBounds({ width: 400, height: 500 }, { mode: "responsive", width: 1280, height: 720 });
+  const page = browserPageCaptureBounds(
+    { width: 400, height: 500 },
+    { mode: "responsive", width: 1280, height: 720 },
+  );
   assert.deepEqual(
-    browserCropBounds({ x: 640, y: 360, width: 320, height: 160 }, page, "responsive", 1, { width: 1280, height: 720 }),
+    browserCropBounds({ x: 640, y: 360, width: 320, height: 160 }, page, "responsive", 1, {
+      width: 1280,
+      height: 720,
+    }),
     { x: 200, y: 113, width: 100, height: 50 },
   );
 });
@@ -233,10 +284,22 @@ test("responsive crops map the emulated layout onto its scaled native page", () 
 test("crops fail closed when the page size or guest zoom cannot be trusted", () => {
   const region = { x: 20, y: 20, width: 60, height: 40 };
   const page = { x: 0, y: 0, width: 640, height: 480 };
-  for (const measured of [null, { width: 0, height: 480 }, { width: 640, height: NaN }, { width: "640", height: 480 }, { width: 1.5, height: 480 }])
-    assert.throws(() => browserCropBounds(region, page, "fill", 1, measured), /cannot be measured safely/);
+  for (const measured of [
+    null,
+    { width: 0, height: 480 },
+    { width: 640, height: NaN },
+    { width: "640", height: 480 },
+    { width: 1.5, height: 480 },
+  ])
+    assert.throws(
+      () => browserCropBounds(region, page, "fill", 1, measured),
+      /cannot be measured safely/,
+    );
   for (const zoom of [0, -1, NaN, Infinity])
-    assert.throws(() => browserCropBounds(region, page, "fill", zoom, { width: 640, height: 480 }), /cannot be measured safely/);
+    assert.throws(
+      () => browserCropBounds(region, page, "fill", zoom, { width: 640, height: 480 }),
+      /cannot be measured safely/,
+    );
 });
 
 test("only the latest fill presentation's measurement is stored, even on the same saved viewport", () => {
@@ -268,15 +331,35 @@ test("a float transition or a switch to a responsive preset drops a fill measure
 test("a fill measurement is stored only when it is a safe reading", () => {
   const measurements = new BrowserFillMeasurements();
   const viewport = { mode: "fill", width: 640, height: 480 };
-  for (const measured of [{ width: 0, height: 550 }, { width: 560, height: NaN }, { width: "560", height: 550 }, null])
+  for (const measured of [
+    { width: 0, height: 550 },
+    { width: 560, height: NaN },
+    { width: "560", height: 550 },
+    null,
+  ])
     assert.equal(measurements.store(measurements.begin(), viewport, measured), false);
   assert.deepEqual(viewport, { mode: "fill", width: 640, height: 480 });
-  assert.equal(measurements.store(measurements.begin(), viewport, { width: 560, height: 550 }), true);
+  assert.equal(
+    measurements.store(measurements.begin(), viewport, { width: 560, height: 550 }),
+    true,
+  );
   assert.deepEqual(viewport, { mode: "fill", width: 560, height: 550 });
 });
 
 test("nested accessibility and diagnostic URL properties do not expose preview capabilities", () => {
-  const source = { nodes: [{ properties: [{ name: "url", value: { value: "http://127.0.0.1:3000/doc.html?__aiden_preview=secret" } }] }], title: "Preview" };
+  const source = {
+    nodes: [
+      {
+        properties: [
+          {
+            name: "url",
+            value: { value: "http://127.0.0.1:3000/doc.html?__aiden_preview=secret" },
+          },
+        ],
+      },
+    ],
+    title: "Preview",
+  };
   const redacted = browserRedactPreviewUrls(source);
   assert.equal(redacted.nodes[0].properties[0].value.value, "http://127.0.0.1:3000/doc.html");
   assert.equal(redacted.title, "Preview");
@@ -305,13 +388,21 @@ test("physical input preserves the person's navigation but cancels agent work", 
   for (const source of ["user", "agent"] as const) {
     let release!: () => void;
     let started!: () => void;
-    const ready = new Promise<void>((resolve) => { started = resolve; });
-    const pending = queue.run(async (check) => {
-      started();
-      await new Promise<void>((resolve) => { release = resolve; });
-      check();
-      return "loaded";
-    }, undefined, source);
+    const ready = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const pending = queue.run(
+      async (check) => {
+        started();
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        check();
+        return "loaded";
+      },
+      undefined,
+      source,
+    );
     await ready;
     queue.interruptForHumanInput();
     assert.equal(queue.signal?.aborted, source === "agent");
@@ -324,17 +415,28 @@ test("physical input while a person's command waits behind agent work cancels on
   const queue = new BrowserActionQueue();
   let releaseAgent!: () => void;
   let agentStarted!: () => void;
-  const started = new Promise<void>((resolve) => { agentStarted = resolve; });
+  const started = new Promise<void>((resolve) => {
+    agentStarted = resolve;
+  });
   const agent = queue.run(async (check) => {
     agentStarted();
-    await new Promise<void>((resolve) => { releaseAgent = resolve; });
+    await new Promise<void>((resolve) => {
+      releaseAgent = resolve;
+    });
     check();
     return "agent";
   });
   await started;
   // The person's command revokes the running agent action and queues behind it.
   queue.interrupt();
-  const person = queue.run(async (check) => { check(); return "loaded"; }, undefined, "user");
+  const person = queue.run(
+    async (check) => {
+      check();
+      return "loaded";
+    },
+    undefined,
+    "user",
+  );
   const laterAgent = queue.run(async () => "later agent");
   // A click in the page before the agent action has unwound.
   queue.interruptForHumanInput();
@@ -348,11 +450,19 @@ test("closing a tab still cancels a user-sourced navigation", async () => {
   const queue = new BrowserActionQueue();
   let release!: () => void;
   let started!: () => void;
-  const ready = new Promise<void>((resolve) => { started = resolve; });
-  const pending = queue.run(async () => {
-    started();
-    await new Promise<void>((resolve) => { release = resolve; });
-  }, undefined, "user");
+  const ready = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const pending = queue.run(
+    async () => {
+      started();
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    },
+    undefined,
+    "user",
+  );
   await ready;
   queue.interrupt();
   release();
@@ -404,12 +514,21 @@ test("mergeBrowserServers keeps one entry per URL, with the design label", () =>
       { url: "http://localhost:3000/", label: "localhost:3000" },
     ],
   );
-  assert.deepEqual(merged.map((server) => server.label), ["Vite · apps/web · design mode", "localhost:3000"]);
+  assert.deepEqual(
+    merged.map((server) => server.label),
+    ["Vite · apps/web · design mode", "localhost:3000"],
+  );
 });
 
 test("mergeBrowserServers caps the list at 12, design servers kept first", () => {
-  const design = Array.from({ length: 3 }, (_, index) => ({ url: `http://127.0.0.1:${5_000 + index}/`, label: `design ${index}` }));
-  const terminal = Array.from({ length: 20 }, (_, index) => ({ url: `http://localhost:${6_000 + index}/`, label: `terminal ${index}` }));
+  const design = Array.from({ length: 3 }, (_, index) => ({
+    url: `http://127.0.0.1:${5_000 + index}/`,
+    label: `design ${index}`,
+  }));
+  const terminal = Array.from({ length: 20 }, (_, index) => ({
+    url: `http://localhost:${6_000 + index}/`,
+    label: `terminal ${index}`,
+  }));
   const merged = mergeBrowserServers(design, terminal);
   assert.equal(merged.length, 12);
   assert.deepEqual(merged.slice(0, 3), design);
@@ -417,8 +536,14 @@ test("mergeBrowserServers caps the list at 12, design servers kept first", () =>
 });
 
 test("a design server that stopped is gone at the next merge, and the terminal's entries stay", () => {
-  const terminal = [{ url: "http://127.0.0.1:5173/", label: "127.0.0.1:5173" }, { url: "http://localhost:3000/", label: "localhost:3000" }];
-  const running = mergeBrowserServers([{ url: "http://127.0.0.1:4321/", label: "Astro · docs · design mode" }], terminal);
+  const terminal = [
+    { url: "http://127.0.0.1:5173/", label: "127.0.0.1:5173" },
+    { url: "http://localhost:3000/", label: "localhost:3000" },
+  ];
+  const running = mergeBrowserServers(
+    [{ url: "http://127.0.0.1:4321/", label: "Astro · docs · design mode" }],
+    terminal,
+  );
   assert.equal(running.length, 3);
   assert.deepEqual(mergeBrowserServers([], terminal), terminal);
 });
@@ -449,7 +574,11 @@ test("external URLs allow only web pages and mail", () => {
     null,
     `https://example.com/${"a".repeat(9000)}`,
   ])
-    assert.throws(() => externalUrl(bad), /can't be opened outside Aiden/, String(bad).slice(0, 40));
+    assert.throws(
+      () => externalUrl(bad),
+      /can't be opened outside Aiden/,
+      String(bad).slice(0, 40),
+    );
 });
 
 test("same browser page compares normalized URLs", () => {
@@ -463,18 +592,30 @@ test("human input while a user action runs keeps epoch stable and cancels only q
   const initialEpoch = queue.epoch;
   let userStarted!: () => void;
   let releaseUser!: () => void;
-  const started = new Promise<void>((resolve) => { userStarted = resolve; });
-  const userRun = queue.run(async (check) => {
-    userStarted();
-    await new Promise<void>((resolve) => { releaseUser = resolve; });
-    check();
-    return "user-ok";
-  }, undefined, "user");
+  const started = new Promise<void>((resolve) => {
+    userStarted = resolve;
+  });
+  const userRun = queue.run(
+    async (check) => {
+      userStarted();
+      await new Promise<void>((resolve) => {
+        releaseUser = resolve;
+      });
+      check();
+      return "user-ok";
+    },
+    undefined,
+    "user",
+  );
   let queuedAgentRan = false;
-  const queuedAgent = queue.run(async () => {
-    queuedAgentRan = true;
-    return "agent-ran";
-  }, undefined, "agent");
+  const queuedAgent = queue.run(
+    async () => {
+      queuedAgentRan = true;
+      return "agent-ran";
+    },
+    undefined,
+    "agent",
+  );
   await started;
 
   queue.interruptForHumanInput();

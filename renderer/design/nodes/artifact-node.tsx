@@ -63,16 +63,18 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
     const mediaId = frame.mediaId;
     const key = `${ownerChatId}/${mediaId}`;
     let cancelled = false;
-    void chatsApi.htmlArtifactSrcdoc(ownerChatId, mediaId, readDesignArtifactTheme(darkRef.current)).then(
-      (preview) => {
-        if (cancelled) return;
-        if (preview) setLoaded({ mediaId, src: preview.src });
-        else setGone(key);
-      },
-      () => {
-        if (!cancelled) setGone(key);
-      },
-    );
+    void chatsApi
+      .htmlArtifactSrcdoc(ownerChatId, mediaId, readDesignArtifactTheme(darkRef.current))
+      .then(
+        (preview) => {
+          if (cancelled) return;
+          if (preview) setLoaded({ mediaId, src: preview.src });
+          else setGone(key);
+        },
+        () => {
+          if (!cancelled) setGone(key);
+        },
+      );
     return () => {
       cancelled = true;
     };
@@ -80,7 +82,13 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
 
   let body: React.ReactNode;
   if (missing) {
-    body = <MissingFrame label="Visual no longer available" path={undefined} onRemove={() => canvas.remove(id)} />;
+    body = (
+      <MissingFrame
+        label="Visual no longer available"
+        path={undefined}
+        onRemove={() => canvas.remove(id)}
+      />
+    );
   } else if (wanted && src) {
     body = (
       <div
@@ -91,7 +99,14 @@ export function ArtifactNode({ id, data, selected }: NodeProps<DesignNode>) {
       </div>
     );
   } else if (snapshot) {
-    body = <img src={snapshot} alt={frame.title} draggable={false} className="block h-full w-full object-cover object-top" />;
+    body = (
+      <img
+        src={snapshot}
+        alt={frame.title}
+        draggable={false}
+        className="block h-full w-full object-cover object-top"
+      />
+    );
   } else body = <FrameSkeleton title={frame.title} />;
 
   return (

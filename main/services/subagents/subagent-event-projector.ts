@@ -140,7 +140,11 @@ function boundedSingleLineProjection(
   marker?: string,
 ): ProjectedText {
   const normalized = normalizeProjectedTextWithFacts(value);
-  const projected = boundedProjection(collapseSubagentTextToSingleLine(normalized.text), maximum, marker);
+  const projected = boundedProjection(
+    collapseSubagentTextToSingleLine(normalized.text),
+    maximum,
+    marker,
+  );
   return {
     ...projected,
     displayFiltered: normalized.displayFiltered || projected.displayFiltered,
@@ -292,7 +296,9 @@ export class SubagentEventProjector {
     const projectionNotices = mergeProjectionNotices(
       undefined,
       taskPreview.truncated && "task_truncated",
-      (taskPreview.displayFiltered || label.displayFiltered || modelId.displayFiltered ||
+      (taskPreview.displayFiltered ||
+        label.displayFiltered ||
+        modelId.displayFiltered ||
         providerId?.displayFiltered === true) &&
         "display_filtered",
     );
@@ -347,7 +353,9 @@ export class SubagentEventProjector {
     const current = this.require(runId);
     if (current.finishedAt !== undefined) return;
     this.update(runId, {
-      activity: boundedSingleLineProjection(activity, MAX_SUBAGENT_ACTIVITY_CHARS).text || "Verifying acceptance checks",
+      activity:
+        boundedSingleLineProjection(activity, MAX_SUBAGENT_ACTIVITY_CHARS).text ||
+        "Verifying acceptance checks",
     });
   }
 
@@ -613,7 +621,9 @@ export class SubagentEventProjector {
     if (current.finishedAt !== undefined || !this.input.onContextUsage) return;
     const usage = subagentContextUsageFromReport(
       reported,
-      this.contextWindows.has(current.runId) ? this.contextWindows.get(current.runId) : this.input.contextWindow,
+      this.contextWindows.has(current.runId)
+        ? this.contextWindows.get(current.runId)
+        : this.input.contextWindow,
     );
     if (!usage) return;
     try {

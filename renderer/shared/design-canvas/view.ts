@@ -26,7 +26,10 @@ const MAX_PAGE_ID_CHARS = 128;
 const MAX_SIZE = 100_000;
 
 /** The page a view shows: its own when that page still exists, else the first page. */
-export function viewPageId(doc: Pick<DesignCanvas, "pages">, view?: { pageId?: string } | null): string {
+export function viewPageId(
+  doc: Pick<DesignCanvas, "pages">,
+  view?: { pageId?: string } | null,
+): string {
   const wanted = view?.pageId;
   if (wanted !== undefined && doc.pages.some((page) => page.id === wanted)) return wanted;
   return doc.pages[0]!.id;
@@ -51,7 +54,8 @@ export function parseDesignViewport(value: unknown): DesignViewport | null {
 export function parseDesignChatView(value: unknown): DesignChatView | null {
   if (!isRecord(value)) return null;
   const { pageId } = value;
-  if (typeof pageId !== "string" || pageId.length === 0 || pageId.length > MAX_PAGE_ID_CHARS) return null;
+  if (typeof pageId !== "string" || pageId.length === 0 || pageId.length > MAX_PAGE_ID_CHARS)
+    return null;
   const viewport = parseDesignViewport(value.viewport);
   if (!viewport) return null;
   const view: DesignChatView = { pageId, viewport };

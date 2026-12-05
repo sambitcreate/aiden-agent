@@ -215,11 +215,14 @@ function readConfinedJsoncFile(
   }
 
   const co =
-    obj.compilerOptions && typeof obj.compilerOptions === "object" && !Array.isArray(obj.compilerOptions)
+    obj.compilerOptions &&
+    typeof obj.compilerOptions === "object" &&
+    !Array.isArray(obj.compilerOptions)
       ? (obj.compilerOptions as Record<string, unknown>)
       : undefined;
 
-  const baseUrl = typeof co?.baseUrl === "string" && co.baseUrl.trim() ? co.baseUrl.trim() : undefined;
+  const baseUrl =
+    typeof co?.baseUrl === "string" && co.baseUrl.trim() ? co.baseUrl.trim() : undefined;
   const paths =
     co?.paths && typeof co.paths === "object" && !Array.isArray(co.paths)
       ? (co.paths as Record<string, unknown>)

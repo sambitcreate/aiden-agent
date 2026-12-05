@@ -11,8 +11,14 @@ import type { ApprovalMode } from "./approval-mode.js";
 import type { CodexThinkingLevel } from "./codex-thinking.js";
 import type { CompactionEngine, CompactionModelOverrides } from "./compaction.js";
 import type { DictationDictionaryEntry } from "./dictation-dictionary.js";
-import type { DictationActivationMode, DictationLinuxPasteMethod } from "./dictation-preferences.js";
-import type { DictationHistoryAudioPolicy, DictationHistoryRetention } from "./dictation-history.js";
+import type {
+  DictationActivationMode,
+  DictationLinuxPasteMethod,
+} from "./dictation-preferences.js";
+import type {
+  DictationHistoryAudioPolicy,
+  DictationHistoryRetention,
+} from "./dictation-history.js";
 import type { GenerationThinkingLevel } from "./generation-thinking.js";
 import type { GoogleThinkingLevel } from "./google-thinking.js";
 import type { ScheduledTaskMode, ScheduledTaskPermission } from "./ipc-chat-schedule-contracts.js";

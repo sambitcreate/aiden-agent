@@ -10,7 +10,10 @@ import { analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
 import { captureAnalyticsReporter, reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import type { AidenRemoteAttachmentStore } from "./aiden-remote-attachments.js";
 import { appendReconciliationFailureMessage } from "../../renderer/shared/chat-message-contract.js";
-import { DEFAULT_CHAT_WORKSPACE_ID, persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
+import {
+  DEFAULT_CHAT_WORKSPACE_ID,
+  persistedChatWorkspaceId,
+} from "../../renderer/shared/chat-workspace.js";
 import type { ParsedPublicChatCreate } from "../handlers/chat-create-params.js";
 import type { ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
 import type { GenerationThinkingLevel } from "../../renderer/shared/generation-thinking.js";
@@ -20,7 +23,10 @@ import type { configStore } from "./config-store.js";
 import type { displayImageArtifactStore } from "./display-image-artifact-store.js";
 import type { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import type { DesignCanvasCarry } from "./design-canvas/carry.js";
-import { REFUSED_DESIGN_MOVE_ERROR, type DesignRefusedWorkspaces } from "./design-canvas/refused-workspaces.js";
+import {
+  REFUSED_DESIGN_MOVE_ERROR,
+  type DesignRefusedWorkspaces,
+} from "./design-canvas/refused-workspaces.js";
 import type { DesignChatCleanup } from "./design-canvas/cleanup.js";
 import type { ToolOutputStore } from "./tool-output-store.js";
 import {
@@ -230,9 +236,11 @@ export async function forgetChatInboxState(
 ): Promise<void> {
   await Promise.all(
     [stores?.readMarkers, stores?.triage].map((store) =>
-      store?.remove(chatId).catch((error: unknown) =>
-        logError("chats", "Could not clear the deleted chat's Inbox state.", error),
-      ),
+      store
+        ?.remove(chatId)
+        .catch((error: unknown) =>
+          logError("chats", "Could not clear the deleted chat's Inbox state.", error),
+        ),
     ),
   );
 }
@@ -344,8 +352,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         throw new Error("Ordinary chat creation cannot create Aiden Assistant chats.");
       }
       const mutationAdmission = deps.workspaceMutationGate.admit(input.workspaceId);
-      let workspaceOperation:
-        ReturnType<typeof admitOwnedWorkspaceOperation> | undefined;
+      let workspaceOperation: ReturnType<typeof admitOwnedWorkspaceOperation> | undefined;
       try {
         workspaceOperation = admitOwnedWorkspaceOperation(
           deps.workspaceOperationRegistry,
@@ -368,13 +375,17 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           }
         };
         try {
-          const chat = chatForRenderer(await deps.chatStore.create({
-            ...input,
-            ...(options?.startedBy ? { startedBy: options.startedBy } : {}),
-            assertCurrent,
-          }));
+          const chat = chatForRenderer(
+            await deps.chatStore.create({
+              ...input,
+              ...(options?.startedBy ? { startedBy: options.startedBy } : {}),
+              assertCurrent,
+            }),
+          );
           if (options?.reportAnalytics !== false) {
-            reportAnalyticsEvent("chat_created", { workspace_kind: analyticsWorkspaceKind(workspace) });
+            reportAnalyticsEvent("chat_created", {
+              workspace_kind: analyticsWorkspaceKind(workspace),
+            });
           }
           return chat;
         } catch (error) {
@@ -419,7 +430,9 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             assertRenameAllowedFromChat(chat, options);
             await options.assertCurrent?.(chat);
             if (deps.llmClient.isChatBusy(chatId)) {
-              throw new Error("Finish or stop the current response before changing this chat's model.");
+              throw new Error(
+                "Finish or stop the current response before changing this chat's model.",
+              );
             }
           },
           thinkingLevel,
@@ -448,7 +461,9 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           assertRenameAllowedFromChat(chat, options);
           await options.assertCurrent?.(chat);
           if (!enabled) return;
-          const workspace = await deps.configStore.getWorkspace(persistedChatWorkspaceId(chat.workspaceId));
+          const workspace = await deps.configStore.getWorkspace(
+            persistedChatWorkspaceId(chat.workspaceId),
+          );
           if (!workspace || (!workspace.folderPath && workspace.noWorkspace !== true)) {
             throw new ChatStoreError("design-mode-unavailable", DESIGN_MODE_UNAVAILABLE_MESSAGE);
           }
@@ -461,7 +476,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         } else deps.designModeConsent?.forgetDecline(chatId);
         if (turnedOn && workspaceRoot && deps.designPagesOnEntry) {
           const entry = deps.designPagesOnEntry(updated, workspaceRoot).catch((error) => {
-            deps.logError("design", "Could not give the chat its page on the design canvas.", error);
+            deps.logError(
+              "design",
+              "Could not give the chat its page on the design canvas.",
+              error,
+            );
           });
           if (options.awaitEntry) await entry;
         }
@@ -508,7 +527,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           await deps.designCanvasCleanup
             ?.forgetChat(chatId, persistedChatWorkspaceId(current.workspaceId), "move")
             .catch((error: unknown) => {
-              deps.logError("design", "Could not clear the chat's view of its old workspace's canvas.", error);
+              deps.logError(
+                "design",
+                "Could not clear the chat's view of its old workspace's canvas.",
+                error,
+              );
             });
           return chatForRenderer(moved);
         } finally {
@@ -635,7 +658,9 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             throw new Error("This chat is already in No workspace.");
           }
           if (!sourceIsPrivate && options.fileAction !== undefined) {
-            throw new Error("Only a No workspace or temporary chat can carry files into a workspace.");
+            throw new Error(
+              "Only a No workspace or temporary chat can carry files into a workspace.",
+            );
           }
           let targetWorkspace: Workspace | undefined;
           if (toNoWorkspace) {
@@ -659,7 +684,8 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             if (await checkMissing(targetWorkspace)) {
               throw new WorkspaceFolderMissingError(targetWorkspace);
             }
-            const checkWorktree = deps.assertManagedWorktreeAdmission ?? defaultAssertManagedWorktreeAdmission;
+            const checkWorktree =
+              deps.assertManagedWorktreeAdmission ?? defaultAssertManagedWorktreeAdmission;
             await checkWorktree(targetWorkspace);
           }
           const targetFolderPath = targetWorkspace.folderPath;
@@ -669,7 +695,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             const gate = deps.workspaceMutationGate.admit(wsId);
             admissions.push(gate);
             if (options.owner) {
-              const op = admitOwnedWorkspaceOperation(deps.workspaceOperationRegistry, options.owner, wsId);
+              const op = admitOwnedWorkspaceOperation(
+                deps.workspaceOperationRegistry,
+                options.owner,
+                wsId,
+              );
               admissions.push(op);
             }
           }
@@ -790,7 +820,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             ? deps.memoryStore?.deleteSourceChat(chatId, NO_WORKSPACE_MEMORY_SCOPE)
             : deps.memoryStore?.deleteSourceChatDocuments?.(chatId);
           await clearOldMemory?.catch((error: unknown) => {
-            deps.logError("memory", "Could not clear old workspace memory index after attach.", error);
+            deps.logError(
+              "memory",
+              "Could not clear old workspace memory index after attach.",
+              error,
+            );
           });
 
           // The canvas comes along while the chat's own private hidden workspace,
@@ -810,20 +844,27 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
                 copied,
               })
               .catch((error: unknown) => {
-                deps.logError("design", "Could not bring this chat's canvas along after attach.", error);
+                deps.logError(
+                  "design",
+                  "Could not bring this chat's canvas along after attach.",
+                  error,
+                );
                 return "failed" as const;
               });
             if (outcome === "too-large" || outcome === "failed") canvasCarried = false;
           } else {
-            await deps.designCanvasCleanup?.forgetChat(chatId, oldWorkspaceId, "move").catch((error: unknown) => {
-              deps.logError("design", "Could not take the moved chat off its old canvas.", error);
-            });
+            await deps.designCanvasCleanup
+              ?.forgetChat(chatId, oldWorkspaceId, "move")
+              .catch((error: unknown) => {
+                deps.logError("design", "Could not take the moved chat off its old canvas.", error);
+              });
           }
 
           // A task runs in its own workspace: one that posted into this chat, or
           // whose own chat this was, carries on in its own chat there rather than
           // following the chat elsewhere (its runs would be refused in this one).
-          const releaseTasks = deps.scheduledTasks?.releaseMovedChat ?? deps.scheduledTasks?.releaseOriginChat;
+          const releaseTasks =
+            deps.scheduledTasks?.releaseMovedChat ?? deps.scheduledTasks?.releaseOriginChat;
           await releaseTasks?.call(deps.scheduledTasks, chatId).catch((error: unknown) => {
             deps.logError("schedule", "Could not unbind scheduled tasks from a moved chat.", error);
           });
@@ -834,7 +875,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           releaseAdmissions();
           if (sourceIsPrivate) {
             await deps.afterChatRemoved?.(oldWorkspaceId).catch((error: unknown) => {
-              deps.logError("workspace", "Could not release old No workspace folder after attach.", error);
+              deps.logError(
+                "workspace",
+                "Could not release old No workspace folder after attach.",
+                error,
+              );
             });
           }
 
@@ -855,9 +900,15 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             // Cleanup runs under the reservation, so no paired device's new chat
             // can claim the folder while it is being removed.
             if (createdNoWorkspace && !committed) {
-              await deps.afterChatRemoved?.(createdNoWorkspace.workspace.id).catch((error: unknown) => {
-                deps.logError("workspace", "Could not release an unused No workspace folder.", error);
-              });
+              await deps
+                .afterChatRemoved?.(createdNoWorkspace.workspace.id)
+                .catch((error: unknown) => {
+                  deps.logError(
+                    "workspace",
+                    "Could not release an unused No workspace folder.",
+                    error,
+                  );
+                });
             }
           } finally {
             createdNoWorkspace?.release();
@@ -882,7 +933,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         deps.designStylesWatch?.clearChat(chatId);
         deps.invalidateChatWorkspaceContext?.(chatId);
         await deps.resetChatWorkspaceSession?.(chatId).catch((error: unknown) => {
-          deps.logError("chats", "Could not reset a chat's session after its folder changed.", error);
+          deps.logError(
+            "chats",
+            "Could not reset a chat's session after its folder changed.",
+            error,
+          );
         });
         await deps.piCompactionSessionStore
           .recordWorkspaceAttached?.(chatId, {
@@ -913,10 +968,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
       return swept;
     },
 
-    async remove(
-      chatId: string,
-      options: ChatApplicationMutationOptions = {},
-    ): Promise<void> {
+    async remove(chatId: string, options: ChatApplicationMutationOptions = {}): Promise<void> {
       return trackDesignOperation(async () => {
         if (options.rejectFeatureOwned) {
           // Refuse before the deletion window opens, so a live design run never sees
@@ -955,7 +1007,9 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
             // startup may still observe that tombstone and delete the chat.
             let deletionIsPending = true;
             try {
-              deletionIsPending = (await deps.subagentRunStore.pendingChatDeletions()).includes(chatId);
+              deletionIsPending = (await deps.subagentRunStore.pendingChatDeletions()).includes(
+                chatId,
+              );
             } catch (pendingError) {
               deps.logError(
                 "subagents",
@@ -1012,7 +1066,11 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           try {
             await deps.designCanvasCleanup?.forgetChat(chatId, canvasWorkspaceId, "comments");
           } catch (error) {
-            deps.logError("design", "Could not remove the chat's comments from its design canvas.", error);
+            deps.logError(
+              "design",
+              "Could not remove the chat's comments from its design canvas.",
+              error,
+            );
             throw new Error("Aiden could not remove this chat's comments from its design canvas.");
           }
           await deps.chatStore.remove(chatId, async (chat) => {
@@ -1029,33 +1087,49 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           deps.designGrants?.revokeChat(chatId);
           deps.designStylesWatch?.clearChat(chatId);
           // Its claim and artifact frames go only now, so a delete that failed keeps them.
-          await deps.designCanvasCleanup?.forgetChat(chatId, canvasWorkspaceId, "all").catch((error: unknown) => {
-            deps.logError("design", "Could not remove the deleted chat's comments, page claim and artifacts from its design canvas.", error);
-          });
+          await deps.designCanvasCleanup
+            ?.forgetChat(chatId, canvasWorkspaceId, "all")
+            .catch((error: unknown) => {
+              deps.logError(
+                "design",
+                "Could not remove the deleted chat's comments, page claim and artifacts from its design canvas.",
+                error,
+              );
+            });
           void forgetChatInboxState(deps.inboxState, chatId, deps.logError);
           await deps.scheduledTasks?.releaseOriginChat(chatId).catch((error: unknown) => {
             // A run finds the chat gone and falls back anyway; this keeps the editor truthful.
-            deps.logError("schedule", "Could not move the deleted chat's scheduled tasks to their own chats.", error);
+            deps.logError(
+              "schedule",
+              "Could not move the deleted chat's scheduled tasks to their own chats.",
+              error,
+            );
           });
           await deps.subagentRunStore.completeChatDeletion(chatId);
           releaseAdmission = true;
           // Scratch cleanup is best effort and must not delay the delete reply.
-          void deps.forgetDeletedChat?.(chatId).catch((error: unknown) =>
-            deps.logError("chats", "Could not remove the deleted chat's agent scratch folder.", error),
-          );
-          await deps.afterChatRemoved?.(persistedChatWorkspaceId(current.workspaceId)).catch((error: unknown) => {
-            deps.logError("workspace", "Could not release the deleted chat's folder.", error);
-          });
+          void deps
+            .forgetDeletedChat?.(chatId)
+            .catch((error: unknown) =>
+              deps.logError(
+                "chats",
+                "Could not remove the deleted chat's agent scratch folder.",
+                error,
+              ),
+            );
+          await deps
+            .afterChatRemoved?.(persistedChatWorkspaceId(current.workspaceId))
+            .catch((error: unknown) => {
+              deps.logError("workspace", "Could not release the deleted chat's folder.", error);
+            });
         } finally {
           if (!releaseAdmission) {
             try {
-              releaseAdmission = !(await deps.subagentRunStore.pendingChatDeletions()).includes(chatId);
-            } catch (error) {
-              deps.logError(
-                "subagents",
-                "Could not inspect pending chat deletion state.",
-                error,
+              releaseAdmission = !(await deps.subagentRunStore.pendingChatDeletions()).includes(
+                chatId,
               );
+            } catch (error) {
+              deps.logError("subagents", "Could not inspect pending chat deletion state.", error);
             }
           }
           const settlement = chatDeletionSettlement(releaseAdmission, chatRemoved);

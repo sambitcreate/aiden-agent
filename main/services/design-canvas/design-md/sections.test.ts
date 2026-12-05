@@ -18,7 +18,8 @@ test("the alias table matches the installed linter's spec-config.yaml", () => {
   }
   assert.ok(Object.keys(expected).length > 0, "the linter declares aliases");
   assert.deepEqual({ ...DESIGN_MD_SECTION_ALIASES }, expected);
-  for (const [alias, canonical] of Object.entries(expected)) assert.equal(canonicalSection(alias), canonical);
+  for (const [alias, canonical] of Object.entries(expected))
+    assert.equal(canonicalSection(alias), canonical);
   assert.equal(canonicalSection("Colors"), "Colors");
   assert.equal(canonicalSection("Motion"), "Motion");
 });

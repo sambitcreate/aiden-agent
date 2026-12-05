@@ -2,7 +2,10 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DESIGN_CANVAS_LIMITS, emptyDesignCanvas } from "../../../../renderer/shared/design-canvas/schema.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  emptyDesignCanvas,
+} from "../../../../renderer/shared/design-canvas/schema.js";
 import { placeComponentCardGrid, type ComponentGridCardSpec } from "./place-component-cards.js";
 
 function makeSpec(i: number): ComponentGridCardSpec {

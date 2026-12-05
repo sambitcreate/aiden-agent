@@ -39,7 +39,10 @@ export function designMdStatusSentence(
   const parts: string[] = [];
   let more = options.more;
   for (const entry of entries) {
-    const text = isSafeWorkspaceRelativePath(entry.appRoot) && parts.length < MAX_NAMED_ROOTS ? part(entry.appRoot, entry.state) : null;
+    const text =
+      isSafeWorkspaceRelativePath(entry.appRoot) && parts.length < MAX_NAMED_ROOTS
+        ? part(entry.appRoot, entry.state)
+        : null;
     if (text) parts.push(text);
     else more++;
   }

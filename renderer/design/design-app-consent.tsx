@@ -78,10 +78,15 @@ const QUIET_PROBLEMS: ReadonlySet<DesignAppProblem["problem"]> = new Set([
 ]);
 
 /** The scaffold card's question (S102): React mocks of a desktop or native app's screens, or a starter app. */
-export function scaffoldQuestion(request: Pick<DesignAppScaffoldRequest, "mockKind" | "shellLabel" | "folder">): string {
+export function scaffoldQuestion(
+  request: Pick<DesignAppScaffoldRequest, "mockKind" | "shellLabel" | "folder">,
+): string {
   const folder = `${consentDisplayText(request.folder)}/`;
-  if (request.mockKind === "starter") return `This folder has no web app. Add a small React app in ${folder} to design in?`;
-  const what = request.shellLabel ? `an ${request.shellLabel} app`.replace(/^an (?=[^AEIOU])/u, "a ") : "a React app that isn't a web app";
+  if (request.mockKind === "starter")
+    return `This folder has no web app. Add a small React app in ${folder} to design in?`;
+  const what = request.shellLabel
+    ? `an ${request.shellLabel} app`.replace(/^an (?=[^AEIOU])/u, "a ")
+    : "a React app that isn't a web app";
   return `This is ${what}, so it can't run on the canvas. Make React mocks of its screens in ${folder} to iterate on?`;
 }
 
@@ -95,7 +100,15 @@ export function resetDesignAppConsentForTests(): void {
  * Script text in full: no well scrolls on its own, every line break is marked,
  * and long blank or space runs show as their count (A-M2).
  */
-function ScriptWell({ label, text, countLines = false }: { label: string; text: string; countLines?: boolean }) {
+function ScriptWell({
+  label,
+  text,
+  countLines = false,
+}: {
+  label: string;
+  text: string;
+  countLines?: boolean;
+}) {
   const id = React.useId();
   const lines = text.split("\n").length;
   return (
@@ -178,10 +191,22 @@ function useCardAnswer(requestId: string) {
   return { answering, notNowRef, answer, onKeyDown };
 }
 
-export function DesignAppConsentCard({ request, stacked = false }: { request: DesignAppConsentRequest; stacked?: boolean }) {
-  if (request.kind === "board") return <DesignBoardConsentCard request={request} stacked={stacked} />;
-  if (request.kind === "scaffold") return <DesignAppScaffoldCard request={request} stacked={stacked} />;
-  return request.kind === "attach" ? <DesignAppAttachCard request={request} /> : <DesignAppLaunchCard request={request} stacked={stacked} />;
+export function DesignAppConsentCard({
+  request,
+  stacked = false,
+}: {
+  request: DesignAppConsentRequest;
+  stacked?: boolean;
+}) {
+  if (request.kind === "board")
+    return <DesignBoardConsentCard request={request} stacked={stacked} />;
+  if (request.kind === "scaffold")
+    return <DesignAppScaffoldCard request={request} stacked={stacked} />;
+  return request.kind === "attach" ? (
+    <DesignAppAttachCard request={request} />
+  ) : (
+    <DesignAppLaunchCard request={request} stacked={stacked} />
+  );
 }
 
 /**
@@ -191,7 +216,13 @@ export function DesignAppConsentCard({ request, stacked = false }: { request: De
  * Shows the exact install/run commands, app root, and config/setup files read.
  * Not now holds initial focus.
  */
-function DesignBoardConsentCard({ request, stacked = false }: { request: DesignBoardConsentRequest; stacked?: boolean }) {
+function DesignBoardConsentCard({
+  request,
+  stacked = false,
+}: {
+  request: DesignBoardConsentRequest;
+  stacked?: boolean;
+}) {
   const { answering, notNowRef, answer, onKeyDown } = useCardAnswer(request.requestId);
   const detailsRef = React.useRef<HTMLDivElement>(null);
   const [more, measure] = useMoreBelow(detailsRef);
@@ -204,13 +235,21 @@ function DesignBoardConsentCard({ request, stacked = false }: { request: DesignB
       : DESIGN_APP_BOARD_CONSENT_SCOPE;
 
   return (
-    <Callout role="group" aria-label={title} data-design-app-card="" data-consent-kind="board" onKeyDown={onKeyDown}>
+    <Callout
+      role="group"
+      aria-label={title}
+      data-design-app-card=""
+      data-consent-kind="board"
+      onKeyDown={onKeyDown}
+    >
       <div className="flex items-start gap-2">
         <Component className="mt-0.5 size-3.5 shrink-0 text-secondary" aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <p className="text-small font-medium text-primary">{title}</p>
           <p className="mt-0.5 text-small break-words text-secondary">
-            <span className={designAppRootClass(request.appRoot)}>{designAppRootText(request.appRoot)}</span>
+            <span className={designAppRootClass(request.appRoot)}>
+              {designAppRootText(request.appRoot)}
+            </span>
             {request.packageName ? (
               <>
                 {" · "}
@@ -277,7 +316,12 @@ function DesignBoardConsentCard({ request, stacked = false }: { request: DesignB
         >
           Not now
         </Button>
-        <Button variant="accent" size="small" disabled={answering !== null} onClick={() => void answer("allow")}>
+        <Button
+          variant="accent"
+          size="small"
+          disabled={answering !== null}
+          onClick={() => void answer("allow")}
+        >
           {answering === "allow" ? "Starting…" : "Allow"}
         </Button>
       </div>
@@ -301,22 +345,40 @@ function DesignAppAttachCard({ request }: { request: DesignAppAttachRequest }) {
         <div className="min-w-0 flex-1">
           <p className="text-small font-medium break-words text-primary">{title}</p>
           <p className="mt-0.5 text-small break-words text-secondary">
-            .aiden/canvas.json asks for <span className="font-mono">{consentDisplayText(request.configUrl)}</span>
+            .aiden/canvas.json asks for{" "}
+            <span className="font-mono">{consentDisplayText(request.configUrl)}</span>
           </p>
           <p className="mt-0.5 text-small break-words text-secondary">
-            Folder: <span className={designAppRootClass(request.folder)}>{designAppRootText(request.folder)}</span>
+            Folder:{" "}
+            <span className={designAppRootClass(request.folder)}>
+              {designAppRootText(request.folder)}
+            </span>
           </p>
           <p className="mt-0.5 text-small break-words text-secondary">
-            App <span className={designAppRootClass(request.appRoot)}>{designAppRootText(request.appRoot)}</span>
+            App{" "}
+            <span className={designAppRootClass(request.appRoot)}>
+              {designAppRootText(request.appRoot)}
+            </span>
           </p>
           <p className="mt-2 text-small text-tertiary">{DESIGN_APP_ATTACH_SCOPE}</p>
         </div>
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
-        <Button ref={notNowRef} variant="transparent" size="small" disabled={answering !== null} onClick={() => void answer("decline")}>
+        <Button
+          ref={notNowRef}
+          variant="transparent"
+          size="small"
+          disabled={answering !== null}
+          onClick={() => void answer("decline")}
+        >
           Not now
         </Button>
-        <Button variant="accent" size="small" disabled={answering !== null} onClick={() => void answer("allow")}>
+        <Button
+          variant="accent"
+          size="small"
+          disabled={answering !== null}
+          onClick={() => void answer("allow")}
+        >
           {answering === "allow" ? "Connecting…" : "Allow"}
         </Button>
       </div>
@@ -324,7 +386,13 @@ function DesignAppAttachCard({ request }: { request: DesignAppAttachRequest }) {
   );
 }
 
-function DesignAppLaunchCard({ request, stacked = false }: { request: DesignAppLaunchRequest; stacked?: boolean }) {
+function DesignAppLaunchCard({
+  request,
+  stacked = false,
+}: {
+  request: DesignAppLaunchRequest;
+  stacked?: boolean;
+}) {
   const { answering, notNowRef, answer, onKeyDown } = useCardAnswer(request.requestId);
   const detailsRef = React.useRef<HTMLDivElement>(null);
   const [more, measure] = useMoreBelow(detailsRef);
@@ -332,12 +400,7 @@ function DesignAppLaunchCard({ request, stacked = false }: { request: DesignAppL
   const title = `Run ${request.frameworkLabel} app${again ? " again" : ""}?`;
 
   return (
-    <Callout
-      role="group"
-      aria-label={title}
-      data-design-app-card=""
-      onKeyDown={onKeyDown}
-    >
+    <Callout role="group" aria-label={title} data-design-app-card="" onKeyDown={onKeyDown}>
       <div className="flex items-start gap-2">
         <AppWindow className="mt-0.5 size-3.5 shrink-0 text-secondary" aria-hidden="true" />
         <div className="min-w-0 flex-1">
@@ -370,7 +433,12 @@ function DesignAppLaunchCard({ request, stacked = false }: { request: DesignAppL
           </>
         ) : null}
         {request.scripts.map((script) => (
-          <ScriptWell key={script.name} label={`Script ${consentDisplayText(script.name)}`} text={script.text} countLines />
+          <ScriptWell
+            key={script.name}
+            label={`Script ${consentDisplayText(script.name)}`}
+            text={script.text}
+            countLines
+          />
         ))}
         {request.launchFiles.length > 0 ? (
           <p className="mt-2 text-small break-words text-secondary">
@@ -383,7 +451,9 @@ function DesignAppLaunchCard({ request, stacked = false }: { request: DesignAppL
             ))}
           </p>
         ) : null}
-        {request.savesChoice ? <p className="mt-2 text-small text-secondary">{DESIGN_APP_SAVES_CHOICE}</p> : null}
+        {request.savesChoice ? (
+          <p className="mt-2 text-small text-secondary">{DESIGN_APP_SAVES_CHOICE}</p>
+        ) : null}
         <p className="mt-2 text-small text-tertiary">{DESIGN_APP_CONSENT_SCOPE}</p>
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
@@ -398,7 +468,12 @@ function DesignAppLaunchCard({ request, stacked = false }: { request: DesignAppL
         >
           Not now
         </Button>
-        <Button variant="accent" size="small" disabled={answering !== null} onClick={() => void answer("allow")}>
+        <Button
+          variant="accent"
+          size="small"
+          disabled={answering !== null}
+          onClick={() => void answer("allow")}
+        >
           {answering === "allow" ? "Starting…" : "Allow"}
         </Button>
       </div>
@@ -411,7 +486,13 @@ function DesignAppLaunchCard({ request, stacked = false }: { request: DesignAppL
  * started until Add design app; its Allow also approves the launch, so no
  * run-app card follows.
  */
-function DesignAppScaffoldCard({ request, stacked = false }: { request: DesignAppScaffoldRequest; stacked?: boolean }) {
+function DesignAppScaffoldCard({
+  request,
+  stacked = false,
+}: {
+  request: DesignAppScaffoldRequest;
+  stacked?: boolean;
+}) {
   const { answering, notNowRef, answer, onKeyDown } = useCardAnswer(request.requestId);
   const detailsRef = React.useRef<HTMLDivElement>(null);
   const [more, measure] = useMoreBelow(detailsRef);
@@ -425,8 +506,8 @@ function DesignAppScaffoldCard({ request, stacked = false }: { request: DesignAp
         <div className="min-w-0 flex-1">
           <p className="text-small font-medium break-words text-primary">{title}</p>
           <p className="mt-0.5 text-small break-words text-secondary">
-            Adds <span className="font-mono">{consentDisplayText(request.folder)}/</span> and an entry in{" "}
-            <span className="font-mono">.aiden/canvas.json</span>
+            Adds <span className="font-mono">{consentDisplayText(request.folder)}/</span> and an
+            entry in <span className="font-mono">.aiden/canvas.json</span>
           </p>
         </div>
       </div>
@@ -454,7 +535,12 @@ function DesignAppScaffoldCard({ request, stacked = false }: { request: DesignAp
         </p>
         <ScriptWell label="Runs" text={request.runCommand} />
         {request.scripts.map((script) => (
-          <ScriptWell key={script.name} label={`Script ${consentDisplayText(script.name)}`} text={script.text} countLines />
+          <ScriptWell
+            key={script.name}
+            label={`Script ${consentDisplayText(script.name)}`}
+            text={script.text}
+            countLines
+          />
         ))}
         <p className="mt-2 text-small text-secondary">Writes</p>
         <ul aria-label="Files it writes" className="mt-0.5 text-small break-words text-secondary">
@@ -469,10 +555,21 @@ function DesignAppScaffoldCard({ request, stacked = false }: { request: DesignAp
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
         {more ? <p className="mr-auto pl-5.5 text-small text-tertiary">Scroll for more</p> : null}
-        <Button ref={notNowRef} variant="transparent" size="small" disabled={answering !== null} onClick={() => void answer("decline")}>
+        <Button
+          ref={notNowRef}
+          variant="transparent"
+          size="small"
+          disabled={answering !== null}
+          onClick={() => void answer("decline")}
+        >
           Not now
         </Button>
-        <Button variant="accent" size="small" disabled={answering !== null} onClick={() => void answer("allow")}>
+        <Button
+          variant="accent"
+          size="small"
+          disabled={answering !== null}
+          onClick={() => void answer("allow")}
+        >
           {answering === "allow" ? "Adding…" : "Add design app"}
         </Button>
       </div>
@@ -481,11 +578,19 @@ function DesignAppScaffoldCard({ request, stacked = false }: { request: DesignAp
 }
 
 /** Every run-app and attach card waiting for the chat, stacked oldest first above the composer. */
-export function DesignAppConsentCards({ requests }: { requests: readonly DesignAppConsentRequest[] }) {
+export function DesignAppConsentCards({
+  requests,
+}: {
+  requests: readonly DesignAppConsentRequest[];
+}) {
   return (
     <div className="aiden-dock-inset chat-content-column flex flex-col gap-2 pb-2">
       {requests.map((request) => (
-        <DesignAppConsentCard key={request.requestId} request={request} stacked={requests.length > 1} />
+        <DesignAppConsentCard
+          key={request.requestId}
+          request={request}
+          stacked={requests.length > 1}
+        />
       ))}
     </div>
   );

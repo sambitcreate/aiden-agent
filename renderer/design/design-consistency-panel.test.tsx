@@ -4,8 +4,16 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { ConsistencyDrift, ConsistencyResults, OffScaleExample, OffScaleGroup } from "../shared/design-canvas/consistency";
-import { DesignConsistencyPanel, type DesignConsistencyPanelProps } from "./design-consistency-panel";
+import type {
+  ConsistencyDrift,
+  ConsistencyResults,
+  OffScaleExample,
+  OffScaleGroup,
+} from "../shared/design-canvas/consistency";
+import {
+  DesignConsistencyPanel,
+  type DesignConsistencyPanelProps,
+} from "./design-consistency-panel";
 
 afterEach(() => cleanup());
 
@@ -41,7 +49,21 @@ const results = (over: Partial<ConsistencyResults> = {}): ConsistencyResults => 
   checkedAt: 1,
   checked: 2,
   skipped: [],
-  groups: [group(), group({ property: "fontSize", value: "17px", count: 1, nearest: { name: "typography.body.fontSize", text: "16px" } }), group({ property: "color", value: "#c81e1e", count: 2, nearest: { name: "colors.primary", text: "#1a1c1e" } })],
+  groups: [
+    group(),
+    group({
+      property: "fontSize",
+      value: "17px",
+      count: 1,
+      nearest: { name: "typography.body.fontSize", text: "16px" },
+    }),
+    group({
+      property: "color",
+      value: "#c81e1e",
+      count: 2,
+      nearest: { name: "colors.primary", text: "#1a1c1e" },
+    }),
+  ],
   drifts: [drift],
   notAsVariables: 0,
   truncated: false,
@@ -70,36 +92,81 @@ test("drifts list both values, the variable, Update code and Update DESIGN.md", 
   const { panel, calls } = mount();
   const drifts = within(panel).getByRole("region", { name: "Code drift" });
   const row = within(drifts).getByRole("listitem");
-  for (const text of ["colors.primary", "#1a1c1e", "#1b1c1e", "--color-primary"]) assert.ok(within(row).getByText(text), text);
+  for (const text of ["colors.primary", "#1a1c1e", "#1b1c1e", "--color-primary"])
+    assert.ok(within(row).getByText(text), text);
   fireEvent.click(within(row).getByRole("button", { name: "Update code: colors.primary" }));
   fireEvent.click(within(row).getByRole("button", { name: "Update DESIGN.md: colors.primary" }));
-  assert.deepEqual(calls, [["drift", drift, "code"], ["drift", drift, "design-md"]]);
+  assert.deepEqual(calls, [
+    ["drift", drift, "code"],
+    ["drift", drift, "design-md"],
+  ]);
 });
 
 test("5a (S280, S281): split rows of one token or one value each name what sets them apart and act on their own entry", () => {
   const pricing = { ...drift, liveValue: "#222222", frames: ["app-2"] };
-  const odd = group({ source: "css-vars", nearest: { name: "--spacing-sm", text: "12px" }, examples: [example({ frameId: "app-2", route: "/odd" })] });
-  const { panel, calls } = mount({ results: results({ drifts: [drift, pricing], groups: [group(), odd] }) });
-  fireEvent.click(within(panel).getByRole("button", { name: "Update code: colors.primary (app #222222)" }));
-  fireEvent.click(within(panel).getByRole("button", { name: "Update DESIGN.md: colors.primary (app #1b1c1e)" }));
-  fireEvent.click(within(panel).getByRole("button", { name: "Add to chat: 13px padding (nearest --spacing-sm 12px, CSS variable scale)" }));
-  fireEvent.click(within(panel).getByRole("button", { name: "Show 13px padding (nearest spacing.md 16px, DESIGN.md scale) on Pricing" }));
-  assert.deepEqual(calls, [["drift", pricing, "code"], ["drift", drift, "design-md"], ["add", odd], ["show", example(), group()]]);
+  const odd = group({
+    source: "css-vars",
+    nearest: { name: "--spacing-sm", text: "12px" },
+    examples: [example({ frameId: "app-2", route: "/odd" })],
+  });
+  const { panel, calls } = mount({
+    results: results({ drifts: [drift, pricing], groups: [group(), odd] }),
+  });
+  fireEvent.click(
+    within(panel).getByRole("button", { name: "Update code: colors.primary (app #222222)" }),
+  );
+  fireEvent.click(
+    within(panel).getByRole("button", { name: "Update DESIGN.md: colors.primary (app #1b1c1e)" }),
+  );
+  fireEvent.click(
+    within(panel).getByRole("button", {
+      name: "Add to chat: 13px padding (nearest --spacing-sm 12px, CSS variable scale)",
+    }),
+  );
+  fireEvent.click(
+    within(panel).getByRole("button", {
+      name: "Show 13px padding (nearest spacing.md 16px, DESIGN.md scale) on Pricing",
+    }),
+  );
+  assert.deepEqual(calls, [
+    ["drift", pricing, "code"],
+    ["drift", drift, "design-md"],
+    ["add", odd],
+    ["show", example(), group()],
+  ]);
 });
 
 test("5a (S284): rows split only by DESIGN.md value, app root or the nearest token's value still have one name per button", () => {
   const drifts: ConsistencyDrift[] = [
     drift,
     { ...drift, designValue: "#000000" },
-    { ...drift, token: "spacing.md", designValue: "16px", cssVar: "--spacing-md", liveValue: "18px" },
-    { ...drift, token: "spacing.md", designValue: "16px", cssVar: "--spacing-md", liveValue: "18px", appRoot: "docs", designMdPath: "docs/DESIGN.md" },
+    {
+      ...drift,
+      token: "spacing.md",
+      designValue: "16px",
+      cssVar: "--spacing-md",
+      liveValue: "18px",
+    },
+    {
+      ...drift,
+      token: "spacing.md",
+      designValue: "16px",
+      cssVar: "--spacing-md",
+      liveValue: "18px",
+      appRoot: "docs",
+      designMdPath: "docs/DESIGN.md",
+    },
   ];
   const groups = [group(), group({ nearest: { name: "spacing.md", text: "12px" } })];
   const { panel } = mount({ results: results({ drifts, groups }) });
   const names = within(panel)
     .getAllByRole("button")
     .map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "");
-  assert.equal(new Set(names).size, names.length, `every button has its own name: ${names.join(" | ")}`);
+  assert.equal(
+    new Set(names).size,
+    names.length,
+    `every button has its own name: ${names.join(" | ")}`,
+  );
   for (const name of [
     "Update code: colors.primary (DESIGN.md #1a1c1e)",
     "Update code: colors.primary (DESIGN.md #000000)",
@@ -114,7 +181,12 @@ test("5a (S284): rows split only by DESIGN.md value, app root or the nearest tok
 
 test("5a (S285): rows whose values share 70 characters name where they differ", () => {
   const stack = '"Inter Display Variable", ui-sans-serif, system-ui, -apple-system, Bli';
-  const font = { ...drift, token: "typography.body.fontFamily", cssVar: "--font-body", liveValue: "Georgia, serif" };
+  const font = {
+    ...drift,
+    token: "typography.body.fontFamily",
+    cssVar: "--font-body",
+    liveValue: "Georgia, serif",
+  };
   const drifts: ConsistencyDrift[] = [
     { ...font, designValue: `${stack}nkMacSystemFont, Arial` },
     { ...font, designValue: `${stack}nkMacSystemFont, Helvetica` },
@@ -140,9 +212,26 @@ function adversarial(seed: number) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  const pieces = ["a", "b", ", ", " · ", "(", ")", "…", "DESIGN.md ", "app ", "in ", "nearest ", "1 of 2", "\u200b", "\u0007", "x".repeat(70)];
+  const pieces = [
+    "a",
+    "b",
+    ", ",
+    " · ",
+    "(",
+    ")",
+    "…",
+    "DESIGN.md ",
+    "app ",
+    "in ",
+    "nearest ",
+    "1 of 2",
+    "\u200b",
+    "\u0007",
+    "x".repeat(70),
+  ];
   const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)]!;
-  const text = () => Array.from({ length: 1 + Math.floor(next() * 4) }, () => pick(pieces)).join("");
+  const text = () =>
+    Array.from({ length: 1 + Math.floor(next() * 4) }, () => pick(pieces)).join("");
   return { next, pick, text };
 }
 
@@ -175,7 +264,10 @@ test("5a (S286): whatever the values, every action in the Checks tab has its own
     cases.push(results({ drifts, groups }));
   }
   for (const [index, found] of cases.entries()) {
-    const { panel } = mount({ results: found, titleOf: (frameId) => (frameId === "app-1" ? "Pricing" : "Pricing on Home") });
+    const { panel } = mount({
+      results: found,
+      titleOf: (frameId) => (frameId === "app-1" ? "Pricing" : "Pricing on Home"),
+    });
     const names = within(panel)
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "");
@@ -188,11 +280,20 @@ test("5a (S286): whatever the values, every action in the Checks tab has its own
 test("off-scale groups are grouped by property with Show and Add to chat", () => {
   const { panel, calls } = mount();
   const offScale = within(panel).getByRole("region", { name: "Off scale" });
-  const headings = within(offScale).getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent);
-  assert.deepEqual(headings, ["Colour", "Font size", "Spacing"], "in the panel's order, only the groups with values");
+  const headings = within(offScale)
+    .getAllByRole("heading", { level: 4 })
+    .map((heading) => heading.textContent);
+  assert.deepEqual(
+    headings,
+    ["Colour", "Font size", "Spacing"],
+    "in the panel's order, only the groups with values",
+  );
   const spacing = within(offScale).getByRole("region", { name: "Spacing" });
   assert.ok(within(spacing).getByText("used 3×"));
-  assert.ok(within(spacing).getByText("Nearest: spacing.md (16px)"), "the nearest token, named in full");
+  assert.ok(
+    within(spacing).getByText("Nearest: spacing.md (16px)"),
+    "the nearest token, named in full",
+  );
   fireEvent.click(within(spacing).getByRole("button", { name: "Show 13px padding on Pricing" }));
   assert.deepEqual(calls[0], ["show", example(), group()]);
 });
@@ -225,7 +326,9 @@ test("Not checked lists each skipped frame with its reason", () => {
       ],
     }),
   });
-  const rows = within(within(panel).getByRole("region", { name: "Not checked" })).getAllByRole("listitem").map((row) => row.textContent);
+  const rows = within(within(panel).getByRole("region", { name: "Not checked" }))
+    .getAllByRole("listitem")
+    .map((row) => row.textContent);
   assert.deepEqual(rows, ["CheckoutZoomed out", "LoginShowing an error", "DocsOver 12 frames"]);
 });
 
@@ -234,9 +337,15 @@ test("every button has a full accessible name; the panel is a section labelled C
   assert.equal(panel.tagName, "SECTION");
   for (const button of within(panel).getAllByRole("button")) {
     const name = button.getAttribute("aria-label") ?? button.textContent ?? "";
-    assert.ok(!["Show", "Add to chat", "Update code", "Update DESIGN.md"].includes(name.trim()), `${name} names its row`);
+    assert.ok(
+      !["Show", "Add to chat", "Update code", "Update DESIGN.md"].includes(name.trim()),
+      `${name} names its row`,
+    );
     // WCAG 2.5.3: a voice user says what they see, so the name starts with the visible label.
-    assert.ok(name.startsWith(button.textContent!.trim()), `"${name}" starts with its visible text "${button.textContent}"`);
+    assert.ok(
+      name.startsWith(button.textContent!.trim()),
+      `"${name}" starts with its visible text "${button.textContent}"`,
+    );
   }
   const swatches = panel.querySelectorAll("[data-swatch]");
   assert.ok(swatches.length >= 3, "the drift's two colours and the colour row");

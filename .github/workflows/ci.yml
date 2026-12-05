@@ -102,6 +102,8 @@ jobs:
         run: npm ci
       - name: Verify workflow policy and complete test assignment
         run: npm run test:ci-policy
+      - name: Verify formatting
+        run: npm run format:check
 
   # One macOS production build feeds the macOS E2E shards when mac-e2e is selected.
   # Desktop pull requests with no macOS-only E2E specs skip this job and share
@@ -1016,7 +1018,23 @@ jobs:
   required:
     name: CI required
     if: ${{ always() }}
-    needs: [changes, policy, static, build, linux-build, verify, catalog, unit, e2e, linux-e2e, apple, ios, android, cli-linux]
+    needs:
+      [
+        changes,
+        policy,
+        static,
+        build,
+        linux-build,
+        verify,
+        catalog,
+        unit,
+        e2e,
+        linux-e2e,
+        apple,
+        ios,
+        android,
+        cli-linux,
+      ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

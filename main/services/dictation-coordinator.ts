@@ -7,7 +7,10 @@ import {
   HYBRID_TAP_THRESHOLD_MS,
   type DictationActivationMode,
 } from "../../renderer/shared/dictation-preferences.js";
-import { MAX_TIMER_DELAY_MS, transcriptionBudgetMs } from "../../renderer/lib/dictation-operation-gate.js";
+import {
+  MAX_TIMER_DELAY_MS,
+  transcriptionBudgetMs,
+} from "../../renderer/lib/dictation-operation-gate.js";
 import { randomUUID } from "node:crypto";
 import { reportAnalyticsEvent } from "./analytics/analytics-report.js";
 import type { PasteDeliveryResult, PasteOutcome } from "./dictation-paste.js";
@@ -77,7 +80,9 @@ export interface DictationCoordinatorDeps {
   createHistoryId?: () => string;
 }
 
-export type VoiceResolutionCheck = { ok: true; voice?: ReadyVoiceProvider } | { ok: false; message: string };
+export type VoiceResolutionCheck =
+  | { ok: true; voice?: ReadyVoiceProvider }
+  | { ok: false; message: string };
 
 /** Milliseconds spent in each stage of one delivered dictation. */
 export interface DictationTiming {
@@ -128,7 +133,10 @@ export const HISTORY_ACK_TIMEOUT_MS = 3_000;
  * budgets: long cloud recordings are chunked and may outrun the local floor.
  */
 export function transcriptionWatchdogMs(audioSeconds?: number): number {
-  const budget = Math.max(transcriptionBudgetMs("local", audioSeconds), transcriptionBudgetMs("cloud", audioSeconds));
+  const budget = Math.max(
+    transcriptionBudgetMs("local", audioSeconds),
+    transcriptionBudgetMs("cloud", audioSeconds),
+  );
   return Math.min(MAX_TIMER_DELAY_MS, budget + WATCHDOG_HEADROOM_MS);
 }
 
@@ -193,9 +201,10 @@ export class DictationCoordinator {
   }
 
   private broadcastRecording(message?: string): void {
-    const historyCapture = this.historyEnabled() && this.historyPolicy
-      ? dictationHistoryCapture(this.historyPolicy)
-      : undefined;
+    const historyCapture =
+      this.historyEnabled() && this.historyPolicy
+        ? dictationHistoryCapture(this.historyPolicy)
+        : undefined;
     this.deps.broadcast({
       state: "recording",
       operationId: this.operationId ?? undefined,
@@ -218,7 +227,10 @@ export class DictationCoordinator {
   /** Whether this operation's result or failure goes to History. */
   private historyEnabled(): boolean {
     return Boolean(
-      this.deps.recordHistory && this.voice && this.historyPolicy && this.historyPolicy.retention !== "off",
+      this.deps.recordHistory &&
+      this.voice &&
+      this.historyPolicy &&
+      this.historyPolicy.retention !== "off",
     );
   }
 
@@ -228,7 +240,10 @@ export class DictationCoordinator {
    * null when History does not take this operation.
    */
   private saveHistory(
-    entry: Omit<DictationHistoryRecord, "id" | "provider" | "modelId" | "durationSeconds" | "audio">,
+    entry: Omit<
+      DictationHistoryRecord,
+      "id" | "provider" | "modelId" | "durationSeconds" | "audio"
+    >,
     capture: ParsedDictationCapture | undefined,
   ): { id: string; committed: Promise<boolean> } | null {
     const voice = this.voice;
@@ -572,11 +587,6 @@ export class DictationCoordinator {
     if (!this.pillReady) this.replayOnReady = { state: "error", operationId, message };
   }
 
-  /** Backward-compatible alias for press(). */
-  toggle(): Promise<void> {
-    return this.press();
-  }
-
   /** Hold-to-talk key-up, with a short grace so OS repeats do not cut capture. */
   release(expectedOperationId?: string | null): Promise<void> {
     const releasedAt = this.now();
@@ -738,9 +748,7 @@ export class DictationCoordinator {
           message: typeof pasteResult === "string" ? undefined : pasteResult.message,
         });
         // A Secure Input warning explains a manual next step; keep it readable.
-        this.scheduleHide(
-          reason === "secure-input" ? WARNING_HIDE_DELAY_MS : RESULT_HIDE_DELAY_MS,
-        );
+        this.scheduleHide(reason === "secure-input" ? WARNING_HIDE_DELAY_MS : RESULT_HIDE_DELAY_MS);
         // Delivered first; History is written in the background afterwards.
         this.saveHistory(
           { status: "completed", text: transcript, rawText: rawTranscript, outcome },
@@ -751,7 +759,9 @@ export class DictationCoordinator {
         this.operationId = null;
         this.deps.logError("Dictation delivery failed.", error);
         const message =
-          error instanceof Error && error.message.trim() ? error.message.trim() : "Dictation failed.";
+          error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : "Dictation failed.";
         this.broadcastError(operationId, message);
         const words = typeof value === "string" ? value.trim().slice(0, MAX_TRANSCRIPT_LENGTH) : "";
         this.saveHistory(
@@ -796,7 +806,8 @@ export class DictationCoordinator {
       this.operationId = null;
       this.pendingRelease = false;
       this.endHoldWatch();
-      const message = typeof value === "string" && value.trim() ? value.trim() : "Dictation failed.";
+      const message =
+        typeof value === "string" && value.trim() ? value.trim() : "Dictation failed.";
       const parsed = parseDictationCapture(capture);
       if (!parsed || parsed.durationSeconds <= 0) {
         this.historyEntryId = null;

@@ -13,7 +13,9 @@ export function Login() {
       <p id="me">{me}</p>
       <form id="login-form" method="post" action="/api/login">
         <input name="user" defaultValue="fixture" />
-        <button id="login-submit" type="submit">Sign in</button>
+        <button id="login-submit" type="submit">
+          Sign in
+        </button>
       </form>
     </main>
   );

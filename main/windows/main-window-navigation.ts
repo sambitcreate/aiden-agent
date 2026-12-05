@@ -16,8 +16,17 @@
 // refusal, which 3a's guard owns), or a document that answered 400–599.
 
 import type { AppFrameRegistry } from "../services/design-canvas/app-frames/app-frame-registry.js";
-import { appFrameRef, mainFrameIdOf, type FrameLike } from "../services/design-canvas/app-frames/app-frame-ref.js";
-import { decideBlockedLoad, decideFrameNavigation, decideRedirect, type GuardContext } from "../services/design-canvas/app-frames/app-frame-guard.js";
+import {
+  appFrameRef,
+  mainFrameIdOf,
+  type FrameLike,
+} from "../services/design-canvas/app-frames/app-frame-ref.js";
+import {
+  decideBlockedLoad,
+  decideFrameNavigation,
+  decideRedirect,
+  type GuardContext,
+} from "../services/design-canvas/app-frames/app-frame-guard.js";
 import { createDesignFrameNavigationGuard } from "../services/design-canvas/frame-navigation.js";
 
 type Listener = (...args: never[]) => void;
@@ -38,7 +47,9 @@ function originOf(url: string): string | null {
 export type NavigationContents = {
   getURL(): string;
   readonly mainFrame: { readonly frameTreeNodeId: number };
-  setWindowOpenHandler(handler: (details: { url: string }) => { action: "deny" } | { action: "allow" }): void;
+  setWindowOpenHandler(
+    handler: (details: { url: string }) => { action: "deny" } | { action: "allow" },
+  ): void;
   on(event: string, listener: Listener): unknown;
   removeListener(event: string, listener: Listener): unknown;
 };
@@ -70,7 +81,10 @@ type WillRedirectEvent = {
   preventDefault(): void;
 };
 
-export function installMainWindowNavigation(contents: NavigationContents, deps: MainWindowNavigationDeps): () => void {
+export function installMainWindowNavigation(
+  contents: NavigationContents,
+  deps: MainWindowNavigationDeps,
+): () => void {
   const designFrames = createDesignFrameNavigationGuard();
   const cleanups: Array<() => void> = [];
   const on = (event: string, listener: Listener) => {
@@ -113,7 +127,10 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
     }
     const mainId = mainFrameIdOf(contents);
     const frame = event.frame ? appFrameRef(event.frame, mainId) : null;
-    const verdict = decideRedirect({ url, isMainFrame: event.isMainFrame === true, frame }, context);
+    const verdict = decideRedirect(
+      { url, isMainFrame: event.isMainFrame === true, frame },
+      context,
+    );
     if (verdict.action === "proceed") return;
     event.preventDefault();
     if (verdict.action === "prevent-and-open") {
@@ -133,7 +150,10 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
     if (verdict.blocked !== undefined) registry.reportBlocked(frame, verdict.blocked);
     if (verdict.refusedUrl !== undefined) {
       try {
-        registry.emitFor(frame.frameTreeNodeId, { kind: "navigation-refused", url: verdict.refusedUrl });
+        registry.emitFor(frame.frameTreeNodeId, {
+          kind: "navigation-refused",
+          url: verdict.refusedUrl,
+        });
       } catch {
         // A destroyed frame has nothing to show the toast in.
       }
@@ -142,7 +162,11 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
 
   // S159: the frame itself is registered, and the URL is on the origin it was
   // admitted on, so about:blank, data: and other loopback pages never count.
-  const ownAppFrame = (context: GuardContext, frame: ReturnType<typeof appFrameRef> | null, url: string): number | null => {
+  const ownAppFrame = (
+    context: GuardContext,
+    frame: ReturnType<typeof appFrameRef> | null,
+    url: string,
+  ): number | null => {
     const registry = context.registry;
     if (!registry || !frame) return null;
     try {
@@ -157,7 +181,9 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
   const emitLoadFailed = (
     context: GuardContext,
     id: number,
-    event: { kind: "load-failed"; reason: "network"; code: number } | { kind: "load-failed"; reason: "http"; status: number },
+    event:
+      | { kind: "load-failed"; reason: "network"; code: number }
+      | { kind: "load-failed"; reason: "http"; status: number },
   ) => {
     try {
       context.registry?.emitFor(id, event);
@@ -187,11 +213,21 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
       found = null;
     }
     const frame = found ? appFrameRef(found, mainFrameIdOf(contents)) : null;
-    const verdict = decideBlockedLoad({ url: validatedUrl, errorCode, isMainFrame, frame }, context);
+    const verdict = decideBlockedLoad(
+      { url: validatedUrl, errorCode, isMainFrame, frame },
+      context,
+    );
     if (!verdict || !frame) {
-      if (!Number.isInteger(errorCode) || errorCode > -1 || errorCode < -1000 || NOT_LOAD_FAILURES.has(errorCode)) return;
+      if (
+        !Number.isInteger(errorCode) ||
+        errorCode > -1 ||
+        errorCode < -1000 ||
+        NOT_LOAD_FAILURES.has(errorCode)
+      )
+        return;
       const id = ownAppFrame(context, frame, validatedUrl);
-      if (id !== null) emitLoadFailed(context, id, { kind: "load-failed", reason: "network", code: errorCode });
+      if (id !== null)
+        emitLoadFailed(context, id, { kind: "load-failed", reason: "network", code: errorCode });
       return;
     }
     report(context, frame, verdict);
@@ -213,7 +249,8 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
     routingId: number,
   ) => {
     if (!deps.designLive || isMainFrame || !deps.frameFromId) return;
-    if (!Number.isInteger(httpResponseCode) || httpResponseCode < 400 || httpResponseCode > 599) return;
+    if (!Number.isInteger(httpResponseCode) || httpResponseCode < 400 || httpResponseCode > 599)
+      return;
     const context = guardContext();
     let found: FrameLike | null = null;
     try {
@@ -223,7 +260,12 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
     }
     const frame = found ? appFrameRef(found, mainFrameIdOf(contents)) : null;
     const id = ownAppFrame(context, frame, url);
-    if (id !== null) emitLoadFailed(context, id, { kind: "load-failed", reason: "http", status: httpResponseCode });
+    if (id !== null)
+      emitLoadFailed(context, id, {
+        kind: "load-failed",
+        reason: "http",
+        status: httpResponseCode,
+      });
   }) as Listener);
 
   // A design canvas frame runs a workspace page's own scripts; it must never leave its
@@ -235,11 +277,16 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
     const frame = event.frame ? appFrameRef(event.frame, mainId) : null;
     let initiator: "main-frame" | "none" | "other" = "none";
     try {
-      if (event.initiator) initiator = mainId !== null && event.initiator.frameTreeNodeId === mainId ? "main-frame" : "other";
+      if (event.initiator)
+        initiator =
+          mainId !== null && event.initiator.frameTreeNodeId === mainId ? "main-frame" : "other";
     } catch {
       initiator = "other";
     }
-    const verdict = decideFrameNavigation({ url: event.url, isMainFrame: event.isMainFrame, frame, initiator }, context);
+    const verdict = decideFrameNavigation(
+      { url: event.url, isMainFrame: event.isMainFrame, frame, initiator },
+      context,
+    );
     if (verdict.allow) return;
     event.preventDefault();
     report(context, frame, verdict);
@@ -248,7 +295,11 @@ export function installMainWindowNavigation(contents: NavigationContents, deps: 
 
   if (deps.designLive) {
     // Electron otherwise picks the first device for a Web Bluetooth request.
-    on("select-bluetooth-device", ((event: { preventDefault(): void }, _devices: unknown, callback: (id: string) => void) => {
+    on("select-bluetooth-device", ((
+      event: { preventDefault(): void },
+      _devices: unknown,
+      callback: (id: string) => void,
+    ) => {
       event.preventDefault();
       callback("");
     }) as Listener);

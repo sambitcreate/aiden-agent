@@ -19,7 +19,11 @@ import { useAppCapabilities } from "../../lib/app-capabilities";
 import { designAppApi, designCanvasApi } from "../../lib/ipc-design";
 import { readLastLogLines } from "../app-error-chips";
 import { cn } from "../../lib/ui-utils";
-import { parseAppBridgeMessage, postToAppPage, type AppBridgeCommand } from "../../shared/design-canvas/app-bridge-messages";
+import {
+  parseAppBridgeMessage,
+  postToAppPage,
+  type AppBridgeCommand,
+} from "../../shared/design-canvas/app-bridge-messages";
 import {
   APP_FRAME_ALLOW,
   APP_FRAME_SANDBOX,
@@ -29,8 +33,19 @@ import {
   isAppFrameId,
   isAppRoute,
 } from "../../shared/design-canvas/app-frame";
-import { APP_FRAME_BLOCKED_HOSTS, type AppFrameDialogKind, type DesignAppFrameEvent, type DesignAppFrameMountResult } from "../../shared/design-canvas/app-frame-events";
-import { errorReference, loadFailureSentence, serverStoppedSentence, type AppFrameErrorReport, type DesignAppFrameError } from "../../shared/design-canvas/app-frame-errors";
+import {
+  APP_FRAME_BLOCKED_HOSTS,
+  type AppFrameDialogKind,
+  type DesignAppFrameEvent,
+  type DesignAppFrameMountResult,
+} from "../../shared/design-canvas/app-frame-events";
+import {
+  errorReference,
+  loadFailureSentence,
+  serverStoppedSentence,
+  type AppFrameErrorReport,
+  type DesignAppFrameError,
+} from "../../shared/design-canvas/app-frame-errors";
 import { designMinSize, type DesignFrame } from "../../shared/design-canvas/schema";
 import { latestSaveEpochMs } from "../../shared/design-canvas/ready-for-dev";
 import {
@@ -44,7 +59,12 @@ import { APP_FRAME_ENTERED_ATTRIBUTE, holdAppFrameFocusGuard } from "../app-fram
 import { AppViewportRulerToolbar } from "../app-viewport-ruler";
 import { useDesignAppsSnapshot } from "../design-app-chip";
 import { captureFrameSnapshot, designFrameSnapshots, useFrameSnapshot } from "../frame-snapshots";
-import { deliverFrameEvent, deliverFrameReply, registerFrameProbe, type FrameProbe } from "../frame-probe";
+import {
+  deliverFrameEvent,
+  deliverFrameReply,
+  registerFrameProbe,
+  type FrameProbe,
+} from "../frame-probe";
 import {
   clearFrameUpdated,
   frameFeedback,
@@ -57,13 +77,28 @@ import {
   showFrameError,
   useFrameFeedback,
 } from "../app-frame-feedback";
-import { AppFrameErrorCard, type ErrorCardLogs, type ErrorCardSource } from "../app-frame-error-card";
-import { dropAppTextEdit, leaveAppTextEdit, takePendingAppTextEdit, usePendingAppTextEdit } from "../app-text-edits";
+import {
+  AppFrameErrorCard,
+  type ErrorCardLogs,
+  type ErrorCardSource,
+} from "../app-frame-error-card";
+import {
+  dropAppTextEdit,
+  leaveAppTextEdit,
+  takePendingAppTextEdit,
+  usePendingAppTextEdit,
+} from "../app-text-edits";
 import { addErrorChip } from "../app-error-chips";
 import { pageGeometry } from "../frame-geometry";
 import { DESIGN_FRAME_HEADER_PX, useDesignNodeContext } from "./design-node-context";
 import { FrameActions } from "./frame-actions";
-import { AppFrameResizers, DesignNodeResizer, FrameSkeleton, rectOnCanvas, useRetiringFrame } from "./frame-parts";
+import {
+  AppFrameResizers,
+  DesignNodeResizer,
+  FrameSkeleton,
+  rectOnCanvas,
+  useRetiringFrame,
+} from "./frame-parts";
 import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
 import { ReadyForDevBadge } from "./ready-for-dev-badge";
@@ -90,7 +125,8 @@ const monotonicNow = () => performance.now();
 /** An in-app path is shown up to this many characters. */
 const PATH_CHARS = 60;
 
-const IPV6_SENTENCE = "This app runs on IPv6 localhost, which the canvas can't show yet. Restart it on 127.0.0.1.";
+const IPV6_SENTENCE =
+  "This app runs on IPv6 localhost, which the canvas can't show yet. Restart it on 127.0.0.1.";
 const LOCALHOST_SENTENCE = "Design mode only lets apps reach localhost for now.";
 const ACTION_FAILED = "Aiden couldn't do that.";
 const NO_BREAKPOINTS: readonly number[] = Object.freeze([]);
@@ -123,7 +159,12 @@ function halfInView(element: HTMLElement): boolean {
  * least half in view for a second, with the window focused and the canvas
  * not hidden (inert) behind the stacked Chat pane.
  */
-function useUpdatedDotClear(frameId: string, updated: boolean, content: React.RefObject<HTMLElement | null>, now: () => number): void {
+function useUpdatedDotClear(
+  frameId: string,
+  updated: boolean,
+  content: React.RefObject<HTMLElement | null>,
+  now: () => number,
+): void {
   const clock = React.useRef(now);
   clock.current = now;
   React.useEffect(() => {
@@ -131,7 +172,11 @@ function useUpdatedDotClear(frameId: string, updated: boolean, content: React.Re
     let since: number | null = null;
     const timer = setInterval(() => {
       const element = content.current;
-      const seen = element !== null && document.hasFocus() && element.closest("[inert]") === null && halfInView(element);
+      const seen =
+        element !== null &&
+        document.hasFocus() &&
+        element.closest("[inert]") === null &&
+        halfInView(element);
       if (!seen) {
         since = null;
         return;
@@ -149,18 +194,41 @@ function useUpdatedDotClear(frameId: string, updated: boolean, content: React.Re
  * surface is the opaque popover surface; over a still-mounted iframe the
  * iframe is also hidden (S158).
  */
-export function AppFrameCard({ title, snapshot, children }: { title: string; snapshot: string | undefined; children: React.ReactNode }) {
+export function AppFrameCard({
+  title,
+  snapshot,
+  children,
+}: {
+  title: string;
+  snapshot: string | undefined;
+  children: React.ReactNode;
+}) {
   return (
     <div className="relative h-full w-full overflow-hidden rounded-b-button bg-popover">
       <AppFramePicture title={title} snapshot={snapshot} dim />
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-popover/80 p-4 text-center">{children}</div>
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-popover/80 p-4 text-center">
+        {children}
+      </div>
     </div>
   );
 }
 
-function AppFramePicture({ title, snapshot, dim = false }: { title: string; snapshot: string | undefined; dim?: boolean }) {
+function AppFramePicture({
+  title,
+  snapshot,
+  dim = false,
+}: {
+  title: string;
+  snapshot: string | undefined;
+  dim?: boolean;
+}) {
   return snapshot ? (
-    <img src={snapshot} alt={title} draggable={false} className={cn("block h-full w-full object-cover object-top", dim && "opacity-60")} />
+    <img
+      src={snapshot}
+      alt={title}
+      draggable={false}
+      className={cn("block h-full w-full object-cover object-top", dim && "opacity-60")}
+    />
   ) : (
     <FrameSkeleton title={title} />
   );
@@ -192,7 +260,10 @@ function appStatusFor(snapshot: DesignAppsSnapshot, appRoot: string): DesignAppS
 type Overlay = { text: string; action?: { label: string; run(): void } };
 
 /** The overlay for an app's phase (D16, S77), or null when it runs. */
-function phaseOverlay(app: DesignAppStatus, act: (action: "start" | "connect" | "retry") => void): Overlay | null {
+function phaseOverlay(
+  app: DesignAppStatus,
+  act: (action: "start" | "connect" | "retry") => void,
+): Overlay | null {
   switch (app.phase) {
     case "running":
       return null;
@@ -202,16 +273,27 @@ function phaseOverlay(app: DesignAppStatus, act: (action: "start" | "connect" | 
     case "starting":
       return { text: app.source === "attached" ? "Connecting…" : "Starting…" };
     case "crashed":
-      return { text: "The app's dev server stopped.", action: { label: "Retry", run: () => act("retry") } };
+      return {
+        text: "The app's dev server stopped.",
+        action: { label: "Retry", run: () => act("retry") },
+      };
     case "stopped": {
-      const connect = app.source === "attached" && app.url !== undefined && app.problem?.problem !== "attach-url-invalid";
+      const connect =
+        app.source === "attached" &&
+        app.url !== undefined &&
+        app.problem?.problem !== "attach-url-invalid";
       if (app.problem) {
         return connect
-          ? { text: designAppProblemMessage(app.problem), action: { label: "Connect", run: () => act("connect") } }
+          ? {
+              text: designAppProblemMessage(app.problem),
+              action: { label: "Connect", run: () => act("connect") },
+            }
           : { text: designAppProblemMessage(app.problem) };
       }
       if (app.source === "attached") {
-        return connect ? { text: "Not connected", action: { label: "Connect", run: () => act("connect") } } : { text: "Not connected" };
+        return connect
+          ? { text: "Not connected", action: { label: "Connect", run: () => act("connect") } }
+          : { text: "Not connected" };
       }
       return { text: "Not running", action: { label: "Start app", run: () => act("start") } };
     }
@@ -220,7 +302,8 @@ function phaseOverlay(app: DesignAppStatus, act: (action: "start" | "connect" | 
 
 /** The overlay for a mount that didn't give an origin. */
 function mountOverlay(result: DesignAppFrameMountResult, app: DesignAppStatus): Overlay | null {
-  if ("origin" in result) return result.origin.startsWith("http://[::1]") ? { text: IPV6_SENTENCE } : null;
+  if ("origin" in result)
+    return result.origin.startsWith("http://[::1]") ? { text: IPV6_SENTENCE } : null;
   switch (result.error) {
     case "too-many-frames":
       return { text: "Too many live frames" };
@@ -257,7 +340,11 @@ function refusedHost(url: string): { label: string; openable: boolean } {
  * the page goes (the app stopped, the frame left) is dropped, never taken of
  * the card in its place.
  */
-function useAppFrameCaptures(frameId: string, content: React.RefObject<HTMLElement | null>, showing: boolean): () => void {
+function useAppFrameCaptures(
+  frameId: string,
+  content: React.RefObject<HTMLElement | null>,
+  showing: boolean,
+): () => void {
   const last = React.useRef(Number.NEGATIVE_INFINITY);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const showingRef = React.useRef(showing);
@@ -276,7 +363,10 @@ function useAppFrameCaptures(frameId: string, content: React.RefObject<HTMLEleme
   );
   return React.useCallback(() => {
     if (timer.current !== null) return;
-    const wait = Math.max(APP_FRAME_CAPTURE_SETTLE_MS, last.current + APP_FRAME_CAPTURE_GAP_MS - Date.now());
+    const wait = Math.max(
+      APP_FRAME_CAPTURE_SETTLE_MS,
+      last.current + APP_FRAME_CAPTURE_GAP_MS - Date.now(),
+    );
     timer.current = setTimeout(() => {
       timer.current = null;
       if (!showingRef.current) return;
@@ -296,7 +386,12 @@ export function useAppFrameEvents(
   onRestore: () => void,
   onLoadFailed: (event: Extract<DesignAppFrameEvent, { kind: "load-failed" }>) => void,
 ): { blocked: number; hosts: string[]; dialogs: AppFrameDialogKind[] } {
-  const [state, setState] = React.useState<{ token: string | null; blocked: number; hosts: string[]; dialogs: AppFrameDialogKind[] }>({
+  const [state, setState] = React.useState<{
+    token: string | null;
+    blocked: number;
+    hosts: string[];
+    dialogs: AppFrameDialogKind[];
+  }>({
     token: null,
     blocked: 0,
     hosts: [],
@@ -323,7 +418,9 @@ export function useAppFrameEvents(
       const { label, openable } = refusedHost(url);
       toast(`${label} is outside the app`, {
         id: toastId,
-        ...(openable ? { action: { label: "Open in browser", onClick: () => openRef.current(url) } } : {}),
+        ...(openable
+          ? { action: { label: "Open in browser", onClick: () => openRef.current(url) } }
+          : {}),
       });
     };
     const off = designCanvasApi.onDesignAppFrame((event) => {
@@ -350,7 +447,9 @@ export function useAppFrameEvents(
           current.token === mountToken && current.dialogs.includes(event.dialog)
             ? current
             : {
-                ...(current.token === mountToken ? current : { blocked: 0, hosts: [], dialogs: [] }),
+                ...(current.token === mountToken
+                  ? current
+                  : { blocked: 0, hosts: [], dialogs: [] }),
                 token: mountToken,
                 dialogs: [...(current.token === mountToken ? current.dialogs : []), event.dialog],
               },
@@ -380,7 +479,15 @@ export function useAppFrameEvents(
   return state.token === mountToken ? state : { blocked: 0, hosts: [], dialogs: [] };
 }
 
-export function BlockedLabel({ blocked, hosts, dialogs }: { blocked: number; hosts: string[]; dialogs: AppFrameDialogKind[] }) {
+export function BlockedLabel({
+  blocked,
+  hosts,
+  dialogs,
+}: {
+  blocked: number;
+  hosts: string[];
+  dialogs: AppFrameDialogKind[];
+}) {
   if (blocked === 0 && dialogs.length === 0) return null;
   return (
     <Popover>
@@ -406,9 +513,13 @@ export function BlockedLabel({ blocked, hosts, dialogs }: { blocked: number; hos
               ))}
             </ul>
           ) : null}
-          {hosts.length >= APP_FRAME_BLOCKED_HOSTS ? <span className="text-secondary">Other hosts may not be listed.</span> : null}
+          {hosts.length >= APP_FRAME_BLOCKED_HOSTS ? (
+            <span className="text-secondary">Other hosts may not be listed.</span>
+          ) : null}
           {dialogs.length > 0 ? (
-            <span className="text-secondary">Dialogs are turned off on the canvas: {dialogs.join(", ")}</span>
+            <span className="text-secondary">
+              Dialogs are turned off on the canvas: {dialogs.join(", ")}
+            </span>
           ) : null}
           <span className="text-secondary">{LOCALHOST_SENTENCE}</span>
         </div>
@@ -501,7 +612,9 @@ function useReportFrameError(
         reportedErrors.set(now.frameId, { run: now.run, route: now.route, key: now.key });
       }
       const sent = now.key === null ? null : (JSON.parse(now.key) as AppFrameErrorReport["error"]);
-      void designCanvasApi.reportAppFrameError(now.chatId, { frameId: now.frameId, route: now.route, error: sent }).catch(() => undefined);
+      void designCanvasApi
+        .reportAppFrameError(now.chatId, { frameId: now.frameId, route: now.route, error: sent })
+        .catch(() => undefined);
     }, APP_FRAME_ERROR_REPORT_MS);
   }, [enabled, run, key, chatId, frameId, route]);
   React.useEffect(
@@ -514,7 +627,11 @@ function useReportFrameError(
 }
 
 /** The error card's source: main's name for a page error's `at`, resolved once per error (S157). */
-function useErrorSource(chatId: string, frameId: string, error: DesignAppFrameError | null): ErrorCardSource | undefined {
+function useErrorSource(
+  chatId: string,
+  frameId: string,
+  error: DesignAppFrameError | null,
+): ErrorCardSource | undefined {
   const at = error?.origin === "page" ? error.at : undefined;
   const key = at ? `${at.path}\n${at.line ?? ""}` : null;
   const [found, setFound] = React.useState<{ key: string; source: ErrorCardSource } | null>(null);
@@ -522,7 +639,11 @@ function useErrorSource(chatId: string, frameId: string, error: DesignAppFrameEr
     if (key === null || !at) return;
     let alive = true;
     void designCanvasApi
-      .designElementSource(chatId, { frameId, path: at.path, ...(at.line !== undefined ? { line: at.line } : {}) })
+      .designElementSource(chatId, {
+        frameId,
+        path: at.path,
+        ...(at.line !== undefined ? { line: at.line } : {}),
+      })
       .then(
         (result) => (result && "path" in result ? result : null),
         () => null,
@@ -531,7 +652,12 @@ function useErrorSource(chatId: string, frameId: string, error: DesignAppFrameEr
         if (!alive) return;
         setFound({
           key,
-          source: result ? { state: "found", text: result.line !== undefined ? `${result.path}:${result.line}` : result.path } : { state: "missing" },
+          source: result
+            ? {
+                state: "found",
+                text: result.line !== undefined ? `${result.path}:${result.line}` : result.path,
+              }
+            : { state: "missing" },
         });
       });
     return () => {
@@ -609,12 +735,18 @@ export function AppFrame({
   // ── The app's status, with the instant rule for Start, Connect and Retry ──
   const base = snapshotOfApps ? appStatusFor(snapshotOfApps, appRoot) : null;
   const [override, setOverride] = React.useState<DesignAppStatus | null>(null);
-  const app = base && override && override.appRoot === base.appRoot && override.revision >= base.revision ? override : base;
+  const app =
+    base && override && override.appRoot === base.appRoot && override.revision >= base.revision
+      ? override
+      : base;
   const act = React.useCallback(
     (action: "start" | "connect" | "retry") => {
       if (!base) return;
       setOverride({ ...base, phase: "starting", problem: undefined });
-      const call = action === "retry" ? designAppApi.retry(chatId, base.appRoot) : designAppApi.start(chatId, base.appRoot);
+      const call =
+        action === "retry"
+          ? designAppApi.retry(chatId, base.appRoot)
+          : designAppApi.start(chatId, base.appRoot);
       call.then(
         (result) => {
           if (result.problem && result.phase === base.phase) {
@@ -634,10 +766,19 @@ export function AppFrame({
   );
 
   // ── Mounting: main answers the origin for a fresh token (D2) ──
-  const running = designLive && app?.phase === "running" && typeof app.origin === "string" && isAppFrameId(frame.id);
+  const running =
+    designLive &&
+    app?.phase === "running" &&
+    typeof app.origin === "string" &&
+    isAppFrameId(frame.id);
   const [nonce, setNonce] = React.useState(0);
   const mountKey = running && live ? `${app.origin}|${nonce}` : null;
-  const [mount, setMount] = React.useState<{ key: string; token: string; revision: number; result: DesignAppFrameMountResult | null } | null>(null);
+  const [mount, setMount] = React.useState<{
+    key: string;
+    token: string;
+    revision: number;
+    result: DesignAppFrameMountResult | null;
+  } | null>(null);
   const revisionRef = React.useRef(app?.revision ?? 0);
   revisionRef.current = app?.revision ?? 0;
   const beforeMountRef = React.useRef(beforeMount);
@@ -651,15 +792,21 @@ export function AppFrame({
     const token = newMountToken();
     setMount({ key: mountKey, token, revision: revisionRef.current, result: null });
     // Main finds the frame on the saved canvas: a frame an undo or redo brought back is saved first.
-    const saved = beforeMountRef.current ? beforeMountRef.current().catch(() => undefined) : Promise.resolve();
+    const saved = beforeMountRef.current
+      ? beforeMountRef.current().catch(() => undefined)
+      : Promise.resolve();
     void saved
       .then(() => (alive ? designCanvasApi.mountDesignAppFrame(chatId, frame.id, token) : null))
       .then(
         (result) => {
-          if (alive && result) setMount((current) => (current?.token === token ? { ...current, result } : current));
+          if (alive && result)
+            setMount((current) => (current?.token === token ? { ...current, result } : current));
         },
         () => {
-          if (alive) setMount((current) => (current?.token === token ? { ...current, result: { error: "unavailable" } } : current));
+          if (alive)
+            setMount((current) =>
+              current?.token === token ? { ...current, result: { error: "unavailable" } } : current,
+            );
         },
       );
     return () => {
@@ -669,13 +816,22 @@ export function AppFrame({
   // Main didn't tie the app to its address yet: try again once its status moves.
   const currentRevision = app?.revision ?? 0;
   React.useEffect(() => {
-    if (mount?.result && "error" in mount.result && mount.result.error === "app-not-running" && currentRevision !== mount.revision) {
+    if (
+      mount?.result &&
+      "error" in mount.result &&
+      mount.result.error === "app-not-running" &&
+      currentRevision !== mount.revision
+    ) {
       setNonce((value) => value + 1);
     }
   }, [mount, currentRevision]);
 
   const origin =
-    mount && mount.key === mountKey && mount.result && "origin" in mount.result && !mount.result.origin.startsWith("http://[::1]")
+    mount &&
+    mount.key === mountKey &&
+    mount.result &&
+    "origin" in mount.result &&
+    !mount.result.origin.startsWith("http://[::1]")
       ? mount.result.origin
       : null;
   const token = origin !== null ? mount!.token : null;
@@ -686,8 +842,13 @@ export function AppFrame({
   const [loadedKey, setLoadedKey] = React.useState<string | null>(null);
   const iframeKey = origin !== null ? `${origin}|${token}` : null;
   // The last iframe shown, kept while the frame leaves the live set so its picture can be taken first.
-  const [retained, setRetained] = React.useState<{ key: string; origin: string; token: string } | null>(null);
-  if (iframeKey !== null && retained?.key !== iframeKey) setRetained({ key: iframeKey, origin: origin!, token: token! });
+  const [retained, setRetained] = React.useState<{
+    key: string;
+    origin: string;
+    token: string;
+  } | null>(null);
+  if (iframeKey !== null && retained?.key !== iframeKey)
+    setRetained({ key: iframeKey, origin: origin!, token: token! });
   // The iframe went while the frame stayed live (the app stopped or moved): there's nothing left to retire.
   else if (iframeKey === null && live && retained !== null) setRetained(null);
   // N1 (S169): this document's iframe load and bridge ready have both arrived.
@@ -701,10 +862,19 @@ export function AppFrame({
     canvasVisible,
     // Retiring takes a picture: never of an error card, a stuck frame or a document that didn't load (N1).
     showing:
-      loadedKey !== null && loadedKey === currentKey && readyDocument === currentKey && error === null && stuckKey !== currentKey,
+      loadedKey !== null &&
+      loadedKey === currentKey &&
+      readyDocument === currentKey &&
+      error === null &&
+      stuckKey !== currentKey,
     content: contentRef,
   });
-  const shown = iframeKey !== null ? { key: iframeKey, origin: origin!, token: token! } : retiring ? retained : null;
+  const shown =
+    iframeKey !== null
+      ? { key: iframeKey, origin: origin!, token: token! }
+      : retiring
+        ? retained
+        : null;
   const loaded = shown !== null && loadedKey === shown.key;
 
   // Set when the page keeps leading out of the app and the frame stops putting it back (S1).
@@ -721,7 +891,8 @@ export function AppFrame({
   if (entered && enteredKey === null && iframeKey !== null) setEnteredKey(iframeKey);
   else if (!entered && enteredKey !== null) setEnteredKey(null);
   const inside = entered && iframeKey !== null && enteredKey === iframeKey && !blocked;
-  const stale = entered && (blocked || iframeKey === null || (enteredKey !== null && enteredKey !== iframeKey));
+  const stale =
+    entered && (blocked || iframeKey === null || (enteredKey !== null && enteredKey !== iframeKey));
   const leaveRef = React.useRef(onLeave);
   React.useLayoutEffect(() => {
     leaveRef.current = onLeave;
@@ -731,10 +902,18 @@ export function AppFrame({
   }, [stale]);
 
   // S156: no picture while the frame shows an error; the last good one stays.
-  const requestCapture = useAppFrameCaptures(frame.id, contentRef, loaded && !stuck && error === null);
+  const requestCapture = useAppFrameCaptures(
+    frame.id,
+    contentRef,
+    loaded && !stuck && error === null,
+  );
   // N1 and review note 1: a load's picture waits for both the iframe's load and the page's ready, in
   // either order. The pair resets after it fires; `readyDocument` stays until the document changes.
-  const seen = React.useRef<{ key: string | null; load: boolean; ready: boolean }>({ key: null, load: false, ready: false });
+  const seen = React.useRef<{ key: string | null; load: boolean; ready: boolean }>({
+    key: null,
+    load: false,
+    ready: false,
+  });
   const markSeen = React.useCallback(
     (key: string, kind: "load" | "ready") => {
       if (seen.current.key !== key) seen.current = { key, load: false, ready: false };
@@ -759,13 +938,19 @@ export function AppFrame({
   React.useLayoutEffect(() => (framing ? holdAppFrameFocusGuard() : undefined), [framing]);
 
   // ── The page's bridge: untrusted, bounded, 60 a second ──
-  const [page, setPage] = React.useState<{ key: string; path: string | null }>({ key: "", path: null });
+  const [page, setPage] = React.useState<{ key: string; path: string | null }>({
+    key: "",
+    path: null,
+  });
   // 4b (S156): the frame's error and updated mark live in the feedback store, which outlives mounts.
   useUpdatedDotClear(frame.id, designLive && feedback.updated, contentRef, now);
   // A new route (3b: canvas_update_frame or the picker retargets the frame)
   // starts clean: the old route's path, error, load and stuck state don't carry over.
   // 3c (S91): the page's breakpoints, for this mount's page only.
-  const [breakpoints, setBreakpoints] = React.useState<{ key: string | null; widths: readonly number[] }>({ key: null, widths: [] });
+  const [breakpoints, setBreakpoints] = React.useState<{
+    key: string | null;
+    widths: readonly number[];
+  }>({ key: null, widths: [] });
   const [routeShown, setRouteShown] = React.useState(route);
   if (routeShown !== route) {
     setRouteShown(route);
@@ -790,9 +975,13 @@ export function AppFrame({
   });
   const shownKey = shown?.key ?? null;
   const shownOrigin = shown?.origin ?? null;
-  const pageBreakpoints = shownKey !== null && breakpoints.key === shownKey ? breakpoints.widths : NO_BREAKPOINTS;
+  const pageBreakpoints =
+    shownKey !== null && breakpoints.key === shownKey ? breakpoints.widths : NO_BREAKPOINTS;
   /** The scheme this mount's page was last told (a page starts light until told). */
-  const postedScheme = React.useRef<{ key: string | null; dark: boolean }>({ key: null, dark: false });
+  const postedScheme = React.useRef<{ key: string | null; dark: boolean }>({
+    key: null,
+    dark: false,
+  });
   // 4a (S122): which load of this mount's page is on screen; every "ready" is a new one.
   const pageLoads = React.useRef(0);
   // 4b (S176): a mount's first ready isn't a save's signal; a reload's is.
@@ -834,19 +1023,31 @@ export function AppFrame({
         case "ready":
           // A fresh page starts in its own scheme.
           postedScheme.current = { key: shownKey, dark: enteredRef.current.dark };
-          if (enteredRef.current.dark) postToAppPage(guest, shownOrigin, { type: "set-scheme", dark: true });
+          if (enteredRef.current.dark)
+            postToAppPage(guest, shownOrigin, { type: "set-scheme", dark: true });
           pageLoads.current += 1;
           if (readies.current.key !== shownKey) readies.current = { key: shownKey, count: 0 };
           readies.current.count += 1;
-          noteFrameSignal(frameId, "ready", performance.now(), { counts: readies.current.count > 1 });
+          noteFrameSignal(frameId, "ready", performance.now(), {
+            counts: readies.current.count > 1,
+          });
           markSeen(shownKey, "ready");
-          deliverFrameEvent(frameId, { type: "ready", pageKey: `${shownKey}#${pageLoads.current}` });
+          deliverFrameEvent(frameId, {
+            type: "ready",
+            pageKey: `${shownKey}#${pageLoads.current}`,
+          });
           return;
         case "route":
           setPage({ key: shownKey, path: message.path });
           return;
         case "error": {
-          const error = { origin: "page" as const, kind: message.kind, message: message.message, ...(message.at ? { at: message.at } : {}), more: 0 };
+          const error = {
+            origin: "page" as const,
+            kind: message.kind,
+            message: message.message,
+            ...(message.at ? { at: message.at } : {}),
+            more: 0,
+          };
           notePageError(frameId, error, performance.now());
           deliverFrameEvent(frameId, { type: "error", error });
           return;
@@ -864,8 +1065,18 @@ export function AppFrame({
         case "edit-start":
         case "edit-end":
           // 4b (S173): one request, two answers, so they travel as events.
-          if (message.type === "edit-start") deliverFrameEvent(frameId, { type: "edit-start", pageKey: `${shownKey}#${pageLoads.current}`, message });
-          else deliverFrameEvent(frameId, { type: "edit-end", pageKey: `${shownKey}#${pageLoads.current}`, message });
+          if (message.type === "edit-start")
+            deliverFrameEvent(frameId, {
+              type: "edit-start",
+              pageKey: `${shownKey}#${pageLoads.current}`,
+              message,
+            });
+          else
+            deliverFrameEvent(frameId, {
+              type: "edit-end",
+              pageKey: `${shownKey}#${pageLoads.current}`,
+              message,
+            });
           return;
         case "scroll":
           deliverFrameEvent(frameId, { type: "scroll", x: message.x, y: message.y });
@@ -907,7 +1118,11 @@ export function AppFrame({
     const was = wasInside.current;
     wasInside.current = inside;
     if (!was || inside || shownOrigin === null) return;
-    if (leaveAppTextEdit(frameId)) postToAppPage(iframeRef.current?.contentWindow, shownOrigin, { type: "edit-finish", cancel: false });
+    if (leaveAppTextEdit(frameId))
+      postToAppPage(iframeRef.current?.contentWindow, shownOrigin, {
+        type: "edit-finish",
+        cancel: false,
+      });
   }, [inside, shownOrigin, frameId]);
   React.useEffect(() => () => dropAppTextEdit(frameId), [frameId]);
 
@@ -921,7 +1136,8 @@ export function AppFrame({
       get pageKey() {
         return `${shownKey}#${pageLoads.current}`;
       },
-      post: (command) => postToAppPage(iframeRef.current?.contentWindow, shownOrigin, command as AppBridgeCommand),
+      post: (command) =>
+        postToAppPage(iframeRef.current?.contentWindow, shownOrigin, command as AppBridgeCommand),
       pagePoint: (clientX, clientY) => geometry()?.pagePoint(clientX, clientY) ?? null,
       screenRect: (page) => geometry()?.screenRect(page, frameId) ?? null,
     };
@@ -948,7 +1164,8 @@ export function AppFrame({
   // the restore after one to a path always goes to the route, and a way out
   // past the budget stops the reloads; the frame then says so and offers Reload.
   const lastPathRef = React.useRef<string | null>(null);
-  lastPathRef.current = pageState.path !== null && isAppRoute(pageState.path) ? pageState.path : null;
+  lastPathRef.current =
+    pageState.path !== null && isAppRoute(pageState.path) ? pageState.path : null;
   type Restores = { key: string | null; count: number; lastAt: number | null; toPath: boolean };
   const restores = React.useRef<Restores>({ key: null, count: 0, lastAt: null, toPath: false });
   const clockRef = React.useRef(now);
@@ -979,11 +1196,17 @@ export function AppFrame({
     const iframe = iframeRef.current;
     if (!iframe || shownOrigin === null || shownKey === null || stuckRef.current) return;
     const at = clockRef.current();
-    const previous: Restores = restores.current.key === shownKey ? restores.current : { key: shownKey, count: 0, lastAt: null, toPath: false };
+    const previous: Restores =
+      restores.current.key === shownKey
+        ? restores.current
+        : { key: shownKey, count: 0, lastAt: null, toPath: false };
     const enteredNow = insideRef.current;
     let count = previous.count;
     // The person stayed in the frame a while since entering and since its last way out.
-    const stayedFrom = Math.max(previous.lastAt ?? Number.NEGATIVE_INFINITY, insideSince.current ?? Number.POSITIVE_INFINITY);
+    const stayedFrom = Math.max(
+      previous.lastAt ?? Number.NEGATIVE_INFINITY,
+      insideSince.current ?? Number.POSITIVE_INFINITY,
+    );
     if (enteredNow && at - stayedFrom >= APP_FRAME_RESTORE_STAY_MS) count = 0;
     count += 1;
     if (count > (enteredNow ? APP_FRAME_RESTORES_ENTERED : APP_FRAME_RESTORES_NOT_ENTERED)) {
@@ -997,7 +1220,12 @@ export function AppFrame({
       path = null;
       forgetPath();
     }
-    restores.current = { key: shownKey, count, lastAt: at, toPath: path !== null && path !== route };
+    restores.current = {
+      key: shownKey,
+      count,
+      lastAt: at,
+      toPath: path !== null && path !== route,
+    };
     forgetDocument(shownKey);
     iframe.src = `${shownOrigin}${path ?? route}`;
   }, [shownOrigin, shownKey, route, forgetPath, forgetDocument]);
@@ -1012,10 +1240,19 @@ export function AppFrame({
   };
   const onLoadFailed = (event: Extract<DesignAppFrameEvent, { kind: "load-failed" }>) => {
     forgetDocument(shownKey);
-    const failure = event.reason === "http" ? { reason: event.reason, status: event.status } : { reason: event.reason, code: event.code };
+    const failure =
+      event.reason === "http"
+        ? { reason: event.reason, status: event.status }
+        : { reason: event.reason, code: event.code };
     noteLoadFailed(frameId, loadFailureSentence(failure, route), performance.now());
   };
-  const events = useAppFrameEvents(frame.id, shown?.token ?? null, onOpenInBrowser, restore, onLoadFailed);
+  const events = useAppFrameEvents(
+    frame.id,
+    shown?.token ?? null,
+    onOpenInBrowser,
+    restore,
+    onLoadFailed,
+  );
 
   // 4b (S156): the app's server crashed while this frame shows it; it clears when the phase moves on.
   const crashed = designLive && app?.phase === "crashed";
@@ -1061,13 +1298,23 @@ export function AppFrame({
         ? { state: "lines", lines: logs.lines }
         : { state: "loading" };
   const cardSource = useErrorSource(chatId, frameId, error);
-  useReportFrameError(chatId, frameId, route, designLive, app?.phase === "running" ? String(app.since) : null, error);
+  useReportFrameError(
+    chatId,
+    frameId,
+    route,
+    designLive,
+    app?.phase === "running" ? String(app.since) : null,
+    error,
+  );
   const sourceLine = cardSource?.state === "found" ? cardSource.text : undefined;
 
   // 4b (S158): one polite announcement per new page or load error, never per "more"; a crash is the chip's (S183).
   // The same words twice still change the live region, so a second error is heard.
   const [said, setSaid] = React.useState("");
-  const announce = React.useCallback((text: string) => setSaid((previous) => (previous === text ? `${text}\u00a0` : text)), []);
+  const announce = React.useCallback(
+    (text: string) => setSaid((previous) => (previous === text ? `${text}\u00a0` : text)),
+    [],
+  );
   const announced = React.useRef<string | null>(null);
   const errorKey = error && error.origin !== "server" ? `${error.origin}\n${error.message}` : null;
   React.useEffect(() => {
@@ -1135,7 +1382,8 @@ export function AppFrame({
   else if (snapshotOfApps !== undefined && !app) card = "This app isn't in this workspace";
   else if (app) {
     overlay = phaseOverlay(app, act);
-    if (!overlay && live && mount?.key === mountKey && mount?.result) overlay = mountOverlay(mount.result, app);
+    if (!overlay && live && mount?.key === mountKey && mount?.result)
+      overlay = mountOverlay(mount.result, app);
   }
 
   const statusRow = (
@@ -1265,20 +1513,25 @@ export function AppFrame({
   }
 
   // 3b (S85): a variant's label follows the title, in muted text.
-  const titleText = titleSlot ?? <span className="min-w-0 flex-1 truncate text-strong text-primary">{frame.title}</span>;
+  const titleText = titleSlot ?? (
+    <span className="min-w-0 flex-1 truncate text-strong text-primary">{frame.title}</span>
+  );
   // 4b (S155): a save updated this frame; the dot goes once the person could have seen it.
-  const dot = designLive && feedback.updated ? (
-    <span className="flex shrink-0 items-center" data-updated-dot>
-      <span aria-hidden className="design-updated-dot" />
-      <span className="sr-only">Updated</span>
-    </span>
-  ) : null;
+  const dot =
+    designLive && feedback.updated ? (
+      <span className="flex shrink-0 items-center" data-updated-dot>
+        <span aria-hidden className="design-updated-dot" />
+        <span className="sr-only">Updated</span>
+      </span>
+    ) : null;
   const titledRow =
     frame.label || dot ? (
       <>
         {dot}
         {titleText}
-        {frame.label ? <span className="max-w-[40%] shrink-0 truncate text-secondary">{frame.label}</span> : null}
+        {frame.label ? (
+          <span className="max-w-[40%] shrink-0 truncate text-secondary">{frame.label}</span>
+        ) : null}
       </>
     ) : (
       titleSlot
@@ -1286,7 +1539,15 @@ export function AppFrame({
 
   return (
     <div className="h-full w-full" onDoubleClick={enterable ? onEnter : undefined}>
-      <CanvasNodeChrome title={frame.title} titleSlot={titledRow} selected={selected} flush status={statusRow} toolbar={actions} busy={busy}>
+      <CanvasNodeChrome
+        title={frame.title}
+        titleSlot={titledRow}
+        selected={selected}
+        flush
+        status={statusRow}
+        toolbar={actions}
+        busy={busy}
+      >
         <div ref={contentRef} className="relative h-full w-full overflow-hidden rounded-b-button">
           {body}
           {frame.guide ? <LayoutGuide guide={frame.guide} scale={scale} /> : null}
@@ -1306,7 +1567,10 @@ export function AppFrame({
  * The final size of a resize, said once politely when it ends (S91): nothing
  * during the drag, and the region stays mounted so the words are read.
  */
-function useResizeAnnouncement(resizing: boolean, viewport: { width: number; height: number }): string {
+function useResizeAnnouncement(
+  resizing: boolean,
+  viewport: { width: number; height: number },
+): string {
   const [said, setSaid] = React.useState("");
   const [was, setWas] = React.useState(resizing);
   if (was !== resizing) {
@@ -1320,13 +1584,22 @@ export function AppNode({ id, data, selected }: NodeProps<DesignNode>) {
   const canvas = useDesignNodeContext();
   const { designLive } = useAppCapabilities();
   const { frame } = data;
-  const resize = designLive && canvas.activeResize?.frameId === id ? canvas.activeResize.side : null;
+  const resize =
+    designLive && canvas.activeResize?.frameId === id ? canvas.activeResize.side : null;
   const viewport = frame.viewport ?? APP_DEFAULT_VIEWPORT;
   const scale = frame.scale ?? APP_DEFAULT_SCALE;
   const announcement = useResizeAnnouncement(resize !== null, viewport);
   const ruler = React.useCallback(
     (breakpoints: readonly number[]) =>
-      resize === null ? null : <AppViewportRulerToolbar nodeId={id} side={resize} viewport={viewport} scale={scale} breakpoints={breakpoints} />,
+      resize === null ? null : (
+        <AppViewportRulerToolbar
+          nodeId={id}
+          side={resize}
+          viewport={viewport}
+          scale={scale}
+          breakpoints={breakpoints}
+        />
+      ),
     [id, resize, viewport, scale],
   );
   return (

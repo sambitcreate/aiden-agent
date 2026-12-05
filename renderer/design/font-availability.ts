@@ -45,7 +45,9 @@ function cacheFor(measure: FontMeasurer): Map<string, boolean> {
 
 function differs(quoted: string, measure: FontMeasurer): boolean {
   return FALLBACKS.some(
-    (fallback) => measure(`${PROBE_SIZE} ${quoted}, ${fallback}`, PROBE_TEXT) !== measure(`${PROBE_SIZE} ${fallback}`, PROBE_TEXT),
+    (fallback) =>
+      measure(`${PROBE_SIZE} ${quoted}, ${fallback}`, PROBE_TEXT) !==
+      measure(`${PROBE_SIZE} ${fallback}`, PROBE_TEXT),
   );
 }
 

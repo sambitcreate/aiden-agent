@@ -49,9 +49,14 @@ function keywordsOf(frame: DesignFrame): string[] {
  * reading order.
  */
 export function frameSearchItems(doc: DesignCanvas, pageId: string): FrameSearchItem[] {
-  const pages = [...doc.pages.filter((page) => page.id === pageId), ...doc.pages.filter((page) => page.id !== pageId)];
+  const pages = [
+    ...doc.pages.filter((page) => page.id === pageId),
+    ...doc.pages.filter((page) => page.id !== pageId),
+  ];
   return pages.flatMap((page) => {
-    const frames = doc.frames.filter((frame) => frame.pageId === page.id && !frame.hidden && !isDesignLine(frame.kind));
+    const frames = doc.frames.filter(
+      (frame) => frame.pageId === page.id && !frame.hidden && !isDesignLine(frame.kind),
+    );
     return readingOrder(frames, "row").map((frame) => ({
       frameId: frame.id,
       pageId: page.id,
@@ -68,5 +73,8 @@ export function searchFrames(
   items: readonly FrameSearchItem[],
   query: string,
 ): Array<{ item: FrameSearchItem; ranges: MatchRange[] }> {
-  return rankMatches(items, query, (item) => ({ title: item.title, keywords: item.keywords })).slice(0, FRAME_SEARCH_LIMIT);
+  return rankMatches(items, query, (item) => ({
+    title: item.title,
+    keywords: item.keywords,
+  })).slice(0, FRAME_SEARCH_LIMIT);
 }

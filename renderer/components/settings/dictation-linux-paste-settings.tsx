@@ -3,7 +3,16 @@
 
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Field, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Text, toast } from "../ui";
+import {
+  Field,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Text,
+  toast,
+} from "../ui";
 import { dictationApi, settingsApi } from "../../lib/ipc";
 import { queryKeys, useSettings } from "../../lib/queries";
 import {
@@ -40,7 +49,8 @@ const SESSION_LABEL: Record<LinuxPasteStatus["session"], string> = {
 
 function toolDescription(status: LinuxPasteStatus | null | undefined, loading: boolean): string {
   if (loading) return "Looking for a keystroke tool on PATH.";
-  if (!status) return "Aiden couldn’t check for keystroke tools. Transcripts are copied when pasting fails.";
+  if (!status)
+    return "Aiden couldn’t check for keystroke tools. Transcripts are copied when pasting fails.";
   const session = `${SESSION_LABEL[status.session]} session`;
   if (status.tool) {
     return `Found ${status.installed.join(", ")} for this ${session}. If a tool fails, Aiden tries the next, then copies the transcript.`;
@@ -84,7 +94,12 @@ export function DictationLinuxPasteSettings() {
             if (!busy && isDictationLinuxPasteMethod(value)) void choose(value);
           }}
         >
-          <SelectTrigger size="small" className="w-44 max-w-full" aria-label="Dictation paste method" aria-busy={busy}>
+          <SelectTrigger
+            size="small"
+            className="w-44 max-w-full"
+            aria-label="Dictation paste method"
+            aria-busy={busy}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -98,7 +113,12 @@ export function DictationLinuxPasteSettings() {
       </Field>
       {method === "copy" ? null : (
         <Field label="Paste tool" description={toolDescription(status.data, status.isPending)}>
-          <Text as="p" variant="small" color="secondary" className="text-right max-[540px]:text-left">
+          <Text
+            as="p"
+            variant="small"
+            color="secondary"
+            className="text-right max-[540px]:text-left"
+          >
             {status.isPending ? "Checking…" : (tool ?? "None found")}
           </Text>
         </Field>

@@ -25,13 +25,23 @@ import {
   type SkippedFrame,
   type SkippedReason,
 } from "../shared/design-canvas/consistency";
-import { buildTokenSet, type AppCssVar, type ScanGroup, type TokenSet } from "../shared/design-canvas/design-tokens";
+import {
+  buildTokenSet,
+  type AppCssVar,
+  type ScanGroup,
+  type TokenSet,
+} from "../shared/design-canvas/design-tokens";
 import type { DesignCanvas, DesignFrame } from "../shared/design-canvas/schema";
 import { clearFrameTokenCache, designMdTokensOf, readPageTokens, scanPage } from "./app-tokens";
 import { requestFromFrame } from "./frame-probe";
 import { designItemName } from "./item-names";
 
-export type ConsistencyTicket = { readonly chatId: string; readonly workspaceId: string; readonly pageId: string; readonly generation: number };
+export type ConsistencyTicket = {
+  readonly chatId: string;
+  readonly workspaceId: string;
+  readonly pageId: string;
+  readonly generation: number;
+};
 export type ConsistencyApi = Pick<typeof designCanvasApi, "designSystem" | "driftChecked">;
 
 let generation = 0;
@@ -55,7 +65,11 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** A check's ticket, taken synchronously at the gesture (S224); it makes every earlier ticket of the chat stale. */
-export function consistencyTicket(chatId: string, workspaceId: string, pageId: string): ConsistencyTicket {
+export function consistencyTicket(
+  chatId: string,
+  workspaceId: string,
+  pageId: string,
+): ConsistencyTicket {
   generation += 1;
   latest.set(chatId, generation);
   return Object.freeze({ chatId, workspaceId, pageId, generation });
@@ -93,7 +107,11 @@ export function noteConsistencyWorkspace(chatId: string, workspaceId: string): v
 }
 
 /** A chat's results for a page; with `workspaceId`, only results checked in that workspace. */
-export function consistencyResultsFor(chatId: string, pageId: string, workspaceId?: string): ConsistencyResults | null {
+export function consistencyResultsFor(
+  chatId: string,
+  pageId: string,
+  workspaceId?: string,
+): ConsistencyResults | null {
   const entry = results.get(chatId);
   if (!entry || (workspaceId !== undefined && entry.workspaceId !== workspaceId)) return null;
   return entry.pages.get(pageId) ?? null;
@@ -110,7 +128,11 @@ function keep(ticket: ConsistencyTicket, value: ConsistencyResults): void {
 }
 
 /** The latest results for a chat's page in a workspace, or null before any check. */
-export function useConsistencyResults(chatId: string, workspaceId: string, pageId: string): ConsistencyResults | null {
+export function useConsistencyResults(
+  chatId: string,
+  workspaceId: string,
+  pageId: string,
+): ConsistencyResults | null {
   return React.useSyncExternalStore(
     subscribe,
     () => consistencyResultsFor(chatId, pageId, workspaceId),
@@ -124,7 +146,11 @@ function readingOrder(a: DesignFrame, b: DesignFrame): number {
 }
 
 /** Runs `work` over `items`, at most `limit` at a time, keeping their order. */
-async function pooled<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+async function pooled<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<R>,
+): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
   const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -138,7 +164,13 @@ async function pooled<T, R>(items: readonly T[], limit: number, work: (item: T) 
   return out;
 }
 
-type FrameRead = { frame: DesignFrame & { appRoot: string }; vars?: AppCssVar[]; rootFontSize: number; groups: ScanGroup[] | null; truncated: boolean };
+type FrameRead = {
+  frame: DesignFrame & { appRoot: string };
+  vars?: AppCssVar[];
+  rootFontSize: number;
+  groups: ScanGroup[] | null;
+  truncated: boolean;
+};
 
 /**
  * One check of `frameIds` (or every app frame on the ticket's page). `person`
@@ -160,7 +192,13 @@ export async function runConsistencyCheck(input: {
   const request = input.request ?? requestFromFrame;
   const wanted = input.frameIds === "page" ? null : new Set(input.frameIds);
   const frames = input.doc.frames
-    .filter((frame) => (frame.kind === "app" || frame.kind === "component") && frame.pageId === ticket.pageId && frame.hidden !== true && (!wanted || wanted.has(frame.id)))
+    .filter(
+      (frame) =>
+        (frame.kind === "app" || frame.kind === "component") &&
+        frame.pageId === ticket.pageId &&
+        frame.hidden !== true &&
+        (!wanted || wanted.has(frame.id)),
+    )
     .sort(readingOrder);
   const skipped: SkippedFrame[] = [];
   const scannable: Array<DesignFrame & { appRoot: string }> = [];
@@ -168,26 +206,40 @@ export async function runConsistencyCheck(input: {
     const title = designItemName(frame);
     const reason = typeof frame.appRoot !== "string" ? "not-app" : input.skippedReason(frame);
     if (reason) skipped.push({ frameId: frame.id, title, reason });
-    else if (scannable.length >= CONSISTENCY_LIMITS.frames) skipped.push({ frameId: frame.id, title, reason: "over-limit" });
+    else if (scannable.length >= CONSISTENCY_LIMITS.frames)
+      skipped.push({ frameId: frame.id, title, reason: "over-limit" });
     else scannable.push(frame as DesignFrame & { appRoot: string });
   }
 
   // DESIGN.md once per app root, at once, beside the frames' reads.
   const roots = [...new Set(scannable.map((frame) => frame.appRoot))];
   const designMd = new Map<string, Promise<DesignSystemReply>>(
-    roots.map((root) => [root, Promise.resolve().then(() => api.designSystem(ticket.chatId, root)).catch((): DesignSystemReply => ({ error: "unavailable" }))]),
+    roots.map((root) => [
+      root,
+      Promise.resolve()
+        .then(() => api.designSystem(ticket.chatId, root))
+        .catch((): DesignSystemReply => ({ error: "unavailable" })),
+    ]),
   );
-  const reads = await pooled(scannable, CONSISTENCY_LIMITS.concurrent, async (frame): Promise<FrameRead> => {
-    if (!consistencyTicketCurrent(ticket)) return { frame, rootFontSize: 16, groups: null, truncated: false };
-    const [tokens, scanned] = await Promise.all([readPageTokens(frame.id, request), scanPage(frame.id, request)]);
-    return {
-      frame,
-      ...(tokens ? { vars: tokens.vars } : {}),
-      rootFontSize: tokens?.rootFontSize ?? 16,
-      groups: scanned ? scanned.groups : null,
-      truncated: scanned?.truncated === true || tokens?.truncated === true,
-    };
-  });
+  const reads = await pooled(
+    scannable,
+    CONSISTENCY_LIMITS.concurrent,
+    async (frame): Promise<FrameRead> => {
+      if (!consistencyTicketCurrent(ticket))
+        return { frame, rootFontSize: 16, groups: null, truncated: false };
+      const [tokens, scanned] = await Promise.all([
+        readPageTokens(frame.id, request),
+        scanPage(frame.id, request),
+      ]);
+      return {
+        frame,
+        ...(tokens ? { vars: tokens.vars } : {}),
+        rootFontSize: tokens?.rootFontSize ?? 16,
+        groups: scanned ? scanned.groups : null,
+        truncated: scanned?.truncated === true || tokens?.truncated === true,
+      };
+    },
+  );
   const designReplies = new Map<string, DesignSystemReply>();
   for (const [root, reply] of designMd) designReplies.set(root, await reply);
   if (!consistencyTicketCurrent(ticket)) return null;
@@ -198,7 +250,8 @@ export async function runConsistencyCheck(input: {
     return false;
   });
   const byRoot = new Map<string, FrameRead[]>();
-  for (const read of answered) byRoot.set(read.frame.appRoot, [...(byRoot.get(read.frame.appRoot) ?? []), read]);
+  for (const read of answered)
+    byRoot.set(read.frame.appRoot, [...(byRoot.get(read.frame.appRoot) ?? []), read]);
 
   // Each frame is judged against its own set: its page's variables, else those
   // of another frame of the app in the same scheme, else any frame of the app;
@@ -260,12 +313,26 @@ export async function runConsistencyCheck(input: {
       // unused is what no page defines, the intersection of each page's.
       unusedOn.push(found.unused);
     }
-    if (lists.length > 0) drifts.set(root, { path, drifts: mergeDrifts(lists), notAsVariables: unusedOnEvery(unusedOn) });
+    if (lists.length > 0)
+      drifts.set(root, {
+        path,
+        drifts: mergeDrifts(lists),
+        notAsVariables: unusedOnEvery(unusedOn),
+      });
   }
 
-  const found = consistencyResults({ frames: checked, skipped, tokenSets, drifts, now: (input.now ?? Date.now)() });
+  const found = consistencyResults({
+    frames: checked,
+    skipped,
+    tokenSets,
+    drifts,
+    now: (input.now ?? Date.now)(),
+  });
   keep(ticket, found);
-  if (input.person) void Promise.resolve().then(() => api.driftChecked(ticket.chatId, driftCount(found))).catch(() => undefined);
+  if (input.person)
+    void Promise.resolve()
+      .then(() => api.driftChecked(ticket.chatId, driftCount(found)))
+      .catch(() => undefined);
   return found;
 }
 

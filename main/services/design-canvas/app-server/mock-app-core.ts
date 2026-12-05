@@ -4,14 +4,27 @@
 // for a React project that isn't a web app. No disk: `mock-app.ts` reads the
 // files and feeds these.
 
-import type { DesignMockKind, DesignMockOffer, MockRefusal } from "../../../../renderer/shared/design-app.js";
+import type {
+  DesignMockKind,
+  DesignMockOffer,
+  MockRefusal,
+} from "../../../../renderer/shared/design-app.js";
 import type { CanvasConfigInspection } from "../canvas-config.js";
 import { isProtectedCredentialPath } from "../../model-file-policy.js";
-import { matchesWorkspacePattern, parseWorkspacePattern, type DetectedApp, type PackageJson, type WebAppDetection } from "./app-server-core.js";
+import {
+  matchesWorkspacePattern,
+  parseWorkspacePattern,
+  type DetectedApp,
+  type PackageJson,
+  type WebAppDetection,
+} from "./app-server-core.js";
 import type { TsToken } from "./app-routes-core.js";
 
 /** Where a design app may go, in order (S104). Never `design/`. */
-export const MOCK_FOLDERS: readonly string[] = Object.freeze(["design-app", ...Array.from({ length: 8 }, (_, index) => `design-app-${index + 2}`)]);
+export const MOCK_FOLDERS: readonly string[] = Object.freeze([
+  "design-app",
+  ...Array.from({ length: 8 }, (_, index) => `design-app-${index + 2}`),
+]);
 
 const MOCK_FOLDER_SET = new Set(MOCK_FOLDERS);
 export const isMockFolder = (root: string): boolean => MOCK_FOLDER_SET.has(root);
@@ -22,7 +35,12 @@ export type MockFolderState = "missing" | "mock" | "taken";
 export function isMockPackage(pkg: PackageJson | null | undefined): boolean {
   if (!pkg || typeof pkg !== "object") return false;
   const aiden = pkg.aiden;
-  return aiden !== null && typeof aiden === "object" && !Array.isArray(aiden) && (aiden as Record<string, unknown>).designApp === 1;
+  return (
+    aiden !== null &&
+    typeof aiden === "object" &&
+    !Array.isArray(aiden) &&
+    (aiden as Record<string, unknown>).designApp === 1
+  );
 }
 
 /**
@@ -31,14 +49,25 @@ export function isMockPackage(pkg: PackageJson | null | undefined): boolean {
  * paths, braces, deep patterns), or one starting with `*`, covers the folder
  * unless an exclude names that folder exactly.
  */
-export function mockFolderCovered(folder: string, patterns: { include: readonly string[]; exclude: readonly string[] }): boolean {
+export function mockFolderCovered(
+  folder: string,
+  patterns: { include: readonly string[]; exclude: readonly string[] },
+): boolean {
   if (patterns.exclude.includes(folder)) return false;
   return patterns.include.some(
-    (pattern) => pattern.startsWith("*") || parseWorkspacePattern(pattern) === null || matchesWorkspacePattern(folder, pattern),
+    (pattern) =>
+      pattern.startsWith("*") ||
+      parseWorkspacePattern(pattern) === null ||
+      matchesWorkspacePattern(folder, pattern),
   );
 }
 
-const REFUSING_REASONS = ["workspace-runner", "unknown-framework", "no-dev-script", "invalid-package-json"] as const;
+const REFUSING_REASONS = [
+  "workspace-runner",
+  "unknown-framework",
+  "no-dev-script",
+  "invalid-package-json",
+] as const;
 
 const depth = (root: string) => (root === "." ? 0 : root.split("/").length);
 
@@ -57,12 +86,24 @@ export function mockOffer(
   patterns: { include: readonly string[]; exclude: readonly string[] },
   permission: string,
 ): DesignMockOffer {
-  const refused = (why: MockRefusal, folder?: string): DesignMockOffer => (folder ? { offer: "refused", why, folder } : { offer: "refused", why });
+  const refused = (why: MockRefusal, folder?: string): DesignMockOffer =>
+    folder ? { offer: "refused", why, folder } : { offer: "refused", why };
   if (detection.truncated) return refused("truncated");
   const own = (root: string) => isMockFolder(root);
-  if (detection.apps.some((candidate) => candidate.kind === "web" && !(candidate.mock && own(candidate.root)))) return refused("has-web-app");
+  if (
+    detection.apps.some(
+      (candidate) => candidate.kind === "web" && !(candidate.mock && own(candidate.root)),
+    )
+  )
+    return refused("has-web-app");
   const configApps = config?.status === "ok" ? config.config.apps : [];
-  if (configApps.some((entry) => !own(entry.root) && (entry.script !== undefined || entry.url !== undefined || entry.urlRefused))) {
+  if (
+    configApps.some(
+      (entry) =>
+        !own(entry.root) &&
+        (entry.script !== undefined || entry.url !== undefined || entry.urlRefused),
+    )
+  ) {
     return refused("has-web-app");
   }
   const existing = MOCK_FOLDERS.find((folder) => folders.get(folder) === "mock");
@@ -77,7 +118,9 @@ export function mockOffer(
   const folder = MOCK_FOLDERS.find((name) => folders.get(name) === "missing");
   if (!folder) return refused("no-free-folder");
   if (mockFolderCovered(folder, patterns)) return refused("in-workspaces", folder);
-  const sources = others.filter((candidate) => candidate.kind === "react-nonweb").sort((a, b) => depth(a.root) - depth(b.root) || a.root.localeCompare(b.root));
+  const sources = others
+    .filter((candidate) => candidate.kind === "react-nonweb")
+    .sort((a, b) => depth(a.root) - depth(b.root) || a.root.localeCompare(b.root));
   const source = sources[0];
   if (source) return reactOffer(folder, source);
   return { offer: "starter", folder };
@@ -96,7 +139,14 @@ function reactOffer(folder: string, source: DetectedApp): DesignMockOffer {
 // ---- main's first pass at aiden.mock.json (S109) ----
 
 /** UI folders to try, relative to the source root, in order. */
-export const UI_ROOT_CANDIDATES: readonly string[] = Object.freeze(["src/renderer", "renderer", "app/renderer", "src/web", "src/ui", "src"]);
+export const UI_ROOT_CANDIDATES: readonly string[] = Object.freeze([
+  "src/renderer",
+  "renderer",
+  "app/renderer",
+  "src/web",
+  "src/ui",
+  "src",
+]);
 
 const joinRel = (base: string, rel: string) => (base === "." ? rel : `${base}/${rel}`);
 
@@ -108,7 +158,13 @@ const joinRel = (base: string, rel: string) => (base === "." ? rel : `${base}/${
 export function aliasTargetRefused(relPath: string): boolean {
   const segments = relPath.split("/").filter((segment) => segment.length > 0 && segment !== ".");
   if (segments.length === 0) return true;
-  if (segments.some((segment) => segment === ".." || segment.startsWith(".") || segment.toLowerCase() === "node_modules")) return true;
+  if (
+    segments.some(
+      (segment) =>
+        segment === ".." || segment.startsWith(".") || segment.toLowerCase() === "node_modules",
+    )
+  )
+    return true;
   if (isProtectedCredentialPath(relPath, "directory")) return true;
   // Every folder on the way counts too.
   for (let end = 1; end < segments.length; end++) {
@@ -130,7 +186,10 @@ export function aliasPathShapeRefused(value: unknown): boolean {
 }
 
 /** The folder `@app` points at: the first UI candidate with JSX within two levels that an alias may name, or null. */
-export function guessUiRoot(sourceRel: string, folderHasJsx: ReadonlyMap<string, boolean>): string | null {
+export function guessUiRoot(
+  sourceRel: string,
+  folderHasJsx: ReadonlyMap<string, boolean>,
+): string | null {
   for (const candidate of UI_ROOT_CANDIDATES) {
     const rel = joinRel(sourceRel, candidate);
     if (folderHasJsx.get(rel) === true && !aliasTargetRefused(rel)) return rel;
@@ -141,7 +200,19 @@ export function guessUiRoot(sourceRel: string, folderHasJsx: ReadonlyMap<string,
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/u;
 const MAX_GLOBALS = 20;
 /** The names the template's vite.config.js refuses as globals; one here would stop the design app starting. */
-const RESERVED_GLOBALS: ReadonlySet<string> = new Set(["window", "document", "globalThis", "self", "location", "history", "navigator", "__proto__", "constructor", "prototype", "eval"]);
+const RESERVED_GLOBALS: ReadonlySet<string> = new Set([
+  "window",
+  "document",
+  "globalThis",
+  "self",
+  "location",
+  "history",
+  "navigator",
+  "__proto__",
+  "constructor",
+  "prototype",
+  "eval",
+]);
 const stubbableGlobal = (name: string) => IDENTIFIER.test(name) && !RESERVED_GLOBALS.has(name);
 
 /** The first string argument of each `exposeInMainWorld(` call: the globals a preload script gives the renderer. */
@@ -154,7 +225,8 @@ export function exposedGlobals(tokens: readonly TsToken[]): string[] {
     const name = tokens[index + 2]!;
     const after = tokens[index + 3];
     if (open.kind !== "punct" || open.value !== "(" || name.kind !== "str") continue;
-    if (after && !(after.kind === "punct" && (after.value === "," || after.value === ")"))) continue;
+    if (after && !(after.kind === "punct" && (after.value === "," || after.value === ")")))
+      continue;
     if (stubbableGlobal(name.value) && !out.includes(name.value)) out.push(name.value);
   }
   return out;

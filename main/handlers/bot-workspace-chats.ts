@@ -21,18 +21,28 @@ async function existingBot(value: unknown): Promise<string> {
 }
 
 export function registerBotWorkspaceChatsHandlers(): void {
-  ipcMain.handle("bots:chatPlaces", async (_event, botId: unknown) => botChatPlacesView(await existingBot(botId)));
+  ipcMain.handle("bots:chatPlaces", async (_event, botId: unknown) =>
+    botChatPlacesView(await existingBot(botId)),
+  );
 
   ipcMain.handle("bots:setChatPlaces", async (event, input: unknown) => {
-    rendererDocumentOwner(event, () => new Error("Changing where a Bot may start chats requires the active application document."));
-    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid request.");
+    rendererDocumentOwner(
+      event,
+      () =>
+        new Error("Changing where a Bot may start chats requires the active application document."),
+    );
+    if (!input || typeof input !== "object" || Array.isArray(input))
+      throw new Error("Invalid request.");
     const record = input as Record<string, unknown>;
     const botId = await existingBot(record.botId);
     if (!Array.isArray(record.places)) throw new Error("Invalid workspaces.");
     // Only project workspaces that exist now are kept; the view leaves out the rest.
     const view = await botChatPlacesView(botId);
     const known = new Set([...view.places, ...view.available].map((place) => place.workspaceId));
-    await botChatPlaces.set(botId, parseBotChatPlaces(record.places).filter((place) => known.has(place.workspaceId)));
+    await botChatPlaces.set(
+      botId,
+      parseBotChatPlaces(record.places).filter((place) => known.has(place.workspaceId)),
+    );
     return botChatPlacesView(botId);
   });
 
@@ -44,11 +54,16 @@ export function registerBotWorkspaceChatsHandlers(): void {
   });
 
   ipcMain.handle("bots:stopStartedChat", async (event, input: unknown) => {
-    rendererDocumentOwner(event, () => new Error("Stopping a chat a Bot started requires the active application document."));
-    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid request.");
+    rendererDocumentOwner(
+      event,
+      () => new Error("Stopping a chat a Bot started requires the active application document."),
+    );
+    if (!input || typeof input !== "object" || Array.isArray(input))
+      throw new Error("Invalid request.");
     const record = input as Record<string, unknown>;
     const botId = parseBotId(record.botId);
-    if (typeof record.chatId !== "string" || !CHAT_ID.test(record.chatId)) throw new Error("Invalid chat.");
+    if (typeof record.chatId !== "string" || !CHAT_ID.test(record.chatId))
+      throw new Error("Invalid chat.");
     return (await startedChats()).stopBotStartedChat(botId, record.chatId);
   });
 }

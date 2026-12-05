@@ -66,12 +66,9 @@ export function registerSubagentWatchdogHandlers<Event>(
     });
   };
 
-  handle(
-    "subagents:watchdog:list",
-    async (): Promise<SubagentWatchdogGuidanceListResponse> => {
-      return dependencies.service().list();
-    },
-  );
+  handle("subagents:watchdog:list", async (): Promise<SubagentWatchdogGuidanceListResponse> => {
+    return dependencies.service().list();
+  });
 
   handle(
     "subagents:watchdog:approve",
@@ -100,8 +97,7 @@ export function registerSubagentWatchdogHandlers<Event>(
       ) {
         invalidRequest();
       }
-      const digest =
-        rawRequest.digest === undefined ? undefined : parseDigest(rawRequest.digest);
+      const digest = rawRequest.digest === undefined ? undefined : parseDigest(rawRequest.digest);
       const request: SubagentWatchdogRevokeRequest = {
         workspaceId: parseWorkspaceId(rawRequest.workspaceId),
         relativePath: parseRelativePath(rawRequest.relativePath),

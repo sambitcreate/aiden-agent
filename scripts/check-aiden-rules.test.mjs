@@ -3,8 +3,12 @@ import { test } from "node:test";
 import { checkAidenRules } from "./check-aiden-rules.mjs";
 
 const check = (files, allowlist = []) =>
-  checkAidenRules({ files: Object.entries(files).map(([path, text]) => ({ path, text })), allowlist }).problems;
-const summary = (problems) => problems.map((problem) => `${problem.file}:${problem.line} ${problem.rule}`);
+  checkAidenRules({
+    files: Object.entries(files).map(([path, text]) => ({ path, text })),
+    allowlist,
+  }).problems;
+const summary = (problems) =>
+  problems.map((problem) => `${problem.file}:${problem.line} ${problem.rule}`);
 
 test("brain icon imports, tags, icon names and brain-named files are reported in the renderer", () => {
   const problems = check({
@@ -35,7 +39,7 @@ test("brain icon imports, tags, icon names and brain-named files are reported in
 test("text inputs may not add a focus ring, outline or accent border; non-text inputs may", () => {
   const problems = check({
     "renderer/components/form.tsx": [
-      'export const F = ({ on }) => (<>',
+      "export const F = ({ on }) => (<>",
       '  <input className="h-9 focus:ring-2" />',
       '  <textarea className={cn("p-2", on && "focus-visible:outline-2")} />',
       '  <Input className="focus:border-accent" />',
@@ -65,16 +69,24 @@ test("overlay DOM sniffs are reported, JSX slot attributes and non-overlay selec
     "renderer/components/sheet.tsx": 'export const S = () => <div data-slot="dialog-content" />;',
     "renderer/lib/keys.test.ts": `document.querySelector('[data-slot="dialog-content"]');`,
   });
-  assert.deepEqual(summary(problems), ["renderer/lib/keys.ts:1 no-dialog-dom-sniff", "renderer/lib/keys.ts:2 no-dialog-dom-sniff"]);
+  assert.deepEqual(summary(problems), [
+    "renderer/lib/keys.ts:1 no-dialog-dom-sniff",
+    "renderer/lib/keys.ts:2 no-dialog-dom-sniff",
+  ]);
 });
 
 test("governed endpoints are reported outside tests; plain mentions are not", () => {
   const problems = check({
-    "main/services/eu.ts": 'const host = "https://eu.i.posthog.com";\nconst mcp = "https://mcp.posthog.com/mcp";',
-    "main/services/router-catalog.ts": 'const BASE = "https://openrouter.ai/api/v1";\nfetch(`${BASE}` + "/models");',
-    "main/services/router-template.ts": 'const base = "https://openrouter.ai/api/v1";\nfetch(`${base}/benchmarks`);',
-    "main/services/router-chat.ts": 'const BASE = "https://openrouter.ai/api/v1";\nfetch(`${BASE}/chat/completions`);',
-    "main/services/new-fetcher.ts": 'const url = "https://models.dev/api.json";\n// data from models.dev',
+    "main/services/eu.ts":
+      'const host = "https://eu.i.posthog.com";\nconst mcp = "https://mcp.posthog.com/mcp";',
+    "main/services/router-catalog.ts":
+      'const BASE = "https://openrouter.ai/api/v1";\nfetch(`${BASE}` + "/models");',
+    "main/services/router-template.ts":
+      'const base = "https://openrouter.ai/api/v1";\nfetch(`${base}/benchmarks`);',
+    "main/services/router-chat.ts":
+      'const BASE = "https://openrouter.ai/api/v1";\nfetch(`${BASE}/chat/completions`);',
+    "main/services/new-fetcher.ts":
+      'const url = "https://models.dev/api.json";\n// data from models.dev',
     "renderer/lib/thing.ts": 'fetch("https://openrouter.ai/api/v1/models?x=1");',
     "main/services/new-fetcher.test.ts": 'assert.equal(url, "https://models.dev/api.json");',
   });
@@ -102,9 +114,13 @@ test("tests that read production source and grep it are reported, including thro
       'const out = readFileSync(join(dir, "output.json"), "utf8");',
       "assert.match(out, /ok/u);",
     ].join("\n"),
-    "main/fixture.test.ts": 'const t = readFileSync("tests/fixtures/sample.ts", "utf8");\nassert.ok(t.includes("a"));',
+    "main/fixture.test.ts":
+      'const t = readFileSync("tests/fixtures/sample.ts", "utf8");\nassert.ok(t.includes("a"));',
   });
-  assert.deepEqual(summary(problems), ["main/helper.test.ts:1 no-source-grep-test", "renderer/lib/direct.test.ts:2 no-source-grep-test"]);
+  assert.deepEqual(summary(problems), [
+    "main/helper.test.ts:1 no-source-grep-test",
+    "renderer/lib/direct.test.ts:2 no-source-grep-test",
+  ]);
 });
 
 test("literal curves are reported outside token definitions and comments", () => {
@@ -145,7 +161,10 @@ test("a /* inside strings, regexes or line comments does not hide later curves",
       ".b { transition: opacity 1s cubic-bezier(0, 0, 1, 1); }",
     ].join("\n"),
   });
-  assert.deepEqual(summary(problems), ["renderer/components/y.tsx:5 literal-motion", "renderer/y.css:2 literal-motion"]);
+  assert.deepEqual(summary(problems), [
+    "renderer/components/y.tsx:5 literal-motion",
+    "renderer/y.css:2 literal-motion",
+  ]);
 });
 
 test("inline allowances need a reason", () => {
@@ -178,7 +197,12 @@ test("inline allowances work as JSX comments, above the className line, and with
   assert.deepEqual(summary(problems), ["renderer/components/f.tsx:9 text-input-focus-ring"]);
 });
 
-const motion = (count) => ({ "renderer/m.css": Array.from({ length: count }, () => ".a { transition: all 1s cubic-bezier(0, 0, 1, 1); }").join("\n") });
+const motion = (count) => ({
+  "renderer/m.css": Array.from(
+    { length: count },
+    () => ".a { transition: all 1s cubic-bezier(0, 0, 1, 1); }",
+  ).join("\n"),
+});
 
 test("an allowlist budget covers hits up to max and reports every hit once it is exceeded", () => {
   const entry = { rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 2 };
@@ -189,7 +213,9 @@ test("an allowlist budget covers hits up to max and reports every hit once it is
 });
 
 test("the allowlist only shrinks: unused entries and loose budgets fail", () => {
-  const loose = check(motion(1), [{ rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 3 }]);
+  const loose = check(motion(1), [
+    { rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 3 },
+  ]);
   assert.deepEqual(summary(loose), ["scripts/aiden-rules-allowlist.json:2 allowlist"]);
   assert.match(loose[0].message, /lower max to 1/u);
 
@@ -197,7 +223,10 @@ test("the allowlist only shrinks: unused entries and loose budgets fail", () => 
     { rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 1 },
     { rule: "no-source-grep-test", file: "gone.test.ts", reason: "legacy" },
   ]);
-  assert.deepEqual(summary(unused), ["scripts/aiden-rules-allowlist.json:2 allowlist", "scripts/aiden-rules-allowlist.json:3 allowlist"]);
+  assert.deepEqual(summary(unused), [
+    "scripts/aiden-rules-allowlist.json:2 allowlist",
+    "scripts/aiden-rules-allowlist.json:3 allowlist",
+  ]);
   assert.ok(unused.every((problem) => /stale allowlist entry — remove it/u.test(problem.message)));
 });
 
@@ -208,7 +237,10 @@ test("allowlist entries need a known rule and a reason, and a file-level entry c
   ]);
   assert.ok(problems.some((problem) => /has no reason/u.test(problem.message)));
   assert.ok(problems.some((problem) => /unknown rule "made-up"/u.test(problem.message)));
-  assert.deepEqual(check(motion(4), [{ rule: "literal-motion", file: "renderer/m.css", reason: "legacy" }]), []);
+  assert.deepEqual(
+    check(motion(4), [{ rule: "literal-motion", file: "renderer/m.css", reason: "legacy" }]),
+    [],
+  );
 });
 
 test("default-session-owner: the default session's webRequest, permission setters and session events belong to their dispatchers", () => {
@@ -233,7 +265,8 @@ test("default-session-owner: the default session's webRequest, permission setter
       'session.defaultSession.on("will-quit", () => undefined);',
       "session.defaultSession.clearCache();",
     ].join("\n"),
-    "main/services/default-session-permissions.ts": "target.setPermissionCheckHandler(null); session.defaultSession.setPermissionCheckHandler(null);",
+    "main/services/default-session-permissions.ts":
+      "target.setPermissionCheckHandler(null); session.defaultSession.setPermissionCheckHandler(null);",
     "main/services/a.test.ts": "session.defaultSession.setPermissionCheckHandler(null);",
   });
   assert.deepEqual(summary(problems), [
@@ -251,21 +284,39 @@ test("default-session-owner: the default session's webRequest, permission setter
 
 test("default-session-owner: an allowlisted file passes", () => {
   const problems = check(
-    { "main/services/gemini-live/display-capture-acceptance.ts": "session.defaultSession.setPermissionCheckHandler(null);" },
-    [{ rule: "default-session-owner", file: "main/services/gemini-live/display-capture-acceptance.ts", reason: "Its own launch mode." }],
+    {
+      "main/services/gemini-live/display-capture-acceptance.ts":
+        "session.defaultSession.setPermissionCheckHandler(null);",
+    },
+    [
+      {
+        rule: "default-session-owner",
+        file: "main/services/gemini-live/display-capture-acceptance.ts",
+        reason: "Its own launch mode.",
+      },
+    ],
   );
   assert.deepEqual(problems, []);
 });
 
 test("loopback-listen-registered: a listen in main needs its port registered as Aiden's own", () => {
   const problems = check({
-    "main/services/a.ts": ['import { createServer } from "node:http";', "const server = createServer();", 'server.listen(0, "127.0.0.1");'].join("\n"),
+    "main/services/a.ts": [
+      'import { createServer } from "node:http";',
+      "const server = createServer();",
+      'server.listen(0, "127.0.0.1");',
+    ].join("\n"),
     "main/services/b.ts": [
       'import { registerListeningPort } from "./loopback-ports.js";',
       'server.listen(0, "127.0.0.1", () => registerListeningPort(server));',
     ].join("\n"),
-    "main/services/c.ts": ['import { aidenLoopbackPorts } from "./loopback-ports.js";', "server.listen(port);", "aidenLoopbackPorts.add(port);"].join("\n"),
-    "main/services/d.ts": 'const script = "server.listen(0)"; // a script string for a remote device',
+    "main/services/c.ts": [
+      'import { aidenLoopbackPorts } from "./loopback-ports.js";',
+      "server.listen(port);",
+      "aidenLoopbackPorts.add(port);",
+    ].join("\n"),
+    "main/services/d.ts":
+      'const script = "server.listen(0)"; // a script string for a remote device',
     "main/services/a.test.ts": 'server.listen(0, "127.0.0.1");',
     "main/services/fixtures/serve.ts": 'server.listen(0, "127.0.0.1");',
     "renderer/lib/e.ts": "server.listen(0);",
@@ -276,7 +327,13 @@ test("loopback-listen-registered: a listen in main needs its port registered as 
 test("loopback-listen-registered: an allowlisted file passes", () => {
   const problems = check(
     { "main/services/peer-pairing-test-host.ts": 'server.listen(0, "127.0.0.1");' },
-    [{ rule: "loopback-listen-registered", file: "main/services/peer-pairing-test-host.ts", reason: "Test-only host." }],
+    [
+      {
+        rule: "loopback-listen-registered",
+        file: "main/services/peer-pairing-test-host.ts",
+        reason: "Test-only host.",
+      },
+    ],
   );
   assert.deepEqual(problems, []);
 });
@@ -291,9 +348,12 @@ test("local structural guards in main and renderer are reported outside shared g
       "const plainObject = function (value: unknown) { return Boolean(value); };",
       "const exactKeys = 42;",
     ].join("\n"),
-    "main/shared/guards.ts": "export function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value); }",
-    "main/shared/plain-record.ts": "export function snapshotPlainRecord(value: unknown) { return value; }",
-    "main/services/web-search-custom.ts": "function isRecord(value: unknown) { return Boolean(value); }",
+    "main/shared/guards.ts":
+      "export function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value); }",
+    "main/shared/plain-record.ts":
+      "export function snapshotPlainRecord(value: unknown) { return value; }",
+    "main/services/web-search-custom.ts":
+      "function isRecord(value: unknown) { return Boolean(value); }",
     "main/services/parser.test.ts": "function isRecord(value: unknown) { return Boolean(value); }",
   });
   assert.deepEqual(summary(problems), [
@@ -308,7 +368,7 @@ test("shared IPC contract modules must keep type-only relative .js imports with 
     "renderer/shared/ipc-good-contracts.ts": [
       'import type { Alpha } from "./alpha.js";',
       'import type { Beta } from "../../main/services/beta.js";',
-      'export type { Alpha, Beta };',
+      "export type { Alpha, Beta };",
       'export type { Gamma } from "./gamma.js";',
       'export const CODEX_ID = "openai-codex";',
     ].join("\n"),
@@ -398,7 +458,7 @@ test("renderer/lib/types.ts must not redeclare unified main/services symbols or 
 test("decorative status border utilities are reported in renderer; semantic neutral borders are allowed", () => {
   const problems = check({
     "renderer/components/cards.tsx": [
-      'export const C = () => (<>',
+      "export const C = () => (<>",
       '  <div className="rounded-card border border-status-red bg-status-red-surface" />',
       '  <div className="rounded-card border border-support-warning" />',
       '  <div className="rounded-card border-l-2 border-red-500" />',
@@ -432,7 +492,7 @@ test("stacked focus-visible:ring-* utilities are reported in renderer; neutral o
   const problems = check({
     "renderer/components/focus.tsx": [
       'const SHARED = "focus-visible:ring-[3px] focus-visible:ring-focus-ring";',
-      'export const F = () => (<>',
+      "export const F = () => (<>",
       '  <button className="rounded-button focus-visible:ring-2 focus-visible:ring-focus-ring" />',
       '  <button className="dark:focus-visible:ring" />',
       '  <label className="rounded-card has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent" />',
@@ -456,7 +516,7 @@ test("stacked focus-visible:ring-* utilities are reported in renderer; neutral o
 test("raw Tailwind color utilities are reported in renderer; Aiden semantic and CSS var utilities are allowed", () => {
   const problems = check({
     "renderer/components/palette.tsx": [
-      'export const P = () => (<>',
+      "export const P = () => (<>",
       '  <div className="bg-white text-primary" />',
       '  <div className="bg-black/10" />',
       '  <div className="bg-zinc-900 text-gray-400" />',

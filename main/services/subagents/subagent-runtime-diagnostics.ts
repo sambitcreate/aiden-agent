@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { redactMultilineCredentialBlocks, sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
+import {
+  redactMultilineCredentialBlocks,
+  sanitizeSubagentText,
+} from "../../../renderer/shared/subagent-safe-text.js";
 import { redactDevLogSecrets } from "../dev-log.js";
 import {
   appendSubagentRuntimeFailureLine,
@@ -69,10 +72,15 @@ export function sanitizeSubagentDiagnosticText(value: string): string {
     const controlSafe = redactMultilineCredentialBlocks(value.replace(ANSI_ESCAPE_PATTERN, ""));
     // Inspect control-bearing lines first so a sensitive line cannot erase
     // unrelated loader evidence. Then retain the full multiline assignment pass.
-    const inspected = controlSafe.split("\n").map((line) =>
-      line.replace(CONTROL_CHARACTER_PATTERN, " ") !== line ? sanitizeSubagentText(line) : line,
-    ).join("\n");
-    const normalized = redactDevLogSecrets(sanitizeSubagentText(inspected).replace(CONTROL_CHARACTER_PATTERN, " "));
+    const inspected = controlSafe
+      .split("\n")
+      .map((line) =>
+        line.replace(CONTROL_CHARACTER_PATTERN, " ") !== line ? sanitizeSubagentText(line) : line,
+      )
+      .join("\n");
+    const normalized = redactDevLogSecrets(
+      sanitizeSubagentText(inspected).replace(CONTROL_CHARACTER_PATTERN, " "),
+    );
     return normalized
       .replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/giu, "[REDACTED URL]")
       .replace(/\bfile:\/\/\/[^\s"'<>]+/giu, "[REDACTED PATH]")

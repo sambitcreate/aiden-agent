@@ -241,21 +241,30 @@ function decide(context: GateContext, action: GateAction): GateDecision {
   const chosenNever = context.mode === "never";
   // In the chosen Never ask, Aiden's own spending hand-off steps aside: the
   // call is treated as an Ask first rule, which that mode answers (step 4).
-  const rule: GateRule | undefined = chosenNever && action.rule?.behavior === "hand_off" && action.rule.spending === true
-    ? { behavior: "ask", locked: action.rule.locked }
-    : action.rule;
+  const rule: GateRule | undefined =
+    chosenNever && action.rule?.behavior === "hand_off" && action.rule.spending === true
+      ? { behavior: "ask", locked: action.rule.locked }
+      : action.rule;
   const needsAnswer =
-    action.consequential === true || rule !== undefined || action.pageRule === "ask" || action.pageRule === "unreadable";
+    action.consequential === true ||
+    rule !== undefined ||
+    action.pageRule === "ask" ||
+    action.pageRule === "unreadable";
   // The person's Mac with no grant covering it: asks, except in the chosen
   // Never ask, which covers every part of the Mac without a grant.
-  const macOpen = action.mac === true && action.granted !== true && action.macGranted !== true && !chosenNever;
+  const macOpen =
+    action.mac === true && action.granted !== true && action.macGranted !== true && !chosenNever;
 
   // 1. Block.
   if (context.hook === "deny") return { outcome: "block", step: "block", reason: "hook" };
   if (action.pageRule === "block") return { outcome: "block", step: "block", reason: "rule" };
   if (action.stale) return { outcome: "block", step: "block", reason: "stale" };
   if (action.declinedInRun) return { outcome: "block", step: "block", reason: "declined" };
-  if (action.consequential && context.surface !== "workspace" && (context.access === "read-only" || context.access === "none")) {
+  if (
+    action.consequential &&
+    context.surface !== "workspace" &&
+    (context.access === "read-only" || context.access === "none")
+  ) {
     // A workspace chat is never offered a tool its access lacks; an ACP agent
     // or a subagent that asks for one is refused.
     return { outcome: "block", step: "block", reason: "no-access" };
@@ -267,7 +276,8 @@ function decide(context: GateContext, action: GateAction): GateDecision {
 
   // 2. Purchases, money, credentials and hand-off rules: the person does it.
   if (rule?.behavior === "hand_off") {
-    if (unwatched || attendance === "bot-message") return { outcome: "block", step: "money", reason: "needs-person" };
+    if (unwatched || attendance === "bot-message")
+      return { outcome: "block", step: "money", reason: "needs-person" };
     return { outcome: "hand-off", step: "money" };
   }
 
@@ -285,7 +295,11 @@ function decide(context: GateContext, action: GateAction): GateDecision {
     if (mode === "never" && (rule === undefined || context.mode !== undefined)) {
       // Legacy Full access never answered a Bot's rule; the chosen Never ask
       // mode does ("Only Block rules apply").
-      return { outcome: "allow", step: "never-ask", via: context.mode === undefined ? "full-access" : "never-ask" };
+      return {
+        outcome: "allow",
+        step: "never-ask",
+        via: context.mode === undefined ? "full-access" : "never-ask",
+      };
     }
     if (context.routineGoAhead && attendance === "routine") {
       return { outcome: "allow", step: "never-ask", via: "routine-go-ahead" };
@@ -302,13 +316,15 @@ function decide(context: GateContext, action: GateAction): GateDecision {
   // 5. A rule asks first.
   if (rule?.behavior === "ask") {
     // Nobody can answer a card a rule made on a call that needed none.
-    if (!action.consequential && unwatched) return { outcome: "block", step: "ask-rule", reason: "unattended-rule" };
+    if (!action.consequential && unwatched)
+      return { outcome: "block", step: "ask-rule", reason: "unattended-rule" };
     return { outcome: "ask", step: "ask-rule", offer: "rule" };
   }
   // The chosen Never ask mode skips a rules-page Ask (step 4 already ran it).
   if (action.pageRule === "ask" && (mode !== "never" || context.mode === undefined)) {
     // As a Bot's own rule: nobody can answer a card on a call that needed none.
-    if (!action.consequential && unwatched) return { outcome: "block", step: "ask-rule", reason: "unattended-rule" };
+    if (!action.consequential && unwatched)
+      return { outcome: "block", step: "ask-rule", reason: "unattended-rule" };
     return { outcome: "ask", step: "ask-rule", offer: "once" };
   }
 
@@ -325,16 +341,23 @@ function decide(context: GateContext, action: GateAction): GateDecision {
   // 7. Always allow: a remembered grant covers it.
   if (action.granted) return { outcome: "allow", step: "always-allow", via: "grant" };
   // An Always-allow rule never reaches the person's Mac; only its grant does.
-  if (action.pageRule === "allow" && !action.mac) return { outcome: "allow", step: "always-allow", via: "rule" };
-  if (action.mac && action.macGranted) return { outcome: "allow", step: "always-allow", via: "grant" };
+  if (action.pageRule === "allow" && !action.mac)
+    return { outcome: "allow", step: "always-allow", via: "rule" };
+  if (action.mac && action.macGranted)
+    return { outcome: "allow", step: "always-allow", via: "grant" };
   if (action.consequential && action.rememberable) {
-    if (context.hook === "allow") return { outcome: "allow", step: "always-allow", via: "hook-allow" };
-    if (action.remembered === undefined) return { outcome: "lookup", step: "always-allow", lookup: "remembered" };
-    if (action.remembered !== "none") return { outcome: "allow", step: "always-allow", via: "remembered" };
+    if (context.hook === "allow")
+      return { outcome: "allow", step: "always-allow", via: "hook-allow" };
+    if (action.remembered === undefined)
+      return { outcome: "lookup", step: "always-allow", lookup: "remembered" };
+    if (action.remembered !== "none")
+      return { outcome: "allow", step: "always-allow", via: "remembered" };
   }
   if (action.consequential && action.allowListAvailable) {
-    if (action.allowList === undefined) return { outcome: "lookup", step: "always-allow", lookup: "allow-list" };
-    if (action.allowList === "match") return { outcome: "allow", step: "always-allow", via: "allow-list" };
+    if (action.allowList === undefined)
+      return { outcome: "lookup", step: "always-allow", lookup: "allow-list" };
+    if (action.allowList === "match")
+      return { outcome: "allow", step: "always-allow", via: "allow-list" };
   }
 
   // 8. Consequential: the Mac always asks; the rest is judged in Auto.
@@ -346,7 +369,14 @@ function decide(context: GateContext, action: GateAction): GateDecision {
     return {
       outcome: "ask",
       step: "consequential",
-      offer: action.mac && action.macClass ? "mac" : action.rememberable ? "workspace-scopes" : action.allowListAvailable ? "bot-remember" : "once",
+      offer:
+        action.mac && action.macClass
+          ? "mac"
+          : action.rememberable
+            ? "workspace-scopes"
+            : action.allowListAvailable
+              ? "bot-remember"
+              : "once",
     };
   }
   if (action.newDestination && macOpen) {

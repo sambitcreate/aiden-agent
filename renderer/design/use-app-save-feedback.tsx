@@ -76,7 +76,10 @@ export function resetSaveWatchNoticesForTests(): void {
  * restart): its notice is dropped. A status that hasn't caught up yet (no
  * status, an older `since`, still starting) waits.
  */
-function watchOffVerdict(off: DesignAppSaveWatchOff, apps: readonly DesignAppStatus[] | undefined): "show" | "drop" | "wait" {
+function watchOffVerdict(
+  off: DesignAppSaveWatchOff,
+  apps: readonly DesignAppStatus[] | undefined,
+): "show" | "drop" | "wait" {
   const app = apps?.find((entry) => entry.appRoot === off.appRoot);
   if (!app) return "wait";
   if (app.since > off.since) return "drop";
@@ -89,9 +92,12 @@ function showSaveWatchOff(off: DesignAppSaveWatchOff): void {
   if (shownWatchOff.has(key)) return;
   shownWatchOff.add(key);
   const app = off.appRoot === "." ? "this app" : off.appRoot;
-  toast.info(`Save updates are off for ${app}: Aiden couldn't watch its files. Restart the app to turn them back on.`, {
-    id: `design-app-save-watch-off:${off.workspaceId}:${off.appRoot}`,
-  });
+  toast.info(
+    `Save updates are off for ${app}: Aiden couldn't watch its files. Restart the app to turn them back on.`,
+    {
+      id: `design-app-save-watch-off:${off.workspaceId}:${off.appRoot}`,
+    },
+  );
 }
 
 /** Toast id for a workspace's app-save feedback notice, so page actions (e.g. Adopt) can clear a stale one before showing Undo. */
@@ -108,7 +114,8 @@ function SavedToast({ saved, frames }: { saved: DesignAppSaved; frames: number }
       </span>
     );
   }
-  if (saved.own) return <span>{`${plural(saved.own.count, "file", "files")} saved · ${updated} updated`}</span>;
+  if (saved.own)
+    return <span>{`${plural(saved.own.count, "file", "files")} saved · ${updated} updated`}</span>;
   return <span>{`Updated ${updated}`}</span>;
 }
 
@@ -146,7 +153,9 @@ export function useAppSaveFeedback(input: {
       // An error that came after the frame's signal still keeps it out (S170).
       const counted = save.counted.filter((frameId) => {
         const feedback = frameFeedback(frameId);
-        const failed = feedback.error !== null || (feedback.lastErrorAt !== null && feedback.lastErrorAt >= save.from);
+        const failed =
+          feedback.error !== null ||
+          (feedback.lastErrorAt !== null && feedback.lastErrorAt >= save.from);
         if (failed) clearFrameUpdated(frameId);
         return !failed;
       });
@@ -155,7 +164,8 @@ export function useAppSaveFeedback(input: {
       // save's 5 s window (e.g. from writing direction files right before Adopt) picks up the action's HMR.
       const suppressed =
         pageActionWrote(save.saved.workspaceId, save.saved.appRoot, save.at) ||
-        (save.countedAt !== null && pageActionWrote(save.saved.workspaceId, save.saved.appRoot, save.countedAt)) ||
+        (save.countedAt !== null &&
+          pageActionWrote(save.saved.workspaceId, save.saved.appRoot, save.countedAt)) ||
         pageActionWrote(save.saved.workspaceId, save.saved.appRoot, clock());
       if (suppressed) return;
       toast(<SavedToast saved={save.saved} frames={counted.length} />, {
@@ -201,7 +211,17 @@ export function useAppSaveFeedback(input: {
           .map((frame) => frame.id),
       );
       if (frames.size === 0) return;
-      const save: Save = { frames, at, from: at - lookBack, until: at + APP_SAVE_WINDOW_MS, counted: [], countedAt: null, saved, toast: null, done: null };
+      const save: Save = {
+        frames,
+        at,
+        from: at - lookBack,
+        until: at + APP_SAVE_WINDOW_MS,
+        counted: [],
+        countedAt: null,
+        saved,
+        toast: null,
+        done: null,
+      };
       saves.add(save);
       // The save stays until its frames' replies are in, and its toast, if one is waiting, has shown.
       save.done = setTimeout(() => {
@@ -217,7 +237,11 @@ export function useAppSaveFeedback(input: {
         if (save.counted.includes(frameId)) continue;
         requests += 1;
         const requestId = `save-${requests}-${Math.random().toString(36).slice(2, 10)}`;
-        void requestFromFrame(frameId, { type: "expect-update", requestId, sinceMs: lookBack }, EXPECT_TIMEOUT_MS).then((reply) => {
+        void requestFromFrame(
+          frameId,
+          { type: "expect-update", requestId, sinceMs: lookBack },
+          EXPECT_TIMEOUT_MS,
+        ).then((reply) => {
           if (!saves.has(save) || !reply || reply.type !== "settled" || !reply.changed) return;
           // The bridge answers a page that never went quiet at its own 5 s (S153), which
           // reaches here just after the window: the answer is about the window, so it counts at its end.
@@ -285,7 +309,9 @@ export function useForgetRemovedFrames(chatId: string, frames: readonly DesignFr
   const previous = React.useRef<{ chatId: string; ids: ReadonlySet<string> } | null>(null);
   React.useEffect(() => {
     const ids = new Set(
-      frames.filter((frame) => frame.kind === "app" || frame.kind === "component").map((frame) => frame.id),
+      frames
+        .filter((frame) => frame.kind === "app" || frame.kind === "component")
+        .map((frame) => frame.id),
     );
     const last = previous.current;
     previous.current = { chatId, ids };

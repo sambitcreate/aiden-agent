@@ -23,10 +23,7 @@ import {
   type CustomSubagentEntry,
   type ResolvedApprovedCustomSubagent,
 } from "./agent-discovery.js";
-import {
-  SUBAGENT_AGENTS_TRUST_FILENAME,
-  SubagentAgentTrustStore,
-} from "./agent-trust-store.js";
+import { SUBAGENT_AGENTS_TRUST_FILENAME, SubagentAgentTrustStore } from "./agent-trust-store.js";
 import { subagentCustomAgentsEnabled } from "./feature-flag.js";
 
 export interface SubagentAgentsWorkspaceRef {
@@ -219,7 +216,8 @@ export function createSubagentAgentsService(
       await ensureLoaded();
       if (trustStore.hasReadError) {
         throw new Error(
-          lastLoadError ?? "Custom agent trust store could not be loaded; repair it before approving.",
+          lastLoadError ??
+            "Custom agent trust store could not be loaded; repair it before approving.",
         );
       }
       let workspaceRoot: string | undefined;
@@ -245,7 +243,8 @@ export function createSubagentAgentsService(
       await ensureLoaded();
       if (trustStore.hasReadError) {
         throw new Error(
-          lastLoadError ?? "Custom agent trust store could not be loaded; repair it before revoking.",
+          lastLoadError ??
+            "Custom agent trust store could not be loaded; repair it before revoking.",
         );
       }
       let canonicalRoot: string;

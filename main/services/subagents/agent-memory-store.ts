@@ -122,7 +122,8 @@ async function readSmallRegularFileNoFollow(
   maxBytes: number,
 ): Promise<string | undefined> {
   const flags =
-    fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
   let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(filePath, flags);
@@ -213,9 +214,7 @@ export async function resolveCanonicalMainRepoRoot(
       MAX_GIT_POINTER_BYTES,
     );
     if (!commonDirText) return canonicalRoot;
-    const resolvedCommonDir = await fs.realpath(
-      path.resolve(resolvedGitDir, commonDirText.trim()),
-    );
+    const resolvedCommonDir = await fs.realpath(path.resolve(resolvedGitDir, commonDirText.trim()));
     const commonDirStat = await fs.stat(resolvedCommonDir);
     if (!commonDirStat.isDirectory() || path.basename(resolvedCommonDir) !== ".git") {
       return canonicalRoot;
@@ -273,7 +272,10 @@ export async function assertNoSymlinkSegments(baseDir: string, targetPath: strin
   const rel = path.relative(resolvedBase, resolvedTarget);
   const parts = rel ? rel.split(path.sep).filter(Boolean) : [];
   let cursor = resolvedBase;
-  for (const checkPath of [resolvedBase, ...parts.map((part) => (cursor = path.join(cursor, part)))]) {
+  for (const checkPath of [
+    resolvedBase,
+    ...parts.map((part) => (cursor = path.join(cursor, part))),
+  ]) {
     try {
       const stat = await fs.lstat(checkPath);
       if (stat.isSymbolicLink()) {
@@ -332,7 +334,12 @@ function checkBounds(texts: readonly string[]): string | null {
 
 type RawSubagentMemoryFile =
   | { readonly kind: "missing" }
-  | { readonly kind: "ok"; readonly content: string; readonly bytes: Buffer; readonly mtimeMs: number }
+  | {
+      readonly kind: "ok";
+      readonly content: string;
+      readonly bytes: Buffer;
+      readonly mtimeMs: number;
+    }
   | { readonly kind: "unreadable"; readonly reason: string };
 
 async function readBoundedMemoryFile(
@@ -348,7 +355,8 @@ async function readBoundedMemoryFile(
     };
   }
   const flags =
-    fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
   let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(filePath, flags);
@@ -772,7 +780,9 @@ export function createSubagentMemoryStore(
           ok: true,
           changed: existed,
           view: subagentMemoryView(nextLoaded, enabled),
-          ...(loaded.readable && loaded.texts.length > 0 ? { previousTexts: [...loaded.texts] } : {}),
+          ...(loaded.readable && loaded.texts.length > 0
+            ? { previousTexts: [...loaded.texts] }
+            : {}),
         };
       }
 

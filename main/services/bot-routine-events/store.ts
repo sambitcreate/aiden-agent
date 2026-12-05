@@ -15,10 +15,16 @@ import {
 import { botIdFromDirectoryName } from "../bot-runtime/harness-host.js";
 import { botSessionDirectory, createKeyedSerial } from "../bot-routine-notes.js";
 import { writeJsonAtomic, type DurableFsIo } from "../durable-fs.js";
-import { parseConnectorPrivate, parseConnectorBaseline, ConnectorWatchStorageError, type BotConnectorWatchPrivate, type BotConnectorWatchBinding, type BotConnectorWatchBaseline } from "./connector-types.js";
+import {
+  parseConnectorPrivate,
+  parseConnectorBaseline,
+  ConnectorWatchStorageError,
+  type BotConnectorWatchPrivate,
+  type BotConnectorWatchBinding,
+  type BotConnectorWatchBaseline,
+} from "./connector-types.js";
 import type { BotUrlWatchAuthority } from "./url-watch-authority.js";
 import type { BotConnectorWatchCondition } from "../../../renderer/shared/bot-connector-watches.js";
-
 
 export const BOT_EVENT_ROUTINES_FILE = "event-routines.json";
 export const BOT_EVENT_ROUTINES_MAX = 16;
@@ -69,16 +75,38 @@ export interface BotEventExecutionSnapshot {
   choiceHash?: string;
 }
 
-function executionSnapshot(value: unknown, connector?: BotConnectorWatchPrivate): BotEventExecutionSnapshot | undefined {
+function executionSnapshot(
+  value: unknown,
+  connector?: BotConnectorWatchPrivate,
+): BotEventExecutionSnapshot | undefined {
   if (value === undefined) return undefined;
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ConnectorWatchStorageError();
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new ConnectorWatchStorageError();
   const row = value as Record<string, unknown>;
-  if (typeof row.name !== "string" || typeof row.prompt !== "string" || typeof row.createdAt !== "number" || !Number.isSafeInteger(row.createdAt) || typeof row.updatedAt !== "number" || !Number.isSafeInteger(row.updatedAt) ||
-    row.choiceHash !== undefined && (typeof row.choiceHash !== "string" || !/^[a-f0-9]{64}$/u.test(row.choiceHash))) throw new ConnectorWatchStorageError();
+  if (
+    typeof row.name !== "string" ||
+    typeof row.prompt !== "string" ||
+    typeof row.createdAt !== "number" ||
+    !Number.isSafeInteger(row.createdAt) ||
+    typeof row.updatedAt !== "number" ||
+    !Number.isSafeInteger(row.updatedAt) ||
+    (row.choiceHash !== undefined &&
+      (typeof row.choiceHash !== "string" || !/^[a-f0-9]{64}$/u.test(row.choiceHash)))
+  )
+    throw new ConnectorWatchStorageError();
   const clean = cleanInput({ name: row.name, prompt: row.prompt, trigger: row.trigger });
-  const conditioned = row.condition === undefined ? undefined : connector && parseConnectorPrivate({ ...connector, condition: row.condition });
+  const conditioned =
+    row.condition === undefined
+      ? undefined
+      : connector && parseConnectorPrivate({ ...connector, condition: row.condition });
   if (row.condition !== undefined && !conditioned) throw new ConnectorWatchStorageError();
-  return { ...clean, createdAt: row.createdAt, updatedAt: row.updatedAt, ...(conditioned ? { condition: structuredClone(conditioned.condition) } : {}), ...(row.choiceHash === undefined ? {} : { choiceHash: row.choiceHash as string }) };
+  return {
+    ...clean,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    ...(conditioned ? { condition: structuredClone(conditioned.condition) } : {}),
+    ...(row.choiceHash === undefined ? {} : { choiceHash: row.choiceHash as string }),
+  };
 }
 
 export interface BotEventRoutine {
@@ -133,45 +161,109 @@ export interface BotWatchState {
 }
 
 export const BOT_WATCH_SNAPSHOT_CHARS = 16_000;
-const WATCH_RESULTS: ReadonlySet<string> = new Set<BotWatchResult>(["baseline", "no_change", "changed", "error"]);
+const WATCH_RESULTS: ReadonlySet<string> = new Set<BotWatchResult>([
+  "baseline",
+  "no_change",
+  "changed",
+  "error",
+]);
 
 function watchPending(value: unknown): BotWatchState["pending"] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const { eventId, payload, revision, nextAttemptAt } = value as Record<string, unknown>;
   if (typeof eventId !== "string" || !/^[a-f0-9]{24}-[a-z0-9]+$/u.test(eventId)) return undefined;
-  if (typeof payload !== "string" || payload.length > BOT_ROUTINE_EVENT_LIMITS.payloadChars * 2 ||
-    [...payload].length > BOT_ROUTINE_EVENT_LIMITS.payloadChars) return undefined;
-  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
-    typeof nextAttemptAt !== "number" || !Number.isSafeInteger(nextAttemptAt) || nextAttemptAt < 0) return undefined;
+  if (
+    typeof payload !== "string" ||
+    payload.length > BOT_ROUTINE_EVENT_LIMITS.payloadChars * 2 ||
+    [...payload].length > BOT_ROUTINE_EVENT_LIMITS.payloadChars
+  )
+    return undefined;
+  if (
+    typeof revision !== "number" ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0 ||
+    typeof nextAttemptAt !== "number" ||
+    !Number.isSafeInteger(nextAttemptAt) ||
+    nextAttemptAt < 0
+  )
+    return undefined;
   return { eventId, payload, revision, nextAttemptAt };
 }
 
-function parseWatchState(value: unknown,binding?:BotConnectorWatchBinding): BotWatchState {
-  if (!value || typeof value !== "object" || Array.isArray(value)) { if(binding && value !== undefined)throw new ConnectorWatchStorageError(); return { failures: 0 }; }
+function parseWatchState(value: unknown, binding?: BotConnectorWatchBinding): BotWatchState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    if (binding && value !== undefined) throw new ConnectorWatchStorageError();
+    return { failures: 0 };
+  }
   const record = value as Record<string, unknown>;
   const pending = watchPending(record.pending);
-  const connectorBaseline = parseConnectorBaseline(record.connectorBaseline,binding);
-  if(binding){
-    const known=["pending","connectorBaseline","connectorItemCount","hash","snapshot","sameSince","lastCheckAt","nextCheckAt","lastResult","failures","lastError","unsettledFailure"];
-    if(Object.keys(record).some(key=>!known.includes(key)) || record.pending!==undefined&&!pending || record.hash!==undefined&&(typeof record.hash!=="string"||!/^[a-f0-9]{64}$/u.test(record.hash)||!connectorBaseline)
-      || record.connectorItemCount!==undefined&&(!Number.isSafeInteger(record.connectorItemCount)||(record.connectorItemCount as number)<0)
-      || ["sameSince","lastCheckAt","nextCheckAt"].some(key=>record[key]!==undefined&&(!Number.isSafeInteger(record[key])||(record[key] as number)<0))
-      || record.failures!==undefined&&(!Number.isSafeInteger(record.failures)||(record.failures as number)<0)
-      || record.lastResult!==undefined&&!WATCH_RESULTS.has(record.lastResult as BotWatchResult))throw new ConnectorWatchStorageError();
+  const connectorBaseline = parseConnectorBaseline(record.connectorBaseline, binding);
+  if (binding) {
+    const known = [
+      "pending",
+      "connectorBaseline",
+      "connectorItemCount",
+      "hash",
+      "snapshot",
+      "sameSince",
+      "lastCheckAt",
+      "nextCheckAt",
+      "lastResult",
+      "failures",
+      "lastError",
+      "unsettledFailure",
+    ];
+    if (
+      Object.keys(record).some((key) => !known.includes(key)) ||
+      (record.pending !== undefined && !pending) ||
+      (record.hash !== undefined &&
+        (typeof record.hash !== "string" ||
+          !/^[a-f0-9]{64}$/u.test(record.hash) ||
+          !connectorBaseline)) ||
+      (record.connectorItemCount !== undefined &&
+        (!Number.isSafeInteger(record.connectorItemCount) ||
+          (record.connectorItemCount as number) < 0)) ||
+      ["sameSince", "lastCheckAt", "nextCheckAt"].some(
+        (key) =>
+          record[key] !== undefined &&
+          (!Number.isSafeInteger(record[key]) || (record[key] as number) < 0),
+      ) ||
+      (record.failures !== undefined &&
+        (!Number.isSafeInteger(record.failures) || (record.failures as number) < 0)) ||
+      (record.lastResult !== undefined && !WATCH_RESULTS.has(record.lastResult as BotWatchResult))
+    )
+      throw new ConnectorWatchStorageError();
   }
 
-  const time = (key: string) => typeof record[key] === "number" && Number.isFinite(record[key]) ? { [key]: record[key] as number } : {};
+  const time = (key: string) =>
+    typeof record[key] === "number" && Number.isFinite(record[key])
+      ? { [key]: record[key] as number }
+      : {};
   return {
     ...(pending ? { pending } : {}),
     ...(connectorBaseline ? { connectorBaseline } : {}),
-    ...(Number.isSafeInteger(record.connectorItemCount) && (record.connectorItemCount as number) >= 0 ? { connectorItemCount: record.connectorItemCount as number } : {}),
-    ...(typeof record.hash === "string" && /^[a-f0-9]{64}$/u.test(record.hash) ? { hash: record.hash } : {}),
-    ...(typeof record.snapshot === "string" ? { snapshot: record.snapshot.slice(0, BOT_WATCH_SNAPSHOT_CHARS) } : {}),
+    ...(Number.isSafeInteger(record.connectorItemCount) &&
+    (record.connectorItemCount as number) >= 0
+      ? { connectorItemCount: record.connectorItemCount as number }
+      : {}),
+    ...(typeof record.hash === "string" && /^[a-f0-9]{64}$/u.test(record.hash)
+      ? { hash: record.hash }
+      : {}),
+    ...(typeof record.snapshot === "string"
+      ? { snapshot: record.snapshot.slice(0, BOT_WATCH_SNAPSHOT_CHARS) }
+      : {}),
     ...time("sameSince"),
     ...time("lastCheckAt"),
     ...time("nextCheckAt"),
-    ...(typeof record.lastResult === "string" && WATCH_RESULTS.has(record.lastResult) ? { lastResult: record.lastResult as BotWatchResult } : {}),
-    failures: typeof record.failures === "number" && Number.isInteger(record.failures) && record.failures >= 0 ? record.failures : 0,
+    ...(typeof record.lastResult === "string" && WATCH_RESULTS.has(record.lastResult)
+      ? { lastResult: record.lastResult as BotWatchResult }
+      : {}),
+    failures:
+      typeof record.failures === "number" &&
+      Number.isInteger(record.failures) &&
+      record.failures >= 0
+        ? record.failures
+        : 0,
     ...(typeof record.lastError === "string" ? { lastError: record.lastError.slice(0, 200) } : {}),
     ...(record.unsettledFailure === true ? { unsettledFailure: true as const } : {}),
   };
@@ -185,7 +277,10 @@ function freshWatch(at: number): BotWatchState {
 export const BOT_EVENT_RUNNING_MAX = 4;
 
 export type { BotEventRoutineView } from "../../../renderer/shared/bot-event-routines.js";
-import type { BotEventRoutineView, BotWatchResult } from "../../../renderer/shared/bot-event-routines.js";
+import type {
+  BotEventRoutineView,
+  BotWatchResult,
+} from "../../../renderer/shared/bot-event-routines.js";
 
 export function viewOf(routine: BotEventRoutine): BotEventRoutineView {
   return {
@@ -196,12 +291,22 @@ export function viewOf(routine: BotEventRoutine): BotEventRoutineView {
     trigger: routine.trigger,
     enabled: routine.enabled,
     ...(routine.lastRunAt !== undefined ? { lastRunAt: routine.lastRunAt } : {}),
-    ...(routine.trigger.kind === "watch" && routine.watch ? { watch: watchView(routine.watch) } : {}),
+    ...(routine.trigger.kind === "watch" && routine.watch
+      ? { watch: watchView(routine.watch) }
+      : {}),
   };
 }
 
 function watchView(state: BotWatchState): NonNullable<BotEventRoutineView["watch"]> {
-  const { hash: _hash, snapshot: _snapshot, unsettledFailure: _unsettled, pending: _pending, connectorBaseline: _baseline, connectorItemCount: _count, ...shown } = state;
+  const {
+    hash: _hash,
+    snapshot: _snapshot,
+    unsettledFailure: _unsettled,
+    pending: _pending,
+    connectorBaseline: _baseline,
+    connectorItemCount: _count,
+    ...shown
+  } = state;
   return shown;
 }
 
@@ -246,9 +351,11 @@ function stripUntrustedPersistedFalse(value: unknown): unknown {
 function parseRoutine(value: unknown, botId: string): BotEventRoutine | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
-  if (record.botId !== botId || typeof record.id !== "string" || typeof record.name !== "string") return undefined;
+  if (record.botId !== botId || typeof record.id !== "string" || typeof record.name !== "string")
+    return undefined;
   if (typeof record.prompt !== "string" || typeof record.enabled !== "boolean") return undefined;
-  if (typeof record.createdAt !== "number" || typeof record.updatedAt !== "number") return undefined;
+  if (typeof record.createdAt !== "number" || typeof record.updatedAt !== "number")
+    return undefined;
   let trigger: BotRoutineTrigger;
   try {
     trigger = parseBotRoutineTrigger(stripUntrustedPersistedFalse(record.trigger));
@@ -263,25 +370,81 @@ function parseRoutine(value: unknown, botId: string): BotEventRoutine | undefine
     trigger = { ...trigger, agentProposed: true };
   }
   const connector = parseConnectorPrivate(record.connector);
-  if (trigger.kind === "watch" && trigger.source.type === "connector" && (!connector || trigger.source.watchId !== record.id)) throw new ConnectorWatchStorageError();
-  if (trigger.kind === "webhook" && (typeof record.tokenHash !== "string" || !/^[a-f0-9]{64}$/u.test(record.tokenHash))) return undefined;
+  if (
+    trigger.kind === "watch" &&
+    trigger.source.type === "connector" &&
+    (!connector || trigger.source.watchId !== record.id)
+  )
+    throw new ConnectorWatchStorageError();
+  if (
+    trigger.kind === "webhook" &&
+    (typeof record.tokenHash !== "string" || !/^[a-f0-9]{64}$/u.test(record.tokenHash))
+  )
+    return undefined;
   const seen = Array.isArray(record.seenEventIds)
-    ? record.seenEventIds.filter((id): id is string => typeof id === "string").slice(-BOT_ROUTINE_EVENT_LIMITS.seenIds)
+    ? record.seenEventIds
+        .filter((id): id is string => typeof id === "string")
+        .slice(-BOT_ROUTINE_EVENT_LIMITS.seenIds)
     : [];
-  const day = record.day && typeof record.day === "object" ? record.day as { key?: unknown; count?: unknown } : undefined;
-  const held = record.held && typeof record.held === "object" ? record.held as { eventId?: unknown; payload?: unknown; at?: unknown; watchRevision?: unknown } : undefined;
+  const day =
+    record.day && typeof record.day === "object"
+      ? (record.day as { key?: unknown; count?: unknown })
+      : undefined;
+  const held =
+    record.held && typeof record.held === "object"
+      ? (record.held as {
+          eventId?: unknown;
+          payload?: unknown;
+          at?: unknown;
+          watchRevision?: unknown;
+        })
+      : undefined;
   const running = Array.isArray(record.running)
-    ? (record.running as Array<{ eventId?: unknown; payload?: unknown; at?: unknown; watchRevision?: unknown; claimPending?: unknown; execution?: unknown } | null>)
-      .filter((entry): entry is { eventId: string; payload: string; at: number; watchRevision?: unknown; claimPending?: unknown; execution?: unknown } =>
-        !!entry && typeof entry.eventId === "string" && typeof entry.payload === "string" && typeof entry.at === "number")
-      .slice(-BOT_EVENT_RUNNING_MAX)
-      .map(({ eventId, payload, at, watchRevision, claimPending, execution }) => {
-        const snapshot = executionSnapshot(execution, connector);
-        if (claimPending !== undefined && claimPending !== true || claimPending && !snapshot?.choiceHash) throw new ConnectorWatchStorageError();
-        return { eventId, payload, at,
-          ...(typeof watchRevision === "number" && Number.isSafeInteger(watchRevision) ? { watchRevision } : {}),
-          ...(claimPending === true ? { claimPending: true as const } : {}), ...(snapshot ? { execution: snapshot } : {}) };
-      })
+    ? (
+        record.running as Array<{
+          eventId?: unknown;
+          payload?: unknown;
+          at?: unknown;
+          watchRevision?: unknown;
+          claimPending?: unknown;
+          execution?: unknown;
+        } | null>
+      )
+        .filter(
+          (
+            entry,
+          ): entry is {
+            eventId: string;
+            payload: string;
+            at: number;
+            watchRevision?: unknown;
+            claimPending?: unknown;
+            execution?: unknown;
+          } =>
+            !!entry &&
+            typeof entry.eventId === "string" &&
+            typeof entry.payload === "string" &&
+            typeof entry.at === "number",
+        )
+        .slice(-BOT_EVENT_RUNNING_MAX)
+        .map(({ eventId, payload, at, watchRevision, claimPending, execution }) => {
+          const snapshot = executionSnapshot(execution, connector);
+          if (
+            (claimPending !== undefined && claimPending !== true) ||
+            (claimPending && !snapshot?.choiceHash)
+          )
+            throw new ConnectorWatchStorageError();
+          return {
+            eventId,
+            payload,
+            at,
+            ...(typeof watchRevision === "number" && Number.isSafeInteger(watchRevision)
+              ? { watchRevision }
+              : {}),
+            ...(claimPending === true ? { claimPending: true as const } : {}),
+            ...(snapshot ? { execution: snapshot } : {}),
+          };
+        })
     : [];
   return {
     id: record.id,
@@ -293,17 +456,34 @@ function parseRoutine(value: unknown, botId: string): BotEventRoutine | undefine
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     ...(trigger.kind === "webhook" ? { tokenHash: record.tokenHash as string } : {}),
-    ...(typeof record.sourceProposalId === "string" ? { sourceProposalId: record.sourceProposalId } : {}),
+    ...(typeof record.sourceProposalId === "string"
+      ? { sourceProposalId: record.sourceProposalId }
+      : {}),
     ...(connector ? { connector } : {}),
     seenEventIds: seen,
     ...(typeof record.lastRunAt === "number" ? { lastRunAt: record.lastRunAt } : {}),
-    ...(day && typeof day.key === "string" && typeof day.count === "number" ? { day: { key: day.key, count: day.count } } : {}),
-    ...(held && typeof held.eventId === "string" && typeof held.payload === "string" && typeof held.at === "number"
-      ? { held: { eventId: held.eventId, payload: held.payload, at: held.at,
-        ...(typeof held.watchRevision === "number" && Number.isSafeInteger(held.watchRevision) ? { watchRevision: held.watchRevision } : {}) } }
+    ...(day && typeof day.key === "string" && typeof day.count === "number"
+      ? { day: { key: day.key, count: day.count } }
+      : {}),
+    ...(held &&
+    typeof held.eventId === "string" &&
+    typeof held.payload === "string" &&
+    typeof held.at === "number"
+      ? {
+          held: {
+            eventId: held.eventId,
+            payload: held.payload,
+            at: held.at,
+            ...(typeof held.watchRevision === "number" && Number.isSafeInteger(held.watchRevision)
+              ? { watchRevision: held.watchRevision }
+              : {}),
+          },
+        }
       : {}),
     ...(running.length ? { running } : {}),
-    ...(trigger.kind === "watch" ? { watch: parseWatchState(record.watch,connector?.binding) } : {}),
+    ...(trigger.kind === "watch"
+      ? { watch: parseWatchState(record.watch, connector?.binding) }
+      : {}),
   };
 }
 
@@ -339,10 +519,15 @@ export interface BotEventRoutineCreateInput extends BotEventRoutineInput {
   sourceProposalId?: string;
 }
 
-function cleanInput(input: BotEventRoutineInput): { name: string; prompt: string; trigger: BotRoutineTrigger } {
+function cleanInput(input: BotEventRoutineInput): {
+  name: string;
+  prompt: string;
+  trigger: BotRoutineTrigger;
+} {
   const name = input.name.trim();
   const prompt = input.prompt.trim();
-  if (!name || [...name].length > 120) throw new Error("Give the routine a name of at most 120 characters.");
+  if (!name || [...name].length > 120)
+    throw new Error("Give the routine a name of at most 120 characters.");
   if (!prompt || prompt.length > 32 * 1024) throw new Error("Say what the routine should do.");
   return { name, prompt, trigger: parseBotRoutineTrigger(input.trigger) };
 }
@@ -355,7 +540,13 @@ type WatchTrigger = Extract<BotRoutineTrigger, { kind: "watch" }>;
  * checks soon while keeping any saved baseline; a new interval moves the next
  * check; turning it back on clears the failure count and checks soon.
  */
-function nextWatchState(state: BotWatchState, before: WatchTrigger, after: WatchTrigger, reenabled: boolean, at: number): BotWatchState {
+function nextWatchState(
+  state: BotWatchState,
+  before: WatchTrigger,
+  after: WatchTrigger,
+  reenabled: boolean,
+  at: number,
+): BotWatchState {
   if (JSON.stringify(before.source) !== JSON.stringify(after.source)) {
     const unsettled = state.unsettledFailure || state.failures > 0 || state.lastResult === "error";
     return { ...freshWatch(at), ...(unsettled ? { unsettledFailure: true as const } : {}) };
@@ -382,7 +573,10 @@ function nextWatchState(state: BotWatchState, before: WatchTrigger, after: Watch
   return next;
 }
 
-export interface BotEventPublicationGuard { beforePublish?():Promise<void>; assertCurrent():void }
+export interface BotEventPublicationGuard {
+  beforePublish?(): Promise<void>;
+  assertCurrent(): void;
+}
 export function createBotEventRoutineStore(options: {
   profileDir(): string;
   now?(): number;
@@ -398,21 +592,26 @@ export function createBotEventRoutineStore(options: {
 }) {
   const now = options.now ?? Date.now;
   const serial = createKeyedSerial();
-  const fileOf = (botId: string) => path.join(botSessionDirectory(options.profileDir(), botId), BOT_EVENT_ROUTINES_FILE);
+  const fileOf = (botId: string) =>
+    path.join(botSessionDirectory(options.profileDir(), botId), BOT_EVENT_ROUTINES_FILE);
 
   async function load(botId: string): Promise<BotEventRoutine[]> {
     let routines: BotEventRoutine[];
     try {
       const parsed = JSON.parse(await fs.readFile(fileOf(botId), "utf8")) as unknown;
-      if(!Array.isArray(parsed))throw new ConnectorWatchStorageError();
-      routines = parsed.map((item)=>parseRoutine(item,botId)).filter((item):item is BotEventRoutine=>item!==undefined);
-    } catch(error) {
-      if((error as NodeJS.ErrnoException).code==="ENOENT")return [];
-      throw error instanceof ConnectorWatchStorageError?error:new ConnectorWatchStorageError();
+      if (!Array.isArray(parsed)) throw new ConnectorWatchStorageError();
+      routines = parsed
+        .map((item) => parseRoutine(item, botId))
+        .filter((item): item is BotEventRoutine => item !== undefined);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error instanceof ConnectorWatchStorageError ? error : new ConnectorWatchStorageError();
     }
     if (
       !options.urlWatchAuthority ||
-      !routines.some((routine) => routine.trigger.kind === "watch" && routine.trigger.source.type === "url")
+      !routines.some(
+        (routine) => routine.trigger.kind === "watch" && routine.trigger.source.type === "url",
+      )
     ) {
       return routines;
     }
@@ -429,9 +628,18 @@ export function createBotEventRoutineStore(options: {
     });
   }
 
-  async function save(botId: string, routines: BotEventRoutine[], guard?:BotEventPublicationGuard): Promise<void> {
+  async function save(
+    botId: string,
+    routines: BotEventRoutine[],
+    guard?: BotEventPublicationGuard,
+  ): Promise<void> {
     guard?.assertCurrent();
-    await writeJsonAtomic(fileOf(botId), routines, { mode: 0o600, mkdirMode: 0o700, ...guard, io:options.io });
+    await writeJsonAtomic(fileOf(botId), routines, {
+      mode: 0o600,
+      mkdirMode: 0o700,
+      ...guard,
+      io: options.io,
+    });
   }
 
   async function botIds(): Promise<string[]> {
@@ -461,7 +669,12 @@ export function createBotEventRoutineStore(options: {
      * its hash is stored. Creating from a suggestion that already made one
      * returns that routine, with no new token.
      */
-    create(botId: string, input: BotEventRoutineCreateInput, validate?: (routines: readonly BotEventRoutine[]) => void, guard?:BotEventPublicationGuard): Promise<{ routine: BotEventRoutine; token?: string }> {
+    create(
+      botId: string,
+      input: BotEventRoutineCreateInput,
+      validate?: (routines: readonly BotEventRoutine[]) => void,
+      guard?: BotEventPublicationGuard,
+    ): Promise<{ routine: BotEventRoutine; token?: string }> {
       return serial(botId, async () => {
         const clean = cleanInput(input);
         const isBotProposedUrl =
@@ -471,16 +684,33 @@ export function createBotEventRoutineStore(options: {
         const trigger: BotRoutineTrigger = isBotProposedUrl
           ? { ...(clean.trigger as WatchTrigger), agentProposed: true }
           : clean.trigger;
-        if (trigger.kind === "watch" && trigger.source.type === "connector" && (!input.connector || input.id !== trigger.source.watchId)) throw new Error("A connector watch requires an approved host binding.");
-        const routines = (await load(botId)).filter((routine) => routine.connector?.deletedAt === undefined || routine.connector.deletedAt >= now() - 86_400_000);
-        if (routines.filter((routine) => routine.connector?.deletedAt !== undefined).length >= 128) throw new Error("Too many recent deleted connector watches. Try again tomorrow.");
-        const identified = input.id ? routines.find((routine) => routine.id === input.id) : undefined;
-        if (identified) return { routine: identified };
-        const existing = input.sourceProposalId !== undefined
-          ? routines.find((routine) => routine.sourceProposalId === input.sourceProposalId)
+        if (
+          trigger.kind === "watch" &&
+          trigger.source.type === "connector" &&
+          (!input.connector || input.id !== trigger.source.watchId)
+        )
+          throw new Error("A connector watch requires an approved host binding.");
+        const routines = (await load(botId)).filter(
+          (routine) =>
+            routine.connector?.deletedAt === undefined ||
+            routine.connector.deletedAt >= now() - 86_400_000,
+        );
+        if (routines.filter((routine) => routine.connector?.deletedAt !== undefined).length >= 128)
+          throw new Error("Too many recent deleted connector watches. Try again tomorrow.");
+        const identified = input.id
+          ? routines.find((routine) => routine.id === input.id)
           : undefined;
+        if (identified) return { routine: identified };
+        const existing =
+          input.sourceProposalId !== undefined
+            ? routines.find((routine) => routine.sourceProposalId === input.sourceProposalId)
+            : undefined;
         if (existing) return { routine: existing };
-        if (routines.filter((routine) => routine.connector?.deletedAt === undefined).length >= BOT_EVENT_ROUTINES_MAX) throw new Error("This Bot has as many event routines as it can keep.");
+        if (
+          routines.filter((routine) => routine.connector?.deletedAt === undefined).length >=
+          BOT_EVENT_ROUTINES_MAX
+        )
+          throw new Error("This Bot has as many event routines as it can keep.");
         const at = now();
         const minted = trigger.kind === "webhook" ? mintBotWebhookToken() : undefined;
         const routine: BotEventRoutine = {
@@ -493,13 +723,16 @@ export function createBotEventRoutineStore(options: {
           createdAt: at,
           updatedAt: at,
           ...(minted ? { tokenHash: minted.tokenHash } : {}),
-          ...(input.sourceProposalId !== undefined ? { sourceProposalId: input.sourceProposalId } : {}),
+          ...(input.sourceProposalId !== undefined
+            ? { sourceProposalId: input.sourceProposalId }
+            : {}),
           seenEventIds: [],
           // The first check takes the baseline soon after the person adds it.
           ...(trigger.kind === "watch" ? { watch: freshWatch(at) } : {}),
         };
         const next = [...routines, routine];
-        guard?.assertCurrent();validate?.(next);
+        guard?.assertCurrent();
+        validate?.(next);
         if (
           options.urlWatchAuthority &&
           !isBotProposedUrl &&
@@ -521,7 +754,10 @@ export function createBotEventRoutineStore(options: {
     },
 
     /** The routine an accepted suggestion added, if any. */
-    async findBySourceProposal(botId: string, proposalId: string): Promise<BotEventRoutine | undefined> {
+    async findBySourceProposal(
+      botId: string,
+      proposalId: string,
+    ): Promise<BotEventRoutine | undefined> {
       return (await load(botId)).find((routine) => routine.sourceProposalId === proposalId);
     },
 
@@ -538,20 +774,30 @@ export function createBotEventRoutineStore(options: {
         const index = routines.findIndex((routine) => routine.id === id);
         if (index < 0) throw new Error("This routine no longer exists.");
         const current = routines[index]!;
-        if (current.connector) throw new Error("Use the connector watch controls to edit this watch.");
+        if (current.connector)
+          throw new Error("Use the connector watch controls to edit this watch.");
         const clean = cleanInput({
           name: input.name ?? current.name,
           prompt: input.prompt ?? current.prompt,
           trigger: input.trigger ?? current.trigger,
         });
-        if (clean.trigger.kind !== current.trigger.kind) throw new Error("Make a new routine to change what starts it.");
+        if (clean.trigger.kind !== current.trigger.kind)
+          throw new Error("Make a new routine to change what starts it.");
         if (input.expectedTrigger !== undefined && current.trigger.kind === "watch") {
           const expected = parseBotRoutineTrigger(input.expectedTrigger);
-          if (expected.kind !== "watch" || JSON.stringify(expected.source) !== JSON.stringify(current.trigger.source)) {
-            throw new Error("What this routine watches changed while you were editing it. Close it and open it again to see the change.");
+          if (
+            expected.kind !== "watch" ||
+            JSON.stringify(expected.source) !== JSON.stringify(current.trigger.source)
+          ) {
+            throw new Error(
+              "What this routine watches changed while you were editing it. Close it and open it again to see the change.",
+            );
           }
         }
-        if (approveOwnerUrl && (clean.trigger.kind !== "watch" || clean.trigger.source.type !== "url")) {
+        if (
+          approveOwnerUrl &&
+          (clean.trigger.kind !== "watch" || clean.trigger.source.type !== "url")
+        ) {
           throw new Error("Approving a watch address requires a web address watch trigger.");
         }
         let trigger = clean.trigger;
@@ -560,7 +806,8 @@ export function createBotEventRoutineStore(options: {
           | { kind: "revoke"; previousUrl?: string }
           | undefined;
         if (trigger.kind === "watch" && current.trigger.kind === "watch") {
-          const sourceChanged = JSON.stringify(trigger.source) !== JSON.stringify(current.trigger.source);
+          const sourceChanged =
+            JSON.stringify(trigger.source) !== JSON.stringify(current.trigger.source);
           const previousOwnerUrl =
             current.trigger.source.type === "url" && current.trigger.agentProposed !== true
               ? current.trigger.source.url
@@ -576,7 +823,8 @@ export function createBotEventRoutineStore(options: {
                 ...(previousOwnerUrl !== undefined ? { previousUrl: previousOwnerUrl } : {}),
               };
             } else {
-              trigger = current.trigger.agentProposed === true ? { ...rest, agentProposed: true } : rest;
+              trigger =
+                current.trigger.agentProposed === true ? { ...rest, agentProposed: true } : rest;
             }
           } else if (current.trigger.source.type === "url") {
             authorityAction = {
@@ -588,20 +836,44 @@ export function createBotEventRoutineStore(options: {
         const at = now();
         const revision = Math.max(at, current.updatedAt + 1);
         const enabled = input.enabled ?? current.enabled;
-        const next: BotEventRoutine = { ...current, ...clean, trigger, enabled, updatedAt: revision };
-        if (trigger.kind === "file_change" && JSON.stringify(trigger) !== JSON.stringify(current.trigger)) {
+        const next: BotEventRoutine = {
+          ...current,
+          ...clean,
+          trigger,
+          enabled,
+          updatedAt: revision,
+        };
+        if (
+          trigger.kind === "file_change" &&
+          JSON.stringify(trigger) !== JSON.stringify(current.trigger)
+        ) {
           delete next.held;
           delete next.running;
         }
         if (trigger.kind === "watch" && current.trigger.kind === "watch") {
-          next.watch = nextWatchState(current.watch ?? { failures: 0 }, current.trigger, trigger, !current.enabled && enabled, at);
+          next.watch = nextWatchState(
+            current.watch ?? { failures: 0 },
+            current.trigger,
+            trigger,
+            !current.enabled && enabled,
+            at,
+          );
           if (next.watch.pending) {
             if (clean.prompt !== current.prompt) delete next.watch.pending;
             else next.watch = { ...next.watch, pending: { ...next.watch.pending, revision } };
           }
-          if (clean.prompt === current.prompt && JSON.stringify(trigger.source) === JSON.stringify(current.trigger.source)) {
-            if (next.held?.watchRevision === current.updatedAt) next.held = { ...next.held, watchRevision: revision };
-            if (next.running) next.running = next.running.map((event) => event.watchRevision === current.updatedAt ? { ...event, watchRevision: revision } : event);
+          if (
+            clean.prompt === current.prompt &&
+            JSON.stringify(trigger.source) === JSON.stringify(current.trigger.source)
+          ) {
+            if (next.held?.watchRevision === current.updatedAt)
+              next.held = { ...next.held, watchRevision: revision };
+            if (next.running)
+              next.running = next.running.map((event) =>
+                event.watchRevision === current.updatedAt
+                  ? { ...event, watchRevision: revision }
+                  : event,
+              );
           } else {
             // Retire queued output of the old source/task, including legacy
             // receipts with no revision. A later harmless edit cannot revive it.
@@ -620,7 +892,9 @@ export function createBotEventRoutineStore(options: {
             await save(botId, routines);
           } catch (error) {
             if (authorityAction.previousUrl !== undefined) {
-              await options.urlWatchAuthority.approveOwnerSource(botId, id, authorityAction.previousUrl).catch(() => undefined);
+              await options.urlWatchAuthority
+                .approveOwnerSource(botId, id, authorityAction.previousUrl)
+                .catch(() => undefined);
             } else if (authorityAction.kind === "approve") {
               await options.urlWatchAuthority.revoke(botId, id).catch(() => undefined);
             }
@@ -637,16 +911,24 @@ export function createBotEventRoutineStore(options: {
     pause(botId: string, id: string): Promise<BotEventRoutine> {
       return serial(botId, async () => {
         const routines = await load(botId);
-        const index = routines.findIndex((routine) => routine.id === id && routine.connector?.deletedAt === undefined);
+        const index = routines.findIndex(
+          (routine) => routine.id === id && routine.connector?.deletedAt === undefined,
+        );
         if (index < 0) throw new Error("This routine no longer exists.");
         const current = routines[index]!;
         if (!current.enabled) return current;
         const revision = Math.max(now(), current.updatedAt + 1);
         const next: BotEventRoutine = { ...current, enabled: false, updatedAt: revision };
         if (current.watch) {
-          next.watch = { ...current.watch, ...(current.watch.pending ? { pending: { ...current.watch.pending, revision } } : {}) };
-          if (current.held?.watchRevision === current.updatedAt) next.held = { ...current.held, watchRevision: revision };
-          next.running = current.running?.filter((event) => event.watchRevision === current.updatedAt).map((event) => ({ ...event, watchRevision: revision }));
+          next.watch = {
+            ...current.watch,
+            ...(current.watch.pending ? { pending: { ...current.watch.pending, revision } } : {}),
+          };
+          if (current.held?.watchRevision === current.updatedAt)
+            next.held = { ...current.held, watchRevision: revision };
+          next.running = current.running
+            ?.filter((event) => event.watchRevision === current.updatedAt)
+            .map((event) => ({ ...event, watchRevision: revision }));
         }
         routines[index] = next;
         await save(botId, routines);
@@ -659,7 +941,8 @@ export function createBotEventRoutineStore(options: {
       return serial(botId, async () => {
         const routines = await load(botId);
         const index = routines.findIndex((routine) => routine.id === id);
-        if (index < 0 || routines[index]!.trigger.kind !== "webhook") throw new Error("This routine has no link.");
+        if (index < 0 || routines[index]!.trigger.kind !== "webhook")
+          throw new Error("This routine has no link.");
         const minted = mintBotWebhookToken();
         routines[index] = { ...routines[index]!, tokenHash: minted.tokenHash, updatedAt: now() };
         await save(botId, routines);
@@ -670,7 +953,8 @@ export function createBotEventRoutineStore(options: {
     remove(botId: string, id: string): Promise<boolean> {
       return serial(botId, async () => {
         const routines = await load(botId);
-        if (routines.some((routine) => routine.id === id && routine.connector)) throw new Error("Use the connector watch controls to delete this watch.");
+        if (routines.some((routine) => routine.id === id && routine.connector))
+          throw new Error("Use the connector watch controls to delete this watch.");
         const removed = routines.find((routine) => routine.id === id);
         if (!removed) return false;
         const kept = routines.filter((routine) => routine.id !== id);
@@ -686,7 +970,9 @@ export function createBotEventRoutineStore(options: {
             await save(botId, kept);
           } catch (error) {
             if (previousOwnerUrl !== undefined) {
-              await options.urlWatchAuthority.approveOwnerSource(botId, id, previousOwnerUrl).catch(() => undefined);
+              await options.urlWatchAuthority
+                .approveOwnerSource(botId, id, previousOwnerUrl)
+                .catch(() => undefined);
             }
             throw error;
           }
@@ -701,18 +987,33 @@ export function createBotEventRoutineStore(options: {
     async findByToken(token: string): Promise<BotEventRoutine | undefined> {
       if (!/^[A-Za-z0-9_-]{20,100}$/u.test(token)) return undefined;
       const hash = hashWebhookToken(token);
-      return (await this.all()).find((routine) =>
-        routine.trigger.kind === "webhook" && routine.tokenHash !== undefined && sameHash(routine.tokenHash, hash));
+      return (await this.all()).find(
+        (routine) =>
+          routine.trigger.kind === "webhook" &&
+          routine.tokenHash !== undefined &&
+          sameHash(routine.tokenHash, hash),
+      );
     },
 
     /** Read-modify-write one routine's bookkeeping under the Bot's lock. */
-    mutate<T>(botId: string, id: string, change: (routine: BotEventRoutine, routines: readonly BotEventRoutine[]) => { next?: BotEventRoutine; result: T } | Promise<{ next?: BotEventRoutine; result: T }>, guard?:BotEventPublicationGuard): Promise<T | undefined> {
+    mutate<T>(
+      botId: string,
+      id: string,
+      change: (
+        routine: BotEventRoutine,
+        routines: readonly BotEventRoutine[],
+      ) => { next?: BotEventRoutine; result: T } | Promise<{ next?: BotEventRoutine; result: T }>,
+      guard?: BotEventPublicationGuard,
+    ): Promise<T | undefined> {
       return serial(botId, async () => {
         const routines = await load(botId);
         const index = routines.findIndex((routine) => routine.id === id);
         if (index < 0) return undefined;
         guard?.assertCurrent();
-        const { next, result } = await change(structuredClone(routines[index]!), structuredClone(routines));
+        const { next, result } = await change(
+          structuredClone(routines[index]!),
+          structuredClone(routines),
+        );
         if (next) {
           routines[index] = next;
           await save(botId, routines, guard);

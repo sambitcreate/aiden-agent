@@ -71,6 +71,8 @@ export interface BotComputerViewerHubOptions {
   key: string;
   /** The Bot a VM belongs to, while the person may view it; undefined otherwise. */
   botForVm(vmName: string): string | undefined;
+  /** Optional full set of Bots currently granted to view `vmName` (for shared VMs). */
+  botsForVm?(vmName: string): ReadonlySet<string> | undefined;
   /** The running computer's live screen. It must never start a computer. */
   screen(botId: string, signal: AbortSignal): Promise<BotComputerLiveScreen>;
   control: Pick<BotComputerControl, "controller" | "takeOver" | "onChange">;
@@ -148,7 +150,9 @@ function sameSecret(expected: string, actual: string | string[] | undefined): bo
 
 function mjpegPart(image: Buffer): Buffer {
   return Buffer.concat([
-    Buffer.from(`--${MJPEG_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: ${image.length}\r\n\r\n`),
+    Buffer.from(
+      `--${MJPEG_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: ${image.length}\r\n\r\n`,
+    ),
     image,
     Buffer.from("\r\n"),
   ]);
@@ -171,10 +175,19 @@ function closeFrame(code: number): Buffer {
 }
 
 function screenConfig(width: number, height: number): Buffer {
-  return wsFrame(0x2, Buffer.concat([Buffer.from([TAG_SCREEN_CONFIG]), Buffer.from(JSON.stringify({ width, height, orientation: "portrait" }))]));
+  return wsFrame(
+    0x2,
+    Buffer.concat([
+      Buffer.from([TAG_SCREEN_CONFIG]),
+      Buffer.from(JSON.stringify({ width, height, orientation: "portrait" })),
+    ]),
+  );
 }
 
-type ParsedFrame = { opcode: number; payload: Buffer; length: number } | { error: number } | undefined;
+type ParsedFrame =
+  | { opcode: number; payload: Buffer; length: number }
+  | { error: number }
+  | undefined;
 
 /** Reads one client frame from `buffer`: masked, final, and small. Undefined until it is complete. */
 function readFrame(buffer: Buffer): ParsedFrame {
@@ -205,21 +218,29 @@ function readFrame(buffer: Buffer): ParsedFrame {
 function parseJson(payload: Buffer): Record<string, unknown> | undefined {
   try {
     const value: unknown = JSON.parse(payload.subarray(1).toString("utf8"));
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
   } catch {
     return undefined;
   }
 }
 
 function unit(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : undefined;
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(1, Math.max(0, value))
+    : undefined;
 }
 
 function finite(value: unknown, limit: number): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? Math.min(limit, Math.max(-limit, value)) : undefined;
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(limit, Math.max(-limit, value))
+    : undefined;
 }
 
-export async function startBotComputerViewerHub(options: BotComputerViewerHubOptions): Promise<BotComputerViewerHub> {
+export async function startBotComputerViewerHub(
+  options: BotComputerViewerHubOptions,
+): Promise<BotComputerViewerHub> {
   const frameIntervalMs = options.frameIntervalMs ?? 100;
   const jpegQuality = options.jpegQuality ?? 70;
   const maxFrameWidth = options.maxFrameWidth ?? 2_560;
@@ -232,19 +253,39 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
   let port = 0;
   let closed = false;
 
+  const deviceMatchesBot = (target: Device, botId: string): boolean => {
+    const members = options.botsForVm?.(target.vmName);
+    if (members && members.has(botId)) return true;
+    return target.botId === botId || options.botForVm(target.vmName) === botId;
+  };
+
+  const activeBotFor = (target: Device): string => {
+    const members = options.botsForVm?.(target.vmName);
+    if (members && members.has(target.botId)) return target.botId;
+    const currentBot = options.botForVm(target.vmName);
+    if (currentBot) target.botId = currentBot;
+    return target.botId;
+  };
+
   const unsubscribeControl = options.control.onChange((botId) => {
     if (options.control.controller(botId) !== "bot") return;
     // Give back: nothing the person still holds may stay pressed for the Bot.
-    for (const device of devices.values()) {
-      if (device.botId !== botId) continue;
-      for (const input of device.inputs) releaseHeld(device, input);
+    for (const target of devices.values()) {
+      if (!deviceMatchesBot(target, botId)) continue;
+      for (const input of target.inputs) releaseHeld(target, input);
     }
   });
 
   const device = (vmName: string, botId: string): Device => {
     const existing = devices.get(vmName);
-    if (existing && existing.botId === botId) return existing;
-    if (existing) closeVm(vmName);
+    if (existing) {
+      // Shared VMs can be viewed by multiple Bots concurrently without tearing down
+      // active streams/sockets when another Bot sharing the same VM connects.
+      if (!options.botsForVm?.(vmName)?.has(existing.botId)) {
+        existing.botId = botId;
+      }
+      return existing;
+    }
     const created: Device = {
       vmName,
       botId,
@@ -267,7 +308,7 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
 
   const openScreen = (target: Device): Promise<BotComputerLiveScreen> => {
     if (!target.screen) {
-      const opening = options.screen(target.botId, target.abort.signal).then((screen) => {
+      const opening = options.screen(activeBotFor(target), target.abort.signal).then((screen) => {
         // The run this screen belonged to ended (the computer stopped or restarted): start over.
         if (screen.closed()) {
           endDevice(target);
@@ -294,8 +335,8 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
   const viewersChanged = (target: Device) => {
     if (viewerCount(target) > 0) {
       if (!target.keepAlive) {
-        options.touch(target.botId);
-        target.keepAlive = setInterval(() => options.touch(target.botId), keepAliveMs);
+        options.touch(activeBotFor(target));
+        target.keepAlive = setInterval(() => options.touch(activeBotFor(target)), keepAliveMs);
         target.keepAlive.unref?.();
       }
       return;
@@ -308,12 +349,18 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
     target.unwatch = undefined;
     target.latest = undefined;
     target.dirty = true;
-    options.touch(target.botId);
+    options.touch(activeBotFor(target));
   };
 
   const sendPart = (target: Device, client: MjpegClient) => {
     const latest = target.latest;
-    if (!latest || client.blocked || client.sentVersion === latest.version || client.response.destroyed) return;
+    if (
+      !latest ||
+      client.blocked ||
+      client.sentVersion === latest.version ||
+      client.response.destroyed
+    )
+      return;
     client.sentVersion = latest.version;
     if (!client.response.write(latest.part)) {
       // A slow viewer skips frames rather than buffering them; it gets the newest once drained.
@@ -326,7 +373,8 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
   };
 
   const scheduleFrame = (target: Device) => {
-    if (closed || target.encoding || target.frameTimer || target.mjpeg.size === 0 || !target.dirty) return;
+    if (closed || target.encoding || target.frameTimer || target.mjpeg.size === 0 || !target.dirty)
+      return;
     const wait = Math.max(0, target.lastFrameAt + frameIntervalMs - now());
     target.frameTimer = setTimeout(() => {
       target.frameTimer = undefined;
@@ -382,11 +430,15 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
 
   async function handleRequest(request: IncomingMessage, response: ServerResponse) {
     const answer = (status: number, message: string) => {
-      response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      response.writeHead(status, {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+      });
       response.end(message);
     };
     if (forbidden(request)) return answer(403, "Forbidden");
-    if (request.method !== "GET" && request.method !== "HEAD") return answer(405, "Method Not Allowed");
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return answer(405, "Method Not Allowed");
     const rawPath = (request.url ?? "").split("?", 1)[0];
     const match = STREAM_PATH.exec(rawPath);
     const target = deviceFor(match?.[1]);
@@ -428,7 +480,11 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
     socket.destroy();
   };
 
-  function enqueue(target: Device, input: InputClient, run: (screen: BotComputerLiveScreen) => Promise<void>) {
+  function enqueue(
+    target: Device,
+    input: InputClient,
+    run: (screen: BotComputerLiveScreen) => Promise<void>,
+  ) {
     input.queue = input.queue
       .then(async () => {
         // Input queued behind a run that has since ended goes nowhere.
@@ -458,8 +514,9 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
 
   /** True when this input goes to the computer; false when it took over (or the Bot still drives). */
   const personDrives = (target: Device): boolean => {
-    if (options.control.controller(target.botId) === "person") return true;
-    options.control.takeOver(target.botId, "input");
+    const botId = activeBotFor(target);
+    if (options.control.controller(botId) === "person") return true;
+    options.control.takeOver(botId, "input");
     return false;
   };
 
@@ -467,7 +524,7 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
     const at = now();
     if (at - target.lastInputTouchAt < inputTouchMs) return;
     target.lastInputTouchAt = at;
-    options.touch(target.botId);
+    options.touch(activeBotFor(target));
   };
 
   function handleMessage(target: Device, input: InputClient, payload: Buffer) {
@@ -482,7 +539,12 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
       const phase = body.type;
       const x = unit(body.x);
       const y = unit(body.y);
-      if ((phase !== "begin" && phase !== "move" && phase !== "end") || x === undefined || y === undefined) return;
+      if (
+        (phase !== "begin" && phase !== "move" && phase !== "end") ||
+        x === undefined ||
+        y === undefined
+      )
+        return;
       if (phase === "begin") {
         if (!personDrives(target)) {
           input.swallowTouch = true;
@@ -494,7 +556,7 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
       } else if (input.swallowTouch) {
         if (phase === "end") input.swallowTouch = false;
         return;
-      } else if (!input.touching || options.control.controller(target.botId) !== "person") {
+      } else if (!input.touching || options.control.controller(activeBotFor(target)) !== "person") {
         // A move or release whose press never reached the computer, or one the Bot got back during.
         input.touching = false;
         return;
@@ -518,7 +580,12 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
     if (tag === MSG_KEY) {
       const phase = body.type;
       const usage = body.usage;
-      if ((phase !== "down" && phase !== "up") || typeof usage !== "number" || !Number.isInteger(usage)) return;
+      if (
+        (phase !== "down" && phase !== "up") ||
+        typeof usage !== "number" ||
+        !Number.isInteger(usage)
+      )
+        return;
       const keysym = keysymForHidUsage(usage);
       if (keysym === undefined) return;
       if (phase === "down") {
@@ -585,7 +652,8 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
     }
     const [rawPath, query = ""] = (request.url ?? "").split("?", 2);
     const devicesNamed = new URLSearchParams(query).getAll("device");
-    const target = rawPath === SOCKET_PATH && devicesNamed.length === 1 ? deviceFor(devicesNamed[0]) : undefined;
+    const target =
+      rawPath === SOCKET_PATH && devicesNamed.length === 1 ? deviceFor(devicesNamed[0]) : undefined;
     if (!target) return refuseUpgrade(socket, 404, "Not Found");
     let screen: BotComputerLiveScreen;
     try {
@@ -595,7 +663,8 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
       return refuseUpgrade(socket, 503, "Service Unavailable");
     }
     if (socket.destroyed) return;
-    if (devices.get(target.vmName) !== target) return refuseUpgrade(socket, 503, "Service Unavailable");
+    if (devices.get(target.vmName) !== target)
+      return refuseUpgrade(socket, 503, "Service Unavailable");
     const accept = createHash("sha1").update(`${key}${WS_GUID}`).digest("base64");
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
@@ -625,7 +694,10 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
       if (!target.inputs.delete(input)) return;
       // Only the person's own presses are lifted (while the Bot drives they never reached the
       // computer), and only on a run that is still current.
-      if (devices.get(target.vmName) === target && options.control.controller(target.botId) === "person") {
+      if (
+        devices.get(target.vmName) === target &&
+        options.control.controller(activeBotFor(target)) === "person"
+      ) {
         releaseHeld(target, input);
       }
       viewersChanged(target);
@@ -702,7 +774,10 @@ export async function startBotComputerViewerHub(options: BotComputerViewerHubOpt
 
   return {
     origin: `http://127.0.0.1:${port}`,
-    viewers: (botId) => [...devices.values()].filter((target) => target.botId === botId).reduce((sum, target) => sum + viewerCount(target), 0),
+    viewers: (botId) =>
+      [...devices.values()]
+        .filter((target) => deviceMatchesBot(target, botId))
+        .reduce((sum, target) => sum + viewerCount(target), 0),
     closeVm,
     close: () =>
       new Promise<void>((resolve) => {

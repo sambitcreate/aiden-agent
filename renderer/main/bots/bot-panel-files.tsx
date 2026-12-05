@@ -83,7 +83,10 @@ function unavailableMessageForTextReadError(message: string): string | null {
   const presentation = workspaceFileOpenErrorPresentation(message);
   if (presentation.retryable) return null;
   const trimmed = message.trim();
-  if (/is binary and cannot be edited as text\.?$/u.test(trimmed) || /is not valid UTF-8 text\.?$/u.test(trimmed)) {
+  if (
+    /is binary and cannot be edited as text\.?$/u.test(trimmed) ||
+    /is not valid UTF-8 text\.?$/u.test(trimmed)
+  ) {
     return "Preview isn’t available for binary files.";
   }
   if (/is too large to edit in Aiden/u.test(trimmed) || /has too many lines/u.test(trimmed)) {
@@ -117,45 +120,68 @@ const EMPTY_ENTRIES: readonly WorkspaceFileEntry[] = [];
  */
 const handledRequestKeys = new Map<string, number>();
 
-function unhandledRequest(botId: string, request: BotPanelFileRequest | null): BotPanelFileRequest | null {
-  return request && request.botId === botId && handledRequestKeys.get(botId) !== request.key ? request : null;
+function unhandledRequest(
+  botId: string,
+  request: BotPanelFileRequest | null,
+): BotPanelFileRequest | null {
+  return request && request.botId === botId && handledRequestKeys.get(botId) !== request.key
+    ? request
+    : null;
 }
 
 function LibraryFileBadge({ kind }: { kind: BotLibraryFileKind }) {
   switch (kind) {
     case "media":
       return (
-        <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-menu bg-status-accent-surface text-status-accent">
+        <span
+          aria-hidden="true"
+          className="grid size-7 shrink-0 place-items-center rounded-menu bg-status-accent-surface text-status-accent"
+        >
           <Image className="size-4" />
         </span>
       );
     case "archive":
       return (
-        <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-menu bg-control text-secondary">
+        <span
+          aria-hidden="true"
+          className="grid size-7 shrink-0 place-items-center rounded-menu bg-control text-secondary"
+        >
           <FileArchive className="size-4" />
         </span>
       );
     case "spreadsheet":
       return (
-        <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-menu bg-status-green-surface text-status-green">
+        <span
+          aria-hidden="true"
+          className="grid size-7 shrink-0 place-items-center rounded-menu bg-status-green-surface text-status-green"
+        >
           <FileSpreadsheet className="size-4" />
         </span>
       );
     case "code":
       return (
-        <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-menu bg-status-warning-surface text-status-warning">
+        <span
+          aria-hidden="true"
+          className="grid size-7 shrink-0 place-items-center rounded-menu bg-status-warning-surface text-status-warning"
+        >
           <FileCode2 className="size-4" />
         </span>
       );
     case "document":
       return (
-        <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-menu bg-control text-primary">
+        <span
+          aria-hidden="true"
+          className="grid size-7 shrink-0 place-items-center rounded-menu bg-control text-primary"
+        >
           <FileText className="size-4" />
         </span>
       );
     case "file":
       return (
-        <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-menu bg-control text-secondary">
+        <span
+          aria-hidden="true"
+          className="grid size-7 shrink-0 place-items-center rounded-menu bg-control text-secondary"
+        >
           <File className="size-4" />
         </span>
       );
@@ -196,7 +222,9 @@ export function BotPanelFiles({
   const [revealError, setRevealError] = React.useState<string | null>(null);
   const [filter, setFilter] = React.useState<BotLibraryFilter>("all");
   const [query, setQuery] = React.useState("");
-  const [expandedBuckets, setExpandedBuckets] = React.useState<ReadonlySet<BotLibraryBucketId>>(() => new Set());
+  const [expandedBuckets, setExpandedBuckets] = React.useState<ReadonlySet<BotLibraryBucketId>>(
+    () => new Set(),
+  );
   // Try again re-reads only what failed: the list or the open file.
   const [listAttempt, setListAttempt] = React.useState(0);
   const [documentAttempt, setDocumentAttempt] = React.useState(0);
@@ -257,9 +285,9 @@ export function BotPanelFiles({
       headingRef.current?.focus();
       return;
     }
-    const row = Array.from(listContainerRef.current?.querySelectorAll<HTMLElement>("[data-file-path]") ?? []).find(
-      (element) => element.dataset.filePath === target.path,
-    );
+    const row = Array.from(
+      listContainerRef.current?.querySelectorAll<HTMLElement>("[data-file-path]") ?? [],
+    ).find((element) => element.dataset.filePath === target.path);
     (row ?? listContainerRef.current)?.focus();
   }, [path]);
 
@@ -293,7 +321,9 @@ export function BotPanelFiles({
         if (!current) return;
         const message = userFacingErrorMessage(error, `Aiden couldn’t load ${botName}’s files.`);
         setIndex((value) =>
-          value.status === "ready" ? { status: "ready", value: value.value, refreshError: message } : { status: "failed", message },
+          value.status === "ready"
+            ? { status: "ready", value: value.value, refreshError: message }
+            : { status: "failed", message },
         );
       },
     );
@@ -331,7 +361,9 @@ export function BotPanelFiles({
       botsApi.files.readImage(botId, path).then(
         (value) => {
           if (!current) return;
-          const url = URL.createObjectURL(new Blob([value.data as BlobPart], { type: value.mimeType }));
+          const url = URL.createObjectURL(
+            new Blob([value.data as BlobPart], { type: value.mimeType }),
+          );
           replaceImageUrl(url);
           setViewer({
             status: "image",
@@ -353,7 +385,9 @@ export function BotPanelFiles({
             return;
           }
           setViewer((value) =>
-            showingImage(value) ? { status: "image", value: value.value, refreshError: message } : { status: "failed", message },
+            showingImage(value)
+              ? { status: "image", value: value.value, refreshError: message }
+              : { status: "failed", message },
           );
         },
       );
@@ -385,7 +419,9 @@ export function BotPanelFiles({
           return;
         }
         setViewer((value) =>
-          showingText(value) ? { status: "text", value: value.value, refreshError: message } : { status: "failed", message },
+          showingText(value)
+            ? { status: "text", value: value.value, refreshError: message }
+            : { status: "failed", message },
         );
       },
     );
@@ -422,7 +458,11 @@ export function BotPanelFiles({
     returnFocus([() => headingRef.current], { region: null });
   };
   const loading = (label: string) => (
-    <div role="status" aria-label={label} className="flex flex-col gap-2 rounded-card bg-well p-3.5">
+    <div
+      role="status"
+      aria-label={label}
+      className="flex flex-col gap-2 rounded-card bg-well p-3.5"
+    >
       {[0, 1, 2].map((row) => (
         <div key={row} className="flex items-center gap-3 py-1">
           <span className="size-7 shrink-0 rounded-menu bg-control motion-safe:animate-pulse" />
@@ -444,7 +484,9 @@ export function BotPanelFiles({
   );
   const matchedCount = sections.reduce((sum, section) => sum + section.items.length, 0);
   const [searchAnnouncement] = useDebouncedAnnouncement(
-    path === null && index.status === "ready" ? resultCountMessage(matchedCount, deferredQuery) : "",
+    path === null && index.status === "ready"
+      ? resultCountMessage(matchedCount, deferredQuery)
+      : "",
     500,
   );
   const toggleBucket = (bucketId: BotLibraryBucketId) => {
@@ -529,7 +571,11 @@ export function BotPanelFiles({
                 className="mx-auto max-h-[420px] max-w-full rounded-control object-contain"
                 onError={() => {
                   replaceImageUrl(null);
-                  setViewer({ status: "unavailable", path, message: "Aiden couldn’t display this image." });
+                  setViewer({
+                    status: "unavailable",
+                    path,
+                    message: "Aiden couldn’t display this image.",
+                  });
                 }}
               />
             </div>
@@ -571,7 +617,9 @@ export function BotPanelFiles({
               } else {
                 onSearchOpenChange?.(false);
                 requestAnimationFrame(() =>
-                  returnFocus([() => searchButtonRef?.current, () => listContainerRef.current], { region: null }),
+                  returnFocus([() => searchButtonRef?.current, () => listContainerRef.current], {
+                    region: null,
+                  }),
                 );
               }
             }}
@@ -639,7 +687,13 @@ export function BotPanelFiles({
           <EmptyState
             role="status"
             placement="inline"
-            title={query.trim() ? "No matching files" : filter === "media" ? "No media yet" : "No files yet"}
+            title={
+              query.trim()
+                ? "No matching files"
+                : filter === "media"
+                  ? "No media yet"
+                  : "No files yet"
+            }
             description={
               query.trim()
                 ? `Nothing matches “${query.trim()}”.`
@@ -652,7 +706,10 @@ export function BotPanelFiles({
       ) : (
         <div className="flex flex-col gap-4">
           {sections.map((section) => {
-            const limit = deferredQuery.trim().length > 0 ? INITIAL_SEARCH_ROWS_PER_GROUP : INITIAL_ROWS_PER_GROUP;
+            const limit =
+              deferredQuery.trim().length > 0
+                ? INITIAL_SEARCH_ROWS_PER_GROUP
+                : INITIAL_ROWS_PER_GROUP;
             const expanded = expandedBuckets.has(section.id);
             const visibleItems = expanded ? section.items : section.items.slice(0, limit);
             const hasMore = section.items.length > limit;
@@ -675,7 +732,9 @@ export function BotPanelFiles({
                         <button
                           type="button"
                           data-file-path={entry.path}
-                          aria-label={showParentPath ? `${displayName}, ${entry.parentPath}` : displayName}
+                          aria-label={
+                            showParentPath ? `${displayName}, ${entry.parentPath}` : displayName
+                          }
                           title={entry.path}
                           onClick={() => openFile(entry.path)}
                           className="bot-panel-row flex w-full min-w-0 items-center gap-3 px-3.5 py-2.5 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
@@ -686,7 +745,9 @@ export function BotPanelFiles({
                               <MatchText text={displayName} ranges={ranges} />
                             </span>
                             {showParentPath ? (
-                              <span className="mt-0.5 block truncate text-small text-tertiary">{entry.parentPath}</span>
+                              <span className="mt-0.5 block truncate text-small text-tertiary">
+                                {entry.parentPath}
+                              </span>
                             ) : null}
                           </span>
                         </button>

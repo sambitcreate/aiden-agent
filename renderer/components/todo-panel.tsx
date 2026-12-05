@@ -144,9 +144,7 @@ export function todoPanelHasVisibleChrome(snapshot: TodoSnapshotViewV1 | null): 
   if (snapshot.availability === "unavailable") {
     return snapshot.unavailableReason !== "storage_not_enabled";
   }
-  return snapshot.tasks.some(
-    (task) => task.status !== "deleted" && task.status !== "completed",
-  );
+  return snapshot.tasks.some((task) => task.status !== "deleted" && task.status !== "completed");
 }
 
 export function TodoPanel({
@@ -187,9 +185,7 @@ export function TodoPanel({
           </HoverCardTrigger>
           <HoverCardContent align="center" side="top" className="w-[min(28rem,calc(100vw-2rem))]">
             <p className="text-small-strong text-primary">{title}</p>
-            <p className="mt-1 text-small leading-relaxed text-secondary">
-              {explanation}
-            </p>
+            <p className="mt-1 text-small leading-relaxed text-secondary">{explanation}</p>
           </HoverCardContent>
         </HoverCard>
       </>,
@@ -234,7 +230,11 @@ export function TodoPanel({
             aria-label={`Tasks: step ${currentIndex} of ${tasks.length}. ${chipDetail}. Focus or hover for full details.`}
           >
             {current ? (
-              <AidenActivityMark mark="quad-shuffle" size={16} className="shrink-0 text-accent-text" />
+              <AidenActivityMark
+                mark="quad-shuffle"
+                size={16}
+                className="shrink-0 text-accent-text"
+              />
             ) : (
               <ListChecks className="size-4 shrink-0 text-accent-text" aria-hidden="true" />
             )}
@@ -244,7 +244,9 @@ export function TodoPanel({
             <span aria-hidden="true" className="text-tertiary">
               ·
             </span>
-            <span className="line-clamp-1 min-w-0 text-left text-secondary [overflow-wrap:anywhere]">{chipDetail}</span>
+            <span className="line-clamp-1 min-w-0 text-left text-secondary [overflow-wrap:anywhere]">
+              {chipDetail}
+            </span>
           </button>
         </HoverCardTrigger>
         <HoverCardContent

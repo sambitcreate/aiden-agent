@@ -109,7 +109,11 @@ test("renderer ESLint rejects React legacy ref APIs across imports, re-exports, 
   for (const { label, code, expectedMessage } of cases) {
     const messages = await lintRenderer(code);
     const restricted = messages.filter((message) => message.ruleId === "no-restricted-syntax");
-    assert.equal(restricted.length, 1, `${label}: expected 1 restricted-syntax error, got ${JSON.stringify(messages)}`);
+    assert.equal(
+      restricted.length,
+      1,
+      `${label}: expected 1 restricted-syntax error, got ${JSON.stringify(messages)}`,
+    );
     assert.match(restricted[0].message, expectedMessage, label);
   }
 });
@@ -189,7 +193,11 @@ test("renderer ESLint allows same-named non-React members, functions, imports, a
 
   for (const { label, code } of nonReactCases) {
     const messages = await lintRenderer(code);
-    assert.deepEqual(messages, [], `${label}: expected no ESLint errors, got ${JSON.stringify(messages)}`);
+    assert.deepEqual(
+      messages,
+      [],
+      `${label}: expected no ESLint errors, got ${JSON.stringify(messages)}`,
+    );
   }
 });
 
@@ -204,7 +212,10 @@ test("renderer ESLint bans PostHog SDK, feature-flag, and replay imports", async
   ]) {
     const messages = await lintRenderer(`import "${specifier}";\n`);
     assert.ok(
-      messages.some((message) => message.ruleId === "no-restricted-imports" && /analytics SDK/u.test(message.message)),
+      messages.some(
+        (message) =>
+          message.ruleId === "no-restricted-imports" && /analytics SDK/u.test(message.message),
+      ),
       `${specifier}: expected the renderer analytics import ban, got ${JSON.stringify(messages)}`,
     );
   }

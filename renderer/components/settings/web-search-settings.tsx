@@ -393,7 +393,13 @@ function ProviderListRow({
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Text as="span" variant="small-strong" truncate title={provider.label} className="min-w-0">
+          <Text
+            as="span"
+            variant="small-strong"
+            truncate
+            title={provider.label}
+            className="min-w-0"
+          >
             {provider.label}
           </Text>
           {isFixed ? <Badge color="blue">Active</Badge> : inRoute ? <Badge>In route</Badge> : null}
@@ -1503,11 +1509,7 @@ export function WebSearchSettings() {
         description="Compare reviewed search services, then open one to configure it. Saving credentials never selects a provider or makes a network request."
         headingRef={browserHeadingRef}
       >
-
-        <section
-          aria-label="Current Web Search route"
-          className="rounded-card bg-well px-4 py-3"
-        >
+        <section aria-label="Current Web Search route" className="rounded-card bg-well px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <Text variant="small-strong">Current route</Text>
             <Badge color={routeStatusColor}>{routeModeSummary}</Badge>
@@ -1765,7 +1767,13 @@ export function WebSearchSettings() {
         </Callout>
       ) : null}
       {notice ? (
-        <Text role="status" aria-live="polite" variant="small" color="secondary" className="mb-4 block px-1">
+        <Text
+          role="status"
+          aria-live="polite"
+          variant="small"
+          color="secondary"
+          className="mb-4 block px-1"
+        >
           {notice}
         </Text>
       ) : null}
@@ -1969,7 +1977,12 @@ export function WebSearchSettings() {
                     className="size-4"
                   />
                 </span>
-                <Text variant="small-strong" className="min-w-0 flex-1" truncate title={provider.label}>
+                <Text
+                  variant="small-strong"
+                  className="min-w-0 flex-1"
+                  truncate
+                  title={provider.label}
+                >
                   {provider.label}
                 </Text>
                 <Text variant="small" color="secondary">
@@ -1986,10 +1999,7 @@ export function WebSearchSettings() {
 
       <WebPageSettings />
 
-      <section
-        aria-labelledby="web-search-privacy"
-        className="rounded-card bg-well p-4"
-      >
+      <section aria-labelledby="web-search-privacy" className="rounded-card bg-well p-4">
         <div className="flex items-start gap-3">
           <LockKeyhole aria-hidden="true" className="mt-0.5 size-4.5 shrink-0 text-secondary" />
           <div className="min-w-0">
@@ -2001,8 +2011,9 @@ export function WebSearchSettings() {
               passed to the model.
             </Text>
             <Text as="p" variant="small" color="secondary" className="mt-1.5 leading-relaxed">
-              Turning Web Search off preserves routes and credentials. {capabilities.bots ? "Bots and schedules" : "Schedules"} still
-              require their own explicit Web Search grant.
+              Turning Web Search off preserves routes and credentials.{" "}
+              {capabilities.bots ? "Bots and schedules" : "Schedules"} still require their own
+              explicit Web Search grant.
             </Text>
             <div className="mt-3 flex flex-wrap gap-2">
               {capabilities.bots ? (

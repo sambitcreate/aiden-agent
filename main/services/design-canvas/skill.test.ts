@@ -26,10 +26,21 @@ test("every canvas and design tool the skill and live prompt name is one a live 
     ...createDesignCanvasTools({
       chatId: "chat-1",
       workspaceRoot: base,
-      store: new DesignChatCanvases({ store: new DesignCanvasStore({ root: () => base }), workspaceIdOf: async () => "ws-1" }),
+      store: new DesignChatCanvases({
+        store: new DesignCanvasStore({ root: () => base }),
+        workspaceIdOf: async () => "ws-1",
+      }),
       broadcast: () => undefined,
       designLive: true,
-      apps: { snapshot: async (workspaceId) => ({ workspaceId, target: "none", apps: [], candidates: [], chosen: [] }) },
+      apps: {
+        snapshot: async (workspaceId) => ({
+          workspaceId,
+          target: "none",
+          apps: [],
+          candidates: [],
+          chosen: [],
+        }),
+      },
       inspectApp: async () => ({ error: "busy" }),
     }),
     createDesignSystemTool({ workspaceRoot: base, reader: new DesignMdReader() }),
@@ -49,7 +60,9 @@ test("every canvas and design tool the skill and live prompt name is one a live 
     LIVE_DESIGN_MODE_PROMPT_SECTION,
     AIDEN_DESIGN_SKILL.instructions,
   ]) {
-    const named = new Set(text.match(/\bcanvas_[a-z_]+|\bdesign_(?:system|app|inspect)\b|\bload_tools\b/gu) ?? []);
+    const named = new Set(
+      text.match(/\bcanvas_[a-z_]+|\bdesign_(?:system|app|inspect)\b|\bload_tools\b/gu) ?? [],
+    );
     assert.ok(named.size >= 5, "teaches canvas and design tools by name");
     assert.ok(named.has("design_app"), "teaches design_app");
     assert.ok(named.has("design_inspect"), "teaches design_inspect");
@@ -65,19 +78,28 @@ test("every tool the limited prompt section names is one a limited turn offers",
     ...createDesignCanvasTools({
       chatId: "chat-1",
       workspaceRoot: base,
-      store: new DesignChatCanvases({ store: new DesignCanvasStore({ root: () => base }), workspaceIdOf: async () => "ws-1" }),
+      store: new DesignChatCanvases({
+        store: new DesignCanvasStore({ root: () => base }),
+        workspaceIdOf: async () => "ws-1",
+      }),
       broadcast: () => undefined,
     }),
     createDesignSystemTool({ workspaceRoot: base, reader: new DesignMdReader() }),
   ];
   const offered = new Set([...tools.map((tool) => tool.name), LOAD_TOOLS_TOOL_NAME]);
   const section = designModePromptSection(true, "limited");
-  const named = new Set(section.match(/\bcanvas_[a-z_]+|\bdesign_(?:system|app|inspect)\b|\bload_tools\b/gu) ?? []);
+  const named = new Set(
+    section.match(/\bcanvas_[a-z_]+|\bdesign_(?:system|app|inspect)\b|\bload_tools\b/gu) ?? [],
+  );
   assert.ok(named.has("design_system"), "the limited section with designMd teaches design_system");
   assert.ok(!named.has("design_app"), "limited mode never teaches design_app");
   assert.ok(!named.has("design_inspect"), "limited mode never teaches design_inspect");
   for (const name of named) assert.ok(offered.has(name), `${name} is named but not offered`);
-  assert.equal(designModePromptSection(false), LIMITED_DESIGN_MODE_PROMPT_SECTION, "default mode is limited, never v1");
+  assert.equal(
+    designModePromptSection(false),
+    LIMITED_DESIGN_MODE_PROMPT_SECTION,
+    "default mode is limited, never v1",
+  );
 });
 
 test("an on-demand tool the design skill tells Aiden to call comes with how to load it", () => {
@@ -93,19 +115,61 @@ test("an on-demand tool the design skill tells Aiden to call comes with how to l
 test("prompt sections default to limited and never teach v1 design/ HTML mockups", () => {
   assert.equal(designModePromptSection(false), LIMITED_DESIGN_MODE_PROMPT_SECTION);
   assert.ok(designModePromptSection(false).includes(LIMITED_APP_PROMPT_MARKER));
-  assert.doesNotMatch(designModePromptSection(true, "limited"), /design_app/u, "Windows, kill switch, or design_app excluded");
-  assert.ok(designModePromptSection(true, "live").includes(LIVE_DESIGN_MD_PROMPT_BULLET), "the DESIGN.md bullet, verbatim");
+  assert.doesNotMatch(
+    designModePromptSection(true, "limited"),
+    /design_app/u,
+    "Windows, kill switch, or design_app excluded",
+  );
+  assert.ok(
+    designModePromptSection(true, "live").includes(LIVE_DESIGN_MD_PROMPT_BULLET),
+    "the DESIGN.md bullet, verbatim",
+  );
   assert.ok(!designModePromptSection(false, "live").includes(LIVE_DESIGN_MD_PROMPT_BULLET));
   assert.ok(designModePromptSection(false, "live").includes(LIVE_APP_PROMPT_MARKER));
-  assert.match(designModePromptSection(true, "live"), /data-aiden-comment="<commentId>" to its JSX/u);
-  assert.doesNotMatch(designModePromptSection(true, "limited"), /to its JSX/u, "no app frames, no JSX pins");
-  assert.match(designModePromptSection(true, "live"), /\.canvas\.tsx/u, "live prompt teaches component cards");
-  assert.match(designModePromptSection(true, "live"), /Next\.js/u, "live prompt teaches Next.js component cards");
-  assert.doesNotMatch(designModePromptSection(true, "limited"), /\.canvas\.tsx/u, "limited prompt never mentions component cards");
-  assert.match(AIDEN_DESIGN_SKILL.instructions, /\.aiden\/canvas\/setup\.tsx/u, "skill teaches setup.tsx");
-  assert.match(AIDEN_DESIGN_SKILL.instructions, /MemoryRouter/u, "skill teaches router wrapper in setup.tsx (m13)");
-  assert.match(AIDEN_DESIGN_SKILL.instructions, /next\/link.*next\/image.*next\/navigation.*next\/font\/google.*next\/script/u, "skill teaches zero-network Next.js shims");
-  assert.match(AIDEN_DESIGN_SKILL.instructions, /@src\/components\/Button\.canvas\.tsx/u, "skill teaches DESIGN.md component links");
+  assert.match(
+    designModePromptSection(true, "live"),
+    /data-aiden-comment="<commentId>" to its JSX/u,
+  );
+  assert.doesNotMatch(
+    designModePromptSection(true, "limited"),
+    /to its JSX/u,
+    "no app frames, no JSX pins",
+  );
+  assert.match(
+    designModePromptSection(true, "live"),
+    /\.canvas\.tsx/u,
+    "live prompt teaches component cards",
+  );
+  assert.match(
+    designModePromptSection(true, "live"),
+    /Next\.js/u,
+    "live prompt teaches Next.js component cards",
+  );
+  assert.doesNotMatch(
+    designModePromptSection(true, "limited"),
+    /\.canvas\.tsx/u,
+    "limited prompt never mentions component cards",
+  );
+  assert.match(
+    AIDEN_DESIGN_SKILL.instructions,
+    /\.aiden\/canvas\/setup\.tsx/u,
+    "skill teaches setup.tsx",
+  );
+  assert.match(
+    AIDEN_DESIGN_SKILL.instructions,
+    /MemoryRouter/u,
+    "skill teaches router wrapper in setup.tsx (m13)",
+  );
+  assert.match(
+    AIDEN_DESIGN_SKILL.instructions,
+    /next\/link.*next\/image.*next\/navigation.*next\/font\/google.*next\/script/u,
+    "skill teaches zero-network Next.js shims",
+  );
+  assert.match(
+    AIDEN_DESIGN_SKILL.instructions,
+    /@src\/components\/Button\.canvas\.tsx/u,
+    "skill teaches DESIGN.md component links",
+  );
   for (const text of [
     designModePromptSection(false, "limited"),
     designModePromptSection(true, "limited"),
@@ -148,9 +212,14 @@ test("design skill teaches live routes, scaffold, inspect, drift, styles, direct
   assert.match(text, /design_inspect\b.*picture: true/u);
   assert.match(designModePromptSection(true, "live"), /design_inspect\b.*picture: true/u);
   assert.ok(
-    text.includes('When you edit an element a comment is about, add data-aiden-comment="<commentId>" to its JSX and keep it on later edits.'),
+    text.includes(
+      'When you edit an element a comment is about, add data-aiden-comment="<commentId>" to its JSX and keep it on later edits.',
+    ),
   );
-  assert.match(text, /an app frame's comment also names its route, viewport and look, and its source when one resolved/u);
+  assert.match(
+    text,
+    /an app frame's comment also names its route, viewport and look, and its source when one resolved/u,
+  );
 
   // Linter honesty: never claims checks DESIGN.md's linter doesn't perform.
   for (const claim of [
@@ -182,7 +251,10 @@ test("design skill teaches live routes, scaffold, inspect, drift, styles, direct
   assert.ok(edit);
   assert.match(edit, /before is the words the page showed/u);
   assert.ok(lines.some((line) => line.includes("canvas_read") && line.includes("aboutErrors")));
-  assert.doesNotMatch(designModePromptSection(true, "limited"), /kind error|kind text-edit|aboutErrors|frame's error/u);
+  assert.doesNotMatch(
+    designModePromptSection(true, "limited"),
+    /kind error|kind text-edit|aboutErrors|frame's error/u,
+  );
   assert.match(designModePromptSection(true, "live"), /canvas_read lists an app frame's error/u);
 
   // Kept measurements.
@@ -204,7 +276,13 @@ test("design skill teaches live routes, scaffold, inspect, drift, styles, direct
   assert.match(draft, /already the person's yes/u);
   const styles = lines.find((line) => line.includes('kind: "styles"'));
   assert.ok(styles);
-  assert.ok(styles.trimStart().replace(/^- /u, "").startsWith("When canvas_place_frame is among your tools,"), styles);
+  assert.ok(
+    styles
+      .trimStart()
+      .replace(/^- /u, "")
+      .startsWith("When canvas_place_frame is among your tools,"),
+    styles,
+  );
   assert.match(styles, /\btitle\b.*\bappRoot\b/u);
   assert.match(styles, /one per page/u);
 

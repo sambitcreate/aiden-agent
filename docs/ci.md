@@ -61,13 +61,20 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
 
 ## Execution and coverage
 
-- TypeScript (`npm run type-check`, which chains the root project and
+- Formatting (`npm run format:check`, configured by `.oxfmtrc.json`;
+  `npm run format` writes fixes and `.git-blame-ignore-revs` records bulk
+  normalization commits) runs unconditionally on Ubuntu in `policy` so every PR,
+  including documentation-only changes, is gated. `npm run format:check` also
+  gates the macOS and Linux release, Linux installer, and keyed server bundle
+  workflows, and `.oxfmtrc.json` changes select the full CI matrix. TypeScript
+  (`npm run type-check`, which chains the root project and
   `scripts/tsconfig.json` for `scripts/` and `docs/`; `npm run type-check:e2e`,
   covering `tests/e2e` and `tests/generative-ui`; and
   `npm --prefix packages/cli run type-check` after `npm --prefix packages/cli ci`
-  when `cli` is selected) and lint (covering `.ts`, `.tsx`, `.mts`, and `.cts`)
-  run on Ubuntu in `static`. The always-run `policy` job verifies that every
-  git-tracked TypeScript file belongs to a CI-checked `tsconfig.json`. One Ubuntu
+  when `cli` is selected), lint (covering `.ts`, `.tsx`, `.mts`, and `.cts`), and
+  Aiden design rules run on Ubuntu in `static`. The always-run `policy` job also
+  verifies that every git-tracked TypeScript file belongs to a CI-checked
+  `tsconfig.json`. One Ubuntu
   `linux-build` job (selected when `desktop` or `linux` is `true`) runs
   `npm run build`, checks `npm run check:bundle-budget`, and uploads `build/` as
   a tarred, one-day `linux-desktop-build.tar` artifact. All three `linux-e2e`
@@ -166,10 +173,10 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     keyless bundle (`npm run cli:build`) and running
     `npm --prefix packages/cli test` without `AIDEN_POSTHOG_PROJECT_KEY` before
     `npm run cli:dist` and `npm pack ./packages/cli`.
-  Every allowlist (`manual`, `manualScripts`, `manualSwiftTargets`,
-  `manualIosUiTests`) fails closed on stale entries whenever CI begins executing
-  a previously manual target. Prerequisite and preserved ids must be unique, so
-  the runner schedules each build once.
+    Every allowlist (`manual`, `manualScripts`, `manualSwiftTargets`,
+    `manualIosUiTests`) fails closed on stale entries whenever CI begins executing
+    a previously manual target. Prerequisite and preserved ids must be unique, so
+    the runner schedules each build once.
 - `npm test` runs `scripts/run-ci-tests.mjs --parallel`: the prerequisites
   concurrently, then the four lanes concurrently with prefixed output (sharing
   one machine-sized pool of Node test workers), then the preserved commands.
@@ -216,7 +223,7 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   setup's Computer Use and Apple models, Picture in Picture screencast and
   crash recovery in `browser-throttling.spec.ts`, `Computers & VMs` /
   `Computer Use` in `settings-model-picker.spec.ts`, and `Screen and
-  Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
+Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   selected. The `changes` job restores the recorded E2E timings cache and
   passes its Darwin weights (falling back to `FILE_SECONDS`) into `planMacE2E`,
   which computes the macOS PR shard count from
@@ -468,8 +475,7 @@ One wall-clock ceiling was raised; the iOS item says which.
   `recording` and the live transcript reset straight after `onTranscript`. Those
   updates render from an async `onstop` callback outside `act`, so the checks now
   wait for that render too.
-- The subagent shell runner's stalled `setsid` cases (`runtime-subagents`, job
-  128208665607) raced the fixture's own one-second bound against the runner's
+- The subagent shell runner's stalled `setsid` cases (`runtime-subagents`, job 128208665607) raced the fixture's own one-second bound against the runner's
   two-second deadline. That deadline also covers helper and shell startup, so on
   a slow host it fired first. The fixture runs now take a deadline that only a
   real hang reaches, and the fixture's own bound decides the result.
@@ -499,6 +505,7 @@ One wall-clock ceiling was raised; the iOS item says which.
   while every other page, and a page whose neighbours changed, is still
   reported. The editor reloads the page itself when no frame shows the change in
   place.
+
 - Terminal docking (Electron, job 130153055685) lost the order of typed input.
   Each keystroke's access check waits on disk, and `ipcMain.handle` lets those
   handlers finish out of order. Input for one session is now written in the
@@ -557,6 +564,7 @@ and `testAnnouncedRunNotYetRegisteredIsAttachedByOneRetry`, the longer ceiling
 is the whole fix: nothing deterministic was found to wait on instead.
 
 The exception is justified on three counts:
+
 - The wait polls a condition against the wall clock instead of counting
   main-actor turns, so it ends as soon as the output appears and costs nothing
   on a healthy host.
@@ -630,8 +638,7 @@ showed `settingsPrepared:false`.
   startup milestones the bootstrap recorded, so a later hang shows how far
   launch got.
 
-On 2026-11-24 the blocking iOS job was failing or hanging on `main` (job
-138014789163) and on PRs that touch no iOS code (#890, #900, #901, #904, #915).
+On 2026-11-24 the blocking iOS job was failing or hanging on `main` (job 138014789163) and on PRs that touch no iOS code (#890, #900, #901, #904, #915).
 Different tests failed each time, and every failing test had stalled for
 minutes on a test that takes a fraction of a second locally:
 
@@ -674,6 +681,35 @@ On 2026-11-30 the recurring `electronApplication.evaluate: Resulting promise was
 - For synchronous return values (such as `undefined` from `BrowserWindow.setSize` / `setBounds`), V8 Inspector's `ProtocolPromiseHandler` wraps the value in a new unreferenced `v8::Promise` tracked with a weak handle and queues its `.then` response microtask. An ordinary V8 GC during the remainder of the interrupted turn collects that unreferenced promise before microtasks drain and rejects the CDP call with `Promise was collected`, which Playwright rewrites to `Resulting promise was garbage collected.`
 - A Linux Cua Space probe against unmodified Aiden on Electron 43.8.4 / Playwright 1.62.1 reproduced `14/240` hits across 8 launches with raw `app.evaluate`, and `0/240` hits when execution is deferred through `setImmediate`.
 - `tests/e2e/electron-evaluate.ts` (`patchElectronEvaluate`) now wraps `app.evaluate`, `app.evaluateHandle`, and handles returned by `app.evaluateHandle` on every launch in `tests/e2e/fixtures.ts`, deferring execution into a `setImmediate`-backed Promise so libuv's immediate queue strongly roots the Promise across any interrupted turn and settles it on a clean event-loop turn. `withStartupMilestones` retains the unpatched `rawEvaluate` for startup-hang diagnostics. `tests/e2e/electron-evaluate.test.ts` covers the V8 inspector reproduction and evaluate semantics.
+
+On 2026-12-04 and 2026-12-05 these CI failures did not come from the PRs'
+changes. No check, timeout, retry or the flaky-test gate was changed for them.
+
+- Pullfrog failed on #1068 and #1065 after 46 to 47 minute runs, with no
+  failed step and a missing log blob. Each was rerun once.
+- iOS build and simulator tests (required) on #1070: `xcodebuild
+test-without-building` printed nothing for about 35 minutes, until the
+  50-minute job limit cancelled it, with no test failure. The failed jobs were
+  rerun once.
+- iOS (Xcode 27, non-blocking) on #1061 exited 65 with "Early unexpected exit,
+  operation never finished bootstrapping" and "Lost pending connection to the
+  test runner before launch". Sandboxed-page timeouts in that job were also
+  seen on `main`. The job does not block, so it was left alone.
+- Android build and APK on #1061 failed after about 3 minutes while Gradle
+  downloaded a Maven artifact (`DefaultExternalResourceArtifactResolver.downloadByCoords`).
+  A fresh run after merging `main` cleared it.
+- Linux E2E (1/4) on #1047, which touches no design-mode code, failed
+  `design-live-directions.spec.ts` "C: Adopt v2 writes v2's code into the page,
+  sends both copies to the Trash and takes their frames off" on its first
+  attempt. The dependent Linux arm64 and Linux x64 jobs then failed only at
+  "Require selected Linux builds". The test was identified by matching the safe
+  test reporter's sha256 `testId` against `playwright test --list`.
+- Earlier in the same window: the `portable-config-core` concurrency test, the
+  Android emulator zip download, `design-live-components.spec.ts` Scenario B,
+  `crash-reporting.spec.ts` and `inline-visuals.spec.ts`, an `ENOTEMPTY` in
+  `forked-context-pruned`, and an `ENOTCONN` in
+  `scripts/bot-inbox-writer.test.mjs:103`, thrown synchronously by
+  `child.stdin.end`.
 
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has

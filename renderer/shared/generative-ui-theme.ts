@@ -1,21 +1,61 @@
 /** Semantic tokens a sandboxed guest may read. Values are validated, never trusted. */
 export const GENERATIVE_UI_THEME_VARIABLES = [
-  "--text-primary", "--text-secondary", "--text-tertiary", "--text-quaternary",
-  "--surface-background", "--surface-popover", "--surface-control", "--surface-control-hover",
-  "--surface-well", "--surface-input", "--surface-list-hover", "--surface-list-selection",
-  "--border-separator", "--border-field",
-  "--accent", "--accent-foreground", "--accent-hover", "--focus-ring",
-  "--fill-accent", "--fill-accent-foreground", "--fill-accent-hover", "--fill-accent-active",
-  "--fill-danger", "--fill-danger-foreground", "--fill-danger-hover", "--fill-danger-active",
-  "--status-accent", "--status-red", "--status-green", "--status-warning",
-  "--status-accent-surface", "--status-red-surface", "--status-green-surface", "--status-warning-surface",
-  "--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart-5", "--chart-6", "--chart-7", "--chart-8",
+  "--text-primary",
+  "--text-secondary",
+  "--text-tertiary",
+  "--text-quaternary",
+  "--surface-background",
+  "--surface-popover",
+  "--surface-control",
+  "--surface-control-hover",
+  "--surface-well",
+  "--surface-input",
+  "--surface-list-hover",
+  "--surface-list-selection",
+  "--border-separator",
+  "--border-field",
+  "--accent",
+  "--accent-foreground",
+  "--accent-hover",
+  "--focus-ring",
+  "--fill-accent",
+  "--fill-accent-foreground",
+  "--fill-accent-hover",
+  "--fill-accent-active",
+  "--fill-danger",
+  "--fill-danger-foreground",
+  "--fill-danger-hover",
+  "--fill-danger-active",
+  "--status-accent",
+  "--status-red",
+  "--status-green",
+  "--status-warning",
+  "--status-accent-surface",
+  "--status-red-surface",
+  "--status-green-surface",
+  "--status-warning-surface",
+  "--chart-1",
+  "--chart-2",
+  "--chart-3",
+  "--chart-4",
+  "--chart-5",
+  "--chart-6",
+  "--chart-7",
+  "--chart-8",
   // Radii live in Tailwind's `@theme inline`, so they are usually absent at
   // runtime; the guest kit falls back to the same constants.
-  "--radius-control", "--radius-button", "--radius-card", "--radius-pill",
-  "--ui-font-size", "--font-ui-family", "--font-code-family",
-  "--motion-duration", "--motion-fast-duration", "--motion-exit-duration",
-  "--motion-easing", "--motion-decelerate-easing",
+  "--radius-control",
+  "--radius-button",
+  "--radius-card",
+  "--radius-pill",
+  "--ui-font-size",
+  "--font-ui-family",
+  "--font-code-family",
+  "--motion-duration",
+  "--motion-fast-duration",
+  "--motion-exit-duration",
+  "--motion-easing",
+  "--motion-decelerate-easing",
 ] as const;
 
 /**
@@ -95,11 +135,11 @@ function safeValue(name: string, raw: string): string | undefined {
     return EASING.test(value) ? value : undefined;
   }
   if (
-    name.startsWith("--radius-")
-    || name === "--ui-font-size"
-    || name === "--motion-duration"
-    || name === "--motion-fast-duration"
-    || name === "--motion-exit-duration"
+    name.startsWith("--radius-") ||
+    name === "--ui-font-size" ||
+    name === "--motion-duration" ||
+    name === "--motion-fast-duration" ||
+    name === "--motion-exit-duration"
   ) {
     return LENGTH.test(value) ? value : undefined;
   }

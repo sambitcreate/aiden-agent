@@ -12,7 +12,15 @@ import {
 test("an untrusted list keeps trimmed, unique, bounded terms in order", () => {
   assert.deepEqual(parseDictationVocabulary("Aiden"), []);
   assert.deepEqual(
-    parseDictationVocabulary(["  Kube\u0000rnetes  ", "", 5, "kube rnetes", "x".repeat(49), "Aiden", "AIDEN"]),
+    parseDictationVocabulary([
+      "  Kube\u0000rnetes  ",
+      "",
+      5,
+      "kube rnetes",
+      "x".repeat(49),
+      "Aiden",
+      "AIDEN",
+    ]),
     ["Kube rnetes", "Aiden"],
   );
   const many = Array.from({ length: 150 }, (_, index) => `term ${index}`);
@@ -37,7 +45,10 @@ test("the effective vocabulary puts custom words first, then each dictionary rul
 
 test("the cloud prompt names the words, stays under its budget, and is absent when empty", () => {
   assert.equal(dictationVocabularyPrompt([]), null);
-  assert.equal(dictationVocabularyPrompt(["Aiden", "Kubernetes"]), "Vocabulary: Aiden, Kubernetes.");
+  assert.equal(
+    dictationVocabularyPrompt(["Aiden", "Kubernetes"]),
+    "Vocabulary: Aiden, Kubernetes.",
+  );
   const long = Array.from({ length: 100 }, (_, index) => `${"w".repeat(40)}${index}`);
   const prompt = dictationVocabularyPrompt(long)!;
   assert.ok(prompt.length <= DICTATION_VOCABULARY_PROMPT_MAX_CHARS);
@@ -46,7 +57,10 @@ test("the cloud prompt names the words, stays under its budget, and is absent wh
 });
 
 test("adding a term rejects blanks, duplicates, long terms and a full list", () => {
-  assert.deepEqual(addDictationVocabularyTerm(["Aiden"], "  Kubernetes "), { ok: true, terms: ["Aiden", "Kubernetes"] });
+  assert.deepEqual(addDictationVocabularyTerm(["Aiden"], "  Kubernetes "), {
+    ok: true,
+    terms: ["Aiden", "Kubernetes"],
+  });
   assert.equal(addDictationVocabularyTerm([], "   ").ok, false);
   assert.equal(addDictationVocabularyTerm(["Aiden"], "aiden").ok, false);
   const long = addDictationVocabularyTerm([], "x".repeat(49));

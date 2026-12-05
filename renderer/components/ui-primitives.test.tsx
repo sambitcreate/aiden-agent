@@ -44,7 +44,13 @@ import {
 
 afterEach(() => cleanup());
 
-function Controlled<T>({ initial, children }: { initial: T; children: (value: T, set: (next: T) => void) => React.ReactNode }) {
+function Controlled<T>({
+  initial,
+  children,
+}: {
+  initial: T;
+  children: (value: T, set: (next: T) => void) => React.ReactNode;
+}) {
   const [value, setValue] = React.useState(initial);
   return <>{children(value, setValue)}</>;
 }
@@ -76,7 +82,12 @@ test("Segmented is a labelled single-choice group that follows arrow keys", asyn
   assert.equal(all.getAttribute("aria-checked"), "true");
   act(() => all.focus());
   fireEvent.keyDown(all, { key: "ArrowRight" });
-  await waitFor(() => assert.ok(document.activeElement === screen.getByRole("radio", { name: "Active" }), "focus moves to Active"));
+  await waitFor(() =>
+    assert.ok(
+      document.activeElement === screen.getByRole("radio", { name: "Active" }),
+      "focus moves to Active",
+    ),
+  );
   fireEvent.click(screen.getByRole("radio", { name: "Paused" }));
   assert.equal(changes[changes.length - 1], "paused");
   assert.equal(screen.getByRole("radio", { name: "Paused" }).getAttribute("aria-checked"), "true");
@@ -103,7 +114,12 @@ test("Tabs exposes the selected tab and supports Home and End", async () => {
   assert.equal(alpha.getAttribute("aria-selected"), "true");
   act(() => alpha.focus());
   fireEvent.keyDown(alpha, { key: "End" });
-  await waitFor(() => assert.ok(document.activeElement === screen.getByRole("tab", { name: "Gamma" }), "End focuses the last tab"));
+  await waitFor(() =>
+    assert.ok(
+      document.activeElement === screen.getByRole("tab", { name: "Gamma" }),
+      "End focuses the last tab",
+    ),
+  );
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Beta" }), { button: 0 });
   fireEvent.click(screen.getByRole("tab", { name: "Beta" }));
   assert.equal(screen.getByRole("tab", { name: "Beta" }).getAttribute("aria-selected"), "true");
@@ -124,7 +140,17 @@ test("Checkbox toggles by click and is named by its label", () => {
 test("Slider moves by its step from the keyboard and shows its value", () => {
   render(
     <Controlled initial={3}>
-      {(value, set) => <Slider label="Rows" value={value} min={1} max={5} step={1} onValueChange={set} valueLabel={`${value} rows`} />}
+      {(value, set) => (
+        <Slider
+          label="Rows"
+          value={value}
+          min={1}
+          max={5}
+          step={1}
+          onValueChange={set}
+          valueLabel={`${value} rows`}
+        />
+      )}
     </Controlled>,
   );
   const thumb = screen.getByRole("slider", { name: "Rows" });
@@ -143,7 +169,10 @@ test("Progress is a named progressbar with its value, or indeterminate", () => {
   assert.equal(indicator?.style.transform, "scaleX(0.42)");
   assert.equal(indicator?.style.width, "");
   view.rerender(<Progress label="Working" indeterminate />);
-  assert.equal(screen.getByRole("progressbar", { name: "Working" }).hasAttribute("aria-valuenow"), false);
+  assert.equal(
+    screen.getByRole("progressbar", { name: "Working" }).hasAttribute("aria-valuenow"),
+    false,
+  );
 });
 
 test("Disclosure toggles its content and reports its state", () => {
@@ -160,13 +189,22 @@ test("DataTable renders column headers and rows as a real table", () => {
   render(
     <DataTable
       caption="Revenue by region"
-      columns={[{ key: "region", label: "Region" }, { key: "revenue", label: "Revenue", align: "end" }]}
-      rows={[{ region: "EMEA", revenue: "$2,400" }, { region: "AMER", revenue: "$3,100" }]}
+      columns={[
+        { key: "region", label: "Region" },
+        { key: "revenue", label: "Revenue", align: "end" },
+      ]}
+      rows={[
+        { region: "EMEA", revenue: "$2,400" },
+        { region: "AMER", revenue: "$3,100" },
+      ]}
     />,
   );
   const table = screen.getByRole("table", { name: "Revenue by region" });
   assert.ok(table);
-  assert.deepEqual(screen.getAllByRole("columnheader").map((cell) => cell.textContent), ["Region", "Revenue"]);
+  assert.deepEqual(
+    screen.getAllByRole("columnheader").map((cell) => cell.textContent),
+    ["Region", "Revenue"],
+  );
   assert.equal(screen.getAllByRole("row").length, 3);
 });
 
@@ -209,12 +247,18 @@ test("shared UI primitives attach direct React 19 refs and compose Radix asChild
           <Button ref={menuTriggerRef}>Menu trigger</Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent>
-          <DropdownMenuItem onSelect={() => { picked = true; }}>
+          <DropdownMenuItem
+            onSelect={() => {
+              picked = true;
+            }}
+          >
             First item
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <Label ref={labelRef} htmlFor="name-field">Name</Label>
+      <Label ref={labelRef} htmlFor="name-field">
+        Name
+      </Label>
       <Input id="name-field" ref={inputRef} defaultValue="Ada" />
       <Textarea ref={textareaRef} aria-label="Notes" defaultValue="Hello" />
       <Separator ref={separatorRef} />
@@ -269,7 +313,11 @@ test("RadioChoiceCard selects its RadioGroup option when the card label is click
             value="ask"
             title="Ask first"
             description="Confirm before running commands."
-            badge={<Badge size="compact" color="blue">Default</Badge>}
+            badge={
+              <Badge size="compact" color="blue">
+                Default
+              </Badge>
+            }
           />
           <RadioChoiceCard
             value="auto"
@@ -297,7 +345,11 @@ test("FieldRowButton renders a flush clickable row inside FieldSet and fires onC
       <FieldRowButton
         title="Morning digest"
         description="Every weekday at 9:00 AM"
-        trailing={<Badge size="compact" color="green">Active</Badge>}
+        trailing={
+          <Badge size="compact" color="green">
+            Active
+          </Badge>
+        }
         onClick={() => {
           clicks += 1;
         }}
@@ -345,10 +397,18 @@ test("Badge compact size, Status error, Text scale variants, and Tooltip content
   render(
     <TooltipProvider delayDuration={0}>
       <div>
-        <Text as="h2" variant="heading2">Section</Text>
-        <Text as="h3" variant="large-strong">Subsection</Text>
-        <Text variant="mini" color="red">Alert</Text>
-        <Badge size="compact" color="warning">Needs you</Badge>
+        <Text as="h2" variant="heading2">
+          Section
+        </Text>
+        <Text as="h3" variant="large-strong">
+          Subsection
+        </Text>
+        <Text variant="mini" color="red">
+          Alert
+        </Text>
+        <Badge size="compact" color="warning">
+          Needs you
+        </Badge>
         <Status variant="error">Offline</Status>
         <Tooltip content="Shortcut hint">
           <Button size="small">Run</Button>
@@ -363,5 +423,8 @@ test("Badge compact size, Status error, Text scale variants, and Tooltip content
   act(() => screen.getByRole("button", { name: "Run" }).focus());
   const tooltip = await screen.findByRole("tooltip");
   assert.equal(tooltip.textContent, "Shortcut hint");
-  assert.equal(tooltip.closest("[data-slot='tooltip-content']")?.getAttribute("data-slot"), "tooltip-content");
+  assert.equal(
+    tooltip.closest("[data-slot='tooltip-content']")?.getAttribute("data-slot"),
+    "tooltip-content",
+  );
 });

@@ -35,7 +35,14 @@ test("timings split wait into queue and waiting on jobs alongside execution and 
     started_at: "2026-11-24T10:00:04Z",
     completed_at: "2026-11-24T10:00:24Z",
     labels: ["ubuntu-24.04"],
-    steps: [{ name: "Detect shared and platform changes", conclusion: "success", started_at: "2026-11-24T10:00:05Z", completed_at: "2026-11-24T10:00:20Z" }],
+    steps: [
+      {
+        name: "Detect shared and platform changes",
+        conclusion: "success",
+        started_at: "2026-11-24T10:00:05Z",
+        completed_at: "2026-11-24T10:00:20Z",
+      },
+    ],
   });
   const build = makeJob({
     id: 1001,
@@ -54,7 +61,12 @@ test("timings split wait into queue and waiting on jobs alongside execution and 
     labels: ["macos-26"],
   });
   const skipped = makeJob({ id: 1003, name: "Android build and APK", conclusion: "skipped" });
-  const running = makeJob({ id: 1004, name: "CI timing report", status: "in_progress", conclusion: null });
+  const running = makeJob({
+    id: 1004,
+    name: "CI timing report",
+    status: "in_progress",
+    conclusion: null,
+  });
 
   const summary = summarizeJobs([changes, build, e2e, skipped, running], attemptStart);
   assert.equal(summary.elapsed, 1286);
@@ -81,7 +93,10 @@ test("timings split wait into queue and waiting on jobs alongside execution and 
 
   const markdown = renderSummary(summary);
   assert.match(markdown, /\| Job \| Result \| Execution \| Queue \| Waiting on jobs \| Runner \|/u);
-  assert.match(markdown, /\| Electron E2E \(1\/5\) \| success \| 720s \| 240s \| 326s \| macos-26 \|/u);
+  assert.match(
+    markdown,
+    /\| Electron E2E \(1\/5\) \| success \| 720s \| 240s \| 326s \| macos-26 \|/u,
+  );
   assert.doesNotMatch(markdown, /### First failure/u);
 });
 
@@ -99,7 +114,10 @@ test("invalid or inverted timestamps are unavailable rather than misleading zero
   assert.equal(summary.rows[0].waitSeconds, null);
   assert.equal(summary.rows[1].queueSeconds, null);
   assert.equal(summary.rows[1].waitSeconds, 120);
-  assert.match(renderSummary(summary), /\| Electron E2E \(1\/5\) \| success \| unavailable \| unavailable \| unavailable \| macos-26 \|/u);
+  assert.match(
+    renderSummary(summary),
+    /\| Electron E2E \(1\/5\) \| success \| unavailable \| unavailable \| unavailable \| macos-26 \|/u,
+  );
 });
 
 test("first failure selects the earliest blocking job over non-blocking and aggregate gates", () => {
@@ -108,7 +126,14 @@ test("first failure selects the earliest blocking job over non-blocking and aggr
     name: "iOS build and simulator tests (Xcode 27, non-blocking)",
     conclusion: "failure",
     completed_at: "2026-11-24T10:03:00Z",
-    steps: [{ number: 6, name: "Run Aiden On The Go XCTest on the simulator", conclusion: "failure", completed_at: "2026-11-24T10:02:55Z" }],
+    steps: [
+      {
+        number: 6,
+        name: "Run Aiden On The Go XCTest on the simulator",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:02:55Z",
+      },
+    ],
   });
   const unitFail = makeJob({
     id: 2002,
@@ -118,8 +143,18 @@ test("first failure selects the earliest blocking job over non-blocking and aggr
     html_url: "https://github.com/owner/repo/actions/runs/456/job/2002",
     labels: ["ubuntu-24.04"],
     steps: [
-      { number: 6, name: "Download test selection", conclusion: "success", completed_at: "2026-11-24T10:01:10Z" },
-      { number: 7, name: "Run assigned regression tests and prerequisites", conclusion: "failure", completed_at: "2026-11-24T10:05:08Z" },
+      {
+        number: 6,
+        name: "Download test selection",
+        conclusion: "success",
+        completed_at: "2026-11-24T10:01:10Z",
+      },
+      {
+        number: 7,
+        name: "Run assigned regression tests and prerequisites",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:05:08Z",
+      },
     ],
   });
   const laterE2e = makeJob({
@@ -127,14 +162,28 @@ test("first failure selects the earliest blocking job over non-blocking and aggr
     name: "Electron E2E (2/5)",
     conclusion: "failure",
     completed_at: "2026-11-24T10:12:00Z",
-    steps: [{ number: 10, name: "Run deterministic Electron E2E shard", conclusion: "failure", completed_at: "2026-11-24T10:11:58Z" }],
+    steps: [
+      {
+        number: 10,
+        name: "Run deterministic Electron E2E shard",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:11:58Z",
+      },
+    ],
   });
   const required = makeJob({
     id: 2004,
     name: "CI required",
     conclusion: "failure",
     completed_at: "2026-11-24T10:15:00Z",
-    steps: [{ number: 3, name: "Require every selected check to pass", conclusion: "failure", completed_at: "2026-11-24T10:14:59Z" }],
+    steps: [
+      {
+        number: 3,
+        name: "Require every selected check to pass",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:14:59Z",
+      },
+    ],
   });
 
   const logsByJobId = {
@@ -146,18 +195,31 @@ test("first failure selects the earliest blocking job over non-blocking and aggr
     ].join("\n"),
   };
 
-  const first = findFirstFailure([{ attempt: 1, jobs: [preview, laterE2e, unitFail, required] }], { logsByJobId });
+  const first = findFirstFailure([{ attempt: 1, jobs: [preview, laterE2e, unitFail, required] }], {
+    logsByJobId,
+  });
   assert.equal(first.job, "Desktop tests (core-git)");
   assert.equal(first.step, "Run assigned regression tests and prerequisites");
   assert.equal(first.url, "https://github.com/owner/repo/actions/runs/456/job/2002#step:7:1");
   assert.equal(first.failedTest, "preserves queue ordering (main/services/queue.test.ts:42:3)");
   assert.equal(first.rerunPassed, false);
 
-  const markdown = renderSummary(summarizeJobs([preview, unitFail, laterE2e, required], attemptStart, { firstFailure: first }));
-  assert.ok(markdown.indexOf("### First failure") < markdown.indexOf("Elapsed to last completed validation job"));
-  assert.match(markdown, /\*\*Job:\*\* \[Desktop tests \(core-git\)\]\(https:\/\/github\.com\/owner\/repo\/actions\/runs\/456\/job\/2002#step:7:1\)/u);
+  const markdown = renderSummary(
+    summarizeJobs([preview, unitFail, laterE2e, required], attemptStart, { firstFailure: first }),
+  );
+  assert.ok(
+    markdown.indexOf("### First failure") <
+      markdown.indexOf("Elapsed to last completed validation job"),
+  );
+  assert.match(
+    markdown,
+    /\*\*Job:\*\* \[Desktop tests \(core-git\)\]\(https:\/\/github\.com\/owner\/repo\/actions\/runs\/456\/job\/2002#step:7:1\)/u,
+  );
   assert.match(markdown, /\*\*Step:\*\* Run assigned regression tests and prerequisites/u);
-  assert.match(markdown, /\*\*First failed test:\*\* `preserves queue ordering \(main\/services\/queue\.test\.ts:42:3\)`/u);
+  assert.match(
+    markdown,
+    /\*\*First failed test:\*\* `preserves queue ordering \(main\/services\/queue\.test\.ts:42:3\)`/u,
+  );
 });
 
 test("first failure blames a timed-out cancelled job rather than the aggregate CI required gate", () => {
@@ -167,14 +229,28 @@ test("first failure blames a timed-out cancelled job rather than the aggregate C
     conclusion: "cancelled",
     completed_at: "2026-11-24T10:20:00Z",
     html_url: "https://github.com/owner/repo/actions/runs/789/job/3001",
-    steps: [{ number: 10, name: "Run deterministic Electron E2E shard", conclusion: "cancelled", completed_at: "2026-11-24T10:19:59Z" }],
+    steps: [
+      {
+        number: 10,
+        name: "Run deterministic Electron E2E shard",
+        conclusion: "cancelled",
+        completed_at: "2026-11-24T10:19:59Z",
+      },
+    ],
   });
   const required = makeJob({
     id: 3002,
     name: "CI required",
     conclusion: "failure",
     completed_at: "2026-11-24T10:20:05Z",
-    steps: [{ number: 3, name: "Require every selected check to pass", conclusion: "failure", completed_at: "2026-11-24T10:20:04Z" }],
+    steps: [
+      {
+        number: 3,
+        name: "Require every selected check to pass",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:20:04Z",
+      },
+    ],
   });
   const first = findFirstFailure([{ attempt: 1, jobs: [timedOut, required] }]);
   assert.equal(first.job, "Electron E2E (1/5)");
@@ -191,7 +267,14 @@ test("report surfaces attempt 1 first failure even when attempt 2 rerun passed, 
     started_at: "2026-11-24T10:02:00Z",
     completed_at: "2026-11-24T10:10:00Z",
     html_url: "https://github.com/owner/repo/actions/runs/900/job/4101",
-    steps: [{ number: 9, name: "Run deterministic Electron E2E shard", conclusion: "failure", completed_at: "2026-11-24T10:09:58Z" }],
+    steps: [
+      {
+        number: 9,
+        name: "Run deterministic Electron E2E shard",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:09:58Z",
+      },
+    ],
   });
   const attempt2Passed = makeJob({
     id: 4201,
@@ -201,7 +284,15 @@ test("report surfaces attempt 1 first failure even when attempt 2 rerun passed, 
     started_at: "2026-11-24T10:21:05Z",
     completed_at: "2026-11-24T10:26:05Z",
     html_url: "https://github.com/owner/repo/actions/runs/900/job/4201",
-    steps: [{ number: 9, name: "Run deterministic Electron E2E shard", conclusion: "success", started_at: "2026-11-24T10:21:10Z", completed_at: "2026-11-24T10:26:00Z" }],
+    steps: [
+      {
+        number: 9,
+        name: "Run deterministic Electron E2E shard",
+        conclusion: "success",
+        started_at: "2026-11-24T10:21:10Z",
+        completed_at: "2026-11-24T10:26:00Z",
+      },
+    ],
   });
   const attempt2Required = makeJob({
     id: 4202,
@@ -240,9 +331,15 @@ test("report surfaces attempt 1 first failure even when attempt 2 rerun passed, 
     execute,
   );
   assert.match(report, /### First failure/u);
-  assert.match(report, /\[Electron E2E \(4\/5\)\]\(https:\/\/github\.com\/owner\/repo\/actions\/runs\/900\/job\/4101#step:9:1\) \(`failure`, attempt 1 — rerun passed on attempt 2\)/u);
+  assert.match(
+    report,
+    /\[Electron E2E \(4\/5\)\]\(https:\/\/github\.com\/owner\/repo\/actions\/runs\/900\/job\/4101#step:9:1\) \(`failure`, attempt 1 — rerun passed on attempt 2\)/u,
+  );
   assert.match(report, /\*\*Step:\*\* Run deterministic Electron E2E shard/u);
-  assert.match(report, /\*\*First failed test:\*\* `tests\/e2e\/bot-plans\.spec\.ts:15:5 › plan review jumps back to top on Home`/u);
+  assert.match(
+    report,
+    /\*\*First failed test:\*\* `tests\/e2e\/bot-plans\.spec\.ts:15:5 › plan review jumps back to top on Home`/u,
+  );
   // Attempt 2 timings only: 300s (5.00 runner-minutes), not attempt 1's 480s + 300s.
   assert.match(report, /\| Electron E2E \(4\/5\) \| success \| 300s \| 60s \| 5s \| macos-26 \|/u);
   assert.match(report, /- macos-26: 5\.00 runner-minutes/u);
@@ -256,7 +353,14 @@ test("blocking failure in a later attempt outranks an earlier non-blocking failu
     conclusion: "failure",
     completed_at: "2026-11-24T10:05:00Z",
     html_url: "https://github.com/owner/repo/actions/runs/901/job/4301",
-    steps: [{ number: 8, name: "Run Aiden On The Go XCTest on the simulator", conclusion: "failure", completed_at: "2026-11-24T10:04:58Z" }],
+    steps: [
+      {
+        number: 8,
+        name: "Run Aiden On The Go XCTest on the simulator",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:04:58Z",
+      },
+    ],
   });
   const attempt2Blocking = makeJob({
     id: 4302,
@@ -265,7 +369,14 @@ test("blocking failure in a later attempt outranks an earlier non-blocking failu
     completed_at: "2026-11-24T10:15:00Z",
     html_url: "https://github.com/owner/repo/actions/runs/901/job/4302",
     labels: ["ubuntu-24.04"],
-    steps: [{ number: 7, name: "Run assigned regression tests and prerequisites", conclusion: "failure", completed_at: "2026-11-24T10:14:58Z" }],
+    steps: [
+      {
+        number: 7,
+        name: "Run assigned regression tests and prerequisites",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:14:58Z",
+      },
+    ],
   });
   const attempt3Passed = makeJob({
     id: 4303,
@@ -313,7 +424,10 @@ test("blocking failure in a later attempt outranks an earlier non-blocking failu
     { GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "901", GITHUB_RUN_ATTEMPT: "3" },
     execute,
   );
-  assert.match(report, /\[Desktop tests \(core-git\)\]\(https:\/\/github\.com\/owner\/repo\/actions\/runs\/901\/job\/4302#step:7:1\) \(`failure`, attempt 2 — rerun passed on attempt 3\)/u);
+  assert.match(
+    report,
+    /\[Desktop tests \(core-git\)\]\(https:\/\/github\.com\/owner\/repo\/actions\/runs\/901\/job\/4302#step:7:1\) \(`failure`, attempt 2 — rerun passed on attempt 3\)/u,
+  );
   assert.match(report, /\*\*First failed test:\*\* `rejects stale lock`/u);
 });
 
@@ -327,7 +441,10 @@ test("report on green attempt 1 paginates current attempt only and validates coo
         : { run_started_at: attemptStart },
     );
   };
-  const report = collectReport({ GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1" }, execute);
+  const report = collectReport(
+    { GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1" },
+    execute,
+  );
   assert.match(report, /Second page/u);
   assert.doesNotMatch(report, /### First failure/u);
   assert.ok(calls.every(([, args]) => args.at(-1).includes("/attempts/1")));
@@ -337,19 +454,27 @@ test("report on green attempt 1 paginates current attempt only and validates coo
 test("extractFirstFailedTest recognizes unit, Playwright, XCTest, Gradle, Rust and annotation logs", () => {
   const esc = String.fromCharCode(0x1b);
   assert.equal(
-    extractFirstFailedTest(`${esc}[31m  1) [chromium] › tests/generative-ui/containment.spec.ts:51:1 › sandbox blocks fetch ───${esc}[0m`),
+    extractFirstFailedTest(
+      `${esc}[31m  1) [chromium] › tests/generative-ui/containment.spec.ts:51:1 › sandbox blocks fetch ───${esc}[0m`,
+    ),
     "tests/generative-ui/containment.spec.ts:51:1 › sandbox blocks fetch",
   );
   assert.equal(
-    extractFirstFailedTest("  1 flaky\n    tests/e2e/usage-data.spec.ts:18:3 › persists opt-out across relaunch\n"),
+    extractFirstFailedTest(
+      "  1 flaky\n    tests/e2e/usage-data.spec.ts:18:3 › persists opt-out across relaunch\n",
+    ),
     "tests/e2e/usage-data.spec.ts:18:3 › persists opt-out across relaunch",
   );
   assert.equal(
-    extractFirstFailedTest("2026-11-24T10:05:00Z Test Case '-[AidenChatTests.ForeignRunTests testAttachesLive]' failed (30.012 seconds)."),
+    extractFirstFailedTest(
+      "2026-11-24T10:05:00Z Test Case '-[AidenChatTests.ForeignRunTests testAttachesLive]' failed (30.012 seconds).",
+    ),
     "-[AidenChatTests.ForeignRunTests testAttachesLive]",
   );
   assert.equal(
-    extractFirstFailedTest("2026-11-24T10:05:00Z Test case 'AidenChatMarkdownTests.testCopyButton()' failed on 'Clone 1 of iPhone 16' (1.2s)"),
+    extractFirstFailedTest(
+      "2026-11-24T10:05:00Z Test case 'AidenChatMarkdownTests.testCopyButton()' failed on 'Clone 1 of iPhone 16' (1.2s)",
+    ),
     "AidenChatMarkdownTests.testCopyButton()",
   );
   assert.equal(
@@ -365,10 +490,15 @@ test("extractFirstFailedTest recognizes unit, Playwright, XCTest, Gradle, Rust a
     "actual failure",
   );
   assert.equal(
-    extractFirstFailedTest("::error title=Process completed with exit code 1.::\n::error title=AidenShellUITests/testLaunch::Timed out\n"),
+    extractFirstFailedTest(
+      "::error title=Process completed with exit code 1.::\n::error title=AidenShellUITests/testLaunch::Timed out\n",
+    ),
     "AidenShellUITests/testLaunch",
   );
-  assert.equal(extractFirstFailedTest("npm error code 1\nBuild failed without running tests.\n"), null);
+  assert.equal(
+    extractFirstFailedTest("npm error code 1\nBuild failed without running tests.\n"),
+    null,
+  );
 });
 
 test("extractPhaseTimings parses chart test phases and identifies stalled iOS simulator boot", () => {
@@ -393,9 +523,24 @@ test("extractPhaseTimings parses chart test phases and identifies stalled iOS si
     completed_at: "2026-11-24T10:50:00Z",
     html_url: "https://github.com/owner/repo/actions/runs/999/job/5001",
     steps: [
-      { number: 6, name: "Compile Aiden On The Go tests for generic iOS hardware", conclusion: "success", completed_at: "2026-11-24T10:04:00Z" },
-      { number: 8, name: "Build Aiden On The Go tests for the simulator", conclusion: "success", completed_at: "2026-11-24T10:07:00Z" },
-      { number: 9, name: "Boot iPhone simulator", conclusion: "cancelled", completed_at: "2026-11-24T10:49:59Z" },
+      {
+        number: 6,
+        name: "Compile Aiden On The Go tests for generic iOS hardware",
+        conclusion: "success",
+        completed_at: "2026-11-24T10:04:00Z",
+      },
+      {
+        number: 8,
+        name: "Build Aiden On The Go tests for the simulator",
+        conclusion: "success",
+        completed_at: "2026-11-24T10:07:00Z",
+      },
+      {
+        number: 9,
+        name: "Boot iPhone simulator",
+        conclusion: "cancelled",
+        completed_at: "2026-11-24T10:49:59Z",
+      },
     ],
   });
   const stalledIosLog = [
@@ -406,7 +551,9 @@ test("extractPhaseTimings parses chart test phases and identifies stalled iOS si
     "2026-11-24T10:07:01.000Z [phase] ios / simulator boot: started",
   ].join("\n");
 
-  const first = findFirstFailure([{ attempt: 1, jobs: [stalledIosJob] }], { logsByJobId: { 5001: stalledIosLog } });
+  const first = findFirstFailure([{ attempt: 1, jobs: [stalledIosJob] }], {
+    logsByJobId: { 5001: stalledIosLog },
+  });
   assert.equal(first.job, "iOS build and simulator tests");
   assert.equal(first.step, "Boot iPhone simulator");
   assert.deepEqual(first.phases, [
@@ -415,8 +562,13 @@ test("extractPhaseTimings parses chart test phases and identifies stalled iOS si
     { scope: "ios", phase: "simulator boot", status: "stalled", durationMs: null },
   ]);
 
-  const markdown = renderSummary(summarizeJobs([stalledIosJob], attemptStart, { firstFailure: first }));
-  assert.match(markdown, /\*\*Phases:\*\* ios \/ build \(device\) 95s \(ok\) → ios \/ build \(simulator\) 110s \(ok\) → ios \/ simulator boot \*\*stalled\*\*/u);
+  const markdown = renderSummary(
+    summarizeJobs([stalledIosJob], attemptStart, { firstFailure: first }),
+  );
+  assert.match(
+    markdown,
+    /\*\*Phases:\*\* ios \/ build \(device\) 95s \(ok\) → ios \/ build \(simulator\) 110s \(ok\) → ios \/ simulator boot \*\*stalled\*\*/u,
+  );
 });
 
 test("current-attempt blocking failure takes precedence over an earlier attempt's rerun-passed failure", () => {
@@ -426,7 +578,14 @@ test("current-attempt blocking failure takes precedence over an earlier attempt'
     conclusion: "failure",
     completed_at: "2026-11-24T10:10:00Z",
     html_url: "https://github.com/owner/repo/actions/runs/950/job/6101",
-    steps: [{ number: 9, name: "Run deterministic Electron E2E shard", conclusion: "failure", completed_at: "2026-11-24T10:09:58Z" }],
+    steps: [
+      {
+        number: 9,
+        name: "Run deterministic Electron E2E shard",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:09:58Z",
+      },
+    ],
   });
   const attempt2JobA = makeJob({
     id: 6201,
@@ -442,7 +601,14 @@ test("current-attempt blocking failure takes precedence over an earlier attempt'
     completed_at: "2026-11-24T10:26:00Z",
     html_url: "https://github.com/owner/repo/actions/runs/950/job/6202",
     labels: ["ubuntu-24.04"],
-    steps: [{ number: 7, name: "Run assigned regression tests and prerequisites", conclusion: "failure", completed_at: "2026-11-24T10:25:58Z" }],
+    steps: [
+      {
+        number: 7,
+        name: "Run assigned regression tests and prerequisites",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:25:58Z",
+      },
+    ],
   });
 
   const first = findFirstFailure(
@@ -499,13 +665,22 @@ test("green run with only a non-blocking failure renders under Non-blocking fail
     name: "iOS build and simulator tests (Xcode 27, non-blocking)",
     conclusion: "failure",
     html_url: "https://github.com/owner/repo/actions/runs/960/job/7002",
-    steps: [{ number: 8, name: "Run Aiden On The Go XCTest on the simulator", conclusion: "failure", completed_at: "2026-11-24T10:08:00Z" }],
+    steps: [
+      {
+        number: 8,
+        name: "Run Aiden On The Go XCTest on the simulator",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:08:00Z",
+      },
+    ],
   });
   const first = findFirstFailure([{ attempt: 1, jobs: [requiredPassed, previewFailed] }]);
   assert.equal(first.nonBlocking, true);
   assert.equal(first.job, "iOS build and simulator tests (Xcode 27, non-blocking)");
 
-  const markdown = renderSummary(summarizeJobs([requiredPassed, previewFailed], attemptStart, { firstFailure: first }));
+  const markdown = renderSummary(
+    summarizeJobs([requiredPassed, previewFailed], attemptStart, { firstFailure: first }),
+  );
   assert.match(markdown, /### Non-blocking failure/u);
   assert.doesNotMatch(markdown, /### First failure/u);
 });
@@ -518,11 +693,15 @@ test("extractFirstFailedTest handles ##[error], non-first title= annotations, Pl
     "The job running on runner GitHub Actions 4 has exceeded the maximum execution time of 20 minutes.",
   );
   assert.equal(
-    extractFirstFailedTest("::error file=ios/Tests.swift,line=42,title=AidenShellUITests/testBoot::Timed out\n"),
+    extractFirstFailedTest(
+      "::error file=ios/Tests.swift,line=42,title=AidenShellUITests/testBoot::Timed out\n",
+    ),
     "AidenShellUITests/testBoot",
   );
   assert.equal(
-    extractFirstFailedTest("  ✘  1 [chromium] › tests/e2e/bot-plans.spec.ts:15:5 › keeps focus (retry #1) (2.3s)\n"),
+    extractFirstFailedTest(
+      "  ✘  1 [chromium] › tests/e2e/bot-plans.spec.ts:15:5 › keeps focus (retry #1) (2.3s)\n",
+    ),
     "tests/e2e/bot-plans.spec.ts:15:5 › keeps focus",
   );
   // Pathological ReDoS input for the old Gradle regex must complete in milliseconds without hanging.
@@ -591,7 +770,14 @@ test("partial rerun filters copied jobs (including rewritten run_attempt) out of
     started_at: "2026-11-24T10:01:25Z",
     completed_at: "2026-11-24T10:11:25Z",
     labels: ["macos-26"],
-    steps: [{ name: "Build desktop app", conclusion: "success", started_at: "2026-11-24T10:02:00Z", completed_at: "2026-11-24T10:11:00Z" }],
+    steps: [
+      {
+        name: "Build desktop app",
+        conclusion: "success",
+        started_at: "2026-11-24T10:02:00Z",
+        completed_at: "2026-11-24T10:11:00Z",
+      },
+    ],
   });
   // Copied job that completed just 2 seconds before attempt2Start (within skew window, still before run_started_at).
   const copiedLateJob = makeJob({
@@ -603,7 +789,14 @@ test("partial rerun filters copied jobs (including rewritten run_attempt) out of
     started_at: "2026-11-24T10:29:40Z",
     completed_at: "2026-11-24T10:29:58Z",
     labels: ["ubuntu-24.04"],
-    steps: [{ name: "Detect shared and platform changes", conclusion: "success", started_at: "2026-11-24T10:29:42Z", completed_at: "2026-11-24T10:29:57Z" }],
+    steps: [
+      {
+        name: "Detect shared and platform changes",
+        conclusion: "success",
+        started_at: "2026-11-24T10:29:42Z",
+        completed_at: "2026-11-24T10:29:57Z",
+      },
+    ],
   });
   const legacyAttemptJob = makeJob({
     id: 9104,
@@ -614,7 +807,14 @@ test("partial rerun filters copied jobs (including rewritten run_attempt) out of
     started_at: "2026-11-24T10:00:30Z",
     completed_at: "2026-11-24T10:01:30Z",
     labels: ["ubuntu-24.04"],
-    steps: [{ name: "Verify model catalog", conclusion: "success", started_at: "2026-11-24T10:00:35Z", completed_at: "2026-11-24T10:01:25Z" }],
+    steps: [
+      {
+        name: "Verify model catalog",
+        conclusion: "success",
+        started_at: "2026-11-24T10:00:35Z",
+        completed_at: "2026-11-24T10:01:25Z",
+      },
+    ],
   });
   const attempt1FailedJob = makeJob({
     id: 9102,
@@ -626,7 +826,14 @@ test("partial rerun filters copied jobs (including rewritten run_attempt) out of
     completed_at: "2026-11-24T10:14:00Z",
     html_url: "https://github.com/owner/repo/actions/runs/980/job/9102",
     labels: ["macos-26"],
-    steps: [{ number: 10, name: "Run deterministic Electron E2E shard", conclusion: "failure", completed_at: "2026-11-24T10:13:58Z" }],
+    steps: [
+      {
+        number: 10,
+        name: "Run deterministic Electron E2E shard",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:13:58Z",
+      },
+    ],
   });
   // Root rerun job stamped 1 second BEFORE metadata.run_started_at due to whole-second clock skew.
   const rerunPassedJob = makeJob({
@@ -639,10 +846,21 @@ test("partial rerun filters copied jobs (including rewritten run_attempt) out of
     completed_at: "2026-11-24T10:34:20Z",
     html_url: "https://github.com/owner/repo/actions/runs/980/job/9202",
     labels: ["macos-26"],
-    steps: [{ name: "Run deterministic Electron E2E shard", conclusion: "success", started_at: "2026-11-24T10:30:30Z", completed_at: "2026-11-24T10:34:10Z" }],
+    steps: [
+      {
+        name: "Run deterministic Electron E2E shard",
+        conclusion: "success",
+        started_at: "2026-11-24T10:30:30Z",
+        completed_at: "2026-11-24T10:34:10Z",
+      },
+    ],
   });
 
-  const summary = summarizeJobs([copiedRewrittenJob, copiedLateJob, legacyAttemptJob, rerunPassedJob], attempt2Start, { currentAttempt: 2 });
+  const summary = summarizeJobs(
+    [copiedRewrittenJob, copiedLateJob, legacyAttemptJob, rerunPassedJob],
+    attempt2Start,
+    { currentAttempt: 2 },
+  );
   assert.equal(summary.rows.length, 1);
   assert.equal(summary.rows[0].name, "Electron E2E (3/5)");
   assert.equal(summary.rows[0].waitSeconds, 0);
@@ -662,13 +880,15 @@ test("partial rerun filters copied jobs (including rewritten run_attempt) out of
       return JSON.stringify([{ jobs: [copiedRewrittenJob, copiedLateJob, rerunPassedJob] }]);
     }
     if (endpoint === "repos/owner/repo/actions/runs/980/attempts/1/jobs?per_page=100") {
-      return JSON.stringify([{
-        jobs: [
-          { ...copiedRewrittenJob, run_attempt: 1, created_at: "2026-11-24T10:00:25Z" },
-          { ...copiedLateJob, run_attempt: 1, created_at: "2026-11-24T10:29:35Z" },
-          attempt1FailedJob,
-        ],
-      }]);
+      return JSON.stringify([
+        {
+          jobs: [
+            { ...copiedRewrittenJob, run_attempt: 1, created_at: "2026-11-24T10:00:25Z" },
+            { ...copiedLateJob, run_attempt: 1, created_at: "2026-11-24T10:29:35Z" },
+            attempt1FailedJob,
+          ],
+        },
+      ]);
     }
     if (endpoint === "repos/owner/repo/actions/jobs/9102/logs") {
       return "not ok 1 - flaky viewport check\n";
@@ -691,7 +911,11 @@ test("partial rerun filters copied jobs (including rewritten run_attempt) out of
 
   // If a copied failed job from attempt 1 survives into attempt 2's payload with run_attempt: 2,
   // collectReport must still scan attempt 1 and report attempt 1 rather than misattributing it to attempt 2.
-  const copiedAttempt1Failure = { ...attempt1FailedJob, run_attempt: 2, created_at: "2026-11-24T10:30:01Z" };
+  const copiedAttempt1Failure = {
+    ...attempt1FailedJob,
+    run_attempt: 2,
+    created_at: "2026-11-24T10:30:01Z",
+  };
   const singleJobRerunReport = collectReport(
     { GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "980", GITHUB_RUN_ATTEMPT: "2" },
     (_command, args) => {
@@ -700,7 +924,9 @@ test("partial rerun filters copied jobs (including rewritten run_attempt) out of
         return JSON.stringify({ run_started_at: attempt2Start });
       }
       if (endpoint === "repos/owner/repo/actions/runs/980/attempts/2/jobs?per_page=100") {
-        return JSON.stringify([{ jobs: [copiedRewrittenJob, copiedAttempt1Failure, rerunPassedJob] }]);
+        return JSON.stringify([
+          { jobs: [copiedRewrittenJob, copiedAttempt1Failure, rerunPassedJob] },
+        ]);
       }
       if (endpoint === "repos/owner/repo/actions/runs/980/attempts/1/jobs?per_page=100") {
         return JSON.stringify([{ jobs: [attempt1FailedJob] }]);
@@ -716,11 +942,15 @@ test("partial rerun filters copied jobs (including rewritten run_attempt) out of
 
 test("extractFirstFailedTest parses colons and escapes in ::error properties and falls back to message when title is generic", () => {
   assert.equal(
-    extractFirstFailedTest("::error file=ios/Tests.swift,title=AidenShellUITests:testLaunch::Timed out\n"),
+    extractFirstFailedTest(
+      "::error file=ios/Tests.swift,title=AidenShellUITests:testLaunch::Timed out\n",
+    ),
     "AidenShellUITests:testLaunch",
   );
   assert.equal(
-    extractFirstFailedTest("::error file=C:\\repo\\spec.ts,title=tests/e2e/foo.spec.ts%3A12%3A5%2C retry::Failed assertion\n"),
+    extractFirstFailedTest(
+      "::error file=C:\\repo\\spec.ts,title=tests/e2e/foo.spec.ts%3A12%3A5%2C retry::Failed assertion\n",
+    ),
     "tests/e2e/foo.spec.ts:12:5, retry",
   );
   assert.equal(
@@ -728,7 +958,9 @@ test("extractFirstFailedTest parses colons and escapes in ::error properties and
     "Simulator failed to boot",
   );
   assert.equal(
-    extractFirstFailedTest("::error title=Process completed with exit code 1.::Actual crash message\n"),
+    extractFirstFailedTest(
+      "::error title=Process completed with exit code 1.::Actual crash message\n",
+    ),
     "Actual crash message",
   );
   assert.equal(
@@ -747,7 +979,14 @@ test("collectReport reads real colourised job logs the way gh >= 2.97 serves the
     name: "Electron E2E (2/5)",
     conclusion: "failure",
     html_url: "https://github.com/owner/repo/actions/runs/700/job/6001",
-    steps: [{ number: 9, name: "Run deterministic Electron E2E shard", conclusion: "failure", completed_at: "2026-11-24T10:05:20Z" }],
+    steps: [
+      {
+        number: 9,
+        name: "Run deterministic Electron E2E shard",
+        conclusion: "failure",
+        completed_at: "2026-11-24T10:05:20Z",
+      },
+    ],
   });
   // GitHub colours the echoed `run:` script, so every real job log contains ESC sequences.
   const colourisedLog = [
@@ -769,15 +1008,23 @@ test("collectReport reads real colourised job logs the way gh >= 2.97 serves the
     }
     if (endpoint === "repos/owner/repo/actions/jobs/6001/logs") {
       if (!args.includes("--allow-escape-sequences")) {
-        throw new Error("the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway");
+        throw new Error(
+          "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+        );
       }
       return colourisedLog;
     }
     throw new Error(`Unexpected endpoint: ${endpoint}`);
   };
 
-  const report = collectReport({ GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "700", GITHUB_RUN_ATTEMPT: "1" }, execute);
-  assert.match(report, /\*\*First failed test:\*\* `tests\/e2e\/design-live-directions\.spec\.ts:339:1 › C: Adopt v2`/u);
+  const report = collectReport(
+    { GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "700", GITHUB_RUN_ATTEMPT: "1" },
+    execute,
+  );
+  assert.match(
+    report,
+    /\*\*First failed test:\*\* `tests\/e2e\/design-live-directions\.spec\.ts:339:1 › C: Adopt v2`/u,
+  );
   assert.match(report, /\*\*Phases:\*\* e2e \/ launch 2(?:000ms|\.0s|s) \(ok\)/u);
   assert.equal(report.includes("\u001b"), false);
 });

@@ -23,7 +23,12 @@ export type DesignMdWorkerRequest =
   | { op: "export"; content: string; format: DesignMdExportFormat };
 
 export type DesignMdSeverity = "error" | "warning" | "info";
-export type DesignMdFinding = { severity: DesignMdSeverity; message: string; rule?: string; path?: string };
+export type DesignMdFinding = {
+  severity: DesignMdSeverity;
+  message: string;
+  rule?: string;
+  path?: string;
+};
 /** A typography level's parts as text (design mode v2 Phase 5a, S229). */
 export type DesignMdTypographyParts = {
   fontFamily?: string;
@@ -33,7 +38,11 @@ export type DesignMdTypographyParts = {
   letterSpacing?: string;
 };
 export type DesignMdSymbolValue =
-  | { kind: "color" | "dimension" | "typography" | "value"; text: string; parts?: DesignMdTypographyParts }
+  | {
+      kind: "color" | "dimension" | "typography" | "value";
+      text: string;
+      parts?: DesignMdTypographyParts;
+    }
   | { unresolved: string };
 
 /**
@@ -111,7 +120,8 @@ function acquire(signal?: AbortSignal): Promise<(() => void) | null> {
 }
 
 const isTsxImport = (value: string | undefined) =>
-  value === "tsx" || (value !== undefined && /[\\/]tsx[\\/]dist[\\/](loader|esm\/index)\.m?js$/.test(value));
+  value === "tsx" ||
+  (value !== undefined && /[\\/]tsx[\\/]dist[\\/](loader|esm\/index)\.m?js$/.test(value));
 
 /** The parent's own flags, plus `--import tsx` only when no tsx preload is there yet. */
 export function withTsx(execArgv: readonly string[]): string[] {
@@ -179,7 +189,8 @@ function executeWorker(
       return;
     }
     for (const stream of [worker.stdout, worker.stderr]) {
-      if (options.onOutput) stream.on("data", (chunk: Buffer) => options.onOutput?.(chunk.toString("utf8")));
+      if (options.onOutput)
+        stream.on("data", (chunk: Buffer) => options.onOutput?.(chunk.toString("utf8")));
       else stream.resume();
     }
 
@@ -211,7 +222,12 @@ function executeWorker(
 
     worker.on("message", (message: unknown) => {
       if (settled) return;
-      const data = message as { ready?: unknown; ok?: unknown; result?: unknown; code?: unknown } | null;
+      const data = message as {
+        ready?: unknown;
+        ok?: unknown;
+        result?: unknown;
+        code?: unknown;
+      } | null;
       if (!ready) {
         if (data?.ready !== true) return finish({ ok: false, status: "linter-unavailable" });
         ready = true;

@@ -6,9 +6,18 @@ import { mkdtemp, readFile, rm, stat, writeFile, mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { DESIGN_CANVAS_LIMITS, emptyDesignCanvas, type DesignCanvas } from "../../../renderer/shared/design-canvas/schema.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  emptyDesignCanvas,
+  type DesignCanvas,
+} from "../../../renderer/shared/design-canvas/schema.js";
 import type { DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
-import { closeLazyIpcGroups, createIpcCaptureScope, createLazyIpcGroup, type IpcInvokeHandler } from "../../handlers/lazy-ipc-core.js";
+import {
+  closeLazyIpcGroups,
+  createIpcCaptureScope,
+  createLazyIpcGroup,
+  type IpcInvokeHandler,
+} from "../../handlers/lazy-ipc-core.js";
 import { createLoadedSubsystemRegistry } from "../../loaded-subsystems.js";
 import { createDesignCanvasCarry } from "./carry.js";
 import { createDesignChatCleanup, createDesignWorkspaceCleanup } from "./cleanup.js";
@@ -17,7 +26,10 @@ import { withDeadline } from "../quit-barrier.js";
 import { DesignCanvasStore } from "./store.js";
 import { DesignCanvasViews, designTurnPages } from "./views.js";
 
-const view = (pageId: string, x = 0): DesignChatView => ({ pageId, viewport: { x, y: 0, zoom: 1 } });
+const view = (pageId: string, x = 0): DesignChatView => ({
+  pageId,
+  viewport: { x, y: 0, zoom: 1 },
+});
 
 async function tempRoot(t: { after(fn: () => Promise<void>): void }): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), "aiden-design-views-"));
@@ -74,12 +86,18 @@ test("switching chats A to B to A in one window restores A's kept page", async (
 test("Aiden showing a page counts at once and takes that page's own viewport", async () => {
   const views = new DesignCanvasViews();
   assert.equal(await views.showPage("chat-a", "ws-1", "p2"), 1);
-  assert.deepEqual(await views.get("chat-a", "ws-1"), { pageId: "p2", viewport: { x: 0, y: 0, zoom: 1 } });
+  assert.deepEqual(await views.get("chat-a", "ws-1"), {
+    pageId: "p2",
+    viewport: { x: 0, y: 0, zoom: 1 },
+  });
   await views.report("chat-a", "ws-1", { ...view("p2", 30), size: { w: 900, h: 600 } }, 1);
   await views.report("chat-a", "ws-1", { ...view("p3", 70), size: { w: 900, h: 600 } }, 1);
   // Back to P2: the canvas looks where the person last looked at P2, at its size.
   assert.equal(await views.showPage("chat-a", "ws-1", "p2"), 2);
-  assert.deepEqual(await views.get("chat-a", "ws-1"), { ...view("p2", 30), size: { w: 900, h: 600 } });
+  assert.deepEqual(await views.get("chat-a", "ws-1"), {
+    ...view("p2", 30),
+    size: { w: 900, h: 600 },
+  });
   // A page never looked at opens at the fresh viewport.
   await views.showPage("chat-a", "ws-1", "p9");
   assert.deepEqual((await views.get("chat-a", "ws-1"))?.viewport, { x: 0, y: 0, zoom: 1 });
@@ -137,8 +155,15 @@ test("views survive a restart: a new instance on the same root reads the page, v
   await before.report("chat-a", "ws-1", view("p2", 25), 0);
   await before.showPage("chat-a", "ws-1", "p1");
   await before.flush();
-  const stored = JSON.parse(await readFile(path.join(root, "ws-1.json"), "utf8")) as Record<string, unknown>;
-  assert.equal("mounted" in (stored["chat-a"] as object), false, "whether a canvas is open is not stored");
+  const stored = JSON.parse(await readFile(path.join(root, "ws-1.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(
+    "mounted" in (stored["chat-a"] as object),
+    false,
+    "whether a canvas is open is not stored",
+  );
   assert.equal((await stat(path.join(root, "ws-1.json"))).mode & 0o777, 0o600);
 
   const after = new DesignCanvasViews({ root: () => root });
@@ -167,7 +192,9 @@ test("changes are written once after a quiet second, not on every report", async
   assert.equal(writes.length, 0, "nothing is written straight away");
   await views.flush();
   assert.equal(writes.length, 1);
-  assert.deepEqual(writes[0], { "chat-a": { pageId: "p1", viewports: { p1: { x: 19, y: 0, zoom: 1 } }, focusId: 0 } });
+  assert.deepEqual(writes[0], {
+    "chat-a": { pageId: "p1", viewports: { p1: { x: 19, y: 0, zoom: 1 } }, focusId: 0 },
+  });
   await views.flush();
   assert.equal(writes.length, 1, "nothing changed, so nothing more is written");
 });
@@ -194,7 +221,12 @@ test("a missing or corrupt views file reads as empty, and junk entries are dropp
     viewports: { p1: { x: 5, y: 6, zoom: DESIGN_CANVAS_LIMITS.maxZoom } },
   });
   assert.equal(await views.get("chat-b", "ws-2"), undefined);
-  assert.deepEqual(await views.kept("chat-c", "ws-2"), { pageId: "p1", viewport: { x: 0, y: 0, zoom: 1 }, focusId: 0, viewports: {} });
+  assert.deepEqual(await views.kept("chat-c", "ws-2"), {
+    pageId: "p1",
+    viewport: { x: 0, y: 0, zoom: 1 },
+    focusId: 0,
+    viewports: {},
+  });
 });
 
 test("a chat keeps at most one viewport per page limit, dropping the longest unvisited", async () => {
@@ -238,7 +270,10 @@ test("forget drops the chat from its workspace's file", async (t) => {
   await views.report("chat-b", "ws-1", view("p2"), 0);
   await views.forget("chat-a", "ws-1");
   await views.flush();
-  const stored = JSON.parse(await readFile(path.join(root, "ws-1.json"), "utf8")) as Record<string, unknown>;
+  const stored = JSON.parse(await readFile(path.join(root, "ws-1.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
   assert.deepEqual(Object.keys(stored), ["chat-b"]);
 });
 
@@ -252,16 +287,31 @@ test("a turn's page: what Aiden showed this turn, then the message's page, then 
   const views = new DesignCanvasViews();
   const doc = docWith("p1", "p2", "p3");
   // Nothing known: the first page, at the message's size.
-  const fresh = designTurnPages({ views, chatId: "chat-a", message: { selection: [], viewSize: { w: 500, h: 400 } } });
-  assert.deepEqual(await fresh.view(doc, "ws-1"), { pageId: "p1", viewport: { x: 0, y: 0, zoom: 1 }, size: { w: 500, h: 400 } });
+  const fresh = designTurnPages({
+    views,
+    chatId: "chat-a",
+    message: { selection: [], viewSize: { w: 500, h: 400 } },
+  });
+  assert.deepEqual(await fresh.view(doc, "ws-1"), {
+    pageId: "p1",
+    viewport: { x: 0, y: 0, zoom: 1 },
+    size: { w: 500, h: 400 },
+  });
 
   await views.report("chat-a", "ws-1", { ...view("p2", 30), size: { w: 900, h: 600 } }, 0);
   await views.report("chat-a", "ws-1", view("p3", 60), 0);
   // The kept page.
   assert.equal((await designTurnPages({ views, chatId: "chat-a" }).view(doc, "ws-1")).pageId, "p3");
   // The message's page beats the kept one, and is looked at from its own viewport.
-  const turn = designTurnPages({ views, chatId: "chat-a", message: { selection: [], pageId: "p2" } });
-  assert.deepEqual(await turn.view(doc, "ws-1"), { pageId: "p2", viewport: { x: 30, y: 0, zoom: 1 } });
+  const turn = designTurnPages({
+    views,
+    chatId: "chat-a",
+    message: { selection: [], pageId: "p2" },
+  });
+  assert.deepEqual(await turn.view(doc, "ws-1"), {
+    pageId: "p2",
+    viewport: { x: 30, y: 0, zoom: 1 },
+  });
   // A page Aiden showed this turn beats the message's.
   const focusId = await turn.show("ws-1", "p1");
   assert.equal(focusId, 1);
@@ -276,7 +326,11 @@ test("with no view, a turn works on the chat's claimed page", async () => {
   const doc = { ...docWith("p1", "p2", "p3"), chatPages: { "chat-a": "p3", "chat-b": "p2" } };
   assert.equal((await designTurnPages({ views, chatId: "chat-a" }).view(doc, "ws-1")).pageId, "p3");
   assert.equal((await designTurnPages({ chatId: "chat-b" }).view(doc, "ws-1")).pageId, "p2");
-  assert.equal((await designTurnPages({ views, chatId: "chat-c" }).view(doc, "ws-1")).pageId, "p1", "no claim: the first page");
+  assert.equal(
+    (await designTurnPages({ views, chatId: "chat-c" }).view(doc, "ws-1")).pageId,
+    "p1",
+    "no claim: the first page",
+  );
 });
 
 test("when the view's page is gone, a turn works on the claim before the first page", async () => {
@@ -285,7 +339,15 @@ test("when the view's page is gone, a turn works on the claim before the first p
   const doc = { ...docWith("p1", "p2"), chatPages: { "chat-a": "p2" } };
   assert.equal((await designTurnPages({ views, chatId: "chat-a" }).view(doc, "ws-1")).pageId, "p2");
   // A claim on a page that is gone too falls through to the first page.
-  assert.equal((await designTurnPages({ views, chatId: "chat-a" }).view({ ...doc, chatPages: { "chat-a": "gone" } }, "ws-1")).pageId, "p1");
+  assert.equal(
+    (
+      await designTurnPages({ views, chatId: "chat-a" }).view(
+        { ...doc, chatPages: { "chat-a": "gone" } },
+        "ws-1",
+      )
+    ).pageId,
+    "p1",
+  );
 });
 
 test("the view still wins over the claim", async () => {
@@ -363,7 +425,11 @@ test("a stale report still updates visibility, and forgetting a chat or removing
   assert.equal(views.visible("ws-1"), 0);
   await views.report("chat-a", "ws-1", view("page-2"), 1, true);
   await views.forget("chat-a", "ws-1");
-  assert.deepEqual(fired, [["ws-1", 0], ["ws-1", 1], ["ws-1", 0]]);
+  assert.deepEqual(fired, [
+    ["ws-1", 0],
+    ["ws-1", 1],
+    ["ws-1", 0],
+  ]);
 });
 
 test("a canvas counts only while its window is shown: minimizing or hiding the window drops it, restoring brings it back", async () => {
@@ -382,7 +448,16 @@ test("a canvas counts only while its window is shown: minimizing or hiding the w
   window.visible = false;
   views.windowChanged();
   views.windowChanged();
-  assert.deepEqual(fired, [["ws-1", 1], ["ws-1", 0], ["ws-1", 1], ["ws-1", 0]], "each change fires once");
+  assert.deepEqual(
+    fired,
+    [
+      ["ws-1", 1],
+      ["ws-1", 0],
+      ["ws-1", 1],
+      ["ws-1", 0],
+    ],
+    "each change fires once",
+  );
   // The pane must still be shown: a shown window never counts a hidden pane.
   window.visible = true;
   await views.report("chat-a", "ws-1", view("page-1"), 0, false, shown);
@@ -475,7 +550,11 @@ test("shutdown waits for a held carry load and flushes its view change to disk",
   });
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(shutdownDone, false, "shutdown must wait while the operation's design-canvas load is still held");
+  assert.equal(
+    shutdownDone,
+    false,
+    "shutdown must wait while the operation's design-canvas load is still held",
+  );
 
   // Releasing the load lets carry finish its store update and showPage before shutdown's final flush completes.
   releaseLoad();
@@ -516,13 +595,14 @@ test("a never-settling operation does not block flushing another workspace's pen
   assert.equal(loader.beginShutdown(), true);
 
   const lateDirty = views.report("chat-2", "ws-late", view("p-late", 7), 0);
-  const outcome = await withDeadline(
-    () => loader.flushForShutdown({ drainBudgetMs: 60 }),
-    500,
-  );
+  const outcome = await withDeadline(() => loader.flushForShutdown({ drainBudgetMs: 60 }), 500);
   await lateDirty;
 
-  assert.equal(outcome.status, "fulfilled", "shutdown flush must settle within budget even with a hung operation");
+  assert.equal(
+    outcome.status,
+    "fulfilled",
+    "shutdown flush must settle within budget even with a hung operation",
+  );
   assert.equal(outcome.value, true);
 
   const reloaded = new DesignCanvasViews({ root: () => viewsRoot });
@@ -558,7 +638,11 @@ test("DesignCanvasViews.flush writes ready workspaces even when another workspac
   void views.showPage("chat-hung", "ws-hung", "p-hung");
 
   const outcome = await withDeadline(() => views.flush({ drainBudgetMs: 40 }), 500);
-  assert.equal(outcome.status, "fulfilled", "a hung workspace load must not block flushing other workspaces");
+  assert.equal(
+    outcome.status,
+    "fulfilled",
+    "a hung workspace load must not block flushing other workspaces",
+  );
 
   const reloaded = new DesignCanvasViews({ root: () => root });
   assert.deepEqual(await reloaded.kept("chat-clean", "ws-clean"), {
@@ -722,7 +806,10 @@ test("shutdown waits for held forgetChat and removeWorkspace loads before flushi
   await Promise.all([forgetPromise, removePromise]);
   assert.equal(await shutdownPromise, true);
 
-  const ws1Stored = JSON.parse(await readFile(path.join(viewsRoot, "ws-1.json"), "utf8")) as Record<string, unknown>;
+  const ws1Stored = JSON.parse(await readFile(path.join(viewsRoot, "ws-1.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
   assert.deepEqual(Object.keys(ws1Stored), ["chat-b"]);
   await assert.rejects(stat(path.join(viewsRoot, "ws-2.json")), { code: "ENOENT" });
 });
@@ -922,7 +1009,11 @@ test("flushForShutdown writes already-dirty views before waiting on the drain bu
 
   // The already-dirty workspace must hit disk immediately in Phase 1, long before the 60 s drain cap.
   const outcome = await withDeadline(() => wrotePromise, 10_000);
-  assert.equal(outcome.status, "fulfilled", "Phase 1 must flush already-dirty views before waiting on drain");
+  assert.equal(
+    outcome.status,
+    "fulfilled",
+    "Phase 1 must flush already-dirty views before waiting on drain",
+  );
 
   const reloaded = new DesignCanvasViews({ root: () => viewsRoot });
   assert.deepEqual(await reloaded.kept("chat-1", "ws-before"), {
@@ -972,12 +1063,9 @@ test("trackDesignCanvasViewHandlers drains every v2 view/canvas-mutating channel
     });
 
     const registered = new Map<string, IpcInvokeHandler>();
-    const trackedHandle = trackDesignCanvasViewHandlers(
-      (name, listener) => {
-        registered.set(name, listener);
-      },
-      loader,
-    );
+    const trackedHandle = trackDesignCanvasViewHandlers((name, listener) => {
+      registered.set(name, listener);
+    }, loader);
 
     let entered!: () => void;
     const reached = new Promise<void>((resolve) => {
@@ -998,7 +1086,11 @@ test("trackDesignCanvasViewHandlers drains every v2 view/canvas-mutating channel
     const inFlight = Promise.resolve().then(() => registered.get(channel)?.({}));
     await reached;
 
-    assert.equal(loader.beginShutdown(), true, `${channel} must be tracked as active before shutdown`);
+    assert.equal(
+      loader.beginShutdown(),
+      true,
+      `${channel} must be tracked as active before shutdown`,
+    );
     const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 });
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(
@@ -1011,7 +1103,11 @@ test("trackDesignCanvasViewHandlers drains every v2 view/canvas-mutating channel
     release();
     await inFlight;
     assert.equal(await shutdownPromise, true);
-    assert.deepEqual(timeline, ["released", "final-flush"], `${channel} must settle before final flush`);
+    assert.deepEqual(
+      timeline,
+      ["released", "final-flush"],
+      `${channel} must settle before final flush`,
+    );
   }
 
   // Read-only channels must not block shutdown drain.
@@ -1028,17 +1124,18 @@ test("trackDesignCanvasViewHandlers drains every v2 view/canvas-mutating channel
     peekRegistered: () => ({ designCanvasViews: readFlushSpy }),
   });
   const readRegistered = new Map<string, IpcInvokeHandler>();
-  const readTracked = trackDesignCanvasViewHandlers(
-    (name, listener) => {
-      readRegistered.set(name, listener);
-    },
-    readLoader,
-  );
+  const readTracked = trackDesignCanvasViewHandlers((name, listener) => {
+    readRegistered.set(name, listener);
+  }, readLoader);
   const releases: Array<() => void> = [];
   for (const channel of readOnlyChannels) {
-    readTracked(channel, () => new Promise<void>((resolve) => {
-      releases.push(resolve);
-    }));
+    readTracked(
+      channel,
+      () =>
+        new Promise<void>((resolve) => {
+          releases.push(resolve);
+        }),
+    );
     void readRegistered.get(channel)?.({});
   }
   t.after(() => {

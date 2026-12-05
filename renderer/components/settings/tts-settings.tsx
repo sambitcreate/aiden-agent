@@ -243,7 +243,11 @@ export function TtsSettingsView({
       return <BotPageSkeleton label="Loading Text to Speech settings" groups={[3, 2]} />;
     }
     return (
-      <Callout color="red" role="alert" className="mb-7 flex-row items-center justify-between gap-3">
+      <Callout
+        color="red"
+        role="alert"
+        className="mb-7 flex-row items-center justify-between gap-3"
+      >
         <Text variant="small" color="status-red">
           Text to Speech settings could not be loaded.
         </Text>
@@ -507,12 +511,7 @@ export function TtsSettingsView({
           label="Audio retention"
           description="Generated speech is kept in a bounded session cache and never enters chats or exports."
         >
-          <Button
-            size="small"
-            variant="muted"
-            disabled={saving}
-            onClick={onClearCache}
-          >
+          <Button size="small" variant="muted" disabled={saving} onClick={onClearCache}>
             Clear generated audio
           </Button>
         </Field>

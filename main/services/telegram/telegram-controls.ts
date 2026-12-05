@@ -32,8 +32,6 @@ export const TELEGRAM_COMMANDS = [
   { command: "help", description: "Show Telegram agent help" },
 ] as const satisfies readonly TelegramBotCommand[];
 
-export type TelegramControlCommand = (typeof TELEGRAM_COMMANDS)[number]["command"];
-
 export interface TelegramModelChoice {
   providerId: string;
   providerLabel: string;
@@ -150,11 +148,7 @@ export function buildMainMenu(status: TelegramControlStatus): TelegramInlineKeyb
           { text: "⚙️ Settings", callback_data: "menu:settings" },
         ],
         ...(status.active
-          ? [
-              [
-                { text: "🛑 Stop (withdraws follow-ups)", callback_data: stopCallback },
-              ],
-            ]
+          ? [[{ text: "🛑 Stop (withdraws follow-ups)", callback_data: stopCallback }]]
           : []),
         ...(status.extensionSections ?? []).map((section) => [
           {

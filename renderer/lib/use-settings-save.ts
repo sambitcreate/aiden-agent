@@ -27,11 +27,7 @@ export function useSettingsSave({ guard }: UseSettingsSaveOptions) {
   const [saving, setSaving] = React.useState(false);
   const savingRef = React.useRef(false);
 
-  const save = async (
-    patch: SettingsPatch,
-    failure: string,
-    options?: SaveSettingsOptions,
-  ) => {
+  const save = async (patch: SettingsPatch, failure: string, options?: SaveSettingsOptions) => {
     if (guard === "ref") {
       if (savingRef.current) return;
       savingRef.current = true;

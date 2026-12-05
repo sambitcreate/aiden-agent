@@ -180,7 +180,6 @@ The mobile foundation and durable Bot rework (Remote contract revision 25 and la
 
 Preserve the imported Hermex upstream MIT license, copyright, and third-party notices while removing Hermes/Hermex product identity. New Aiden protocol and product documentation is owned by this repository.
 
-
 ### September 2026 approved Read Aloud extension
 
 The user's desktop-configured Gemini Read Aloud request supersedes older

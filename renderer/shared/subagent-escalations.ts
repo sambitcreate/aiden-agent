@@ -24,18 +24,11 @@ export const MAX_SUBAGENT_ESCALATION_OPTIONS = 5;
 export const MAX_SUBAGENT_ESCALATION_OPTION_CHARS = 120;
 export const MAX_SUBAGENT_ESCALATION_REPLY_CHARS = 8_000;
 
-export type SubagentEscalationKind =
-  | "need_decision"
-  | "interview_request"
-  | "progress_update";
+export type SubagentEscalationKind = "need_decision" | "interview_request" | "progress_update";
 
 export type SubagentEscalationBlockingKind = "need_decision" | "interview_request";
 
-export type SubagentEscalationStatus =
-  | "pending"
-  | "answered"
-  | "timed_out"
-  | "cancelled";
+export type SubagentEscalationStatus = "pending" | "answered" | "timed_out" | "cancelled";
 
 export type SubagentEscalationAnsweredBy = "human" | "supervisor";
 

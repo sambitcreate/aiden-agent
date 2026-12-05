@@ -32,7 +32,11 @@ function timestampMs(value) {
 }
 
 function belongsToAttempt(job, attemptNumber, attemptStart = null) {
-  if (attemptNumber !== null && job.run_attempt !== undefined && job.run_attempt !== attemptNumber) {
+  if (
+    attemptNumber !== null &&
+    job.run_attempt !== undefined &&
+    job.run_attempt !== attemptNumber
+  ) {
     return false;
   }
   const attemptStartMs = Date.parse(attemptStart ?? "");
@@ -54,9 +58,14 @@ function cleanLogLine(line) {
 }
 
 function sanitizeInline(value) {
-  const collapsed = String(value).replace(/[\r\n\t]+/gu, " ").replace(/\s+/gu, " ").trim();
+  const collapsed = String(value)
+    .replace(/[\r\n\t]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
   if (!collapsed) return null;
-  return collapsed.length > MAX_FAILED_TEST_LENGTH ? `${collapsed.slice(0, MAX_FAILED_TEST_LENGTH - 1)}…` : collapsed;
+  return collapsed.length > MAX_FAILED_TEST_LENGTH
+    ? `${collapsed.slice(0, MAX_FAILED_TEST_LENGTH - 1)}…`
+    : collapsed;
 }
 
 function failureTier(jobName) {
@@ -68,7 +77,11 @@ function failureTier(jobName) {
 
 function stepUrl(jobUrl, step) {
   if (typeof jobUrl !== "string" || !/^https:\/\//u.test(jobUrl)) return null;
-  if (Number.isInteger(step?.number) && step.number > 0 && /^https:\/\/[^#]+\/job\/\d+$/u.test(jobUrl)) {
+  if (
+    Number.isInteger(step?.number) &&
+    step.number > 0 &&
+    /^https:\/\/[^#]+\/job\/\d+$/u.test(jobUrl)
+  ) {
     return `${jobUrl}#step:${step.number}:1`;
   }
   return jobUrl;
@@ -91,12 +104,18 @@ function stripPlaywrightSuffixes(value) {
 function unescapeAnnotationProperty(value) {
   return String(value).replace(/%(3A|2C|0D|0A|25)/giu, (match, hex) => {
     switch (hex.toUpperCase()) {
-      case "3A": return ":";
-      case "2C": return ",";
-      case "0D": return "\r";
-      case "0A": return "\n";
-      case "25": return "%";
-      default: return match;
+      case "3A":
+        return ":";
+      case "2C":
+        return ",";
+      case "0D":
+        return "\r";
+      case "0A":
+        return "\n";
+      case "25":
+        return "%";
+      default:
+        return match;
     }
   });
 }
@@ -176,14 +195,23 @@ export function extractFirstFailedTest(log) {
       continue;
     }
 
-    const playwrightNumbered = /^\s*\d+\)\s+(?:\[[^\]]+\]\s+›\s+)?(\S+\.(?:spec|test)\.[cm]?[jt]sx?:\d+(?::\d+)?\s+›\s+.+?)(?:\s+─+)?\s*$/u.exec(line);
+    const playwrightNumbered =
+      /^\s*\d+\)\s+(?:\[[^\]]+\]\s+›\s+)?(\S+\.(?:spec|test)\.[cm]?[jt]sx?:\d+(?::\d+)?\s+›\s+.+?)(?:\s+─+)?\s*$/u.exec(
+        line,
+      );
     if (playwrightNumbered) return sanitizeInline(stripPlaywrightSuffixes(playwrightNumbered[1]));
 
-    const playwrightMark = /^\s*[✘×]\s+(?:\d+\s+)?(?:\[[^\]]+\]\s+›\s+)?(\S+\.(?:spec|test)\.[cm]?[jt]sx?:\d+(?::\d+)?\s+›\s+.+?)\s*$/u.exec(line);
+    const playwrightMark =
+      /^\s*[✘×]\s+(?:\d+\s+)?(?:\[[^\]]+\]\s+›\s+)?(\S+\.(?:spec|test)\.[cm]?[jt]sx?:\d+(?::\d+)?\s+›\s+.+?)\s*$/u.exec(
+        line,
+      );
     if (playwrightMark) return sanitizeInline(stripPlaywrightSuffixes(playwrightMark[1]));
 
     if (inPlaywrightSummary) {
-      const playwrightSummary = /^\s+(?:\[[^\]]+\]\s+›\s+)?(\S+\.(?:spec|test)\.[cm]?[jt]sx?:\d+(?::\d+)?\s+›\s+.+?)\s*$/u.exec(line);
+      const playwrightSummary =
+        /^\s+(?:\[[^\]]+\]\s+›\s+)?(\S+\.(?:spec|test)\.[cm]?[jt]sx?:\d+(?::\d+)?\s+›\s+.+?)\s*$/u.exec(
+          line,
+        );
       if (playwrightSummary) return sanitizeInline(stripPlaywrightSuffixes(playwrightSummary[1]));
     }
 
@@ -227,24 +255,37 @@ export function extractPhaseTimings(log) {
   const entries = [];
   for (const rawLine of log.split(/\r?\n/u)) {
     if (rawLine.length > MAX_LOG_LINE_LENGTH) continue;
-    const line = cleanLogLine(rawLine).trim().replace(/^(?:(?!\[phase\])\[[\w-]+\]\s+|#\s+)/u, "");
+    const line = cleanLogLine(rawLine)
+      .trim()
+      .replace(/^(?:(?!\[phase\])\[[\w-]+\]\s+|#\s+)/u, "");
     const started = /^\[phase\]\s+(.+?)\s*\/\s*(.+?):\s+started$/u.exec(line);
     if (started) {
-      entries.push({ scope: started[1].trim(), phase: started[2].trim(), status: "stalled", durationMs: null });
+      entries.push({
+        scope: started[1].trim(),
+        phase: started[2].trim(),
+        status: "stalled",
+        durationMs: null,
+      });
       continue;
     }
-    const finished = /^\[phase\]\s+(.+?)\s*\/\s*(.+?):\s+(\d+(?:\.\d+)?)(ms|s)\s+\((ok|failed)\)$/u.exec(line);
+    const finished =
+      /^\[phase\]\s+(.+?)\s*\/\s*(.+?):\s+(\d+(?:\.\d+)?)(ms|s)\s+\((ok|failed)\)$/u.exec(line);
     if (finished) {
       const scope = finished[1].trim();
       const phase = finished[2].trim();
       const rawValue = Number(finished[3]);
-      const durationMs = Number.isFinite(rawValue) && rawValue >= 0
-        ? Math.round(finished[4] === "s" ? rawValue * 1000 : rawValue)
-        : null;
+      const durationMs =
+        Number.isFinite(rawValue) && rawValue >= 0
+          ? Math.round(finished[4] === "s" ? rawValue * 1000 : rawValue)
+          : null;
       const status = finished[5];
       let target = null;
       for (let index = entries.length - 1; index >= 0; index -= 1) {
-        if (entries[index].scope === scope && entries[index].phase === phase && entries[index].status === "stalled") {
+        if (
+          entries[index].scope === scope &&
+          entries[index].phase === phase &&
+          entries[index].status === "stalled"
+        ) {
           target = entries[index];
           break;
         }
@@ -262,21 +303,38 @@ export function extractPhaseTimings(log) {
 
 export function findFirstFailure(attempts, options = {}) {
   const ordered = [...attempts].sort((a, b) => a.attempt - b.attempt);
-  const currentAttempt = options.currentAttempt ?? (ordered.at(-1)?.attempt ?? 1);
-  const rawCurrentJobs = options.currentJobs ?? (ordered.find((entry) => entry.attempt === currentAttempt)?.jobs ?? []);
-  const currentJobs = rawCurrentJobs.filter((job) => belongsToAttempt(job, currentAttempt, options.currentAttemptStart ?? null));
-  const getLog = typeof options.logsByJobId === "function"
-    ? options.logsByJobId
-    : (job) => (options.logsByJobId && job?.id !== undefined ? options.logsByJobId[job.id] ?? null : null);
+  const currentAttempt = options.currentAttempt ?? ordered.at(-1)?.attempt ?? 1;
+  const rawCurrentJobs =
+    options.currentJobs ?? ordered.find((entry) => entry.attempt === currentAttempt)?.jobs ?? [];
+  const currentJobs = rawCurrentJobs.filter((job) =>
+    belongsToAttempt(job, currentAttempt, options.currentAttemptStart ?? null),
+  );
+  const getLog =
+    typeof options.logsByJobId === "function"
+      ? options.logsByJobId
+      : (job) =>
+          options.logsByJobId && job?.id !== undefined
+            ? (options.logsByJobId[job.id] ?? null)
+            : null;
 
   const candidates = [];
   for (const entry of ordered) {
-    const attemptStart = entry.runStartedAt ?? (entry.attempt === currentAttempt ? options.currentAttemptStart ?? null : null);
-    const failedJobs = (entry.jobs ?? [])
-      .filter((job) => belongsToAttempt(job, entry.attempt, attemptStart) && job.status === "completed" && FAILURE_CONCLUSIONS.has(job.conclusion));
+    const attemptStart =
+      entry.runStartedAt ??
+      (entry.attempt === currentAttempt ? (options.currentAttemptStart ?? null) : null);
+    const failedJobs = (entry.jobs ?? []).filter(
+      (job) =>
+        belongsToAttempt(job, entry.attempt, attemptStart) &&
+        job.status === "completed" &&
+        FAILURE_CONCLUSIONS.has(job.conclusion),
+    );
     for (const [index, job] of failedJobs.entries()) {
-      const step = (job.steps ?? []).find((candidate) => STEP_FAILURE_CONCLUSIONS.has(candidate.conclusion)) ?? null;
-      const failedAt = timestampMs(step?.completed_at ?? step?.started_at ?? job.completed_at ?? job.started_at);
+      const step =
+        (job.steps ?? []).find((candidate) => STEP_FAILURE_CONCLUSIONS.has(candidate.conclusion)) ??
+        null;
+      const failedAt = timestampMs(
+        step?.completed_at ?? step?.started_at ?? job.completed_at ?? job.started_at,
+      );
       candidates.push({
         attempt: entry.attempt,
         tier: failureTier(job.name),
@@ -289,35 +347,50 @@ export function findFirstFailure(attempts, options = {}) {
   }
   if (candidates.length === 0) return null;
 
-  const currentBlocking = candidates.filter((candidate) => candidate.attempt === currentAttempt && candidate.tier < 2);
-  const priorBlocking = candidates.filter((candidate) => candidate.attempt < currentAttempt && candidate.tier < 2);
-  const currentNonBlocking = candidates.filter((candidate) => candidate.attempt === currentAttempt && candidate.tier >= 2);
-  const priorNonBlocking = candidates.filter((candidate) => candidate.attempt < currentAttempt && candidate.tier >= 2);
+  const currentBlocking = candidates.filter(
+    (candidate) => candidate.attempt === currentAttempt && candidate.tier < 2,
+  );
+  const priorBlocking = candidates.filter(
+    (candidate) => candidate.attempt < currentAttempt && candidate.tier < 2,
+  );
+  const currentNonBlocking = candidates.filter(
+    (candidate) => candidate.attempt === currentAttempt && candidate.tier >= 2,
+  );
+  const priorNonBlocking = candidates.filter(
+    (candidate) => candidate.attempt < currentAttempt && candidate.tier >= 2,
+  );
 
-  const pool = currentBlocking.length > 0
-    ? currentBlocking
-    : priorBlocking.length > 0
-      ? priorBlocking
-      : currentNonBlocking.length > 0
-        ? currentNonBlocking
-        : priorNonBlocking;
+  const pool =
+    currentBlocking.length > 0
+      ? currentBlocking
+      : priorBlocking.length > 0
+        ? priorBlocking
+        : currentNonBlocking.length > 0
+          ? currentNonBlocking
+          : priorNonBlocking;
 
   pool.sort(
-    (a, b) => a.tier - b.tier || a.attempt - b.attempt || a.failedAt - b.failedAt || a.index - b.index,
+    (a, b) =>
+      a.tier - b.tier || a.attempt - b.attempt || a.failedAt - b.failedAt || a.index - b.index,
   );
   const { attempt, tier, job, step } = pool[0];
   const nonBlocking = tier >= 2;
   const log = getLog(job);
   const currentBlockingFailures = currentBlocking.length > 0;
   const sameJobFailedAgain = currentJobs.some(
-    (candidate) => candidate.status === "completed"
-      && candidate.name === job.name
-      && FAILURE_CONCLUSIONS.has(candidate.conclusion),
+    (candidate) =>
+      candidate.status === "completed" &&
+      candidate.name === job.name &&
+      FAILURE_CONCLUSIONS.has(candidate.conclusion),
   );
   const currentHasSuccess = currentJobs.some(
     (candidate) => candidate.status === "completed" && candidate.conclusion === "success",
   );
-  const rerunPassed = attempt < currentAttempt && !currentBlockingFailures && !sameJobFailedAgain && currentHasSuccess;
+  const rerunPassed =
+    attempt < currentAttempt &&
+    !currentBlockingFailures &&
+    !sameJobFailedAgain &&
+    currentHasSuccess;
 
   return {
     attempt,
@@ -338,7 +411,9 @@ export function findFirstFailure(attempts, options = {}) {
 export function summarizeJobs(jobs, createdAt, options = {}) {
   const currentAttempt = Number.isInteger(options.currentAttempt) ? options.currentAttempt : null;
   const attemptJobs = jobs.filter((job) => belongsToAttempt(job, currentAttempt, createdAt));
-  const completed = attemptJobs.filter((job) => job.status === "completed" && job.conclusion !== "skipped");
+  const completed = attemptJobs.filter(
+    (job) => job.status === "completed" && job.conclusion !== "skipped",
+  );
   const rows = completed.map((job) => ({
     name: job.name,
     result: job.conclusion,
@@ -347,21 +422,32 @@ export function summarizeJobs(jobs, createdAt, options = {}) {
     waitSeconds: secondsAllowingSmallSkew(createdAt, job.created_at),
     // Total wait before execution (waiting on jobs + runner queue).
     startOffset: secondsAllowingSmallSkew(createdAt, job.started_at),
-    platform: (job.labels ?? []).find((label) => /^(macos|ubuntu|windows)-/u.test(label)) ?? "unknown",
-    steps: (job.steps ?? []).filter((step) => step.conclusion !== "skipped").map((step) => ({
-      name: step.name,
-      seconds: seconds(step.started_at, step.completed_at),
-    })),
+    platform:
+      (job.labels ?? []).find((label) => /^(macos|ubuntu|windows)-/u.test(label)) ?? "unknown",
+    steps: (job.steps ?? [])
+      .filter((step) => step.conclusion !== "skipped")
+      .map((step) => ({
+        name: step.name,
+        seconds: seconds(step.started_at, step.completed_at),
+      })),
   }));
   const totals = {};
-  for (const row of rows) if (row.seconds !== null) totals[row.platform] = (totals[row.platform] ?? 0) + row.seconds;
-  const elapsed = completed.map((job) => secondsAllowingSmallSkew(createdAt, job.completed_at)).filter((value) => value !== null);
-  const firstFailure = options.firstFailure !== undefined
-    ? options.firstFailure
-    : findFirstFailure(
-        [{ attempt: currentAttempt ?? 1, jobs: attemptJobs, runStartedAt: createdAt }],
-        { currentAttempt: currentAttempt ?? 1, currentJobs: attemptJobs, currentAttemptStart: createdAt },
-      );
+  for (const row of rows)
+    if (row.seconds !== null) totals[row.platform] = (totals[row.platform] ?? 0) + row.seconds;
+  const elapsed = completed
+    .map((job) => secondsAllowingSmallSkew(createdAt, job.completed_at))
+    .filter((value) => value !== null);
+  const firstFailure =
+    options.firstFailure !== undefined
+      ? options.firstFailure
+      : findFirstFailure(
+          [{ attempt: currentAttempt ?? 1, jobs: attemptJobs, runStartedAt: createdAt }],
+          {
+            currentAttempt: currentAttempt ?? 1,
+            currentJobs: attemptJobs,
+            currentAttemptStart: createdAt,
+          },
+        );
   const phaseTimings = options.phaseTimings ?? [];
   return {
     rows,
@@ -372,22 +458,26 @@ export function summarizeJobs(jobs, createdAt, options = {}) {
   };
 }
 
-const cell = (value) => String(value).replaceAll("|", "\\|").replace(/[\r\n]/gu, " ");
+const cell = (value) =>
+  String(value)
+    .replaceAll("|", "\\|")
+    .replace(/[\r\n]/gu, " ");
 const inlineCode = (value) => {
   const text = String(value).replace(/[\r\n]/gu, " ");
   return text.includes("`") ? `\`\` ${text} \`\`` : `\`${text}\``;
 };
-const safeLink = (label, url) => (
+const safeLink = (label, url) =>
   typeof url === "string" && /^https:\/\/[^\s)]+$/u.test(url)
     ? `[${cell(label)}](${url})`
-    : cell(label)
-);
+    : cell(label);
 const duration = (value) => (value === null ? "unavailable" : `${Math.round(value)}s`);
 
 function formatPhaseDuration(durationMs) {
   if (durationMs === null || !Number.isFinite(durationMs) || durationMs < 0) return "unavailable";
   if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
-  return durationMs % 1000 === 0 ? `${Math.round(durationMs / 1000)}s` : `${(durationMs / 1000).toFixed(2)}s`;
+  return durationMs % 1000 === 0
+    ? `${Math.round(durationMs / 1000)}s`
+    : `${(durationMs / 1000).toFixed(2)}s`;
 }
 
 function formatPhaseEntry(entry) {
@@ -428,9 +518,14 @@ export function renderSummary(summary) {
     "",
     "| Job | Result | Execution | Queue | Waiting on jobs | Runner |",
     "| --- | --- | ---: | ---: | ---: | --- |",
-    ...summary.rows.map((row) => `| ${cell(row.name)} | ${cell(row.result)} | ${duration(row.seconds)} | ${duration(row.queueSeconds)} | ${duration(row.waitSeconds)} | ${cell(row.platform)} |`),
+    ...summary.rows.map(
+      (row) =>
+        `| ${cell(row.name)} | ${cell(row.result)} | ${duration(row.seconds)} | ${duration(row.queueSeconds)} | ${duration(row.waitSeconds)} | ${cell(row.platform)} |`,
+    ),
     "",
-    ...Object.entries(summary.totals).map(([platform, total]) => `- ${cell(platform)}: ${(total / 60).toFixed(2)} runner-minutes`),
+    ...Object.entries(summary.totals).map(
+      ([platform, total]) => `- ${cell(platform)}: ${(total / 60).toFixed(2)} runner-minutes`,
+    ),
     "",
     ...(summary.phaseTimings?.length
       ? [
@@ -442,9 +537,11 @@ export function renderSummary(summary) {
       : []),
     "### Slowest completed steps",
     "",
-    ...summary.rows.flatMap((row) => row.steps.map((step) => ({ ...step, job: row.name })))
+    ...summary.rows
+      .flatMap((row) => row.steps.map((step) => ({ ...step, job: row.name })))
       .filter((step) => step.seconds !== null)
-      .sort((a, b) => b.seconds - a.seconds).slice(0, 15)
+      .sort((a, b) => b.seconds - a.seconds)
+      .slice(0, 15)
       .map((step) => `- ${cell(step.job)} / ${cell(step.name)}: ${duration(step.seconds)}`),
     "",
   ];
@@ -453,7 +550,11 @@ export function renderSummary(summary) {
 
 export function collectReport(env = process.env, execute = execFileSync, options = {}) {
   const { GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt } = env;
-  if (!/^[\w.-]+\/[\w.-]+$/u.test(repository ?? "") || !/^\d+$/u.test(run ?? "") || !/^[1-9]\d*$/u.test(attempt ?? "")) {
+  if (
+    !/^[\w.-]+\/[\w.-]+$/u.test(repository ?? "") ||
+    !/^\d+$/u.test(run ?? "") ||
+    !/^[1-9]\d*$/u.test(attempt ?? "")
+  ) {
     throw new Error("Invalid timing API coordinates");
   }
   const now = options.now ?? Date.now;
@@ -462,9 +563,13 @@ export function collectReport(env = process.env, execute = execFileSync, options
   const api = (endpoint, paginate = false) => {
     const timeout = remainingTimeout();
     if (timeout <= 0) throw new Error("CI timing API budget exhausted");
-    return JSON.parse(execute("gh", ["api", ...(paginate ? ["--paginate", "--slurp"] : []), endpoint], {
-      encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024,
-    }));
+    return JSON.parse(
+      execute("gh", ["api", ...(paginate ? ["--paginate", "--slurp"] : []), endpoint], {
+        encoding: "utf8",
+        timeout,
+        maxBuffer: 8 * 1024 * 1024,
+      }),
+    );
   };
   const fetchLog = (jobId) => {
     if (!Number.isInteger(jobId) || jobId <= 0) return null;
@@ -473,9 +578,15 @@ export function collectReport(env = process.env, execute = execFileSync, options
     try {
       // Job logs always carry ANSI colour codes (GitHub colours the echoed `run:` script). gh >= 2.97
       // refuses to print such responses, even to a pipe, unless told to; cleanLogLine strips them.
-      return execute("gh", ["api", "--allow-escape-sequences", `repos/${repository}/actions/jobs/${jobId}/logs`], {
-        encoding: "utf8", timeout, maxBuffer: 32 * 1024 * 1024,
-      });
+      return execute(
+        "gh",
+        ["api", "--allow-escape-sequences", `repos/${repository}/actions/jobs/${jobId}/logs`],
+        {
+          encoding: "utf8",
+          timeout,
+          maxBuffer: 32 * 1024 * 1024,
+        },
+      );
     } catch {
       return null;
     }
@@ -487,12 +598,15 @@ export function collectReport(env = process.env, execute = execFileSync, options
   const attemptStart = metadata.run_started_at ?? metadata.created_at;
   const pages = api(`${prefix}/jobs?per_page=100`, true);
   const jobs = pages.flatMap((page) => page.jobs);
-  const currentAttemptJobs = jobs.filter((job) => belongsToAttempt(job, attemptNumber, attemptStart));
+  const currentAttemptJobs = jobs.filter((job) =>
+    belongsToAttempt(job, attemptNumber, attemptStart),
+  );
 
   const hasCurrentBlockingFailure = currentAttemptJobs.some(
-    (job) => job.status === "completed"
-      && FAILURE_CONCLUSIONS.has(job.conclusion)
-      && failureTier(job.name) < 2,
+    (job) =>
+      job.status === "completed" &&
+      FAILURE_CONCLUSIONS.has(job.conclusion) &&
+      failureTier(job.name) < 2,
   );
   const attempts = [];
   if (!hasCurrentBlockingFailure) {
@@ -503,7 +617,14 @@ export function collectReport(env = process.env, execute = execFileSync, options
         const priorPages = api(`${runPrefix}/attempts/${prior}/jobs?per_page=100`, true);
         const priorJobs = priorPages.flatMap((page) => page.jobs);
         attempts.push({ attempt: prior, jobs: priorJobs });
-        if (priorJobs.some((job) => job.status === "completed" && FAILURE_CONCLUSIONS.has(job.conclusion) && failureTier(job.name) === 0)) {
+        if (
+          priorJobs.some(
+            (job) =>
+              job.status === "completed" &&
+              FAILURE_CONCLUSIONS.has(job.conclusion) &&
+              failureTier(job.name) === 0,
+          )
+        ) {
           break;
         }
       } catch {
@@ -531,7 +652,11 @@ export function collectReport(env = process.env, execute = execFileSync, options
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   // Observability must never turn passing validation red.
   let report;
-  try { report = collectReport(); } catch { report = "CI timing report unavailable: GitHub API request failed.\n"; }
+  try {
+    report = collectReport();
+  } catch {
+    report = "CI timing report unavailable: GitHub API request failed.\n";
+  }
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
   process.stdout.write(report);
 }

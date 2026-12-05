@@ -3,11 +3,7 @@ import type { SubagentSnapshotRole } from "./subagent-runs.js";
 
 export type SubagentAgentSourceView = "builtin" | "user" | "project";
 
-export type SubagentAgentStatusView =
-  | "approved"
-  | "waiting-for-approval"
-  | "changed"
-  | "invalid";
+export type SubagentAgentStatusView = "approved" | "waiting-for-approval" | "changed" | "invalid";
 
 export interface SubagentAgentCapabilitiesView {
   readonly workspaceRead?: boolean;

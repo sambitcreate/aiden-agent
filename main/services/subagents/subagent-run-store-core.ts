@@ -706,8 +706,7 @@ export function createSubagentRunStore(
             throw new Error("Subagent run identity cannot change.");
           }
           if (existing && snapshot.revision <= existing.revision) {
-            if (isDeepStrictEqual(snapshot, existing))
-              return structuredClone(existing);
+            if (isDeepStrictEqual(snapshot, existing)) return structuredClone(existing);
             throw new Error("Subagent run revisions must increase monotonically.");
           }
           if (existing && !subagentRunSnapshotProgresses(existing, snapshot)) {
@@ -761,9 +760,7 @@ export function createSubagentRunStore(
         reconcileTombstonesWithDurableSnapshot(database);
         if (deletedChats.has(chatId)) return markTrustedSubagentRunSnapshotList([]);
         const chatRuns = indexes.runsByChatId.get(chatId) ?? [];
-        return markTrustedSubagentRunSnapshotList(
-          chatRuns.map((run) => structuredClone(run)),
-        );
+        return markTrustedSubagentRunSnapshotList(chatRuns.map((run) => structuredClone(run)));
       });
     },
 
