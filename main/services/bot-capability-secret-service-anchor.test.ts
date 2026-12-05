@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "node:fs/promises";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
@@ -11,6 +12,7 @@ import {
   TELEGRAM_BINDING_SERVICE,
 } from "./bot-capability-authority-item.js";
 import { createBotAuthorities } from "./bot-capability-authority.js";
+import { BotCapabilityUnavailableError } from "./bot-capability-store-core.js";
 import {
   createBotCapabilitySecretServiceAnchor,
   createBotCapabilitySecretServiceBootstrapMarker,
@@ -174,13 +176,27 @@ test("native authority helper inherits only validated desktop bus context", asyn
   });
   for (const bus of [
     "tcp:host=remote",
-    "unix:path=/tmp/bus;tcp:host=remote",
+    "tcp:host=remote;unix:path=/tmp/invalid%xx",
     "unix:path=/tmp/invalid%xx",
     "unix:path=/tmp/bus\n",
   ]) {
     assert.equal(
       secretServiceAuthorityEnvironment({ DBUS_SESSION_BUS_ADDRESS: bus }).DBUS_SESSION_BUS_ADDRESS,
       undefined,
+    );
+  }
+  // An address list keeps every local Unix entry and drops remote or malformed ones.
+  for (const [bus, kept] of [
+    [
+      "unix:path=/run/user/1000/bus;unix:abstract=/tmp/fallback",
+      "unix:path=/run/user/1000/bus;unix:abstract=/tmp/fallback",
+    ],
+    ["unix:path=/tmp/bus;tcp:host=remote", "unix:path=/tmp/bus"],
+    ["tcp:host=remote;unix:path=/tmp/invalid%xx;unix:path=/tmp/bus", "unix:path=/tmp/bus"],
+  ]) {
+    assert.equal(
+      secretServiceAuthorityEnvironment({ DBUS_SESSION_BUS_ADDRESS: bus }).DBUS_SESSION_BUS_ADDRESS,
+      kept,
     );
   }
   for (const dir of ["relative", "/run/../tmp", "/tmp/bad\n"]) {
@@ -272,4 +288,125 @@ test("macOS and Linux Bot authorities keep the Telegram binding namespaces separ
     expected,
   );
   assert.deepEqual(await queried("linux", (args) => args[0] === "lookup"), expected);
+});
+
+test("Linux authority preserves distinct safe failure classifications for locked, unavailable, missing libsecret, and helper spawn failures", async () => {
+  const cases = [
+    {
+      name: "LOCKED exit 3",
+      command: async () => ({ exitCode: 3, stdout: "", stderr: "/run/user/1000/bus locked" }),
+      expectedReason: "secret-service-locked",
+    },
+    {
+      name: "UNAVAILABLE exit 2",
+      command: async () => ({
+        exitCode: 2,
+        stdout: "",
+        stderr: "unix:path=/run/user/1000/bus failed",
+      }),
+      expectedReason: "secret-service-unavailable",
+    },
+    {
+      name: "missing libsecret-1.so.0 exit 127",
+      command: async () => ({
+        exitCode: 127,
+        stdout: "",
+        stderr:
+          "/opt/Aiden Agent/Helpers/aiden-secret-service-authority: error while loading shared libraries: libsecret-1.so.0: cannot open shared object file",
+      }),
+      expectedReason: "secret-service-missing-libsecret",
+    },
+    {
+      name: "generic exit 127",
+      command: async () => ({
+        exitCode: 127,
+        stdout: "",
+        stderr: "/opt/Aiden Agent/Helpers/missing",
+      }),
+      expectedReason: "secret-service-helper-unavailable",
+    },
+  ] as const;
+
+  for (const scenario of cases) {
+    const anchor = createBotCapabilitySecretServiceAnchor({ account, command: scenario.command });
+    await assert.rejects(
+      anchor.load(),
+      (error: unknown) =>
+        error instanceof BotCapabilityUnavailableError &&
+        error.reason === scenario.expectedReason &&
+        !error.message.includes("/run/user") &&
+        !error.message.includes("/opt/Aiden"),
+      scenario.name,
+    );
+  }
+
+  // Missing binary at spawn preserves secret-service-helper-unavailable through the anchor.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-missing-helper-"));
+  try {
+    const anchor = createBotCapabilitySecretServiceAnchor({
+      account,
+      command: createSecretServiceAuthorityCommand(path.join(dir, "absent-helper")),
+    });
+    await assert.rejects(
+      anchor.load(),
+      (error: unknown) =>
+        error instanceof BotCapabilityUnavailableError &&
+        error.reason === "secret-service-helper-unavailable" &&
+        !error.message.includes(dir),
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("linuxDesktopBusEnvironment derives unix:path=${XDG_RUNTIME_DIR}/bus when unset and a real socket exists", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bus-"));
+  const socketPath = path.join(dir, "bus");
+  const server = net.createServer();
+  try {
+    // Before socket exists: not derived.
+    assert.equal(
+      secretServiceAuthorityEnvironment({ XDG_RUNTIME_DIR: dir }).DBUS_SESSION_BUS_ADDRESS,
+      undefined,
+    );
+
+    // Regular file at ${XDG_RUNTIME_DIR}/bus must NOT be treated as a socket.
+    await fs.writeFile(socketPath, "not a socket");
+    assert.equal(
+      secretServiceAuthorityEnvironment({ XDG_RUNTIME_DIR: dir }).DBUS_SESSION_BUS_ADDRESS,
+      undefined,
+    );
+    await fs.unlink(socketPath);
+
+    // Real Unix domain socket at ${XDG_RUNTIME_DIR}/bus IS derived when DBUS_SESSION_BUS_ADDRESS is unset.
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, () => resolve());
+    });
+    assert.equal(
+      secretServiceAuthorityEnvironment({ XDG_RUNTIME_DIR: dir }).DBUS_SESSION_BUS_ADDRESS,
+      `unix:path=${socketPath}`,
+    );
+
+    // Whitespace-only DBUS_SESSION_BUS_ADDRESS also falls back to ${XDG_RUNTIME_DIR}/bus.
+    assert.equal(
+      secretServiceAuthorityEnvironment({
+        XDG_RUNTIME_DIR: dir,
+        DBUS_SESSION_BUS_ADDRESS: "   ",
+      }).DBUS_SESSION_BUS_ADDRESS,
+      `unix:path=${socketPath}`,
+    );
+
+    // Explicitly invalid DBUS_SESSION_BUS_ADDRESS must still be rejected, never silently replaced.
+    assert.equal(
+      secretServiceAuthorityEnvironment({
+        XDG_RUNTIME_DIR: dir,
+        DBUS_SESSION_BUS_ADDRESS: "tcp:host=remote",
+      }).DBUS_SESSION_BUS_ADDRESS,
+      undefined,
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

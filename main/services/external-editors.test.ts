@@ -4,6 +4,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  buildLinuxTerminalArguments,
   listExternalEditors,
   launchEditorExecutable,
   buildOpenApplicationArguments,
@@ -452,6 +453,193 @@ test("Linux excludes Cursor until its launcher has a reliable editor-surface con
     await assert.rejects(
       openFolderInExternalEditor(root, "cursor"),
       /Opening Cursor from Aiden is not supported on Linux/,
+    );
+  });
+});
+
+test("Linux discovers antigravity and t3-code executables while preserving order", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-omarchy-editors-"));
+  try {
+    for (const name of ["antigravity", "t3-code"]) {
+      await fs.writeFile(path.join(root, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    const resolved = await resolveInstalledLinuxEditors(undefined, [root]);
+    assert.deepEqual(
+      resolved.map(({ id, launch }) => ({ id, launch })),
+      [
+        {
+          id: "antigravity",
+          launch: { kind: "executable", executablePath: path.join(root, "antigravity") },
+        },
+        {
+          id: "t3-code",
+          launch: { kind: "executable", executablePath: path.join(root, "t3-code") },
+        },
+      ],
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Linux terminal argv builders avoid shell interpolation for every supported terminal", () => {
+  const folder = "/tmp/ws ; $(touch pwn) 'quoted' --flag";
+  assert.deepEqual(buildLinuxTerminalArguments("terminal", folder), [`--dir=${folder}`]);
+  assert.deepEqual(buildLinuxTerminalArguments("foot", folder), ["--working-directory", folder]);
+  assert.deepEqual(buildLinuxTerminalArguments("ghostty", folder), [
+    `--working-directory=${folder}`,
+  ]);
+  assert.deepEqual(buildLinuxTerminalArguments("alacritty", folder), [
+    "--working-directory",
+    folder,
+  ]);
+  assert.deepEqual(buildLinuxTerminalArguments("kitty", folder), ["--directory", folder]);
+  assert.deepEqual(buildLinuxTerminalArguments("wezterm", folder), ["start", "--cwd", folder]);
+
+  const cmd = ["/usr/bin/nvim", folder];
+  assert.deepEqual(buildLinuxTerminalArguments("terminal", folder, cmd), [
+    `--dir=${folder}`,
+    "--",
+    "/usr/bin/nvim",
+    folder,
+  ]);
+  assert.deepEqual(buildLinuxTerminalArguments("foot", folder, cmd), [
+    "--working-directory",
+    folder,
+    "--",
+    "/usr/bin/nvim",
+    folder,
+  ]);
+  assert.deepEqual(buildLinuxTerminalArguments("ghostty", folder, cmd), [
+    `--working-directory=${folder}`,
+    "-e",
+    "/usr/bin/nvim",
+    folder,
+  ]);
+  assert.deepEqual(buildLinuxTerminalArguments("alacritty", folder, cmd), [
+    "--working-directory",
+    folder,
+    "-e",
+    "/usr/bin/nvim",
+    folder,
+  ]);
+  assert.deepEqual(buildLinuxTerminalArguments("kitty", folder, cmd), [
+    "--directory",
+    folder,
+    "--",
+    "/usr/bin/nvim",
+    folder,
+  ]);
+  assert.deepEqual(buildLinuxTerminalArguments("wezterm", folder, cmd), [
+    "start",
+    "--cwd",
+    folder,
+    "--",
+    "/usr/bin/nvim",
+    folder,
+  ]);
+});
+
+test("Linux discovers terminals and terminal-backed TUIs, preferring xdg-terminal-exec", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-omarchy-tui-"));
+  try {
+    // Without a terminal, nvim and yazi are not offered.
+    await fs.writeFile(path.join(root, "nvim"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await fs.writeFile(path.join(root, "yazi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    assert.deepEqual(await resolveInstalledLinuxEditors(undefined, [root]), []);
+
+    // With ghostty and alacritty, ghostty wins (before alacritty) for terminal-tui.
+    await fs.writeFile(path.join(root, "alacritty"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await fs.writeFile(path.join(root, "ghostty"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const withoutXdg = await resolveInstalledLinuxEditors(undefined, [root]);
+    assert.deepEqual(
+      withoutXdg.map(({ id }) => id),
+      ["nvim", "yazi", "ghostty", "alacritty"],
+    );
+    assert.deepEqual(withoutXdg[0]?.launch, {
+      kind: "terminal-tui",
+      terminalId: "ghostty",
+      terminalPath: path.join(root, "ghostty"),
+      executablePath: path.join(root, "nvim"),
+    });
+
+    // Once xdg-terminal-exec is available, it takes precedence for terminal-tui.
+    await fs.writeFile(path.join(root, "xdg-terminal-exec"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o755,
+    });
+    const withXdg = await resolveInstalledLinuxEditors(undefined, [root]);
+    assert.deepEqual(
+      withXdg.map(({ id }) => id),
+      ["nvim", "yazi", "terminal", "ghostty", "alacritty"],
+    );
+    assert.deepEqual(withXdg[0]?.launch, {
+      kind: "terminal-tui",
+      terminalId: "terminal",
+      terminalPath: path.join(root, "xdg-terminal-exec"),
+      executablePath: path.join(root, "nvim"),
+    });
+    assert.deepEqual(withXdg[1]?.launch, {
+      kind: "terminal-tui",
+      terminalId: "terminal",
+      terminalPath: path.join(root, "xdg-terminal-exec"),
+      executablePath: path.join(root, "yazi"),
+    });
+    assert.deepEqual(withXdg[2]?.launch, {
+      kind: "terminal",
+      terminalId: "terminal",
+      executablePath: path.join(root, "xdg-terminal-exec"),
+    });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Linux launches terminal and terminal-tui targets with exact literal argv and cwd", async () => {
+  await withLinuxPath(async (root) => {
+    const marker = path.join(root, "terminal-launch.json");
+    const workspace = path.join(root, "--ws ; $(echo no) 'quote'");
+    await fs.mkdir(workspace);
+    const xdgTerminal = path.join(root, "xdg-terminal-exec");
+    const nvim = path.join(root, "nvim");
+    await fs.writeFile(
+      xdgTerminal,
+      fakeLauncher(marker, "{ cwd: process.cwd(), args: process.argv.slice(2) }"),
+      { mode: 0o755 },
+    );
+    await fs.writeFile(nvim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+    const waitForMarker = async () => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (
+          await fs.stat(marker).then(
+            () => true,
+            () => false,
+          )
+        ) {
+          return JSON.parse(await fs.readFile(marker, "utf8")) as { cwd: string; args: string[] };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error("Timed out waiting for fake launcher marker.");
+    };
+
+    const realWorkspace = await fs.realpath(workspace);
+    await openFolderInExternalEditor(workspace, "terminal");
+    const terminalRun = await waitForMarker();
+    assert.equal(await fs.realpath(terminalRun.cwd), realWorkspace);
+    assert.deepEqual(terminalRun.args, [`--dir=${workspace}`]);
+
+    await fs.rm(marker, { force: true });
+    await openFolderInExternalEditor(workspace, "nvim");
+    const nvimRun = await waitForMarker();
+    assert.equal(await fs.realpath(nvimRun.cwd), realWorkspace);
+    assert.deepEqual(nvimRun.args, [`--dir=${workspace}`, "--", nvim, workspace]);
+
+    // Removing the terminal makes nvim unavailable rather than claiming Linux unsupported.
+    await fs.unlink(xdgTerminal);
+    await assert.rejects(
+      openFolderInExternalEditor(workspace, "nvim"),
+      /Neovim is no longer installed/,
     );
   });
 });

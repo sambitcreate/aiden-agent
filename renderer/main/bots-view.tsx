@@ -5,6 +5,7 @@ import { Button, Callout, EmptyState, ScrollArea, Text } from "../components/ui"
 import { botChatPath, botListLocation } from "../lib/bot-routes";
 import { settingsLocation } from "../lib/settings-section";
 import { lastViewedBotId } from "../lib/bot-sidebar-preferences";
+import { botsLoadError } from "../lib/bots-load-error";
 import { useBot } from "../lib/queries";
 import type { BotDefinition } from "../shared/bots";
 import { BotLearningPage } from "./bots/bot-learning-page";
@@ -62,6 +63,7 @@ function BotsIndex() {
     if (target && !creating) void navigate({ ...botChatPath(target), replace: true });
   }, [creating, navigate, target]);
 
+  const loadError = bots.isError ? botsLoadError(bots.error) : null;
   if (hasBots && !creating) {
     return (
       <main className="mx-auto h-full w-full max-w-3xl px-5 pt-4">
@@ -82,19 +84,21 @@ function BotsIndex() {
       }
     >
       <main className="mx-auto w-full max-w-3xl px-5 pb-10 pt-4">
-        {bots.isError ? (
+        {loadError ? (
           <Callout color="red" role="alert" className="flex-row items-center justify-between gap-4">
             <div>
               <Text variant="small-strong" color="red">
                 Your Bots couldn’t be loaded
               </Text>
               <Text as="p" variant="small" color="secondary" className="mt-0.5">
-                Check that Aiden finished starting, then try again.
+                {loadError.detail}
               </Text>
             </div>
-            <Button size="small" variant="filled" onClick={() => void bots.refetch()}>
-              <RotateCcw /> Try again
-            </Button>
+            {loadError.retry ? (
+              <Button size="small" variant="filled" onClick={() => void bots.refetch()}>
+                <RotateCcw /> Try again
+              </Button>
+            ) : null}
           </Callout>
         ) : bots.isLoading ? (
           <BotPageSkeleton label="Loading Bots" groups={[3]} />

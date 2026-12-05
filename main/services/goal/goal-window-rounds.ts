@@ -87,6 +87,14 @@ export class GoalWindowRounds<P> {
     if (round && view.chatId !== round.chatId) this.lose(document.documentId);
   }
 
+  /** Whether a focused window shows the chat right now, so it needs no notification. */
+  showsFocused(chatId: string): boolean {
+    for (const entry of this.views.values()) {
+      if (entry.view.chatId === chatId && entry.view.focused) return true;
+    }
+    return false;
+  }
+
   /** The document closed, reloaded or crashed. */
   gone(documentId: string): void {
     this.views.delete(documentId);

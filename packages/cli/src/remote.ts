@@ -7,6 +7,7 @@ import { createCliBots } from "./bots.ts";
 import { createCliRemoteBots } from "./remote-bots.ts";
 import { join } from "node:path";
 import { hostname } from "node:os";
+import { readFileSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import {
@@ -91,6 +92,40 @@ const BONJOUR_RETRY_MS = 30_000;
  * the phone's network (an mDNS responder such as avahi-daemon), or the person
  * pairs over Tailscale instead.
  */
+const ARCH_DISTRO_IDS = new Set(["arch", "omarchy", "cachyos", "endeavouros", "manjaro"]);
+const RPM_DISTRO_IDS = new Set(["fedora", "rhel", "centos", "rocky", "almalinux"]);
+const DEB_DISTRO_IDS = new Set(["debian", "ubuntu", "pop", "linuxmint"]);
+
+function readLinuxOsRelease(): string {
+  try {
+    return readFileSync("/etc/os-release", "utf8");
+  } catch {
+    return "";
+  }
+}
+
+export function linuxMdnsInstallHint(osRelease: string = readLinuxOsRelease()): string {
+  const tokens = new Set<string>();
+  for (const line of osRelease.split(/\r?\n/u)) {
+    const match = /^(?:ID|ID_LIKE)=(.+)$/u.exec(line.trim());
+    if (!match) continue;
+    const cleaned = match[1]!.replace(/^["']|["']$/gu, "").toLowerCase();
+    for (const token of cleaned.split(/\s+/u)) {
+      if (token) tokens.add(token);
+    }
+  }
+  if ([...tokens].some((token) => ARCH_DISTRO_IDS.has(token))) {
+    return "`sudo pacman -S avahi nss-mdns && sudo systemctl enable --now avahi-daemon`";
+  }
+  if ([...tokens].some((token) => RPM_DISTRO_IDS.has(token))) {
+    return "`sudo dnf install avahi avahi-tools && sudo systemctl enable --now avahi-daemon`";
+  }
+  if ([...tokens].some((token) => DEB_DISTRO_IDS.has(token))) {
+    return "`sudo apt install avahi-daemon avahi-utils && sudo systemctl enable --now avahi-daemon`";
+  }
+  return "`sudo apt install avahi-daemon avahi-utils` on Debian/Ubuntu, or `sudo pacman -S avahi nss-mdns && sudo systemctl enable --now avahi-daemon` on Arch Linux / Omarchy";
+}
+
 export function bonjourPublisher(
   retryMs = BONJOUR_RETRY_MS,
   platform: NodeJS.Platform = process.platform,
@@ -129,9 +164,10 @@ export function bonjourPublisher(
         const started = await new Promise<boolean>((resolve) => {
           current.once("spawn", () => resolve(true));
           current.once("error", (error: NodeJS.ErrnoException) => {
+            const mdnsHint = linuxMdnsInstallHint();
             warn(
               error.code === "ENOENT"
-                ? `avahi-publish-service is not installed, so phones will not discover this server. LAN pairing still needs ${host} to resolve on the phone's network; if no mDNS responder answers for it, install one (\`sudo apt install avahi-daemon avahi-utils\`) or pair over Tailscale with \`aiden remote pair tailscale\`.`
+                ? `avahi-publish-service is not installed, so phones will not discover this server. LAN pairing still needs ${host} to resolve on the phone's network; if no mDNS responder answers for it, install one (${mdnsHint}) or pair over Tailscale with \`aiden remote pair tailscale\`.`
                 : `Local network discovery could not start (${error.message}). LAN pairing needs ${host} to resolve on the phone's network; otherwise pair over Tailscale with \`aiden remote pair tailscale\`.`,
             );
             resolve(false);
@@ -147,8 +183,9 @@ export function bonjourPublisher(
           child = undefined;
           if (!warnedExit) {
             warnedExit = true;
+            const mdnsHint = linuxMdnsInstallHint();
             warn(
-              `avahi-publish-service exited (code ${code}), usually because avahi-daemon is not running, so ${host} may not resolve and phones cannot pair over LAN. Aiden keeps retrying every ${Math.round(retryMs / 1000)}s. Start it (\`sudo apt install avahi-daemon && sudo systemctl enable --now avahi-daemon\`), or pair over Tailscale with \`aiden remote pair tailscale\`.`,
+              `avahi-publish-service exited (code ${code}), usually because avahi-daemon is not running, so ${host} may not resolve and phones cannot pair over LAN. Aiden keeps retrying every ${Math.round(retryMs / 1000)}s. Start it (${mdnsHint}), or pair over Tailscale with \`aiden remote pair tailscale\`.`,
             );
           }
           if (ours === generation) retry = setTimeout(() => void launch(), retryMs).unref();

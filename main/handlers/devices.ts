@@ -3,7 +3,8 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { BrowserWindow, app, clipboard, dialog, ipcMain, shell } from "../platform.js";
+import { BrowserWindow, app, clipboard, dialog, ipcMain } from "../platform.js";
+import { showItemInFolderWithFallback } from "../services/reveal-in-folder.js";
 import { createDeviceFeatures, type DeviceFeatures } from "../services/devices/device-features.js";
 import { registerDeviceFeatureHandlersWith } from "../services/devices/device-feature-ipc.js";
 import { createDeviceRecorder } from "../services/devices/device-recording.js";
@@ -225,7 +226,9 @@ export function registerDeviceHandlers(): void {
       });
       return result.canceled || !result.filePath ? null : result.filePath;
     },
-    revealInFinder: (file) => shell.showItemInFolder(file),
+    revealInFinder: (file) => {
+      void showItemInFolderWithFallback(file).catch(() => undefined);
+    },
   });
 }
 
