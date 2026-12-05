@@ -73,7 +73,9 @@ import {
 } from "./core.js";
 import {
   advanceBrowserPresentationIntent,
+  BROWSER_POPUP_WINDOW_TITLE,
   canAdmitRestoreSelection,
+  keepBrowserPopupWindowTitle,
   findReusableBrowserTab,
   planBrowserTabActivation,
   pruneRememberedBrowserTab,
@@ -1343,7 +1345,7 @@ export class BrowserService {
         return {
           action: "allow",
           overrideBrowserWindowOptions: {
-            title: "Aiden Browser Popup",
+            title: BROWSER_POPUP_WINDOW_TITLE,
             width: 640,
             height: 720,
             autoHideMenuBar: true,
@@ -1396,6 +1398,7 @@ export class BrowserService {
         workspaceId: tab.state.workspaceId,
         ownerDocumentId: owner.documentId,
       });
+      keepBrowserPopupWindowTitle(window);
       const popupId = window.webContents.id;
       window.once("closed", () => {
         this.popupOwners.delete(popupId);

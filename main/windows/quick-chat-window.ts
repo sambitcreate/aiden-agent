@@ -6,7 +6,7 @@
 // after the last main window closes, and is destroyed in both auxiliary release and quit.
 
 import type { IpcMainInvokeEvent } from "electron";
-import { BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
+import { app, BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
 import { QUICK_CHAT_NOTIFICATION_CHANNELS } from "../../renderer/quick-chat-preload-channels.js";
 import type {
   QuickChatHandoffCompletePayload,
@@ -92,7 +92,7 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
       preload: getQuickChatPreloadPath(),
       platform: process.platform,
       env: process.env,
-      argv: process.argv,
+      commandLine: app.commandLine,
     }),
   );
 
@@ -224,7 +224,7 @@ export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Pro
   const [{ window }] = await Promise.all([ensureQuickChat(), refreshKeepOpenOnBlurSetting()]);
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
   currentMode = resolveQuickChatModeOnHide(currentMode);
-  const wayland = isWaylandQuickChat(process.platform, process.env, process.argv);
+  const wayland = isWaylandQuickChat(process.platform, process.env, app.commandLine);
   if (!wayland) {
     const workArea = cursorWorkArea();
     const bounds = computeQuickChatInitialBounds(workArea, currentMode);
@@ -233,7 +233,7 @@ export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Pro
     const compactStage = shouldUseCompactQuickChatStage(
       process.platform,
       process.env,
-      process.argv,
+      app.commandLine,
     );
     applyQuickChatWaylandSize(window, quickChatStageSize(currentMode, compactStage));
   }
@@ -283,12 +283,12 @@ export function setQuickChatMode(mode: QuickChatWindowMode): void {
   void refreshKeepOpenOnBlurSetting();
   if (!resolution.applyResize || !quickChatWindow || quickChatWindow.isDestroyed()) return;
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
-  const wayland = isWaylandQuickChat(process.platform, process.env, process.argv);
+  const wayland = isWaylandQuickChat(process.platform, process.env, app.commandLine);
   if (wayland) {
     const compactStage = shouldUseCompactQuickChatStage(
       process.platform,
       process.env,
-      process.argv,
+      app.commandLine,
     );
     applyQuickChatWaylandSize(quickChatWindow, quickChatStageSize(currentMode, compactStage));
     return;

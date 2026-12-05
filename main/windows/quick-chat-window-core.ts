@@ -45,58 +45,39 @@ export const QUICK_CHAT_COMPACT_STAGE_SIZES: Record<
 
 export const QUICK_CHAT_WINDOW_TITLE = "Aiden Quick Chat";
 
-function ozoneSwitchFromArgv(argv: readonly string[], name: string): string | undefined {
-  const prefix = `${name}=`;
-  let value: string | undefined;
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === "--") break;
-    if (arg.startsWith(prefix)) {
-      const candidate = arg.slice(prefix.length).trim().toLowerCase();
-      if (candidate) value = candidate;
-    } else if (arg === name && i + 1 < argv.length) {
-      const next = argv[i + 1];
-      if (!next.startsWith("-")) {
-        const candidate = next.trim().toLowerCase();
-        if (candidate) value = candidate;
-        i += 1;
-      }
-    }
-  }
-  return value;
+/** The part of Electron's `app.commandLine` the Ozone backend check reads. */
+export interface QuickChatCommandLineLike {
+  hasSwitch(name: string): boolean;
+  getSwitchValue(name: string): string;
 }
 
-function resolveOzoneOverride(
-  env: Readonly<Record<string, string | undefined>>,
-  argv: readonly string[],
-): string | undefined {
-  const candidates = [
-    ozoneSwitchFromArgv(argv, "--ozone-platform"),
-    ozoneSwitchFromArgv(argv, "--ozone-platform-hint"),
-    env.OZONE_PLATFORM?.trim().toLowerCase(),
-    env.ELECTRON_OZONE_PLATFORM_HINT?.trim().toLowerCase(),
-  ];
-  return candidates.find((candidate): candidate is string => Boolean(candidate));
-}
-
+/**
+ * Whether Quick Chat runs as a Wayland window. Chromium honors an explicit
+ * `--ozone-platform` switch and otherwise appends one itself, so production
+ * callers pass `app.commandLine` (never the process arguments, which
+ * `appendSwitch` does not update). `--ozone-platform-hint`,
+ * `ELECTRON_OZONE_PLATFORM_HINT`, and `OZONE_PLATFORM` are not Chromium
+ * selectors and are ignored. Without a switch the desktop session decides.
+ */
 export function isWaylandQuickChat(
   platform: NodeJS.Platform = process.platform,
   env: Readonly<Record<string, string | undefined>> = process.env,
-  argv: readonly string[] = [],
+  commandLine?: QuickChatCommandLineLike,
 ): boolean {
   if (platform !== "linux") return false;
-  const ozoneOverride = resolveOzoneOverride(env, argv);
-  if (ozoneOverride === "x11") return false;
-  if (ozoneOverride === "wayland") return true;
+  const ozonePlatform = commandLine?.hasSwitch("ozone-platform")
+    ? commandLine.getSwitchValue("ozone-platform").trim().toLowerCase()
+    : "";
+  if (ozonePlatform) return ozonePlatform === "wayland";
   return isWaylandSession(env);
 }
 
 export function shouldUseCompactQuickChatStage(
   platform: NodeJS.Platform = process.platform,
   env: Readonly<Record<string, string | undefined>> = process.env,
-  argv: readonly string[] = [],
+  commandLine?: QuickChatCommandLineLike,
 ): boolean {
-  return isWaylandQuickChat(platform, env, argv) && isTilingWindowManager(env);
+  return isWaylandQuickChat(platform, env, commandLine) && isTilingWindowManager(env);
 }
 
 export function quickChatStageSize(
@@ -134,13 +115,12 @@ export function quickChatWindowOptions(input: {
   preload: string;
   platform?: NodeJS.Platform;
   env?: Readonly<Record<string, string | undefined>>;
-  argv?: readonly string[];
+  commandLine?: QuickChatCommandLineLike;
 }): BrowserWindowConstructorOptions {
   const platform = input.platform ?? process.platform;
   const env = input.env ?? {};
-  const argv = input.argv ?? [];
-  const wayland = isWaylandQuickChat(platform, env, argv);
-  const compactStage = shouldUseCompactQuickChatStage(platform, env, argv);
+  const wayland = isWaylandQuickChat(platform, env, input.commandLine);
+  const compactStage = shouldUseCompactQuickChatStage(platform, env, input.commandLine);
   const initial = quickChatStageSize("starter", compactStage);
   return {
     title: QUICK_CHAT_WINDOW_TITLE,
