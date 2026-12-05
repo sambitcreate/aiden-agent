@@ -9,10 +9,10 @@ import { app, handleIpc, ipcMain, logger, nativeImage } from "../../platform.js"
 import type { NotificationChannel } from "../../../renderer/preload-channels.js";
 import { invalidateBotRuntimeInventoryAuthority } from "../bot-runtime-inventory-lease.js";
 import { hostPlatformCapabilities } from "../host-platform-capabilities.js";
-import { resolveVendoredCuaDriverExecutable, vendoredCuaDriverNoticePath } from "../computer-use/binary.js";
+import { resolveVendoredLinuxCuaDriverExecutable, vendoredCuaDriverNoticePath } from "../computer-use/binary.js";
 import { secrets } from "../secrets.js";
 import { createBotComputerControl, type BotComputerControlRegistry } from "./control.js";
-import { createBotComputerHost } from "./host.js";
+import { botComputerMigrationNoteWriter, createBotComputerHost } from "./host.js";
 import { resolveLumeInstallation } from "./lume-binary.js";
 import { hostMacosSupportsBotComputers } from "./release.js";
 import { createRfbScreenFactory, nativeImageEncoder } from "./rfb-screen-main.js";
@@ -91,14 +91,18 @@ export function botComputers(): BotComputers {
     },
     control,
     activity,
-    // The guest driver lane copies Aiden's own vendored, pinned cua-driver into the base, with its
-    // licence notice; never a download.
-    guestDriverExecutable: (signal) => resolveVendoredCuaDriverExecutable(helperPaths(), signal),
+    // The guest driver lane copies Aiden's own vendored, pinned Linux arm64 cua-driver into
+    // the base, with its licence notice; never a download.
+    guestDriverExecutable: (signal) => resolveVendoredLinuxCuaDriverExecutable(helperPaths(), signal),
     guestDriverNotice: () => vendoredCuaDriverNoticePath(helperPaths()),
     // A ready base or Remove everything changes what the Bot runtime offers;
     // starting and stopping a computer never does.
     onSetupReady: () => invalidateBotRuntimeInventoryAuthority("inventory_changed"),
     onRemoved: () => invalidateBotRuntimeInventoryAuthority("inventory_changed"),
+    onMacosComputerMigrated: async (botId, note) => {
+      const { botMemory } = await import("../bot-memory/bot-memory-main.js");
+      await botComputerMigrationNoteWriter((...args) => botMemory.apply(...args))(botId, note);
+    },
     log,
   });
   const sessions = createBotComputerSessions({ host, control, activity, botName });
@@ -113,8 +117,7 @@ export function botComputers(): BotComputers {
     log,
   });
   sessions.setScreenFactory(screenFactory);
-  // The base's screen, too, while setup waits for the person's grants (the guest driver lane).
-  const viewer = createBotComputerViewer({ host, sessions, control, baseScreen: screenFactory, botName, log });
+  const viewer = createBotComputerViewer({ host, sessions, control, botName, log });
   singleton = { host, control, activity, sessions, viewer };
   return singleton;
 }

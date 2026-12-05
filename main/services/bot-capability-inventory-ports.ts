@@ -306,7 +306,7 @@ function ordinaryInventory(input: {
     {
       kind: "computer",
       label: "Bot computer",
-      description: "Use its own computer, a macOS virtual machine apart from your Mac that you can watch and take over. Give it one in its profile.",
+      description: "Use a computer, a Linux virtual machine apart from your Mac (shared with other Bots or its own) that you can watch and take over. Give it one in its profile.",
       available: input.botComputersReady,
     },
     {

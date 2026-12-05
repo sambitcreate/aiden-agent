@@ -9,6 +9,8 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 export interface BotComputerElement {
   role?: string;
   label?: string;
+  /** Whether the element takes typed text, derived from what cua-driver 0.38.0 reports (see `deriveElementEditable`). */
+  editable?: boolean;
 }
 
 /**
@@ -53,6 +55,38 @@ export interface BotComputerElementCapture {
   elements: Map<number, BotComputerElement>;
 }
 
+/**
+ * Editability from the fields pinned `cua-driver` 0.38.0 actually emits for a
+ * Linux AT-SPI element (`role`, `value`, `enabled`, `selected`; it serializes
+ * no `editable` or state set):
+ * - A disabled or selectable control (a list row) is never a text field.
+ * - An explicit `editable` boolean, from a later driver, wins.
+ * - `entry` (`ROLE_ENTRY`) is AT-SPI's text-entry role, so Backspace and Delete
+ *   there edit text. A read-only entry ignores them, which is just as harmless.
+ * - `text` (`ROLE_TEXT`) also names static text. 0.38.0 fills `value` from a
+ *   Value interface first, editable or not, as Rust's `{:?}` of an `f64`
+ *   (`3.0`, `1e-7`, `NaN`, `inf`), and otherwise only from EditableText content
+ *   (`editable_text_value` in its AT-SPI walker). So only a non-empty `value`
+ *   that is not such a number marks a text field with text in it. A numeric,
+ *   empty or absent one stays unknown, and Backspace or Delete there is a press
+ *   the rules read as deleting.
+ * `value` itself is never kept on `BotComputerElement`.
+ */
+function deriveElementEditable(element: Record<string, unknown>, role: string | undefined): boolean | undefined {
+  if (element.enabled === false || typeof element.selected === "boolean") return false;
+  if (typeof element.editable === "boolean") return element.editable;
+  const normalizedRole = (role ?? "").toLowerCase().replace(/[^a-z]/gu, "");
+  if (normalizedRole === "entry" || normalizedRole === "roleentry") return true;
+  if (normalizedRole === "text" || normalizedRole === "roletext") {
+    const value = element.value;
+    return typeof value === "string" && value.length > 0 && !VALUE_INTERFACE_NUMBER.test(value) ? true : undefined;
+  }
+  return undefined;
+}
+
+/** What `format_value` (Rust `{:?}` of an `f64`) writes for a Value-interface `value` in cua-driver 0.38.0. */
+const VALUE_INTERFACE_NUMBER = /^(?:-?(?:\d+(?:\.\d+)?(?:e-?\d+)?|inf)|NaN)$/u;
+
 /** Reads a `ComputerUseController` capture result: its target and numbered elements. */
 export function parseBotComputerElementCapture(result: AgentToolResult<unknown>): BotComputerElementCapture {
   const first = result.content.find((part) => part.type === "text");
@@ -71,7 +105,12 @@ export function parseBotComputerElementCapture(result: AgentToolResult<unknown>)
     if (typeof index !== "number" || !Number.isInteger(index) || index < 0) continue;
     const role = clean(element?.role, 64);
     const label = clean(element?.label, LABEL_MAX_CHARS);
-    elements.set(index, { ...(role ? { role } : {}), ...(label ? { label } : {}) });
+    const editable = element ? deriveElementEditable(element, role) : undefined;
+    elements.set(index, {
+      ...(role ? { role } : {}),
+      ...(label ? { label } : {}),
+      ...(typeof editable === "boolean" ? { editable } : {}),
+    });
   }
   const app = clean(target?.app, 120);
   const windowTitle = clean(target?.title, LABEL_MAX_CHARS);

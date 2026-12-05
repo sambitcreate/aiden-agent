@@ -67,7 +67,7 @@ async function openInBotBrowser(prompt: BotPendingHandoff, url: string | undefin
 /**
  * An action on the Bot's own screen: its browser (the page, held for the
  * person, or just the Browser tab without one) or its computer (taken over
- * for the person, with the page in Safari when there is one).
+ * for the person, with the page in Chromium when there is one).
  */
 async function openOnBotScreen(
   prompt: BotPendingHandoff,
