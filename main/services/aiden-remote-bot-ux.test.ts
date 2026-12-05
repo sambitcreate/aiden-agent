@@ -9,6 +9,7 @@ import test from "node:test";
 import { buildApprovalCard } from "../../renderer/shared/approval-card-model.ts";
 import { BOT_STARTER_INSTRUCTIONS, BOT_TEMPLATE_STALE_MESSAGE } from "../../renderer/shared/bot-presets.ts";
 import type { BotTranscriptEntry } from "../../renderer/shared/bot-live.ts";
+import type { BotSettingsField } from "../../renderer/shared/bot-settings-changes.ts";
 import {
   AidenRemoteApprovalSettingsService,
   parseAidenRemoteApprovalRulePicker,
@@ -266,6 +267,25 @@ test("the parsers refuse what a client must not trust", () => {
   assert.throws(() => parseAidenRemoteBotTemplateCreateRequest({ presetId: "meal-planner", version: 0 }));
   assert.throws(() => parseAidenRemoteApprovalRulesView({ rows: [{ ...RULES_VIEW.rows[0], group: "maybe" }] }));
   assert.throws(() => parseAidenRemoteApprovalModeRequest({ mode: "always" }));
+});
+
+test("a Bot computer change stays on the Mac: phones never receive a field they can't decode", () => {
+  const change = (fields: BotSettingsField[], mode: "held" | "applied"): BotTranscriptEntry => ({
+    id: "e1",
+    type: "settings_change",
+    change: { changeId: `change_${mode}_${fields.join("_")}`, mode, fields, lines: fields.map((field) => (field === "computer" ? "Computer: Ada Solo" : "Name: Chief → Planner")) },
+    status: "pending",
+  });
+  for (const mode of ["held", "applied"] as const) {
+    assert.equal(projectBotUxEntry(change(["computer"], mode), "entry_computer", AT), undefined, `a ${mode} computer change is not sent`);
+    assert.equal(projectBotUxEntry(change(["name", "computer"], mode), "entry_mixed", AT), undefined, `a ${mode} change that also moves the computer is not sent`);
+    const name = projectBotUxEntry(change(["name"], mode), "entry_name", AT);
+    assert.deepEqual(name && name.type === "settings_change" ? name.fields : undefined, ["name"], "other changes still reach the phone");
+    assert.deepEqual(parseAidenRemoteBotUxEntry(name), name);
+  }
+  // What a phone decoding strictly would refuse, the host's own parser refuses too.
+  const fixture = JSON.parse(readFileSync(FIXTURE, "utf8"));
+  assert.throws(() => parseAidenRemoteBotUxEntry({ ...fixture.botSessionEntries[1], fields: ["computer"] }), /Settings change field/);
 });
 
 function settingsPorts(overrides: Partial<AidenRemoteApprovalSettingsPorts["rules"]> & { autoAvailable?: boolean; view?: ApprovalRulesView } = {}) {
