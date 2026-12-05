@@ -3,9 +3,12 @@ import { installBotTestIpc, type BotTestIpcCall } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import * as React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { Dialog, TooltipProvider } from "./ui";
+import { Dialog, SplitView, TooltipProvider, useSplitViewCollapsedHeaderInset } from "./ui";
 import { WindowControls } from "./window-controls";
+import { CommandSystemProvider } from "../lib/command-system";
+import { collapsedHeaderInset } from "../lib/window-chrome";
 
 // Aiden's Linux window controls sit above open dialogs. Using them is a window
 // action, not a click outside the dialog: the dialog and what was typed in it
@@ -14,6 +17,7 @@ import { WindowControls } from "./window-controls";
 let calls: BotTestIpcCall[] = [];
 
 beforeEach(() => {
+  localStorage.clear();
   let maximized = false;
   calls = installBotTestIpc({
     "app:window:getState": () => ({ maximized, fullScreen: false }),
@@ -22,6 +26,7 @@ beforeEach(() => {
       maximized = !maximized;
       return { maximized, fullScreen: false };
     },
+    "app:window:showMenu": () => true,
   });
   (window as unknown as { aidenAPI: { window?: unknown } }).aidenAPI.window = { chrome: "aiden" };
 });
@@ -97,4 +102,89 @@ test("a press on the app behind the dialog still dismisses it", async () => {
   await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
   assert.deepEqual(closes, [true]);
   assert.equal(screen.queryByRole("dialog", { name: "Edit task" }), null);
+});
+
+function CollapsedHeaderInsetProbe() {
+  const inset = useSplitViewCollapsedHeaderInset();
+  return <div data-testid="collapsed-inset">{inset ?? "open"}</div>;
+}
+
+test("tiling WM system chrome renders the Main menu button, keeps WindowControls hidden, and reserves header clearance", async () => {
+  (window as unknown as { aidenAPI: { window?: unknown } }).aidenAPI.window = {
+    chrome: "system",
+    menuButton: true,
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <CommandSystemProvider>
+          <WindowControls />
+          <SplitView
+            storageKey="test-window-controls"
+            sidebar={
+              <div>
+                <SplitView.SidebarToggle />
+              </div>
+            }
+          >
+            <CollapsedHeaderInsetProbe />
+          </SplitView>
+        </CommandSystemProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  assert.equal(screen.queryByRole("group", { name: "Window" }), null);
+  const menuButton = await screen.findByRole("button", { name: "Main menu" });
+  menuButton.focus();
+  assert.equal(document.activeElement, menuButton);
+  await click(menuButton);
+  assert.equal(
+    calls.some((call) => call.channel === "app:window:showMenu"),
+    true,
+    "Main menu button invokes app:window:showMenu",
+  );
+  await click(screen.getByRole("button", { name: "Hide sidebar" }));
+  assert.equal(
+    screen.getByTestId("collapsed-inset").textContent,
+    String(collapsedHeaderInset("system", true)),
+  );
+  assert.equal(collapsedHeaderInset("system", true) - collapsedHeaderInset("system", false), 30);
+});
+
+test("non-tiling system chrome omits both WindowControls and the Main menu button", async () => {
+  (window as unknown as { aidenAPI: { window?: unknown } }).aidenAPI.window = {
+    chrome: "system",
+    menuButton: false,
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <CommandSystemProvider>
+          <WindowControls />
+          <SplitView
+            storageKey="test-window-controls"
+            sidebar={
+              <div>
+                <SplitView.SidebarToggle />
+              </div>
+            }
+          >
+            <CollapsedHeaderInsetProbe />
+          </SplitView>
+        </CommandSystemProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  const toggle = await screen.findByRole("button", { name: "Hide sidebar" });
+  assert.equal(screen.queryByRole("group", { name: "Window" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Main menu" }), null);
+  await click(toggle);
+  assert.equal(
+    screen.getByTestId("collapsed-inset").textContent,
+    String(collapsedHeaderInset("system", false)),
+  );
 });

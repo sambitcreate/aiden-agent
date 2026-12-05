@@ -173,8 +173,10 @@ native subagents and [hooks](hooks.md) use the same contracts as macOS. Linux-sp
   **Settings → Appearance → Window → Use system title bar** to get the
   desktop's own title bar and the classic menu bar back after a restart. Tiling
   window managers (sway, Hyprland, i3, niri and similar) use the system title
-  bar unless you turn that switch off. Aiden's buttons always sit on the right
-  and do not follow the desktop's button-layout setting;
+  bar unless you turn that switch off; there the classic menu bar stays hidden
+  until you press Alt, and the ☰ main menu button sits at the left of Aiden's
+  top bar instead. Aiden's buttons always sit on the right and do not follow
+  the desktop's button-layout setting;
 - Ctrl-based app and global shortcuts, including the Wayland Global Shortcuts
   portal on desktops that implement it;
 - Vulkan disabled on Wayland sessions to avoid Chromium's Ozone incompatibility
@@ -257,11 +259,18 @@ system or user applications directory (`$XDG_DATA_HOME/applications`, default
 `$XDG_DATA_DIRS`); the installer writes it for AppImage installs, while
 development runs and AppImages run without the installer retain toggle
 dictation. Setup is explicit for each app session; startup never opens a permission
-dialog. The desktop may assign a different trigger, which Aiden displays. If
+dialog. Aiden suggests its own dictation shortcut (for example `CTRL+SHIFT+d`)
+as the preferred trigger when the portal can express it. The desktop may assign
+a different trigger, which Aiden displays. If
 the session ends, or shortcuts are edited, Aiden returns to toggle behavior.
 Desktops without this portal keep toggle dictation. Wayland compositors own final
 placement of floating auxiliary windows (the dictation pill and the Floating Quick
-Chat window), so exact screen coordinates may vary under Wayland. Floating Quick
+Chat window), so exact screen coordinates may vary under Wayland. These windows
+have fixed titles for window rules: `Aiden Dictation`, `Aiden Quick Chat`,
+`Aiden Browser Popup` (sign-in and other web popups) and
+`Browser Picture in Picture`. On Wayland tiling window managers the Quick Chat
+window is sized to its card, with no transparent shadow margin for the
+compositor to border or blur. Floating Quick
 Chat (`Ctrl+Shift+Space` by default) registers through Aiden's standard global
 shortcut mechanism (`globalShortcut`, like toggle dictation — not the
 hold-to-dictate Global Shortcuts portal) and can be rebound or disabled in
@@ -316,14 +325,19 @@ Aiden found under **Paste tool**.
 - **Ctrl+Shift+V** is the same for terminals that paste with those keys.
 - **Shift+Insert** also puts the transcript on the primary selection, which
   many terminals paste from, and restores that too.
+- **Super+V** is the same as Ctrl+V with the Super key, for setups such as
+  Omarchy that bind Super+V to a universal paste.
 - **Type the text** types the transcript key by key with the same tools and
   leaves the clipboard alone. It is slower, and some characters may not type.
   `kwtype` is not used, because it accepts the text only as a command-line
   argument.
 - **Copy only** never sends keys.
 
-The transcript is never passed as a command-line argument, where other
-programs could read it from the process list. Typing sends it on the tool's
+On Wayland, Aiden writes the clipboard with `wl-copy` when it is on `PATH`
+(`sudo apt install wl-clipboard`), so the copy still lands while another app
+has focus, and falls back to its own clipboard otherwise. The transcript is
+never passed as a command-line argument, where other programs could read it
+from the process list; `wl-copy` gets it on standard input. Typing sends it on the tool's
 standard input. `xdotool` clears modifiers a hold-to-dictate shortcut may still
 hold, and Aiden waits 60 ms before sending the paste keys.
 

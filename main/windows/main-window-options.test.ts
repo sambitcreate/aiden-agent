@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createDefaultAppearanceConfig } from "../../renderer/shared/appearance.js";
-import { windowChromeFromArgv } from "../../renderer/shared/window-chrome.js";
+import { windowChromeFromArgv, windowMenuFromArgv } from "../../renderer/shared/window-chrome.js";
 import {
   mainWindowOptions,
   resolveMainWindowTranslucentSidebar,
@@ -29,11 +29,32 @@ test("Linux with the system title bar uses compositor-owned opaque native chrome
   assert.equal(options.vibrancy, undefined);
   assert.equal(options.trafficLightPosition, undefined);
   assert.equal(options.webPreferences?.sandbox, true);
+  assert.equal(options.autoHideMenuBar, undefined);
   assert.equal(windowChromeFromArgv(options.webPreferences?.additionalArguments ?? []), "system");
+  assert.equal(windowMenuFromArgv(options.webPreferences?.additionalArguments ?? []), false);
   assert.equal(
     mainWindowOptions("/tmp/preload.cjs", "linux", true, "system").backgroundColor,
     "#181b21",
   );
+});
+
+test("Linux tiling WMs under system chrome auto-hide the GTK menu bar and enable the in-bar menu button", () => {
+  for (const env of [
+    { XDG_CURRENT_DESKTOP: "Hyprland" },
+    { HYPRLAND_INSTANCE_SIGNATURE: "sig" },
+    { XDG_CURRENT_DESKTOP: "sway" },
+  ]) {
+    const options = mainWindowOptions("/tmp/preload.cjs", "linux", true, "system", true, env);
+    assert.equal(options.titleBarStyle, "default");
+    assert.equal(options.autoHideMenuBar, true, JSON.stringify(env));
+    assert.equal(windowChromeFromArgv(options.webPreferences?.additionalArguments ?? []), "system");
+    assert.equal(windowMenuFromArgv(options.webPreferences?.additionalArguments ?? []), true);
+  }
+  const gnome = mainWindowOptions("/tmp/preload.cjs", "linux", true, "system", true, {
+    XDG_CURRENT_DESKTOP: "ubuntu:GNOME",
+  });
+  assert.equal(gnome.autoHideMenuBar, undefined);
+  assert.equal(windowMenuFromArgv(gnome.webPreferences?.additionalArguments ?? []), false);
 });
 
 test("Linux with Aiden's title bar hides the desktop frame and tells the renderer", () => {
@@ -44,6 +65,7 @@ test("Linux with Aiden's title bar hides the desktop frame and tells the rendere
   assert.equal(options.backgroundColor, "#181b21");
   assert.equal(options.webPreferences?.sandbox, true);
   assert.equal(windowChromeFromArgv(options.webPreferences?.additionalArguments ?? []), "aiden");
+  assert.equal(windowMenuFromArgv(options.webPreferences?.additionalArguments ?? []), true);
 });
 
 test("macOS disables vibrancy when translucentSidebar is false while keeping transparent window", () => {

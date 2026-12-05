@@ -59,6 +59,7 @@ import {
   leadingClusterOffset,
   useTrailingWindowControlsClearance,
   useWindowChrome,
+  useWindowMenuButton,
 } from "../lib/window-chrome";
 import { windowControlsApi } from "../lib/ipc";
 import { useLiveGuardAttributes } from "./live-guard";
@@ -620,8 +621,9 @@ const SplitContext = React.createContext<{
  */
 export function useSplitViewCollapsedHeaderInset(): number | undefined {
   const chrome = useWindowChrome();
+  const hasMenuButton = useWindowMenuButton();
   return React.useContext(SplitContext)?.collapsed === true
-    ? collapsedHeaderInset(chrome)
+    ? collapsedHeaderInset(chrome, hasMenuButton)
     : undefined;
 }
 
@@ -907,8 +909,9 @@ function SplitViewRoot({
 }
 
 /**
- * Linux main menu: with Aiden's own title bar there is no menu bar, so this
- * opens the same File, Edit, View, Go, Chat, Window and Help menus as a popup.
+ * Linux main menu: when there is no persistent desktop menu bar (Aiden's own
+ * title bar, or a tiling WM with an auto-hidden menu bar), this opens the same
+ * File, Edit, View, Go, Chat, Window and Help menus as a popup.
  */
 function WindowMenuButton() {
   const open = (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -942,13 +945,13 @@ function WindowMenuButton() {
  */
 function SidebarToggle({ children }: { children?: React.ReactNode }) {
   const context = React.useContext(SplitContext);
-  const chrome = useWindowChrome();
+  const hasMenuButton = useWindowMenuButton();
   const shortcut = useShortcutLabel("sidebar.toggle");
   const shortcutBinding = useShortcutBinding("sidebar.toggle");
   if (!context) return null;
   const cluster = (
     <>
-      {chrome === "aiden" ? <WindowMenuButton /> : null}
+      {hasMenuButton ? <WindowMenuButton /> : null}
       <Button
         iconOnly
         size="small"

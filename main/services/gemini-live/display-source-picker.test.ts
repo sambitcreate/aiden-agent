@@ -40,6 +40,14 @@ function capturer(
 
 test("Wayland sessions use the desktop portal and X11 uses Aiden's own list", () => {
   assert.equal(liveDisplayPickerMode({ XDG_SESSION_TYPE: "wayland" }), "portal");
+  assert.equal(
+    liveDisplayPickerMode({
+      XDG_CURRENT_DESKTOP: "Hyprland",
+      XDG_SESSION_TYPE: "wayland",
+      WAYLAND_DISPLAY: "wayland-1",
+    }),
+    "portal",
+  );
   assert.equal(liveDisplayPickerMode({ WAYLAND_DISPLAY: "wayland-0" }), "portal");
   assert.equal(liveDisplayPickerMode({ XDG_SESSION_TYPE: "x11", DISPLAY: ":0" }), "list");
   assert.equal(liveDisplayPickerMode({}), "list");
@@ -91,9 +99,14 @@ test("a chosen source must still exist; without one only the portal may choose",
   assert.equal(unasked.calls.length, 0);
 
   // The portal returns what the person picked there, or nothing if they cancelled.
-  assert.equal(
-    (await resolveLiveDisplaySource(capturer([sources[1]!]), "portal", null))?.id,
-    "window:9:0",
-  );
+  const portalCapturer = capturer([sources[1]!]);
+  assert.equal((await resolveLiveDisplaySource(portalCapturer, "portal", null))?.id, "window:9:0");
+  assert.deepEqual(portalCapturer.calls, [
+    {
+      types: ["screen", "window"],
+      thumbnailSize: { width: 0, height: 0 },
+      fetchWindowIcons: false,
+    },
+  ]);
   assert.equal(await resolveLiveDisplaySource(capturer([]), "portal", null), null);
 });

@@ -36,6 +36,7 @@ function positionPill(window: BrowserWindow): void {
 
 async function createPillWindow(): Promise<BrowserWindow> {
   const window = new BrowserWindow({
+    title: "Aiden Dictation",
     width: PILL_WIDTH,
     height: PILL_HEIGHT,
     frame: false,

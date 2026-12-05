@@ -6,7 +6,11 @@ import {
 } from "./preload-channels.js";
 import { createAttachmentPreloadBridge } from "./preload-attachments.js";
 import { ipcRendererTransport } from "./preload-ipc-transport.js";
-import { windowChromeFromArgv, type WindowChrome } from "./shared/window-chrome.js";
+import {
+  windowChromeFromArgv,
+  windowMenuFromArgv,
+  type WindowChrome,
+} from "./shared/window-chrome.js";
 
 // Re-exported so the contract test can assert coverage without importing this
 // Electron-bound module.
@@ -36,10 +40,11 @@ function subscribe(channel: string, callback: NotificationHandler): () => void {
 
 const windowChrome: WindowChrome =
   windowChromeFromArgv(process.argv) ?? (process.platform === "darwin" ? "mac" : "system");
+const windowMenuButton: boolean = windowMenuFromArgv(process.argv) ?? windowChrome === "aiden";
 
 const aidenAPI = {
   /** Which window controls this window has, fixed for its lifetime. */
-  window: { chrome: windowChrome },
+  window: { chrome: windowChrome, menuButton: windowMenuButton },
   ipc: {
     invoke: <T = unknown>(channel: string, ...args: unknown[]): Promise<T> => {
       assertInvokeChannel(channel);

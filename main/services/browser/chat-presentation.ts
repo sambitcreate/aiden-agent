@@ -164,6 +164,21 @@ export function resolveBrowserPopupPresentation(source: {
   };
 }
 
+/** Fixed native title of OAuth/feature popups, so compositor window rules keep matching. */
+export const BROWSER_POPUP_WINDOW_TITLE = "Aiden Browser Popup";
+
+/**
+ * Keeps a popup's native title at `BROWSER_POPUP_WINDOW_TITLE` for its lifetime.
+ * Electron copies each document `<title>` to the window unless
+ * `page-title-updated` is prevented; the page's own title and content are
+ * unaffected.
+ */
+export function keepBrowserPopupWindowTitle(window: {
+  on(event: "page-title-updated", listener: (event: { preventDefault(): void }) => void): unknown;
+}): void {
+  window.on("page-title-updated", (event) => event.preventDefault());
+}
+
 /** Route browser reveal events to the initiating chat even when reusing an ownerless page. */
 export function resolveBrowserShowChatId(
   initiatingChatId?: string,

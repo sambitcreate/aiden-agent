@@ -262,3 +262,25 @@ test("a malformed tool status reads as unchecked rather than claiming a tool", a
   );
   await screen.findByText("None found");
 });
+
+test("choosing Super+V saves super-v and describes Omarchy universal paste", async () => {
+  const calls = await mount({ platform: "linux", linuxPaste: true }, {}, undefined, false, {
+    session: "wayland",
+    desktop: "other",
+    installed: ["wtype"],
+    tool: "wtype",
+    installHint: null,
+  });
+  await screen.findByText("wtype");
+  const trigger = await screen.findByRole("combobox", { name: "Dictation paste method" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "Super+V" }));
+  await waitFor(() =>
+    assert.deepEqual(calls.find((call) => call.channel === "settings:set")?.args[0], {
+      dictationLinuxPasteMethod: "super-v",
+    }),
+  );
+  await screen.findByText(
+    "Puts the transcript on the clipboard, presses Super+V (Omarchy universal paste), then puts your previous clipboard text back.",
+  );
+});
