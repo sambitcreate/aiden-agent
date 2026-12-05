@@ -10,7 +10,6 @@ export interface LinuxDisplayBackendInput {
   argv?: readonly string[];
   commandLine?: LinuxCommandLineLike;
   ozonePlatform?: string;
-  ozonePlatformHint?: string;
 }
 
 function normalizeToken(value: string | undefined): string {
@@ -55,26 +54,10 @@ export function isWaylandSession(env: NodeJS.ProcessEnv = process.env): boolean 
   return (env.WAYLAND_DISPLAY ?? "").trim().length > 0;
 }
 
-function resolveOzonePlatformValue(
-  rawValue: string | undefined,
-  env: NodeJS.ProcessEnv,
-): LinuxDisplayBackend | null {
+function resolveOzonePlatformValue(rawValue: string | undefined): LinuxDisplayBackend | null {
   const normalized = normalizeToken(rawValue);
   if (!normalized) return null;
-  if (normalized === "wayland") return "wayland";
-  if (normalized === "auto") return isWaylandSession(env) ? "wayland" : "x11";
-  return "x11";
-}
-
-function resolveOzoneHintValue(
-  rawValue: string | undefined,
-  env: NodeJS.ProcessEnv,
-): LinuxDisplayBackend | null {
-  const normalized = normalizeToken(rawValue);
-  if (normalized === "wayland") return "wayland";
-  if (normalized === "x11") return "x11";
-  if (normalized === "auto") return isWaylandSession(env) ? "wayland" : "x11";
-  return null;
+  return normalized === "wayland" ? "wayland" : "x11";
 }
 
 function readEffectiveSwitch(
@@ -90,39 +73,24 @@ function readEffectiveSwitch(
 }
 
 /**
- * Resolves Linux Ozone display backend (`wayland` vs `x11`) consistently across
- * CLI switches (`--ozone-platform`, `--ozone-platform-hint`), Ozone environment
- * variables (`OZONE_PLATFORM`, `ELECTRON_OZONE_PLATFORM_HINT`), and desktop
- * session indicators (`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`).
+ * Resolves the Linux Ozone display backend (`wayland` vs `x11`) the way
+ * Chromium selects it. Chromium honors an explicit `--ozone-platform` switch
+ * and otherwise appends one itself before the main script runs, so in the
+ * Electron main process `app.commandLine` carries the effective backend and
+ * production callers must pass it. `--ozone-platform-hint`,
+ * `ELECTRON_OZONE_PLATFORM_HINT`, and `OZONE_PLATFORM` are not Chromium
+ * selectors and are ignored. Without a switch (tests, or a command line that
+ * predates selection) the desktop session indicators decide.
  */
 export function resolveLinuxDisplayBackend(
   input: LinuxDisplayBackendInput = {},
 ): LinuxDisplayBackend {
   const env = input.env ?? process.env;
-
   const cliPlatform = readEffectiveSwitch(
     "ozone-platform",
     input.ozonePlatform,
     input.commandLine,
     input.argv,
   );
-  const fromCliPlatform = resolveOzonePlatformValue(cliPlatform, env);
-  if (fromCliPlatform) return fromCliPlatform;
-
-  const cliHint = readEffectiveSwitch(
-    "ozone-platform-hint",
-    input.ozonePlatformHint,
-    input.commandLine,
-    input.argv,
-  );
-  const fromCliHint = resolveOzoneHintValue(cliHint, env);
-  if (fromCliHint) return fromCliHint;
-
-  const fromEnvPlatform = resolveOzonePlatformValue(env.OZONE_PLATFORM, env);
-  if (fromEnvPlatform) return fromEnvPlatform;
-
-  const fromEnvHint = resolveOzoneHintValue(env.ELECTRON_OZONE_PLATFORM_HINT, env);
-  if (fromEnvHint) return fromEnvHint;
-
-  return isWaylandSession(env) ? "wayland" : "x11";
+  return resolveOzonePlatformValue(cliPlatform) ?? (isWaylandSession(env) ? "wayland" : "x11");
 }

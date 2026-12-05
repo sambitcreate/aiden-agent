@@ -3,12 +3,12 @@
 // focused while global dictation runs. Recording capture happens in this
 // window's renderer, so dictation works even when the main window is closed.
 
-import { BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
+import { app, BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
 import { PILL_NOTIFICATION_CHANNELS } from "../../renderer/pill-preload-channels.js";
 import type { IpcMainInvokeEvent } from "electron";
 import { getPillPreloadPath, getWindowUrl } from "./window-paths.js";
 import { isTrustedAuxSender } from "./aux-window-security.js";
-import { shouldPositionDictationPill } from "./pill-window-platform.js";
+import { canPositionFloatingWindowFor } from "./pill-window-platform.js";
 import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
 
 const PILL_WIDTH = 280;
@@ -23,7 +23,7 @@ let loadingWindow: BrowserWindow | null = null;
 let pillUrl = "";
 
 function positionPill(window: BrowserWindow): void {
-  if (!shouldPositionDictationPill()) return;
+  if (!canPositionFloatingWindowFor(app.commandLine)) return;
   const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const { workArea } = display;
   window.setBounds({

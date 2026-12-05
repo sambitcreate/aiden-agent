@@ -135,11 +135,17 @@ is_arch_linux() {
   '
 }
 
+# Desktop-entry string unescaping runs before Exec unquoting, so a literal
+# backslash, double quote, dollar, or backtick inside the quoted path needs
+# two backslash layers. The spec forbids "=" in the executable path.
 format_desktop_exec() {
   path_value=$1
   case "$path_value" in
+    *=*) return 1 ;;
+  esac
+  case "$path_value" in
     *[![:alnum:]_./+:@-]*)
-      escaped=$(printf '%s' "$path_value" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g; s/%/%%/g')
+      escaped=$(printf '%s' "$path_value" | sed 's/\\/\\\\\\\\/g; s/"/\\\\"/g; s/\$/\\\\$/g; s/`/\\\\`/g; s/%/%%/g')
       printf '"%s" %%U' "$escaped"
       ;;
     *)
@@ -432,8 +438,14 @@ if [ "$os" = "linux" ]; then
     appimage)
       app_dir="$HOME/.local/share/aiden-agent"
       bin_dir="$HOME/.local/bin"
-      applications_dir="$HOME/.local/share/applications"
-      icon_theme_dir="$HOME/.local/share/icons/hicolor"
+      # Desktop lookup (and the portal's app registration) searches
+      # $XDG_DATA_HOME, so integration files follow an absolute override.
+      data_home="$HOME/.local/share"
+      case "${XDG_DATA_HOME:-}" in
+        /*) data_home=$XDG_DATA_HOME ;;
+      esac
+      applications_dir="$data_home/applications"
+      icon_theme_dir="$data_home/icons/hicolor"
       icon_dir="$icon_theme_dir/512x512/apps"
       app_destination="$app_dir/Aiden-Agent.AppImage"
       launcher="$bin_dir/aiden-agent"
@@ -467,12 +479,13 @@ if [ "$os" = "linux" ]; then
       linux_stage_parent=""
       ln -sfnT "$app_destination" "$launcher"
 
-      desktop_exec=$(format_desktop_exec "$launcher")
-      linux_stage_parent=$(mktemp -d "$applications_dir/.install.XXXXXX") ||
-        fail "could not create private desktop entry staging."
-      chmod 700 "$linux_stage_parent"
-      staged_desktop="$linux_stage_parent/com.sambitcreate.aiden-agent.desktop"
-      cat > "$staged_desktop" <<EOF
+      desktop_installed=false
+      if desktop_exec=$(format_desktop_exec "$launcher"); then
+        linux_stage_parent=$(mktemp -d "$applications_dir/.install.XXXXXX") ||
+          fail "could not create private desktop entry staging."
+        chmod 700 "$linux_stage_parent"
+        staged_desktop="$linux_stage_parent/com.sambitcreate.aiden-agent.desktop"
+        cat > "$staged_desktop" <<EOF
 [Desktop Entry]
 Name=Aiden Agent
 Comment=A desktop AI workspace agent for local and hosted models
@@ -483,10 +496,12 @@ Icon=aiden-agent
 StartupWMClass=com.sambitcreate.aiden-agent
 Categories=Development;
 EOF
-      chmod 644 "$staged_desktop"
-      mv -fT "$staged_desktop" "$desktop_file"
-      rmdir "$linux_stage_parent"
-      linux_stage_parent=""
+        chmod 644 "$staged_desktop"
+        mv -fT "$staged_desktop" "$desktop_file"
+        rmdir "$linux_stage_parent"
+        linux_stage_parent=""
+        desktop_installed=true
+      fi
 
       icon_installed=false
       extracted_icon="$temporary/aiden-agent.png"
@@ -511,7 +526,11 @@ EOF
       fi
 
       printf 'Installed Aiden Agent at %s\n' "$app_destination"
-      printf 'Installed desktop entry at %s\n' "$desktop_file"
+      if [ "$desktop_installed" = true ]; then
+        printf 'Installed desktop entry at %s\n' "$desktop_file"
+      else
+        printf 'Note: skipped the desktop entry because %s contains "=", which desktop entries cannot launch.\n' "$launcher"
+      fi
       if [ "$icon_installed" = true ]; then
         printf 'Installed icon at %s\n' "$icon_destination"
       fi

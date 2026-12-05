@@ -19,31 +19,21 @@ test("Wayland session detection mirrors Chromium ozone auto-selection", () => {
   assert.equal(isWaylandSession({}), false);
 });
 
-test("Vulkan suppression is Linux Wayland only and respects explicit Ozone overrides and hints", () => {
+test("Vulkan suppression is Linux Wayland only and follows the effective --ozone-platform", () => {
   const wayland = { XDG_SESSION_TYPE: "wayland" };
   assert.equal(shouldSuppressOzoneWaylandVulkan("linux", wayland), true);
   assert.equal(shouldSuppressOzoneWaylandVulkan("linux", { WAYLAND_DISPLAY: "wayland-1" }), true);
   assert.equal(shouldSuppressOzoneWaylandVulkan("linux", wayland, "x11"), false);
   assert.equal(shouldSuppressOzoneWaylandVulkan("linux", wayland, "X11"), false);
+  // Chromium ignores Ozone hints and OZONE_PLATFORM, so they never change suppression.
   assert.equal(
-    shouldSuppressOzoneWaylandVulkan("linux", {
-      XDG_SESSION_TYPE: "wayland",
-      ELECTRON_OZONE_PLATFORM_HINT: "x11",
-    }),
-    false,
-  );
-  assert.equal(
-    shouldSuppressOzoneWaylandVulkan("linux", {
-      XDG_SESSION_TYPE: "wayland",
-      OZONE_PLATFORM: "x11",
-    }),
-    false,
-  );
-  assert.equal(
-    shouldSuppressOzoneWaylandVulkan("linux", wayland, undefined, {
-      argv: ["aiden-agent", "--ozone-platform-hint=x11"],
-    }),
-    false,
+    shouldSuppressOzoneWaylandVulkan(
+      "linux",
+      { ...wayland, ELECTRON_OZONE_PLATFORM_HINT: "x11", OZONE_PLATFORM: "x11" },
+      undefined,
+      { argv: ["aiden-agent", "--ozone-platform-hint=x11"] },
+    ),
+    true,
   );
   assert.equal(
     shouldSuppressOzoneWaylandVulkan("linux", { XDG_SESSION_TYPE: "x11" }, undefined, {

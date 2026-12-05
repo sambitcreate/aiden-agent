@@ -46,100 +46,53 @@ test("CLI switch parsing handles equals, split arguments, overrides, and -- term
   assert.equal(hasCliSwitch(["aiden", "--", "--password-store=basic"], "password-store"), false);
 });
 
-test("resolveLinuxDisplayBackend follows Ozone CLI, hint, environment, and session precedence", () => {
+test("resolveLinuxDisplayBackend follows Chromium: --ozone-platform wins, then the session", () => {
   const waylandSession = { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" };
   const x11Session = { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" };
 
-  // Session fallback
+  // Session fallback when no switch is present.
   assert.equal(resolveLinuxDisplayBackend({ env: waylandSession, argv: [] }), "wayland");
   assert.equal(resolveLinuxDisplayBackend({ env: x11Session, argv: [] }), "x11");
   assert.equal(resolveLinuxDisplayBackend({ env: {}, argv: [] }), "x11");
 
-  // ELECTRON_OZONE_PLATFORM_HINT overrides session
+  // Hints and Ozone environment variables are not Chromium selectors, so stale
+  // values never move the backend away from what Chromium picked.
   assert.equal(
     resolveLinuxDisplayBackend({
-      env: { ...waylandSession, ELECTRON_OZONE_PLATFORM_HINT: "x11" },
-      argv: [],
+      env: { ...x11Session, ELECTRON_OZONE_PLATFORM_HINT: "wayland", OZONE_PLATFORM: "wayland" },
+      argv: ["aiden-agent", "--ozone-platform-hint=wayland"],
     }),
     "x11",
   );
   assert.equal(
     resolveLinuxDisplayBackend({
-      env: { ...x11Session, ELECTRON_OZONE_PLATFORM_HINT: "wayland" },
-      argv: [],
-    }),
-    "wayland",
-  );
-  assert.equal(
-    resolveLinuxDisplayBackend({
-      env: { ...waylandSession, ELECTRON_OZONE_PLATFORM_HINT: "auto" },
-      argv: [],
-    }),
-    "wayland",
-  );
-  assert.equal(
-    resolveLinuxDisplayBackend({
-      env: { ...x11Session, ELECTRON_OZONE_PLATFORM_HINT: "auto" },
-      argv: [],
-    }),
-    "x11",
-  );
-
-  // OZONE_PLATFORM overrides ELECTRON_OZONE_PLATFORM_HINT
-  assert.equal(
-    resolveLinuxDisplayBackend({
-      env: {
-        ...waylandSession,
-        ELECTRON_OZONE_PLATFORM_HINT: "wayland",
-        OZONE_PLATFORM: "x11",
-      },
-      argv: [],
-    }),
-    "x11",
-  );
-  assert.equal(
-    resolveLinuxDisplayBackend({
-      env: {
-        ...x11Session,
-        ELECTRON_OZONE_PLATFORM_HINT: "x11",
-        OZONE_PLATFORM: "wayland",
-      },
-      argv: [],
+      env: { ...waylandSession, ELECTRON_OZONE_PLATFORM_HINT: "x11", OZONE_PLATFORM: "x11" },
+      commandLine: commandLine({ "ozone-platform-hint": "x11" }),
     }),
     "wayland",
   );
 
-  // --ozone-platform-hint CLI switch overrides environment variables
+  // The effective --ozone-platform on Electron's command line wins over the session.
   assert.equal(
     resolveLinuxDisplayBackend({
-      env: { ...waylandSession, OZONE_PLATFORM: "wayland" },
-      argv: ["aiden-agent", "--ozone-platform-hint=x11"],
+      env: waylandSession,
+      commandLine: commandLine({ "ozone-platform": "x11" }),
+      argv: ["aiden-agent", "--ozone-platform=wayland"],
     }),
     "x11",
   );
   assert.equal(
     resolveLinuxDisplayBackend({
-      env: { ...x11Session, ELECTRON_OZONE_PLATFORM_HINT: "x11" },
-      commandLine: commandLine({ "ozone-platform-hint": "wayland" }),
+      env: x11Session,
+      commandLine: commandLine({ "ozone-platform": "wayland" }),
     }),
     "wayland",
   );
-
-  // --ozone-platform CLI switch takes highest precedence
+  // A user-passed switch in argv is honored when no command line is available.
   assert.equal(
     resolveLinuxDisplayBackend({
-      env: { ...waylandSession, OZONE_PLATFORM: "wayland" },
-      commandLine: commandLine({
-        "ozone-platform": "x11",
-        "ozone-platform-hint": "wayland",
-      }),
-    }),
-    "x11",
-  );
-  assert.equal(
-    resolveLinuxDisplayBackend({
-      env: { ...x11Session, OZONE_PLATFORM: "x11" },
-      argv: ["aiden-agent", "--ozone-platform-hint=x11", "--ozone-platform", "wayland"],
+      env: x11Session,
+      argv: ["aiden-agent", "--ozone-platform", "wayland"],
     }),
     "wayland",
   );

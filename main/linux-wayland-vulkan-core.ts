@@ -11,7 +11,6 @@ export function shouldSuppressOzoneWaylandVulkan(
   env: NodeJS.ProcessEnv = process.env,
   ozonePlatformOverride?: string,
   options?: {
-    ozonePlatformHint?: string;
     commandLine?: LinuxCommandLineLike;
     argv?: readonly string[];
   },
@@ -21,7 +20,6 @@ export function shouldSuppressOzoneWaylandVulkan(
     resolveLinuxDisplayBackend({
       env,
       ozonePlatform: ozonePlatformOverride,
-      ozonePlatformHint: options?.ozonePlatformHint,
       commandLine: options?.commandLine,
       argv: options?.argv,
     }) === "wayland"

@@ -294,6 +294,7 @@ fi
       ...process.env,
       HOME: home,
       PATH: bin,
+      XDG_DATA_HOME: undefined,
       FIXTURE_VERSION: version,
       FIXTURE_LATEST_VERSION: latestVersion,
       FIXTURE_PACKAGE: packagePath,
@@ -877,6 +878,85 @@ async function linuxInstallerHarness({ osReleaseContent, ...fixtureOptions } = {
   return { ...fixture, harnessPath, osReleasePath };
 }
 
+// Decodes a desktop-entry Exec value the way the spec orders it: string-value
+// unescaping first, then Exec argument unquoting, then %% field-code collapse.
+function decodeDesktopExec(value) {
+  let unescaped = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    if (char !== "\\") {
+      unescaped += char;
+      continue;
+    }
+    const next = value[++index];
+    const mapped = { s: " ", n: "\n", t: "\t", r: "\r", "\\": "\\" }[next];
+    if (mapped === undefined) throw new Error(`invalid string escape \\${next}`);
+    unescaped += mapped;
+  }
+  const args = [];
+  let current = "";
+  let quoted = false;
+  let started = false;
+  for (let index = 0; index < unescaped.length; index += 1) {
+    const char = unescaped[index];
+    if (quoted) {
+      if (char === "\\") {
+        const next = unescaped[++index];
+        if (!['"', "`", "$", "\\"].includes(next)) throw new Error(`invalid quoted escape ${next}`);
+        current += next;
+      } else if (char === '"') {
+        quoted = false;
+      } else {
+        current += char;
+      }
+    } else if (char === '"') {
+      quoted = true;
+      started = true;
+    } else if (char === " ") {
+      if (started) args.push(current);
+      current = "";
+      started = false;
+    } else {
+      if (/[\\"'`$]/u.test(char)) throw new Error(`reserved character ${char} outside quotes`);
+      current += char;
+      started = true;
+    }
+  }
+  if (quoted) throw new Error("unterminated quote");
+  if (started) args.push(current);
+  return args.map((arg) => arg.replace(/%(.)/gu, (_, code) => (code === "%" ? "%" : `%${code}`)));
+}
+
+test("format_desktop_exec emits Exec values that decode to the exact launcher path", async () => {
+  const paths = [
+    "/home/aiden/.local/bin/aiden-agent",
+    "/home/My Name/.local/bin/aiden-agent",
+    "/home/back\\slash/.local/bin/aiden-agent",
+    "/home/dollar$HOME/.local/bin/aiden-agent",
+    "/home/tick`id`/.local/bin/aiden-agent",
+    '/home/quote"d/.local/bin/aiden-agent',
+    "/home/single'quote/.local/bin/aiden-agent",
+    "/home/100%/.local/bin/aiden-agent",
+  ];
+  const { harness } = await installerFunctionHarness(String.raw`
+for candidate in "$@"; do
+  format_desktop_exec "$candidate"
+  printf '\n'
+done
+if format_desktop_exec "/home/a=b/.local/bin/aiden-agent" >/dev/null; then
+  printf 'equals=accepted\n'
+else
+  printf 'equals=rejected\n'
+fi
+`);
+  const { stdout } = await execFileAsync(shell, [harness, ...paths]);
+  const lines = stdout.split("\n");
+  for (const [index, candidate] of paths.entries()) {
+    assert.deepEqual(decodeDesktopExec(lines[index]), [candidate, "%U"], lines[index]);
+  }
+  assert.equal(lines[paths.length], "equals=rejected");
+});
+
 test("is_arch_linux recognizes Arch and Omarchy derivatives without false positives", async () => {
   const { harness } = await installerFunctionHarness(String.raw`
 check_case() {
@@ -1053,6 +1133,24 @@ exit 1
     `update-desktop-database ${path.join(fixture.env.HOME, ".local/share/applications")}`,
     `gtk-update-icon-cache -f -t ${path.join(fixture.env.HOME, ".local/share/icons/hicolor")}`,
   ]);
+
+  // An absolute XDG_DATA_HOME is where desktop lookup and the portal search.
+  const customData = await linuxDownloadFixture({ asset, payloadContent: appImageStub });
+  const dataHome = path.join(customData.root, "xdg-data");
+  await execFileAsync(shell, [installer, "--version", "1.2.3", "--format", "appimage"], {
+    env: { ...customData.env, XDG_DATA_HOME: dataHome },
+  });
+  assert.match(
+    await readFile(
+      path.join(dataHome, "applications/com.sambitcreate.aiden-agent.desktop"),
+      "utf8",
+    ),
+    /^Icon=aiden-agent$/mu,
+  );
+  assert.equal(
+    await readFile(path.join(dataHome, "icons/hicolor/512x512/apps/aiden-agent.png"), "utf8"),
+    fakePng,
+  );
 
   // --download-only must not create desktop entry or icon files in HOME.
   const downloadOnly = await linuxDownloadFixture({ asset, payloadContent: appImageStub });

@@ -57,11 +57,13 @@ const CHROMIUM_RECOGNIZED_DESKTOP_SESSIONS = new Set([
   "kde-plasma",
   "kde-plasma-safe",
   "lxqt",
+  "mate",
   "pantheon",
   "plasma",
   "ukui",
   "unity",
   "xfce",
+  "xubuntu",
 ]);
 
 const DBUS_PROBE_TIMEOUT_MS = 500;
@@ -172,15 +174,22 @@ function defaultRunProbe(
 }
 
 export function isChromiumRecognizedLinuxDesktop(env: NodeJS.ProcessEnv = process.env): boolean {
-  const currentDesktop = (env.XDG_CURRENT_DESKTOP ?? "").trim();
-  if (currentDesktop.length > 0) {
-    return currentDesktop
-      .toLowerCase()
-      .split(":")
-      .some((token) => CHROMIUM_RECOGNIZED_XDG_DESKTOPS.has(token.trim()));
+  // Mirrors Chromium's GetDesktopEnvironment: an unmatched XDG_CURRENT_DESKTOP
+  // falls through to DESKTOP_SESSION and the legacy KDE/GNOME variables, so a
+  // desktop Chromium already maps to a keyring is never overridden here.
+  const currentDesktop = (env.XDG_CURRENT_DESKTOP ?? "").trim().toLowerCase();
+  if (
+    currentDesktop.split(":").some((token) => CHROMIUM_RECOGNIZED_XDG_DESKTOPS.has(token.trim()))
+  ) {
+    return true;
   }
   const session = (env.DESKTOP_SESSION ?? "").trim().toLowerCase();
-  if (session && CHROMIUM_RECOGNIZED_DESKTOP_SESSIONS.has(session)) {
+  if (
+    session &&
+    (CHROMIUM_RECOGNIZED_DESKTOP_SESSIONS.has(session) ||
+      session.includes("xfce") ||
+      session.startsWith("kde"))
+  ) {
     return true;
   }
   if ((env.KDE_FULL_SESSION ?? "").trim().length > 0) return true;
@@ -194,10 +203,15 @@ export function resolveLinuxSessionBusAddress(
 ): string | null {
   const explicitBus = env.DBUS_SESSION_BUS_ADDRESS?.trim();
   if (explicitBus && explicitBus.length > 0) {
-    if (explicitBus.length <= 4096 && VALID_LOCAL_DBUS_ADDRESS.test(explicitBus)) {
-      return explicitBus;
-    }
-    return null;
+    if (explicitBus.length > 4096) return null;
+    // The address may be a semicolon-separated list; probe only a local Unix
+    // entry and never a TCP, nonce-TCP, autolaunch, or other transport.
+    return (
+      explicitBus
+        .split(";")
+        .map((entry) => entry.trim())
+        .find((entry) => VALID_LOCAL_DBUS_ADDRESS.test(entry)) ?? null
+    );
   }
   const runtimeDir = env.XDG_RUNTIME_DIR;
   if (!isSafeRuntimeDir(runtimeDir)) return null;

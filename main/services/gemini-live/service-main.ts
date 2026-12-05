@@ -26,10 +26,10 @@ import { defaultSessionPermissions } from "../default-session-permissions.js";
 import { installGeminiLiveDisplayMediaGuards } from "./display-media-contract.js";
 import {
   listLiveDisplaySources,
+  liveDisplayPickerMode,
   resolveLiveDisplaySource,
   type LiveDisplayPickerMode,
 } from "./display-source-picker.js";
-import { resolveLinuxDisplayBackend } from "../../linux-display-backend-core.js";
 import type { LiveDisplaySources } from "../../../renderer/shared/assistant-live.js";
 
 export { initializeAidenLiveService };
@@ -65,13 +65,10 @@ const LIVE_COMPUTER_USE_DESCRIPTION =
 let disposeDisplayMediaGuards: (() => void) | null = null;
 
 function linuxLiveDisplayPickerMode(): LiveDisplayPickerMode {
-  return resolveLinuxDisplayBackend({
-    env: process.env,
-    commandLine: app.commandLine,
-    argv: process.argv,
-  }) === "wayland"
-    ? "portal"
-    : "list";
+  const override = app.commandLine.hasSwitch("ozone-platform")
+    ? app.commandLine.getSwitchValue("ozone-platform")
+    : undefined;
+  return liveDisplayPickerMode(process.env, override);
 }
 
 /**

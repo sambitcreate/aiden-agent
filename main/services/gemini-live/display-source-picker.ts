@@ -13,12 +13,10 @@ export type LiveDisplayPickerMode = "portal" | "list";
 export function liveDisplayPickerMode(
   env: NodeJS.ProcessEnv = process.env,
   ozonePlatformOverride?: string,
-  ozonePlatformHintOverride?: string,
 ): LiveDisplayPickerMode {
   return resolveLinuxDisplayBackend({
     env,
     ozonePlatform: ozonePlatformOverride,
-    ozonePlatformHint: ozonePlatformHintOverride,
     argv: [],
   }) === "wayland"
     ? "portal"

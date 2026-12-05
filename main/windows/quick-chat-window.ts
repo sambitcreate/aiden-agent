@@ -6,7 +6,7 @@
 // after the last main window closes, and is destroyed in both auxiliary release and quit.
 
 import type { IpcMainInvokeEvent } from "electron";
-import { BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
+import { app, BrowserWindow, logger, registerBroadcastReceiver, screen } from "../platform.js";
 import { QUICK_CHAT_NOTIFICATION_CHANNELS } from "../../renderer/quick-chat-preload-channels.js";
 import type {
   QuickChatHandoffCompletePayload,
@@ -17,7 +17,7 @@ import { configStore } from "../services/config-store.js";
 import { captureAnalyticsReporter } from "../services/analytics/analytics-report.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
-import { canPositionFloatingWindow } from "./pill-window-platform.js";
+import { canPositionFloatingWindowFor } from "./pill-window-platform.js";
 import { getQuickChatPreloadPath, getWindowUrl } from "./window-paths.js";
 import {
   QUICK_CHAT_STAGE_SIZES,
@@ -239,7 +239,7 @@ export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Pro
   const [{ window }] = await Promise.all([ensureQuickChat(), refreshKeepOpenOnBlurSetting()]);
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
   currentMode = resolveQuickChatModeOnHide(currentMode);
-  if (canPositionFloatingWindow()) {
+  if (canPositionFloatingWindowFor(app.commandLine)) {
     const workArea = cursorWorkArea();
     const bounds = computeQuickChatInitialBounds(workArea, currentMode);
     window.setBounds(bounds, false);
@@ -293,7 +293,7 @@ export function setQuickChatMode(mode: QuickChatWindowMode): void {
   void refreshKeepOpenOnBlurSetting();
   if (!resolution.applyResize || !quickChatWindow || quickChatWindow.isDestroyed()) return;
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
-  if (!canPositionFloatingWindow()) {
+  if (!canPositionFloatingWindowFor(app.commandLine)) {
     const size = QUICK_CHAT_STAGE_SIZES[currentMode];
     quickChatWindow.setSize(size.width, size.height, false);
     return;

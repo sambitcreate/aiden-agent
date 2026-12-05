@@ -37,6 +37,17 @@ test("desktop recognition leaves GNOME/KDE native while probing Hyprland and til
   assert.equal(isChromiumRecognizedLinuxDesktop({ XDG_CURRENT_DESKTOP: "XFCE" }), true);
   assert.equal(isChromiumRecognizedLinuxDesktop({ DESKTOP_SESSION: "plasma" }), true);
   assert.equal(isChromiumRecognizedLinuxDesktop({ KDE_FULL_SESSION: "true" }), true);
+  assert.equal(isChromiumRecognizedLinuxDesktop({ DESKTOP_SESSION: "mate" }), true);
+  // Like Chromium, an unmatched XDG_CURRENT_DESKTOP still falls through to the
+  // older variables, so a KDE session Chromium maps to KWallet keeps KWallet.
+  assert.equal(
+    isChromiumRecognizedLinuxDesktop({ XDG_CURRENT_DESKTOP: "sway", KDE_FULL_SESSION: "true" }),
+    true,
+  );
+  assert.equal(
+    isChromiumRecognizedLinuxDesktop({ XDG_CURRENT_DESKTOP: "Hyprland", DESKTOP_SESSION: "xfce" }),
+    true,
+  );
 });
 
 test("session bus resolution honors DBUS_SESSION_BUS_ADDRESS and falls back to XDG_RUNTIME_DIR/bus", () => {
@@ -50,6 +61,24 @@ test("session bus resolution honors DBUS_SESSION_BUS_ADDRESS and falls back to X
   assert.equal(
     resolveLinuxSessionBusAddress(
       { DBUS_SESSION_BUS_ADDRESS: "tcp:host=127.0.0.1,port=1234" },
+      () => true,
+    ),
+    null,
+  );
+  // Address lists probe the first local Unix entry and skip other transports.
+  assert.equal(
+    resolveLinuxSessionBusAddress(
+      {
+        DBUS_SESSION_BUS_ADDRESS:
+          "tcp:host=127.0.0.1,port=1234;unix:path=/run/user/1000/bus;unix:abstract=/tmp/dbus-x",
+      },
+      () => false,
+    ),
+    "unix:path=/run/user/1000/bus",
+  );
+  assert.equal(
+    resolveLinuxSessionBusAddress(
+      { DBUS_SESSION_BUS_ADDRESS: "tcp:host=127.0.0.1,port=1234;autolaunch:" },
       () => true,
     ),
     null,
