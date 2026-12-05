@@ -15,7 +15,7 @@ import { BOT_DESKTOP_AUDIENCE_ID } from "../services/bot-runtime-authority-main.
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { workspaceMutationGate } from "../services/workspace-mutation-gate.js";
 import { registerBotAccessHandlers } from "./bot-access.js";
-import { botCreateRendererError, botLoadRendererError } from "./bot-renderer-errors.js";
+import { botLoadRendererError } from "./bot-renderer-errors.js";
 import { registerBotTelegramHandlers } from "./bot-telegram.js";
 import { botMutationGate } from "../services/bot-mutation-gate.js";
 import { createMainBotAvatarApplicationAdapter } from "../services/bot-avatar-store-main.js";
@@ -223,34 +223,6 @@ export function registerBotHandlers(): void {
     return stopWithIntents(botTurnIntents, botId, async () =>
       (await botSessionRuntime()).stop(botId),
     );
-  });
-  handle("bots:createFromPreset", async (_event, input: unknown) => {
-    const { presetId, version, access } = parseBotCreateFromPreset(input);
-    // The chat opens as soon as the Bot exists; its self-intro arrives in that chat.
-    const starter = botStarter();
-    try {
-      const { bot, created } = await starter.startFromPreset(presetId, {
-        ...(access === undefined ? {} : { access }),
-        ...(version === undefined ? {} : { version }),
-        introduce: false,
-      });
-      if (created) void starter.introduce(bot.id);
-      return { bot, created };
-    } catch (error) {
-      throw botCreateRendererError(error);
-    }
-  });
-  // Onboarding's silent first Bot (plan §4.1): made once, a repeat returns it.
-  // It introduces itself only after the person presses Start using Aiden,
-  // which accepts its Full access (`bots:introduce`).
-  handle("bots:createFirst", async (_event, input: unknown) => {
-    if (input !== undefined) throw new Error("Invalid first Bot request.");
-    try {
-      const { bot, created } = await botStarter().startFirst({ introduce: false });
-      return { bot, created };
-    } catch (error) {
-      throw botCreateRendererError(error);
-    }
   });
   // Templates: which ones already made a Bot, so their detail offers Open.
   handle("bots:presetBots", async () => botStarter().presetBots());

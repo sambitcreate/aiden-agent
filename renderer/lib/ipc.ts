@@ -2058,9 +2058,6 @@ export const chatsApi = {
     }),
   declineGoalWindowRound: (token: string) =>
     invoke<void>("chats:goal:declineWindowRound", { token }),
-  /** Route a settled goal desktop notification through main-process Electron Notification. */
-  notifyGoal: (chatId: string, title: string, body: string) =>
-    invoke<void>("chats:goal:notify", { chatId, title, body }),
   // Chats a lead chat started (Phase 5).
   startedChats: async (leadChatId: string): Promise<StartedChatView[]> =>
     parseStartedChatViews(await invoke<unknown>("chats:childChats", leadChatId)),

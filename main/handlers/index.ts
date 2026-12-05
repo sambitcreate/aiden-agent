@@ -7,7 +7,7 @@
  */
 
 import type { IpcMainInvokeEvent } from "electron";
-import { handleIpc, ipcMain, logger, Notification } from "../platform.js";
+import { handleIpc, ipcMain, logger } from "../platform.js";
 import { analyticsService } from "../services/analytics/analytics-main.js";
 import {
   hostPlatformCapabilities,
@@ -572,7 +572,6 @@ const GOAL_CHANNELS = [
   "chats:goal:view",
   "chats:goal:startWindowRound",
   "chats:goal:declineWindowRound",
-  "chats:goal:notify",
 ] as const;
 
 const CHILD_CHAT_CHANNELS = [
@@ -1256,12 +1255,10 @@ export function registerHandlers(
           startGoalWindowRound,
         },
         { chatGenerationOwner },
-        { requestAppPath },
       ] = await Promise.all([
         import("./goals.js"),
         import("../services/goal/goal-main.js"),
         import("../services/chat-generation-owner.js"),
-        import("../services/app-navigation.js"),
       ]);
       return () => {
         startGoalLoop();
@@ -1269,18 +1266,6 @@ export function registerHandlers(
           handle: handleIpc,
           loop: goalLoop,
           proposals: goalProposals,
-          notify: ({ chatId, title, body }) => {
-            try {
-              if (!Notification.isSupported()) return;
-              const notification = new Notification({ title, body });
-              notification.on("click", () => {
-                void requestAppPath(`/chat/${encodeURIComponent(chatId)}`).catch(() => undefined);
-              });
-              notification.show();
-            } catch {
-              logger.warn("goal", "The goal notification could not be shown.");
-            }
-          },
           activeDocument: (event) => {
             rendererDocumentOwner(
               event as IpcMainInvokeEvent,

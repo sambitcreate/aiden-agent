@@ -11,7 +11,6 @@ import {
   GOAL_RESUME_CHANNEL,
   GOAL_DECLINE_WINDOW_ROUND_CHANNEL,
   GOAL_DISMISS_PROPOSAL_CHANNEL,
-  GOAL_NOTIFY_CHANNEL,
   GOAL_PROPOSAL_CHANNEL,
   GOAL_SET_CHANNEL,
   GOAL_START_WINDOW_ROUND_CHANNEL,
@@ -24,7 +23,6 @@ import { GoalProposals } from "../services/goal/goal-proposals.js";
 function setup() {
   const rounds: string[] = [];
   const checks: string[] = [];
-  const notifications: Array<{ chatId: string; title: string; body: string }> = [];
   const loop = new GoalLoop({
     enabled: () => true,
     boot: "boot",
@@ -71,7 +69,6 @@ function setup() {
     handle: (channel, handler) => handlers.set(channel, handler),
     loop,
     proposals,
-    notify: (input) => notifications.push(input),
     activeDocument: (event) => {
       if (event === inactive)
         throw new Error("Goal changes require the active application document.");
@@ -81,7 +78,7 @@ function setup() {
     Promise.resolve().then(() => handlers.get(channel)!({}, ...args));
   const invokeFrom = (event: unknown, channel: string, ...args: unknown[]) =>
     Promise.resolve().then(() => handlers.get(channel)!(event, ...args));
-  return { invoke, invokeFrom, inactive, rounds, checks, proposals, notifications };
+  return { invoke, invokeFrom, inactive, rounds, checks, proposals };
 }
 
 test("set, get, pause, resume and clear drive the chat's goal", async () => {
@@ -276,42 +273,4 @@ test("a suggested goal is read and dismissed with Not now, and Start (a goal set
   })) as { source: string };
   assert.equal(set.source, "proposal");
   assert.equal(await invoke(GOAL_PROPOSAL_CHANNEL, "chat-1"), null);
-});
-
-test("goal notifications route through main-process IPC with active-document and payload validation", async () => {
-  const { invoke, invokeFrom, inactive, notifications } = setup();
-  await invoke(GOAL_NOTIFY_CHANNEL, {
-    chatId: "chat-1",
-    title: "  Goal done  ",
-    body: "All 214\ntests pass",
-  });
-  assert.deepEqual(notifications, [
-    { chatId: "chat-1", title: "Goal done", body: "All 214 tests pass" },
-  ]);
-
-  await assert.rejects(
-    invokeFrom(inactive, GOAL_NOTIFY_CHANNEL, {
-      chatId: "chat-1",
-      title: "Goal done",
-      body: "Done",
-    }),
-    /active application document/u,
-  );
-  await assert.rejects(
-    invoke(GOAL_NOTIFY_CHANNEL, { chatId: "", title: "Goal done", body: "Done" }),
-    /Invalid chat/u,
-  );
-  await assert.rejects(
-    invoke(GOAL_NOTIFY_CHANNEL, { chatId: "chat-1", title: "   ", body: "Done" }),
-    /Invalid notification title/u,
-  );
-  await assert.rejects(
-    invoke(GOAL_NOTIFY_CHANNEL, { chatId: "chat-1", title: "x".repeat(121), body: "Done" }),
-    /Invalid notification title/u,
-  );
-  await assert.rejects(
-    invoke(GOAL_NOTIFY_CHANNEL, { chatId: "chat-1", title: "Goal done", body: "x".repeat(241) }),
-    /Invalid notification body/u,
-  );
-  assert.equal(notifications.length, 1);
 });

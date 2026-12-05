@@ -577,11 +577,18 @@ function RootContent() {
         windowShowsChat({ focused: document.hasFocus(), pathname: goalPathnameRef.current }, chatId)
       )
         return;
-      void chatsApi.notifyGoal(chatId, notice.title, notice.body).catch(() => {
+      try {
+        if (typeof Notification === "undefined") return;
+        const notification = new Notification(notice.title, { body: notice.body });
+        notification.onclick = () => {
+          window.focus();
+          void navigate({ to: "/chat/$chatId", params: { chatId } });
+        };
+      } catch {
         // A notification the system refuses is not worth a second message.
-      });
+      }
     });
-  }, [queryClient]);
+  }, [navigate, queryClient]);
   // A goal the agent suggested, or the suggestion answered: the card updates without a re-read.
   React.useEffect(
     () =>

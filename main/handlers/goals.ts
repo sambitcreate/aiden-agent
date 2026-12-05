@@ -47,10 +47,6 @@ export const GOAL_START_WINDOW_ROUND_CHANNEL = "chats:goal:startWindowRound";
 export const GOAL_DECLINE_WINDOW_ROUND_CHANNEL = "chats:goal:declineWindowRound";
 export const GOAL_PROPOSAL_CHANNEL = "chats:goal:proposal";
 export const GOAL_DISMISS_PROPOSAL_CHANNEL = "chats:goal:dismissProposal";
-export const GOAL_NOTIFY_CHANNEL = "chats:goal:notify";
-
-const GOAL_NOTIFICATION_TITLE_MAX_CHARS = 120;
-const GOAL_NOTIFICATION_BODY_MAX_CHARS = 240;
 
 /** The sources a desktop window may claim; phone goals arrive by another route. */
 const DESKTOP_SOURCES: readonly GoalSource[] = ["slash", "menu", "proposal", "until"];
@@ -62,8 +58,6 @@ export interface GoalHandlerDependencies {
   activeDocument(event: unknown): void;
   /** The agent's suggested goals; without it, proposals aren't served. */
   proposals?: Pick<GoalProposals, "get" | "dismiss">;
-  /** Shows a main-process desktop notification for a settled goal and opens its chat on click. */
-  notify?: (input: { chatId: string; title: string; body: string }) => void;
   /** Rounds in a window; each throws for a request from an inactive document. */
   windowRounds?: {
     report(event: unknown, view: GoalWindowView): void;
@@ -97,7 +91,7 @@ function token(value: unknown): string {
 }
 
 export function registerGoalHandlers(dependencies: GoalHandlerDependencies): void {
-  const { handle, loop, activeDocument, windowRounds, proposals, notify } = dependencies;
+  const { handle, loop, activeDocument, windowRounds, proposals } = dependencies;
 
   handle(GOAL_GET_CHANNEL, (_event, id): GoalView | null => loop.get(chatId(id)));
 
@@ -146,23 +140,6 @@ export function registerGoalHandlers(dependencies: GoalHandlerDependencies): voi
   handle(GOAL_CLEAR_CHANNEL, (event, input): void => {
     activeDocument(event);
     loop.clear(chatId(record(input).chatId));
-  });
-
-  handle(GOAL_NOTIFY_CHANNEL, (event, input): void => {
-    activeDocument(event);
-    const value = record(input);
-    const id = chatId(value.chatId);
-    if (typeof value.title !== "string") throw new Error("Invalid notification title.");
-    const title = value.title.replace(/\s+/gu, " ").trim();
-    if (!title || title.length > GOAL_NOTIFICATION_TITLE_MAX_CHARS) {
-      throw new Error("Invalid notification title.");
-    }
-    if (typeof value.body !== "string") throw new Error("Invalid notification body.");
-    const body = value.body.replace(/\s+/gu, " ").trim();
-    if (body.length > GOAL_NOTIFICATION_BODY_MAX_CHARS) {
-      throw new Error("Invalid notification body.");
-    }
-    notify?.({ chatId: id, title, body });
   });
 
   if (!windowRounds) return;
