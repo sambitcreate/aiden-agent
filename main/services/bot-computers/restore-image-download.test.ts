@@ -239,10 +239,13 @@ test("a stalled download stops with a resumable message", async () => {
 
 test("Linux downloader follows bounded HTTPS redirects to mirrors, keeps Range, and refuses HTTP downgrades or loops", async () => {
   const dir = path.join(mkdtempSync(path.join(tmpdir(), "p8-linux-img-")), "restore-images");
-  const linuxPin = pin("https://cloud.debian.org/images/cloud/trixie/20261123-2671/debian-13-generic-arm64-20261123-2671.raw", {
-    version: "13",
-    build: "20261123-2671",
-  });
+  const linuxPin = pin(
+    "https://cloud.debian.org/images/cloud/trixie/20261123-2671/debian-13-generic-arm64-20261123-2671.raw",
+    {
+      version: "13",
+      build: "20261123-2671",
+    },
+  );
   const visited: { url: string; redirect?: RequestRedirect; range: string | null }[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -251,14 +254,19 @@ test("Linux downloader follows bounded HTTPS redirects to mirrors, keeps Range, 
     if (url.startsWith("https://cloud.debian.org/")) {
       return new Response(null, {
         status: 302,
-        headers: { location: "https://mirror.debian.org/debian-13-generic-arm64-20261123-2671.raw" },
+        headers: {
+          location: "https://mirror.debian.org/debian-13-generic-arm64-20261123-2671.raw",
+        },
       });
     }
     if (url.startsWith("https://mirror.debian.org/")) {
       const from = range ? Number(/^bytes=(\d+)-$/u.exec(range)?.[1] ?? "0") : 0;
       return new Response(new Uint8Array(body.subarray(from)), {
         status: from > 0 ? 206 : 200,
-        headers: from > 0 ? { "content-range": `bytes ${from}-${body.length - 1}/${body.length}` } : undefined,
+        headers:
+          from > 0
+            ? { "content-range": `bytes ${from}-${body.length - 1}/${body.length}` }
+            : undefined,
       });
     }
     return new Response(null, { status: 404 });
@@ -286,7 +294,11 @@ test("Linux downloader follows bounded HTTPS redirects to mirrors, keeps Range, 
   assert.deepEqual(readFileSync(file), body);
   assert.deepEqual(visited, [
     { url: linuxPin.url, redirect: "manual", range: "bytes=4096-" },
-    { url: "https://mirror.debian.org/debian-13-generic-arm64-20261123-2671.raw", redirect: "manual", range: "bytes=4096-" },
+    {
+      url: "https://mirror.debian.org/debian-13-generic-arm64-20261123-2671.raw",
+      redirect: "manual",
+      range: "bytes=4096-",
+    },
   ]);
 
   // Downgrade to http:// is strictly refused.
@@ -296,13 +308,20 @@ test("Linux downloader follows bounded HTTPS redirects to mirrors, keeps Range, 
     filename: "debian-20261123-2671.raw",
     label: "Debian Linux",
     allowHttpsRedirects: true,
-    fetchImpl: (async () => new Response(null, { status: 302, headers: { location: "http://insecure.mirror/debian.raw" } })) as typeof fetch,
+    fetchImpl: (async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: "http://insecure.mirror/debian.raw" },
+      })) as typeof fetch,
     freeDiskBytes: async () => 1e12,
     reserveBytes: 1024,
   });
   await assert.rejects(
     downgrade.download(),
-    (error: unknown) => error instanceof BotComputerError && error.code === "download_failed" && /insecure address/u.test(error.message),
+    (error: unknown) =>
+      error instanceof BotComputerError &&
+      error.code === "download_failed" &&
+      /insecure address/u.test(error.message),
   );
 
   // Redirect loops are bounded.
@@ -312,12 +331,19 @@ test("Linux downloader follows bounded HTTPS redirects to mirrors, keeps Range, 
     filename: "debian-20261123-2671.raw",
     label: "Debian Linux",
     allowHttpsRedirects: true,
-    fetchImpl: (async () => new Response(null, { status: 302, headers: { location: "https://mirror.debian.org/loop.raw" } })) as typeof fetch,
+    fetchImpl: (async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://mirror.debian.org/loop.raw" },
+      })) as typeof fetch,
     freeDiskBytes: async () => 1e12,
     reserveBytes: 1024,
   });
   await assert.rejects(
     loop.download(),
-    (error: unknown) => error instanceof BotComputerError && error.code === "download_failed" && /too many times/u.test(error.message),
+    (error: unknown) =>
+      error instanceof BotComputerError &&
+      error.code === "download_failed" &&
+      /too many times/u.test(error.message),
   );
 });

@@ -127,11 +127,21 @@ test("settings patch, status parser, setup summary, and migration notice cover L
     "Setting up Debian Linux on the base computer…",
   );
   assert.equal(
-    botComputerSetupSummary({ kind: "ready", baseVersion: "13", baseBuild: "20261123-2671", updateAvailable: false }),
+    botComputerSetupSummary({
+      kind: "ready",
+      baseVersion: "13",
+      baseBuild: "20261123-2671",
+      updateAvailable: false,
+    }),
     "Ready (Debian 13).",
   );
   assert.equal(
-    botComputerSetupSummary({ kind: "ready", baseVersion: "13", baseBuild: "20261123-2671", updateAvailable: true }),
+    botComputerSetupSummary({
+      kind: "ready",
+      baseVersion: "13",
+      baseBuild: "20261123-2671",
+      updateAvailable: true,
+    }),
     "Ready. A newer base (Debian 13) is available.",
   );
   assert.equal(
@@ -175,7 +185,10 @@ test("shared/selectable computer parsers validate ids, names, targets, delete op
     computerId: "vm-abc",
   });
   assert.deepEqual(parseBotComputerAssignTarget({ kind: "new" }), { kind: "new" });
-  assert.deepEqual(parseBotComputerAssignTarget({ kind: "new", name: " Lab " }), { kind: "new", name: "Lab" });
+  assert.deepEqual(parseBotComputerAssignTarget({ kind: "new", name: " Lab " }), {
+    kind: "new",
+    name: "Lab",
+  });
   assert.throws(() => parseBotComputerAssignTarget({ kind: "shared", extra: 1 }));
   assert.throws(() => parseBotComputerAssignTarget({ kind: "existing", computerId: "../bad" }));
   assert.throws(() => parseBotComputerAssignTarget({ kind: "other" }));

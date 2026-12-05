@@ -1325,7 +1325,8 @@ test("package verifier validates packaged Linux arm64 guest cua-driver and rejec
   elfAarch64.writeUInt16LE(183, 18);
   const expectedSha256 = createHash("sha256").update(elfAarch64).digest("hex");
   const reviewedProvenance = path.resolve(
-    new URL("../resources/computer-use/cua-driver-linux-arm64-artifact.json", import.meta.url).pathname,
+    new URL("../resources/computer-use/cua-driver-linux-arm64-artifact.json", import.meta.url)
+      .pathname,
   );
   const provenanceBytes = await readFile(reviewedProvenance, "utf8");
 

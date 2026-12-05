@@ -16,7 +16,12 @@ import { mountWithBotRouter } from "./test-providers";
 afterEach(cleanup);
 
 const bot = { id: "bot-1", name: "Ada" };
-const READY: BotComputerSetupState = { kind: "ready", baseVersion: "26.6.2", baseBuild: "25G83", updateAvailable: false };
+const READY: BotComputerSetupState = {
+  kind: "ready",
+  baseVersion: "26.6.2",
+  baseBuild: "25G83",
+  updateAvailable: false,
+};
 
 function computer(extra: Partial<BotComputerStatus> = {}): BotComputerStatus {
   return {
@@ -33,7 +38,10 @@ function computer(extra: Partial<BotComputerStatus> = {}): BotComputerStatus {
   };
 }
 
-function status(setup: BotComputerSetupState, computers: BotComputerStatus[] = []): BotComputersStatus {
+function status(
+  setup: BotComputerSetupState,
+  computers: BotComputerStatus[] = [],
+): BotComputersStatus {
   return {
     setup,
     settings: { ...DEFAULT_BOT_COMPUTERS_SETTINGS },
@@ -66,24 +74,38 @@ function botComputersIpc(initial: BotComputersStatus) {
     "botComputers:reset": (botId) => {
       made += 1;
       const next = computer({ botId: String(botId), baseBuild: "25G90" });
-      current = { ...current, computers: [...current.computers.filter((entry) => entry.botId !== botId), next] };
+      current = {
+        ...current,
+        computers: [...current.computers.filter((entry) => entry.botId !== botId), next],
+      };
       return next;
     },
     "botComputers:remove": (botId) => {
-      current = { ...current, computers: current.computers.filter((entry) => entry.botId !== botId) };
+      current = {
+        ...current,
+        computers: current.computers.filter((entry) => entry.botId !== botId),
+      };
     },
     "botComputers:stop": () => undefined,
   });
-  const sent = (channel: string) => calls.filter((call) => call.channel === channel).map((call) => call.args);
-  return { calls, sent, made: () => made, push: (next: BotComputersStatus) => {
-    current = next;
-    emitBotTestNotification(BOT_COMPUTERS_CHANGED_CHANNEL, next);
-  } };
+  const sent = (channel: string) =>
+    calls.filter((call) => call.channel === channel).map((call) => call.args);
+  return {
+    calls,
+    sent,
+    made: () => made,
+    push: (next: BotComputersStatus) => {
+      current = next;
+      emitBotTestNotification(BOT_COMPUTERS_CHANGED_CHANNEL, next);
+    },
+  };
 }
 
 async function mount(botComputers = true) {
   return mountWithBotRouter(
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, platform: "darwin", bots: true, botComputers }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, platform: "darwin", bots: true, botComputers }}
+    >
       <BotComputerSection bot={bot} />
     </AppCapabilitiesProvider>,
     { initialPath: "/bots/bot-1" },
@@ -102,7 +124,9 @@ test("with a ready base, Give makes the Bot a computer and the section shows its
 });
 
 test("a running computer can be stopped, and a waiting one says it is waiting for another Bot's", async () => {
-  const ipc = botComputersIpc(status(READY, [computer({ state: "running", activity: "Opening Safari" })]));
+  const ipc = botComputersIpc(
+    status(READY, [computer({ state: "running", activity: "Opening Safari" })]),
+  );
   await mount();
   await screen.findByText("Ada's computer is running.");
   assert.ok(screen.getByText("Opening Safari"));
@@ -113,7 +137,11 @@ test("a running computer can be stopped, and a waiting one says it is waiting fo
 });
 
 test("Reset and Remove each ask first, and only the confirmed one reaches main", async () => {
-  const ipc = botComputersIpc(status({ ...READY, baseBuild: "25G90", updateAvailable: false }, [computer({ outdated: true })]));
+  const ipc = botComputersIpc(
+    status({ ...READY, baseBuild: "25G90", updateAvailable: false }, [
+      computer({ outdated: true }),
+    ]),
+  );
   await mount();
   await screen.findByText(/Made from an older base/u);
 
@@ -127,7 +155,9 @@ test("Reset and Remove each ask first, and only the confirmed one reaches main",
   fireEvent.click(screen.getByRole("button", { name: "Reset" }));
   dialog = await screen.findByRole("alertdialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "Reset computer" }));
-  await waitFor(() => assert.deepEqual(ipc.sent("botComputers:reset"), [[bot.id, { force: true }]]));
+  await waitFor(() =>
+    assert.deepEqual(ipc.sent("botComputers:reset"), [[bot.id, { force: true }]]),
+  );
   // The fresh copy is made from the current base.
   await waitFor(() => assert.equal(screen.queryByText(/Made from an older base/u), null));
 
@@ -150,7 +180,10 @@ test("without the Bot computers capability there is no Computer section and no I
   const ipc = botComputersIpc(status(READY));
   await mount(false);
   assert.equal(screen.queryByText("Computer"), null);
-  assert.deepEqual(ipc.calls.filter((call) => call.channel.startsWith("botComputers:")), []);
+  assert.deepEqual(
+    ipc.calls.filter((call) => call.channel.startsWith("botComputers:")),
+    [],
+  );
 });
 
 test("Linux computer picker switches between Shared computer, existing VMs, and + New computer, and shows queue status", async () => {
@@ -204,8 +237,18 @@ test("Linux computer picker switches between Shared computer, existing VMs, and 
       assigned.push([botId, target]);
       const next =
         (target as { kind: string }).kind === "new"
-          ? computer({ vmName: "aiden-vm-new-1", computerId: "new-1", computerName: "Ada's Linux", shared: false })
-          : computer({ vmName: "aiden-vm-research", computerId: "research", computerName: "Research Linux", shared: false });
+          ? computer({
+              vmName: "aiden-vm-new-1",
+              computerId: "new-1",
+              computerName: "Ada's Linux",
+              shared: false,
+            })
+          : computer({
+              vmName: "aiden-vm-research",
+              computerId: "research",
+              computerName: "Research Linux",
+              shared: false,
+            });
       current = { ...current, computers: [next] };
       return next;
     },
@@ -217,7 +260,9 @@ test("Linux computer picker switches between Shared computer, existing VMs, and 
   const picker = screen.getByRole("combobox", { name: "Linux computer" });
   fireEvent.click(picker);
   fireEvent.click(await screen.findByRole("option", { name: "Research Linux" }));
-  await waitFor(() => assert.deepEqual(assigned[0], [bot.id, { kind: "existing", computerId: "research" }]));
+  await waitFor(() =>
+    assert.deepEqual(assigned[0], [bot.id, { kind: "existing", computerId: "research" }]),
+  );
 
   fireEvent.click(screen.getByRole("combobox", { name: "Linux computer" }));
   fireEvent.click(await screen.findByRole("option", { name: "+ New computer" }));
@@ -273,7 +318,12 @@ test("joining a VM already used by another Bot and stopping an active shared VM 
     "botComputers:status": () => current,
     "botComputers:assignComputer": (botId, target) => {
       assigned.push([botId, target]);
-      return computer({ vmName: "aiden-vm-ben", computerId: "vm-ben", computerName: "Ben's Lab", shared: false });
+      return computer({
+        vmName: "aiden-vm-ben",
+        computerId: "vm-ben",
+        computerName: "Ben's Lab",
+        shared: false,
+      });
     },
     "botComputers:stop": (botId) => {
       stopped.push(botId);
@@ -295,10 +345,15 @@ test("joining a VM already used by another Bot and stopping an active shared VM 
   fireEvent.click(await screen.findByRole("option", { name: "Ben's Lab" }));
   const assignDialog = await screen.findByRole("alertdialog");
   assert.match(assignDialog.textContent ?? "", /already used by Ben/u);
-  assert.match(assignDialog.textContent ?? "", /share one Linux desktop, user \(aiden-bot\), and Chromium sign-ins/u);
+  assert.match(
+    assignDialog.textContent ?? "",
+    /share one Linux desktop, user \(aiden-bot\), and Chromium sign-ins/u,
+  );
   assert.deepEqual(assigned, []);
   fireEvent.click(within(assignDialog).getByRole("button", { name: "Switch computer" }));
-  await waitFor(() => assert.deepEqual(assigned, [[bot.id, { kind: "existing", computerId: "vm-ben" }]]));
+  await waitFor(() =>
+    assert.deepEqual(assigned, [[bot.id, { kind: "existing", computerId: "vm-ben" }]]),
+  );
 });
 
 test("sole-assigned pool VM Remove discloses workspace deletion, confirmed Reset passes force: true, and 1 co-tenant Stop uses singular verb", async () => {
@@ -343,7 +398,10 @@ test("sole-assigned pool VM Remove discloses workspace deletion, confirmed Reset
   // Sole-assigned pool vm-* Remove dialog discloses workspace deletion (~/Shared and ~/bots).
   fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
   const removeDialog = await screen.findByRole("alertdialog");
-  assert.match(removeDialog.textContent ?? "", /deletes this virtual machine and its mounted workspace folder \(~\/Shared and ~\/bots\)/u);
+  assert.match(
+    removeDialog.textContent ?? "",
+    /deletes this virtual machine and its mounted workspace folder \(~\/Shared and ~\/bots\)/u,
+  );
   fireEvent.click(within(removeDialog).getByRole("button", { name: "Cancel" }));
   await waitFor(() => assert.equal(screen.queryByRole("alertdialog"), null));
 

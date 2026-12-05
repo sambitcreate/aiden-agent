@@ -288,17 +288,34 @@ test("a failed computer assignment in a combined settings patch leaves identity 
     }),
     capabilityCatalog: async () => ({
       revision: "catalog-1",
-      providers: [{ id: "provider:a", label: "A", available: true, models: [{ id: "model:fast", label: "Fast", available: true }] }],
+      providers: [
+        {
+          id: "provider:a",
+          label: "A",
+          available: true,
+          models: [{ id: "model:fast", label: "Fast", available: true }],
+        },
+      ],
     }),
     botWebSearchEnabled: async () => false,
     updateBotAccess: async ({ access }) => {
-      const next = access.accessMode === "full" ? { providerId: access.providerId!, modelId: access.modelId! } : access.custom;
+      const next =
+        access.accessMode === "full"
+          ? { providerId: access.providerId!, modelId: access.modelId! }
+          : access.custom;
       model = { providerId: next.providerId, modelId: next.modelId };
       accessRevision += 1;
     },
     updateBot: async (input) => {
       botRevision += 1;
-      bot = { ...bot, name: input.name, description: input.description, instructions: input.instructions, avatar: input.avatar, revision: `bot-${botRevision}` };
+      bot = {
+        ...bot,
+        name: input.name,
+        description: input.description,
+        instructions: input.instructions,
+        avatar: input.avatar,
+        revision: `bot-${botRevision}`,
+      };
       return structuredClone(bot);
     },
     assignComputer: async () => {
@@ -311,7 +328,11 @@ test("a failed computer assignment in a combined settings patch leaves identity 
 
   const { revision } = await ports.read(BOT);
   await assert.rejects(
-    ports.write(BOT, { name: "Renamed", model: FAST, computer: { kind: "new", name: "Big VM" } }, revision),
+    ports.write(
+      BOT,
+      { name: "Renamed", model: FAST, computer: { kind: "new", name: "Big VM" } },
+      revision,
+    ),
     /out of disk/u,
   );
   const after = (await ports.read(BOT)).values;
@@ -332,7 +353,9 @@ test("a combined computer + identity + model write rolls back the assignment and
   let model = { providerId: "provider:a", modelId: "model:slow" };
   let botRevision = 1;
   let accessRevision = 1;
-  let currentComputer: { kind: "shared" } | { kind: "existing"; computerId: string } = { kind: "shared" };
+  let currentComputer: { kind: "shared" } | { kind: "existing"; computerId: string } = {
+    kind: "shared",
+  };
   const vms = [{ id: "shared", name: "Shared computer", kind: "shared" as const }];
   const deletedVms: string[] = [];
   let broadcasts = 0;
@@ -350,7 +373,14 @@ test("a combined computer + identity + model write rolls back the assignment and
     }),
     capabilityCatalog: async () => ({
       revision: "catalog-1",
-      providers: [{ id: "provider:a", label: "A", available: true, models: [{ id: "model:fast", label: "Fast", available: true }] }],
+      providers: [
+        {
+          id: "provider:a",
+          label: "A",
+          available: true,
+          models: [{ id: "model:fast", label: "Fast", available: true }],
+        },
+      ],
     }),
     botWebSearchEnabled: async () => false,
     readComputer: async () => currentComputer,
@@ -374,7 +404,14 @@ test("a combined computer + identity + model write rolls back the assignment and
     },
     updateBot: async (input) => {
       botRevision += 1;
-      bot = { ...bot, name: input.name, description: input.description, instructions: input.instructions, avatar: input.avatar, revision: `bot-${botRevision}` };
+      bot = {
+        ...bot,
+        name: input.name,
+        description: input.description,
+        instructions: input.instructions,
+        avatar: input.avatar,
+        revision: `bot-${botRevision}`,
+      };
       return structuredClone(bot);
     },
     cancelWakeUps: async () => {},
@@ -386,7 +423,11 @@ test("a combined computer + identity + model write rolls back the assignment and
 
   const { revision } = await ports.read(BOT);
   await assert.rejects(
-    ports.write(BOT, { name: "Planner", model: FAST, computer: { kind: "new", name: "Big Box" } }, revision),
+    ports.write(
+      BOT,
+      { name: "Planner", model: FAST, computer: { kind: "new", name: "Big Box" } },
+      revision,
+    ),
     BotSettingsConflictError,
   );
   assert.deepEqual(currentComputer, { kind: "shared" }, "assignment rolled back to shared");
@@ -427,7 +468,14 @@ test("rollbackComputer unassigns a previously computer-less Bot and deletes a fr
       }),
       capabilityCatalog: async () => ({
         revision: "catalog-1",
-        providers: [{ id: "provider:a", label: "A", available: true, models: [{ id: "model:fast", label: "Fast", available: true }] }],
+        providers: [
+          {
+            id: "provider:a",
+            label: "A",
+            available: true,
+            models: [{ id: "model:fast", label: "Fast", available: true }],
+          },
+        ],
       }),
       botWebSearchEnabled: async () => false,
       readComputer: async () => currentComputer,
@@ -555,14 +603,22 @@ test("computer write fails before assignComputer when readComputer or listComput
 
   const readFailPorts = makePorts({ failRead: true });
   await assert.rejects(
-    readFailPorts.write(BOT, { computer: { kind: "shared" } }, JSON.stringify(["bot-1", "access-1"])),
+    readFailPorts.write(
+      BOT,
+      { computer: { kind: "shared" } },
+      JSON.stringify(["bot-1", "access-1"]),
+    ),
     /state store corrupt/u,
   );
   assert.equal(assignCalls, 0);
 
   const listFailPorts = makePorts({ failList: true });
   await assert.rejects(
-    listFailPorts.write(BOT, { computer: { kind: "shared" } }, JSON.stringify(["bot-1", "access-1"])),
+    listFailPorts.write(
+      BOT,
+      { computer: { kind: "shared" } },
+      JSON.stringify(["bot-1", "access-1"]),
+    ),
     /lume state unavailable/u,
   );
   assert.equal(assignCalls, 0);
@@ -579,10 +635,15 @@ test("rollback restores prior assignment before non-forced deleteComputer and pr
     updatedAt: 0,
   };
   let botRevision = 1;
-  let currentComputer: { kind: "shared" } | { kind: "existing"; computerId: string } = { kind: "shared" };
+  let currentComputer: { kind: "shared" } | { kind: "existing"; computerId: string } = {
+    kind: "shared",
+  };
   const vms = [{ id: "shared", name: "Shared computer", kind: "shared" as const }];
   const operations: string[] = [];
-  const deleteCalls: Array<{ computerId: string; options?: { force?: boolean; creationToken?: string } }> = [];
+  const deleteCalls: Array<{
+    computerId: string;
+    options?: { force?: boolean; creationToken?: string };
+  }> = [];
 
   const ports = createBotSettingsPorts({
     profileDir: () => "/unused",
@@ -597,7 +658,14 @@ test("rollback restores prior assignment before non-forced deleteComputer and pr
     }),
     capabilityCatalog: async () => ({
       revision: "catalog-1",
-      providers: [{ id: "provider:a", label: "A", available: true, models: [{ id: "model:fast", label: "Fast", available: true }] }],
+      providers: [
+        {
+          id: "provider:a",
+          label: "A",
+          available: true,
+          models: [{ id: "model:fast", label: "Fast", available: true }],
+        },
+      ],
     }),
     botWebSearchEnabled: async () => false,
     readComputer: async () => currentComputer,
@@ -624,7 +692,14 @@ test("rollback restores prior assignment before non-forced deleteComputer and pr
     },
     updateBot: async (input) => {
       botRevision += 1;
-      bot = { ...bot, name: input.name, description: input.description, instructions: input.instructions, avatar: input.avatar, revision: `bot-${botRevision}` };
+      bot = {
+        ...bot,
+        name: input.name,
+        description: input.description,
+        instructions: input.instructions,
+        avatar: input.avatar,
+        revision: `bot-${botRevision}`,
+      };
       return structuredClone(bot);
     },
     cancelWakeUps: async () => {},
@@ -634,16 +709,28 @@ test("rollback restores prior assignment before non-forced deleteComputer and pr
 
   const { revision } = await ports.read(BOT);
   await assert.rejects(
-    ports.write(BOT, { name: "Planner", model: FAST, computer: { kind: "new", name: "Shared Later" } }, revision),
+    ports.write(
+      BOT,
+      { name: "Planner", model: FAST, computer: { kind: "new", name: "Shared Later" } },
+      revision,
+    ),
     BotSettingsConflictError,
   );
-  assert.deepEqual(operations, ["assign-new:vm-shared-later", "assign-restore:shared", "delete:vm-shared-later"]);
+  assert.deepEqual(operations, [
+    "assign-new:vm-shared-later",
+    "assign-restore:shared",
+    "delete:vm-shared-later",
+  ]);
   assert.equal(deleteCalls.length, 1);
   assert.deepEqual(deleteCalls[0], {
     computerId: "vm-shared-later",
     options: { force: false, creationToken: "token-123" },
   });
   assert.deepEqual(currentComputer, { kind: "shared" });
-  assert.equal(vms.some((vm) => vm.id === "vm-shared-later"), true, "VM busy with another Bot is preserved");
+  assert.equal(
+    vms.some((vm) => vm.id === "vm-shared-later"),
+    true,
+    "VM busy with another Bot is preserved",
+  );
   assert.equal(bot.name, "Chief");
 });

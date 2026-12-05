@@ -527,13 +527,13 @@ export function BotChatPane({ botId }: { botId: string }) {
   });
   const needsComputerInfo = Boolean(
     live.snapshot?.handoff?.target === "computer" ||
-      live.snapshot?.entries.some(
-        (entry) =>
-          entry.type === "settings_change" &&
-          entry.change.mode === "held" &&
-          entry.status === "pending" &&
-          entry.change.fields.includes("computer"),
-      ),
+    live.snapshot?.entries.some(
+      (entry) =>
+        entry.type === "settings_change" &&
+        entry.change.mode === "held" &&
+        entry.status === "pending" &&
+        entry.change.fields.includes("computer"),
+    ),
   );
   const botComputers = useBotComputersStatus(needsComputerInfo);
   // Show tool activity is per device (§4.5); until it is set, the Bots' old levels decide.
@@ -1435,7 +1435,8 @@ export function BotChatPane({ botId }: { botId: string }) {
     assignedVm?.kind === "shared" ||
     (assignedVm !== undefined && assignedVm.assignedBotIds.some((id) => id !== current.id))
       ? {
-          name: assignedVm?.name ?? assignedComputer?.computerName ?? BOT_COMPUTER_SHARED_DEFAULT_NAME,
+          name:
+            assignedVm?.name ?? assignedComputer?.computerName ?? BOT_COMPUTER_SHARED_DEFAULT_NAME,
           otherBotNames: (assignedVm?.assignedBotIds ?? [])
             .filter((id) => id !== current.id)
             .map((id) => botNameMap.get(id) ?? "another Bot"),

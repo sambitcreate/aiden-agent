@@ -79,7 +79,13 @@ function connectionKey(connection: BotComputerConnection): string {
  */
 export function createBotComputerSessions(
   deps: BotComputerSessionsDependencies,
-): BotComputerSessions & { screen(botId: string, signal?: AbortSignal, options?: { reason?: BotComputerStartReason }): Promise<BotComputerScreen> } {
+): BotComputerSessions & {
+  screen(
+    botId: string,
+    signal?: AbortSignal,
+    options?: { reason?: BotComputerStartReason },
+  ): Promise<BotComputerScreen>;
+} {
   let factory: BotComputerScreenFactory | undefined;
   /** Screens keyed by VM name so multiple Bots sharing a VM reuse one RFB connection. */
   const screens = new Map<string, CachedScreen>();
@@ -118,7 +124,11 @@ export function createBotComputerSessions(
    * others (the Bot's `computer` call); it is cancelled only once every caller
    * that was waiting has gone.
    */
-  const join = (vmName: string, cached: CachedScreen, signal?: AbortSignal): Promise<BotComputerScreen> => {
+  const join = (
+    vmName: string,
+    cached: CachedScreen,
+    signal?: AbortSignal,
+  ): Promise<BotComputerScreen> => {
     if (cached.settled) return cached.screen;
     if (!signal) {
       cached.waiters = Number.POSITIVE_INFINITY;
@@ -166,7 +176,14 @@ export function createBotComputerSessions(
     if (signal?.aborted) return Promise.reject(screenOpenCancelled());
     const cancel = new AbortController();
     const opening = open(connection, cancel.signal);
-    const entry: CachedScreen = { key, screen: opening, cancel, waiters: 0, settled: false, abandoned: false };
+    const entry: CachedScreen = {
+      key,
+      screen: opening,
+      cancel,
+      waiters: 0,
+      settled: false,
+      abandoned: false,
+    };
     screens.set(vmName, entry);
     opening.then(
       (screen) => {
@@ -186,9 +203,13 @@ export function createBotComputerSessions(
     const open = factory;
     if (!open) {
       const name = (await deps.botName?.(botId)) ?? "The Bot";
-      throw new BotComputerError("unsupported", `${name}'s computer screen isn't available in this build.`);
+      throw new BotComputerError(
+        "unsupported",
+        `${name}'s computer screen isn't available in this build.`,
+      );
     }
-    return (connection: BotComputerConnection, signal?: AbortSignal) => openFor(open, botId, connection, signal);
+    return (connection: BotComputerConnection, signal?: AbortSignal) =>
+      openFor(open, botId, connection, signal);
   };
 
   const checkVmScreen = async (vmName: string) => {
@@ -246,9 +267,16 @@ export function createBotComputerSessions(
       for (const vmName of [...screens.keys()]) drop(vmName);
     },
 
-    async screen(botId: string, signal?: AbortSignal, options: { reason?: BotComputerStartReason } = {}) {
+    async screen(
+      botId: string,
+      signal?: AbortSignal,
+      options: { reason?: BotComputerStartReason } = {},
+    ) {
       const open = await opener(botId);
-      return open(await deps.host.ensureRunning(botId, { reason: options.reason ?? "tool", signal }), signal);
+      return open(
+        await deps.host.ensureRunning(botId, { reason: options.reason ?? "tool", signal }),
+        signal,
+      );
     },
 
     async runningScreen(botId, signal) {
@@ -261,7 +289,9 @@ export function createBotComputerSessions(
 
     recordPointer(botId, pointer) {
       const valid =
-        [pointer.x, pointer.y, pointer.width, pointer.height].every((value) => Number.isFinite(value)) &&
+        [pointer.x, pointer.y, pointer.width, pointer.height].every((value) =>
+          Number.isFinite(value),
+        ) &&
         pointer.width > 0 &&
         pointer.height > 0;
       if (valid) pointers.set(botId, { ...pointer });

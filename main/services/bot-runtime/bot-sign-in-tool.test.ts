@@ -749,8 +749,14 @@ test("sign-in is offered only with the Browser in the Bot's access, and refused 
 });
 
 test("sign_in description names Chromium on Linux computers and never Safari", () => {
-  assert.match(botSignInDescription({ browser: false, computer: true }), /signs in in Chromium there/u);
-  assert.match(botSignInDescription({ browser: true, computer: true }), /signs in in Chromium on it/u);
+  assert.match(
+    botSignInDescription({ browser: false, computer: true }),
+    /signs in in Chromium there/u,
+  );
+  assert.match(
+    botSignInDescription({ browser: true, computer: true }),
+    /signs in in Chromium on it/u,
+  );
   assert.doesNotMatch(botSignInDescription({ browser: false, computer: true }), /Safari/u);
   assert.doesNotMatch(botSignInDescription({ browser: true, computer: true }), /Safari/u);
 });

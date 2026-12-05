@@ -280,12 +280,12 @@ over AT-SPI:
 - Aiden's broker stays on the Mac and is not copied: inside the guest the
   virtual machine is the boundary. A `systemd --user` service in the guest's
   logged-in XFCE session runs `cua-driver serve --socket <guest socket>
-  --no-overlay --no-permissions-gate` with the fixed environment (telemetry
+--no-overlay --no-permissions-gate` with the fixed environment (telemetry
   and update checks off, `DO_NOT_TRACK=1`, `CUA_DRIVER_DISABLE_RUN_SCRIPT=1`).
   AT-SPI accessibility works without macOS TCC grants or a manual live-view
   permissions step.
 - Each session is one SSH child running `cua-driver mcp --embedded --socket
-  <guest socket>`. `CuaDriverSession` checks the exact 0.38.0 catalog,
+<guest socket>`. `CuaDriverSession` checks the exact 0.38.0 catalog,
   Aiden's allowlist and every required tool before any call, and
   `ComputerUseController` keeps the same denied tools, safety refusals and
   element-token binding as on the Mac. Its per-action access cards don't

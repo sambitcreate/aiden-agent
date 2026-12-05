@@ -74,14 +74,19 @@ export interface BotComputerElementCapture {
  *   the rules read as deleting.
  * `value` itself is never kept on `BotComputerElement`.
  */
-function deriveElementEditable(element: Record<string, unknown>, role: string | undefined): boolean | undefined {
+function deriveElementEditable(
+  element: Record<string, unknown>,
+  role: string | undefined,
+): boolean | undefined {
   if (element.enabled === false || typeof element.selected === "boolean") return false;
   if (typeof element.editable === "boolean") return element.editable;
   const normalizedRole = (role ?? "").toLowerCase().replace(/[^a-z]/gu, "");
   if (normalizedRole === "entry" || normalizedRole === "roleentry") return true;
   if (normalizedRole === "text" || normalizedRole === "roletext") {
     const value = element.value;
-    return typeof value === "string" && value.length > 0 && !VALUE_INTERFACE_NUMBER.test(value) ? true : undefined;
+    return typeof value === "string" && value.length > 0 && !VALUE_INTERFACE_NUMBER.test(value)
+      ? true
+      : undefined;
   }
   return undefined;
 }

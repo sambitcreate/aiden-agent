@@ -10,12 +10,23 @@ test("state round-trips through an owner-only file and concurrent updates all la
   const dir = mkdtempSync(path.join(tmpdir(), "p8-store-"));
   const file = path.join(dir, "bot-computers", "state.json");
   const store = createBotComputersStore(file);
-  assert.deepEqual((await store.read()).settings, { maxRunning: 2, idleStopMinutes: 10, defaultComputerMode: "shared" });
+  assert.deepEqual((await store.read()).settings, {
+    maxRunning: 2,
+    idleStopMinutes: 10,
+    defaultComputerMode: "shared",
+  });
   await Promise.all(
     ["a", "b", "c"].map((botId, index) =>
       store.update((state) => {
         const vmName = `aiden-bot-${String(index).repeat(16)}`;
-        state.vms[vmName] = { id: vmName, name: `Computer ${index + 1}`, kind: "dedicated", vmName, baseBuild: "25G83", createdAt: index };
+        state.vms[vmName] = {
+          id: vmName,
+          name: `Computer ${index + 1}`,
+          kind: "dedicated",
+          vmName,
+          baseBuild: "25G83",
+          createdAt: index,
+        };
         state.assignments[botId] = vmName;
       }),
     ),
@@ -33,12 +44,21 @@ test("a damaged file keeps what is valid and drops foreign VM names and bad sett
     settings: { maxRunning: 5, idleStopMinutes: 15, defaultComputerMode: "invalid" },
     setup: { baseBuild: "25G83", ipswPath: "relative.ipsw" },
     computers: {
-      good: { vmName: "aiden-bot-0123456789abcdef", baseBuild: "25G83", createdAt: 1, lastUsedAt: 2 },
+      good: {
+        vmName: "aiden-bot-0123456789abcdef",
+        baseBuild: "25G83",
+        createdAt: 1,
+        lastUsedAt: 2,
+      },
       foreign: { vmName: "my-own-vm", baseBuild: "25G83", createdAt: 1 },
       broken: "nope",
     },
   });
-  assert.deepEqual(parsed.settings, { maxRunning: 2, idleStopMinutes: 15, defaultComputerMode: "shared" });
+  assert.deepEqual(parsed.settings, {
+    maxRunning: 2,
+    idleStopMinutes: 15,
+    defaultComputerMode: "shared",
+  });
   assert.deepEqual(parsed.setup, { baseBuild: "25G83" });
   assert.deepEqual(Object.keys(parsed.computers), ["good"]);
   assert.equal(parsed.assignments.good, "aiden-bot-0123456789abcdef");
@@ -92,17 +112,39 @@ test("the guest driver flag is kept for a base and its computers only when it is
   const parsed = parseBotComputersState({
     setup: { baseBuild: "25G83", guestDriver: driver },
     computers: {
-      ada: { vmName: `aiden-bot-${"a".repeat(16)}`, baseBuild: "25G83", createdAt: 1, guestDriver: driver },
-      bea: { vmName: `aiden-bot-${"b".repeat(16)}`, baseBuild: "25G83", createdAt: 2, guestDriver: { ...driver, home: "/var/root" } },
-      cy: { vmName: `aiden-bot-${"c".repeat(16)}`, baseBuild: "25G83", createdAt: 3, guestDriver: { ...driver, version: "latest" } },
+      ada: {
+        vmName: `aiden-bot-${"a".repeat(16)}`,
+        baseBuild: "25G83",
+        createdAt: 1,
+        guestDriver: driver,
+      },
+      bea: {
+        vmName: `aiden-bot-${"b".repeat(16)}`,
+        baseBuild: "25G83",
+        createdAt: 2,
+        guestDriver: { ...driver, home: "/var/root" },
+      },
+      cy: {
+        vmName: `aiden-bot-${"c".repeat(16)}`,
+        baseBuild: "25G83",
+        createdAt: 3,
+        guestDriver: { ...driver, version: "latest" },
+      },
     },
   });
   assert.deepEqual(parsed.setup.guestDriver, driver);
   assert.deepEqual(parsed.computers.ada?.guestDriver, driver);
-  assert.equal(parsed.computers.bea?.guestDriver, undefined, "a home outside /Users is dropped, the computer kept");
+  assert.equal(
+    parsed.computers.bea?.guestDriver,
+    undefined,
+    "a home outside /Users is dropped, the computer kept",
+  );
   assert.equal(parsed.computers.cy?.guestDriver, undefined);
   // Without a base there is nothing the flag could describe.
-  assert.equal(parseBotComputersState({ setup: { guestDriver: driver } }).setup.guestDriver, undefined);
+  assert.equal(
+    parseBotComputersState({ setup: { guestDriver: driver } }).setup.guestDriver,
+    undefined,
+  );
 
   // Linux bases allow /home/<user> guest homes and maxRunning up to 4.
   const linuxDriver = { version: "0.38.0", home: "/home/lume", uid: 1000 };
@@ -110,10 +152,24 @@ test("the guest driver flag is kept for a base and its computers only when it is
     settings: { maxRunning: 4, idleStopMinutes: 10 },
     setup: { guestOs: "linux", baseBuild: "20261123-2671", guestDriver: linuxDriver },
     computers: {
-      ada: { vmName: `aiden-bot-${"d".repeat(16)}`, baseBuild: "20261123-2671", createdAt: 4, guestDriver: linuxDriver },
-      migrated: { vmName: `aiden-bot-${"e".repeat(16)}`, baseBuild: "", createdAt: 5, migratedFromMacos: true },
+      ada: {
+        vmName: `aiden-bot-${"d".repeat(16)}`,
+        baseBuild: "20261123-2671",
+        createdAt: 4,
+        guestDriver: linuxDriver,
+      },
+      migrated: {
+        vmName: `aiden-bot-${"e".repeat(16)}`,
+        baseBuild: "",
+        createdAt: 5,
+        migratedFromMacos: true,
+      },
     },
-    macosMigration: { completedAt: 1700000000000, freedBytes: 58_000_000_000, noticeDismissed: false },
+    macosMigration: {
+      completedAt: 1700000000000,
+      freedBytes: 58_000_000_000,
+      noticeDismissed: false,
+    },
   });
   assert.equal(linuxParsed.settings.maxRunning, 4);
   assert.equal(linuxParsed.setup.guestOs, "linux");
@@ -121,13 +177,23 @@ test("the guest driver flag is kept for a base and its computers only when it is
   assert.deepEqual(linuxParsed.computers.ada?.guestDriver, linuxDriver);
   assert.equal(linuxParsed.computers.migrated?.migratedFromMacos, true);
   assert.equal(linuxParsed.computers.migrated?.baseBuild, "");
-  assert.deepEqual(linuxParsed.macosMigration, { completedAt: 1700000000000, freedBytes: 58_000_000_000 });
+  assert.deepEqual(linuxParsed.macosMigration, {
+    completedAt: 1700000000000,
+    freedBytes: 58_000_000_000,
+  });
 
   const dismissed = parseBotComputersState({
     macosMigration: { completedAt: 1700000000000, freedBytes: 0, noticeDismissed: true },
   });
-  assert.deepEqual(dismissed.macosMigration, { completedAt: 1700000000000, freedBytes: 0, noticeDismissed: true });
-  assert.equal(parseBotComputersState({ macosMigration: { completedAt: -1, freedBytes: 0 } }).macosMigration, undefined);
+  assert.deepEqual(dismissed.macosMigration, {
+    completedAt: 1700000000000,
+    freedBytes: 0,
+    noticeDismissed: true,
+  });
+  assert.equal(
+    parseBotComputersState({ macosMigration: { completedAt: -1, freedBytes: 0 } }).macosMigration,
+    undefined,
+  );
 });
 
 test("store rejects reserved base VM names and prototype keys, deduplicates legacy VMs, and backs up corrupt JSON", async () => {

@@ -462,9 +462,7 @@ function parseDriverResult(raw: unknown): ParsedDriverResult {
       } else {
         const textBudget = maxDetailChars - hint.length - separator.length;
         const boundedText = textBudget > 0 ? rawText.slice(0, textBudget).trimEnd() : "";
-        detail = boundedText
-          ? `${boundedText}${separator}${hint}`
-          : hint.slice(0, maxDetailChars);
+        detail = boundedText ? `${boundedText}${separator}${hint}` : hint.slice(0, maxDetailChars);
       }
     } else {
       detail = rawText.slice(0, 2_000) || undefined;

@@ -706,7 +706,12 @@ test("Linux computer tool describes Linux/Chromium/LibreOffice and maps Command 
   ]);
 
   h.fake.events.length = 0;
-  await h.call({ action: "click", coordinate: [100, 100], modifiers: ["cmd"], intent: "Open link in new tab" });
+  await h.call({
+    action: "click",
+    coordinate: [100, 100],
+    modifiers: ["cmd"],
+    intent: "Open link in new tab",
+  });
   assert.deepEqual(
     h.fake.events.filter((event) => event.kind === "key"),
     [
@@ -739,7 +744,12 @@ test("Linux computer tool describes Linux/Chromium/LibreOffice and maps Command 
   t.after(() => linuxLane.state.shutdown());
   const shot = await linuxLane.call({ action: "capture", app: "Safari" });
   assert.match(textOf(shot), /^\[0\] password text "Password"$/mu);
-  await linuxLane.call({ action: "click", element: 1, modifiers: ["cmd"], intent: "Ctrl-click Sign in" });
+  await linuxLane.call({
+    action: "click",
+    element: 1,
+    modifiers: ["cmd"],
+    intent: "Ctrl-click Sign in",
+  });
   const calls = readFileSync(log, "utf8")
     .split("\n")
     .filter(Boolean)
@@ -784,7 +794,9 @@ test("computer tool acquires and releases the host FIFO lease around actions", a
     },
     { routine: false },
   );
-  const result = (await tool.execute("call-lease", { action: "capture" })) as AgentToolResult<BotComputerResultDetails>;
+  const result = (await tool.execute("call-lease", {
+    action: "capture",
+  })) as AgentToolResult<BotComputerResultDetails>;
   assert.equal(result.isError, undefined);
   assert.deepEqual(events, ["acquire:ada", "ensureRunning", "screen", "release:ada", "touch"]);
 });
@@ -828,11 +840,24 @@ test("another Bot mutating a shared VM invalidates the first Bot's cached captur
   const ben = makeTool("ben", "Ben");
 
   // Ada captures, then Ben captures and clicks on the same shared VM.
-  assert.equal(((await ada.execute("a1", { action: "capture" })) as AgentToolResult<BotComputerResultDetails>).isError, undefined);
-  assert.equal(((await ben.execute("b1", { action: "capture" })) as AgentToolResult<BotComputerResultDetails>).isError, undefined);
   assert.equal(
-    ((await ben.execute("b2", { action: "click", coordinate: [200, 200], intent: "Ben clicks" })) as AgentToolResult<BotComputerResultDetails>)
+    ((await ada.execute("a1", { action: "capture" })) as AgentToolResult<BotComputerResultDetails>)
       .isError,
+    undefined,
+  );
+  assert.equal(
+    ((await ben.execute("b1", { action: "capture" })) as AgentToolResult<BotComputerResultDetails>)
+      .isError,
+    undefined,
+  );
+  assert.equal(
+    (
+      (await ben.execute("b2", {
+        action: "click",
+        coordinate: [200, 200],
+        intent: "Ben clicks",
+      })) as AgentToolResult<BotComputerResultDetails>
+    ).isError,
     undefined,
   );
   const eventsBeforeAda = fake.events.length;
@@ -844,11 +869,18 @@ test("another Bot mutating a shared VM invalidates the first Bot's cached captur
     intent: "Ada clicks stale coordinates",
   })) as AgentToolResult<BotComputerResultDetails>;
   assert.equal(staleClick.isError, true);
-  assert.match(textOf(staleClick), /Another Bot used this shared computer since your last capture/u);
+  assert.match(
+    textOf(staleClick),
+    /Another Bot used this shared computer since your last capture/u,
+  );
   assert.equal(fake.events.length, eventsBeforeAda);
 
   // Taking a fresh capture clears the stale flag so Ada can click again.
-  assert.equal(((await ada.execute("a3", { action: "capture" })) as AgentToolResult<BotComputerResultDetails>).isError, undefined);
+  assert.equal(
+    ((await ada.execute("a3", { action: "capture" })) as AgentToolResult<BotComputerResultDetails>)
+      .isError,
+    undefined,
+  );
   const freshClick = (await ada.execute("a4", {
     action: "click",
     coordinate: [100, 100],

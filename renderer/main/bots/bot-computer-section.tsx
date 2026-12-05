@@ -60,7 +60,7 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
   const vms = status?.vms ?? [];
   const needsBotNames = Boolean(
     (computer?.activeBotId && computer.activeBotId !== bot.id) ||
-      vms.some((vm) => vm.assignedBotIds.some((id) => id !== bot.id)),
+    vms.some((vm) => vm.assignedBotIds.some((id) => id !== bot.id)),
   );
   const botsQuery = useBots(false, needsBotNames);
   const botNames = React.useMemo(() => {
@@ -73,13 +73,15 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
   if (!query.supported) return null;
 
   const owner = computer?.shared ? computer.computerName : `${bot.name}'s computer`;
-  const sharedVmName = vms.find((vm) => vm.id === BOT_COMPUTER_SHARED_ID)?.name ?? BOT_COMPUTER_SHARED_DEFAULT_NAME;
+  const sharedVmName =
+    vms.find((vm) => vm.id === BOT_COMPUTER_SHARED_ID)?.name ?? BOT_COMPUTER_SHARED_DEFAULT_NAME;
   const assignedVm = computer ? vms.find((vm) => vm.id === computer.computerId) : undefined;
   const otherAssignedIds = (assignedVm?.assignedBotIds ?? []).filter((id) => id !== bot.id);
   const otherAssignedNames = otherAssignedIds.map((id) => botNames.get(id) ?? "another Bot");
   const isSharedWithOthers = Boolean(computer?.shared || otherAssignedIds.length > 0);
   const stopNeedsWarning = Boolean(
-    isSharedWithOthers && ((computer?.activeBotId && computer.activeBotId !== bot.id) || otherAssignedIds.length > 0),
+    isSharedWithOthers &&
+    ((computer?.activeBotId && computer.activeBotId !== bot.id) || otherAssignedIds.length > 0),
   );
 
   const run = async (operation: () => Promise<void>, failure: string) => {
@@ -102,7 +104,9 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
     run(async () => {
       cache.putComputer(await botComputersApi.assignComputer(bot.id, target));
       if (leavingDedicatedName) {
-        toast.info(`${leavingDedicatedName} stays in Settings → Computers until you delete it there.`);
+        toast.info(
+          `${leavingDedicatedName} stays in Settings → Computers until you delete it there.`,
+        );
       }
       void cache.refresh();
     }, `Aiden couldn't update ${bot.name}'s computer.`);
@@ -118,7 +122,8 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
       void cache.refresh();
     }, `Aiden couldn't remove ${owner}.`);
   const stop = () => run(() => botComputersApi.stop(bot.id), `Aiden couldn't stop ${owner}.`);
-  const openSettings = () => void navigate({ to: "/settings", search: { section: "botComputers" } });
+  const openSettings = () =>
+    void navigate({ to: "/settings", search: { section: "botComputers" } });
 
   const handleSelectChange = (value: string) => {
     if (value === CHOICE_OFF) {
@@ -126,14 +131,18 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
       return;
     }
     const leavingDedicatedName =
-      computer && !computer.shared && otherAssignedIds.length === 0 ? computer.computerName : undefined;
+      computer && !computer.shared && otherAssignedIds.length === 0
+        ? computer.computerName
+        : undefined;
     if (value === CHOICE_NEW) {
       void assign({ kind: "new" }, leavingDedicatedName);
       return;
     }
     if (computer?.computerId === value) return;
     const target: BotComputerAssignTarget =
-      value === BOT_COMPUTER_SHARED_ID ? { kind: "shared" } : { kind: "existing", computerId: value };
+      value === BOT_COMPUTER_SHARED_ID
+        ? { kind: "shared" }
+        : { kind: "existing", computerId: value };
     const targetVm = vms.find((vm) => vm.id === value);
     const targetOtherIds = (targetVm?.assignedBotIds ?? []).filter((id) => id !== bot.id);
     if (targetOtherIds.length > 0) {
@@ -152,7 +161,12 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
   if (!status) {
     row = query.isError ? (
       <Field label="Computer" description={`Aiden couldn't check ${bot.name}'s computer.`}>
-        <Button size="small" variant="filled" className="justify-self-end" onClick={() => void query.refetch()}>
+        <Button
+          size="small"
+          variant="filled"
+          className="justify-self-end"
+          onClick={() => void query.refetch()}
+        >
           <RefreshCw /> Try again
         </Button>
       </Field>
@@ -245,7 +259,9 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
       <AlertDialog
         open={pendingAssign !== null}
         onOpenChange={(open) => !open && setPendingAssign(null)}
-        title={pendingAssign ? `Use ${pendingAssign.targetName} for ${bot.name}?` : "Switch computer?"}
+        title={
+          pendingAssign ? `Use ${pendingAssign.targetName} for ${bot.name}?` : "Switch computer?"
+        }
         description={
           pendingAssign
             ? `${pendingAssign.targetName} is already used by ${pendingAssign.otherBotNames.join(", ")}. Bots on the same computer share one Linux desktop, user (aiden-bot), and Chromium sign-ins, with separate working folders (~/bots/<dir>) beside ~/Shared.${
@@ -267,19 +283,17 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
         open={confirm === "reset"}
         onOpenChange={(open) => !open && setConfirm(null)}
         title={`Reset ${owner}?`}
-        description={
-          `${
-            computer?.activeBotId
-              ? `In use by ${activeBotName ?? bot.name}. Resetting interrupts active work. `
-              : ""
-          }${
-            isSharedWithOthers
-              ? `Aiden deletes everything on ${owner} and clones a fresh copy of the base for every Bot using it. Files in the computer's shared and per-Bot folders stay.`
-              : computer?.computerId.startsWith("aiden-bot-")
-                ? `Aiden deletes everything on it and makes a fresh copy of the base. Files in ${bot.name}'s Computer folder stay.`
-                : `Aiden deletes everything on it and makes a fresh copy of the base. Files in this computer's mounted folder stay.`
-          }`
-        }
+        description={`${
+          computer?.activeBotId
+            ? `In use by ${activeBotName ?? bot.name}. Resetting interrupts active work. `
+            : ""
+        }${
+          isSharedWithOthers
+            ? `Aiden deletes everything on ${owner} and clones a fresh copy of the base for every Bot using it. Files in the computer's shared and per-Bot folders stay.`
+            : computer?.computerId.startsWith("aiden-bot-")
+              ? `Aiden deletes everything on it and makes a fresh copy of the base. Files in ${bot.name}'s Computer folder stay.`
+              : `Aiden deletes everything on it and makes a fresh copy of the base. Files in this computer's mounted folder stay.`
+        }`}
         confirmLabel="Reset computer"
         confirmVariant="destructive"
         busy={acting}
@@ -378,7 +392,10 @@ function ComputerRow({
   onStop: () => void;
   onConfirm: (confirm: Confirm) => void;
 }) {
-  const running = computer.state === "running" || computer.state === "starting" || computer.state === "waiting_for_slot";
+  const running =
+    computer.state === "running" ||
+    computer.state === "starting" ||
+    computer.state === "waiting_for_slot";
   const otherHolding = Boolean(computer.activeBotId && computer.activeBotId !== bot.id);
   const queueNotice =
     computer.queuePosition !== undefined
@@ -409,11 +426,13 @@ function ComputerRow({
           ) : null}
           {isSharedWithOthers ? (
             <span className="mt-1 block text-tertiary">
-              Bots on {computer.computerName} share one Linux desktop, user (aiden-bot), and Chromium sign-ins, with separate working folders beside ~/Shared.
+              Bots on {computer.computerName} share one Linux desktop, user (aiden-bot), and
+              Chromium sign-ins, with separate working folders beside ~/Shared.
             </span>
           ) : canSelect ? (
             <span className="mt-1 block text-tertiary">
-              Switching to another computer keeps this VM in Settings → Computers until you delete it there.
+              Switching to another computer keeps this VM in Settings → Computers until you delete
+              it there.
             </span>
           ) : null}
           {computer.outdated ? (
@@ -436,7 +455,12 @@ function ComputerRow({
           />
         ) : null}
         {running ? (
-          <Button size="small" variant="transparent" disabled={acting || computer.state === "stopping"} onClick={onStop}>
+          <Button
+            size="small"
+            variant="transparent"
+            disabled={acting || computer.state === "stopping"}
+            onClick={onStop}
+          >
             <Square /> Stop
           </Button>
         ) : null}
@@ -448,7 +472,12 @@ function ComputerRow({
         >
           <RotateCcw /> Reset
         </Button>
-        <Button size="small" variant="transparent" disabled={acting} onClick={() => onConfirm("remove")}>
+        <Button
+          size="small"
+          variant="transparent"
+          disabled={acting}
+          onClick={() => onConfirm("remove")}
+        >
           <Trash2 /> Remove
         </Button>
       </div>

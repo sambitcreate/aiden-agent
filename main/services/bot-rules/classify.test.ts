@@ -329,7 +329,13 @@ test("hostile input is bounded and never throws", () => {
 });
 
 test("Linux AT-SPI password roles classify as credentials like AXSecureTextField", () => {
-  for (const role of ["password text", "password-text", "password_text", "ROLE_PASSWORD_TEXT", "PasswordText"]) {
+  for (const role of [
+    "password text",
+    "password-text",
+    "password_text",
+    "ROLE_PASSWORD_TEXT",
+    "PasswordText",
+  ]) {
     const computer = classifyBotAction(
       {
         surface: "computer",

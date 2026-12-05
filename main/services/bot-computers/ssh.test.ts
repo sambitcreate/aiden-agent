@@ -215,27 +215,45 @@ test("scanGuestHostKey extracts and validates an ed25519 key from ssh-keyscan an
     },
   });
   assert.equal(scanned, KEY);
-  assert.deepEqual(seen, [{ command: "/usr/bin/ssh-keyscan", args: ["-t", "ed25519", "-T", "10", "192.168.64.22"] }]);
+  assert.deepEqual(seen, [
+    { command: "/usr/bin/ssh-keyscan", args: ["-t", "ed25519", "-T", "10", "192.168.64.22"] },
+  ]);
 
   await assert.rejects(
-    scanGuestHostKey("evil.example", { env: {}, run: async () => ({ exitCode: 0, signal: null, stdout: "", stderr: "", truncated: false, timedOut: false }) }),
+    scanGuestHostKey("evil.example", {
+      env: {},
+      run: async () => ({
+        exitCode: 0,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+        timedOut: false,
+      }),
+    }),
     (error: unknown) => error instanceof BotComputerError && error.code === "invalid",
   );
   await assert.rejects(
     scanGuestHostKey("192.168.64.22", {
       env: {},
-      run: async () => ({ exitCode: 0, signal: null, stdout: "192.168.64.22 ssh-rsa AAAA\n", stderr: "", truncated: false, timedOut: false }),
+      run: async () => ({
+        exitCode: 0,
+        signal: null,
+        stdout: "192.168.64.22 ssh-rsa AAAA\n",
+        stderr: "",
+        truncated: false,
+        timedOut: false,
+      }),
     }),
     (error: unknown) => error instanceof BotComputerError && error.code === "start_failed",
   );
 });
 
 test("guestSshTunnelArgs keeps every SSH hardening option, disables GatewayPorts, and forwards only on 127.0.0.1", () => {
-  const args = guestSshTunnelArgs(
-    { host: "192.168.64.9", user: "lume" },
-    paths,
-    { localPort: 59123, remoteSocket: "/home/lume/.local/share/aiden/vnc.sock" },
-  );
+  const args = guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, {
+    localPort: 59123,
+    remoteSocket: "/home/lume/.local/share/aiden/vnc.sock",
+  });
   assert.ok(args.includes("StrictHostKeyChecking=yes"));
   assert.ok(args.includes(`HostKeyAlias=${BOT_COMPUTER_HOST_KEY_ALIAS}`));
   assert.ok(args.includes("IdentitiesOnly=yes"));
@@ -246,19 +264,34 @@ test("guestSshTunnelArgs keeps every SSH hardening option, disables GatewayPorts
   assert.ok(args.includes("GatewayPorts=no"));
   assert.ok(args.includes("ExitOnForwardFailure=yes"));
   assert.ok(args.includes("-N"));
-  assert.equal(args[args.indexOf("-L") + 1], "127.0.0.1:59123:/home/lume/.local/share/aiden/vnc.sock");
+  assert.equal(
+    args[args.indexOf("-L") + 1],
+    "127.0.0.1:59123:/home/lume/.local/share/aiden/vnc.sock",
+  );
   assert.equal(args.includes("ClearAllForwardings=yes"), false);
 
   assert.throws(
-    () => guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, { localPort: 0, remoteSocket: "/tmp/vnc.sock" }),
+    () =>
+      guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, {
+        localPort: 0,
+        remoteSocket: "/tmp/vnc.sock",
+      }),
     BotComputerError,
   );
   assert.throws(
-    () => guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, { localPort: 5900, remoteSocket: "relative.sock" }),
+    () =>
+      guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, {
+        localPort: 5900,
+        remoteSocket: "relative.sock",
+      }),
     BotComputerError,
   );
   assert.throws(
-    () => guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, { localPort: 5900, remoteSocket: "/tmp/bad:path" }),
+    () =>
+      guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, {
+        localPort: 5900,
+        remoteSocket: "/tmp/bad:path",
+      }),
     BotComputerError,
   );
 });
@@ -268,25 +301,43 @@ test("openGuestVncTunnel releases its loopback port when the tunnel can't be bui
   const env = guestSshEnvironment({}, paths.home);
   // Building the ssh arguments refuses a target that isn't an IP address.
   await assert.rejects(
-    openGuestVncTunnel({ host: "not-an-ip", user: "lume" }, "/home/lume/.local/share/aiden/vnc.sock", { timeoutMs: 200 }, { paths, env }),
+    openGuestVncTunnel(
+      { host: "not-an-ip", user: "lume" },
+      "/home/lume/.local/share/aiden/vnc.sock",
+      { timeoutMs: 200 },
+      { paths, env },
+    ),
     /not an IP address/u,
   );
-  assert.deepEqual([...aidenLoopbackPorts.snapshot()], before, "a refused target leaves no port registered");
+  assert.deepEqual(
+    [...aidenLoopbackPorts.snapshot()],
+    before,
+    "a refused target leaves no port registered",
+  );
   // Spawning ssh throws synchronously (e.g. EMFILE).
   let spawned = 0;
   await assert.rejects(
-    openGuestVncTunnel({ host: "192.168.64.9", user: "lume" }, "/home/lume/.local/share/aiden/vnc.sock", { timeoutMs: 200 }, {
-      paths,
-      env,
-      spawnImpl: (() => {
-        spawned += 1;
-        throw Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" });
-      }) as unknown as typeof import("node:child_process").spawn,
-    }),
+    openGuestVncTunnel(
+      { host: "192.168.64.9", user: "lume" },
+      "/home/lume/.local/share/aiden/vnc.sock",
+      { timeoutMs: 200 },
+      {
+        paths,
+        env,
+        spawnImpl: (() => {
+          spawned += 1;
+          throw Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" });
+        }) as unknown as typeof import("node:child_process").spawn,
+      },
+    ),
     /EMFILE/u,
   );
   assert.equal(spawned, 1);
-  assert.deepEqual([...aidenLoopbackPorts.snapshot()], before, "a failed spawn leaves no port registered");
+  assert.deepEqual(
+    [...aidenLoopbackPorts.snapshot()],
+    before,
+    "a failed spawn leaves no port registered",
+  );
 });
 
 test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopback) and terminates cleanly on close", async () => {
@@ -319,8 +370,16 @@ test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopbac
   try {
     assert.equal(tunnel.host, "127.0.0.1");
     assert.ok(tunnel.port > 0);
-    assert.equal(await vncReachableBeyondLoopback(tunnel.port), false, "loopback SSH tunnel is never reachable beyond loopback");
-    assert.equal(aidenLoopbackPorts.has(tunnel.port), true, "the open tunnel's port is registered as Aiden's own");
+    assert.equal(
+      await vncReachableBeyondLoopback(tunnel.port),
+      false,
+      "loopback SSH tunnel is never reachable beyond loopback",
+    );
+    assert.equal(
+      aidenLoopbackPorts.has(tunnel.port),
+      true,
+      "the open tunnel's port is registered as Aiden's own",
+    );
   } finally {
     await tunnel.close();
   }
@@ -357,7 +416,11 @@ test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopbac
     ),
     /tunnel/iu,
   );
-  assert.equal(aidenLoopbackPorts.snapshot().size, 0, "a tunnel that never opened leaves no port registered");
+  assert.equal(
+    aidenLoopbackPorts.snapshot().size,
+    0,
+    "a tunnel that never opened leaves no port registered",
+  );
 
   // A pre-auth loopback RFB impostor listening before SSH emits AIDEN_TUNNEL_READY is rejected.
   const impostorSsh = path.join(dir, "impostor-ssh.mjs");
@@ -407,7 +470,11 @@ test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopbac
   process.kill(droppedPid, "SIGKILL");
   await exited;
   assert.equal(unexpectedExits, 1, "unexpected post-start SSH child exit notifies owner once");
-  assert.equal(aidenLoopbackPorts.has(droppedTunnel.port), false, "a tunnel whose ssh exited releases its port");
+  assert.equal(
+    aidenLoopbackPorts.has(droppedTunnel.port),
+    false,
+    "a tunnel whose ssh exited releases its port",
+  );
   await droppedTunnel.close();
   assert.equal(unexpectedExits, 1);
 

@@ -280,7 +280,9 @@ test("a held computer change resolves raw computer IDs to VM names, names existi
     />,
   );
   screen.getByText("Computer: Lab Linux (already used by Ben)");
-  screen.getByText("Bots on Lab Linux share one Linux desktop, user (aiden-bot), and Chromium sign-ins.");
+  screen.getByText(
+    "Bots on Lab Linux share one Linux desktop, user (aiden-bot), and Chromium sign-ins.",
+  );
 });
 
 test("a held computer change matches strictly by VM id (never spoofed display name) and disables Apply until computers load", () => {
@@ -342,9 +344,14 @@ test("a held computer change matches strictly by VM id (never spoofed display na
       onRespond={async () => undefined}
     />,
   );
-  assert.equal((screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement).disabled, false);
+  assert.equal(
+    (screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement).disabled,
+    false,
+  );
   screen.getByText("Name: Chief → Planner · Computer: Ben's Private Lab (already used by Ben)");
-  screen.getByText("Bots on Ben's Private Lab share one Linux desktop, user (aiden-bot), and Chromium sign-ins.");
+  screen.getByText(
+    "Bots on Ben's Private Lab share one Linux desktop, user (aiden-bot), and Chromium sign-ins.",
+  );
 
   // Unknown co-tenant Bot ID falls back to "another Bot", never raw botId.
   view.rerender(
@@ -357,5 +364,7 @@ test("a held computer change matches strictly by VM id (never spoofed display na
       onRespond={async () => undefined}
     />,
   );
-  screen.getByText("Name: Chief → Planner · Computer: Ben's Private Lab (already used by another Bot)");
+  screen.getByText(
+    "Name: Chief → Planner · Computer: Ben's Private Lab (already used by another Bot)",
+  );
 });

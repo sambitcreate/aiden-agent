@@ -485,7 +485,9 @@ test("update_bot computer selection always waits for the person to apply, while 
     models: async () => [{ providerId: "provider:a", modelId: "model:fast", label: "Fast (A)" }],
     computers: async () => [{ id: "shared", name: "Shared computer", kind: "shared" }],
     validateComputer: async (_botId, target) =>
-      target.kind === "existing" && target.computerId !== "shared" ? `No Bot computer with id "${target.computerId}" exists.` : undefined,
+      target.kind === "existing" && target.computerId !== "shared"
+        ? `No Bot computer with id "${target.computerId}" exists.`
+        : undefined,
     write: async (_botId, patch, expectedRevision) => {
       if (expectedRevision !== String(revision)) throw new BotSettingsConflictError();
       if (patch.computer) assigned.push(patch.computer);
@@ -499,28 +501,46 @@ test("update_bot computer selection always waits for the person to apply, while 
   });
 
   // Reading with no fields lists available Linux computers.
-  const readOut = JSON.parse(await service.call(BOT, {}, { owner: true })) as { computers?: unknown[] };
+  const readOut = JSON.parse(await service.call(BOT, {}, { owner: true })) as {
+    computers?: unknown[];
+  };
   assert.deepEqual(readOut.computers, [{ id: "shared", name: "Shared computer", kind: "shared" }]);
 
   // Host Mac Computer Use remains person-only and is refused immediately.
-  await assert.rejects(() => service.call(BOT, { computerMode: "full" }, { owner: true }), /Only the person/u);
+  await assert.rejects(
+    () => service.call(BOT, { computerMode: "full" }, { owner: true }),
+    /Only the person/u,
+  );
 
   // Unknown existing VM is refused before posting a held card.
   await assert.rejects(
-    () => service.call(BOT, { computer: { kind: "existing", computerId: "vm-missing" } }, { owner: true }),
+    () =>
+      service.call(
+        BOT,
+        { computer: { kind: "existing", computerId: "vm-missing" } },
+        { owner: true },
+      ),
     /No Bot computer/u,
   );
   assert.equal(entries.length, 0);
 
   // { kind: "existing", computerId: "shared" } normalizes to { kind: "shared" } and is a no-op when already on shared.
   assert.match(
-    await service.call(BOT, { computer: { kind: "existing", computerId: "shared" } }, { owner: true }),
+    await service.call(
+      BOT,
+      { computer: { kind: "existing", computerId: "shared" } },
+      { owner: true },
+    ),
     /Nothing changed/u,
   );
   assert.equal(entries.length, 0);
 
   // Requesting a new dedicated Linux VM is ALWAYS held (widens), even in an owner-started clean chat.
-  const heldText = await service.call(BOT, { computer: { kind: "new", name: "Research Linux" } }, { owner: true });
+  const heldText = await service.call(
+    BOT,
+    { computer: { kind: "new", name: "Research Linux" } },
+    { owner: true },
+  );
   assert.match(heldText, /waits for them to apply it/u);
   assert.equal(assigned.length, 0, "never creates or switches a VM until Apply");
   const held = lastChange(entries);
@@ -530,7 +550,10 @@ test("update_bot computer selection always waits for the person to apply, while 
   assert.deepEqual(held.lines, ["Computer: New dedicated computer (Research Linux)"]);
 
   // Clicking Apply performs the assignment.
-  assert.deepEqual(await service.respond(BOT, held.changeId, "apply"), { ok: true, status: "applied" });
+  assert.deepEqual(await service.respond(BOT, held.changeId, "apply"), {
+    ok: true,
+    status: "applied",
+  });
   assert.deepEqual(assigned, [{ kind: "new", name: "Research Linux" }]);
 
   // Shorthand string "shared" parses cleanly and is also held.
@@ -538,7 +561,10 @@ test("update_bot computer selection always waits for the person to apply, while 
   const sharedHeld = lastChange(entries);
   assert.equal(sharedHeld.mode, "held");
   assert.deepEqual(sharedHeld.lines, ["Computer: Shared computer"]);
-  assert.deepEqual(await service.respond(BOT, sharedHeld.changeId, "apply"), { ok: true, status: "applied" });
+  assert.deepEqual(await service.respond(BOT, sharedHeld.changeId, "apply"), {
+    ok: true,
+    status: "applied",
+  });
   assert.deepEqual(assigned[1], { kind: "shared" });
 });
 
@@ -546,8 +572,18 @@ test("update_bot scopes listed computers per calling Bot and refuses attaching t
   const profile = mkdtempSync(path.join(os.tmpdir(), "aiden-bot-settings-computer-scope-"));
   roots.push(profile);
   const allVms = [
-    { id: "shared", name: "Shared computer", kind: "shared" as const, assignedBotIds: [BOT, "bot:other"] },
-    { id: "vm-other", name: "Other Bot Box", kind: "dedicated" as const, assignedBotIds: ["bot:other"] },
+    {
+      id: "shared",
+      name: "Shared computer",
+      kind: "shared" as const,
+      assignedBotIds: [BOT, "bot:other"],
+    },
+    {
+      id: "vm-other",
+      name: "Other Bot Box",
+      kind: "dedicated" as const,
+      assignedBotIds: ["bot:other"],
+    },
   ];
   const service = createBotSettingsChangeService({
     profileDir: () => profile,
@@ -583,17 +619,28 @@ test("update_bot scopes listed computers per calling Bot and refuses attaching t
     newId: () => "00000000-0000-4000-8000-000000000001",
   });
 
-  const readOut = JSON.parse(await service.call(BOT, {}, { owner: true })) as { computers?: Array<{ id: string }> };
+  const readOut = JSON.parse(await service.call(BOT, {}, { owner: true })) as {
+    computers?: Array<{ id: string }>;
+  };
   assert.deepEqual(
     readOut.computers?.map((vm) => vm.id),
     ["shared"],
   );
   await assert.rejects(
-    () => service.call(BOT, { computer: { kind: "existing", computerId: "vm-other" } }, { owner: true }),
+    () =>
+      service.call(
+        BOT,
+        { computer: { kind: "existing", computerId: "vm-other" } },
+        { owner: true },
+      ),
     /another Bot's dedicated computer/u,
   );
 
   // Passing an unchanged computer ("shared" while already on "shared") alongside a rename does NOT widen/hold.
-  const renameOut = await service.call(BOT, { name: "Chief 2", computer: "shared" }, { owner: true });
+  const renameOut = await service.call(
+    BOT,
+    { name: "Chief 2", computer: "shared" },
+    { owner: true },
+  );
   assert.match(renameOut, /Settings updated: Name: Chief → Chief 2/u);
 });

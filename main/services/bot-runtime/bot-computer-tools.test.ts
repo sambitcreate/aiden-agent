@@ -395,7 +395,12 @@ test("Linux AT-SPI password, entry and filled text fields keep text-edit behavio
     passwordFacts,
   );
   assert.equal(backspaceInPassword.action?.surface, "computer");
-  assert.equal(backspaceInPassword.action && "action" in backspaceInPassword.action ? backspaceInPassword.action.action : undefined, "key");
+  assert.equal(
+    backspaceInPassword.action && "action" in backspaceInPassword.action
+      ? backspaceInPassword.action.action
+      : undefined,
+    "key",
+  );
   assert.equal(classifyBotAction(backspaceInPassword.action!, []).classes.has("credentials"), true);
 
   for (const [role, label] of [
@@ -416,9 +421,21 @@ test("Linux AT-SPI password, entry and filled text fields keep text-edit behavio
         { args: { action: "key", keys, intent: "Delete the extra letter" } },
         editableFacts,
       );
-      assert.equal(editStep.action && "action" in editStep.action ? editStep.action.action : undefined, "key", `${role} ${keys}`);
-      assert.equal(classifyBotAction(editStep.action!, []).classes.has("delete"), false, `${role} ${keys}`);
-      assert.equal(classifyBotAction(editStep.action!, []).classes.has("credentials"), false, `${role} ${keys}`);
+      assert.equal(
+        editStep.action && "action" in editStep.action ? editStep.action.action : undefined,
+        "key",
+        `${role} ${keys}`,
+      );
+      assert.equal(
+        classifyBotAction(editStep.action!, []).classes.has("delete"),
+        false,
+        `${role} ${keys}`,
+      );
+      assert.equal(
+        classifyBotAction(editStep.action!, []).classes.has("credentials"),
+        false,
+        `${role} ${keys}`,
+      );
     }
 
     for (const editable of [false, undefined] as const) {
@@ -457,14 +474,40 @@ test("Linux AT-SPI password, entry and filled text fields keep text-edit behavio
     elements,
     JSON.stringify([
       { role: "text", label: "Message row", frame: { x: 10, y: 10, w: 120, h: 24 }, depth: 1 },
-      { role: "text", label: "Reply box", value: "secret draft", frame: { x: 10, y: 40, w: 120, h: 24 }, depth: 1 },
+      {
+        role: "text",
+        label: "Reply box",
+        value: "secret draft",
+        frame: { x: 10, y: 40, w: 120, h: 24 },
+        depth: 1,
+      },
       { role: "entry", label: "Compose subject", frame: { x: 10, y: 70, w: 120, h: 24 }, depth: 1 },
-      { role: "entry", label: "Disabled search", enabled: false, frame: { x: 10, y: 100, w: 120, h: 24 }, depth: 1 },
-      { role: "password text", label: "Master passphrase", frame: { x: 10, y: 130, w: 120, h: 24 }, depth: 1 },
-      { role: "text", label: "Inbox row", value: "Lunch on Friday?", selected: false, frame: { x: 10, y: 160, w: 120, h: 24 }, depth: 1 },
+      {
+        role: "entry",
+        label: "Disabled search",
+        enabled: false,
+        frame: { x: 10, y: 100, w: 120, h: 24 },
+        depth: 1,
+      },
+      {
+        role: "password text",
+        label: "Master passphrase",
+        frame: { x: 10, y: 130, w: 120, h: 24 },
+        depth: 1,
+      },
+      {
+        role: "text",
+        label: "Inbox row",
+        value: "Lunch on Friday?",
+        selected: false,
+        frame: { x: 10, y: 160, w: 120, h: 24 },
+        depth: 1,
+      },
     ]),
   );
-  const fixture = fileURLToPath(new URL("../bot-computers/fixtures/guest-cua-driver.mjs", import.meta.url));
+  const fixture = fileURLToPath(
+    new URL("../bot-computers/fixtures/guest-cua-driver.mjs", import.meta.url),
+  );
   const control = createBotComputerControl();
   const state = createBotComputerToolState(control);
   const screen: BotComputerScreen = {
@@ -487,13 +530,25 @@ test("Linux AT-SPI password, entry and filled text fields keep text-edit behavio
     ssh: { host: "192.168.64.9", user: "lume" },
   };
   const factory = createGuestCuaDriverHostFactory({
-    bridge: () => ({ command: process.execPath, args: [fixture, "--elements", elements], env: { PATH: "/usr/bin:/bin" } }),
+    bridge: () => ({
+      command: process.execPath,
+      args: [fixture, "--elements", elements],
+      env: { PATH: "/usr/bin:/bin" },
+    }),
   });
   const tool = createBotComputerTool(
     BOT,
     {
-      host: { ensureRunning: async () => connection, touch: () => undefined, guestDriver: async () => factory },
-      sessions: { screen: async () => screen, recordPointer: () => undefined, setActivity: () => undefined },
+      host: {
+        ensureRunning: async () => connection,
+        touch: () => undefined,
+        guestDriver: async () => factory,
+      },
+      sessions: {
+        screen: async () => screen,
+        recordPointer: () => undefined,
+        setActivity: () => undefined,
+      },
       control,
       state,
       botName: async () => "Ada",
@@ -502,14 +557,18 @@ test("Linux AT-SPI password, entry and filled text fields keep text-edit behavio
     { routine: false, elementControl: true },
   );
   try {
-    const run = (id: string, args: Record<string, unknown>) => tool.execute(id, args as unknown as BotComputerArgs);
+    const run = (id: string, args: Record<string, unknown>) =>
+      tool.execute(id, args as unknown as BotComputerArgs);
     await run("cap-1", { action: "capture", app: "Safari" });
     await run("click-ro-text", { action: "click", element: 0, intent: "Select the message row" });
     const roDelete = botComputerAction(
       { args: { action: "key", keys: "Delete", intent: "Delete the selected message" } },
       state.driverFacts(BOT),
     );
-    assert.equal(roDelete.action && "action" in roDelete.action ? roDelete.action.action : undefined, "press");
+    assert.equal(
+      roDelete.action && "action" in roDelete.action ? roDelete.action.action : undefined,
+      "press",
+    );
     assert.equal(classifyBotAction(roDelete.action!, []).classes.has("delete"), true);
 
     await run("cap-2", { action: "capture", app: "Safari" });
@@ -518,9 +577,20 @@ test("Linux AT-SPI password, entry and filled text fields keep text-edit behavio
     assert.equal(focusedText?.editable, true);
     assert.equal("value" in (focusedText ?? {}), false, "the field's text never reaches the facts");
     for (const keys of ["backspace", "Delete"] as const) {
-      const textEdit = botComputerAction({ args: { action: "key", keys, intent: "Delete the extra letter" } }, state.driverFacts(BOT));
-      assert.equal(textEdit.action && "action" in textEdit.action ? textEdit.action.action : undefined, "key", `reply box ${keys}`);
-      assert.equal(classifyBotAction(textEdit.action!, []).classes.has("delete"), false, `reply box ${keys}`);
+      const textEdit = botComputerAction(
+        { args: { action: "key", keys, intent: "Delete the extra letter" } },
+        state.driverFacts(BOT),
+      );
+      assert.equal(
+        textEdit.action && "action" in textEdit.action ? textEdit.action.action : undefined,
+        "key",
+        `reply box ${keys}`,
+      );
+      assert.equal(
+        classifyBotAction(textEdit.action!, []).classes.has("delete"),
+        false,
+        `reply box ${keys}`,
+      );
     }
 
     await run("cap-3", { action: "capture", app: "Safari" });
@@ -529,25 +599,48 @@ test("Linux AT-SPI password, entry and filled text fields keep text-edit behavio
       { args: { action: "key", keys: "backspace", intent: "Delete the extra letter" } },
       state.driverFacts(BOT),
     );
-    assert.equal(entryBackspace.action && "action" in entryBackspace.action ? entryBackspace.action.action : undefined, "key");
+    assert.equal(
+      entryBackspace.action && "action" in entryBackspace.action
+        ? entryBackspace.action.action
+        : undefined,
+      "key",
+    );
     assert.equal(classifyBotAction(entryBackspace.action!, []).classes.has("delete"), false);
 
     await run("cap-4", { action: "capture", app: "Safari" });
-    await run("click-disabled-entry", { action: "click", element: 3, intent: "Select the disabled field" });
+    await run("click-disabled-entry", {
+      action: "click",
+      element: 3,
+      intent: "Select the disabled field",
+    });
     const disabledDelete = botComputerAction(
       { args: { action: "key", keys: "Delete", intent: "Delete the selected row" } },
       state.driverFacts(BOT),
     );
-    assert.equal(disabledDelete.action && "action" in disabledDelete.action ? disabledDelete.action.action : undefined, "press");
+    assert.equal(
+      disabledDelete.action && "action" in disabledDelete.action
+        ? disabledDelete.action.action
+        : undefined,
+      "press",
+    );
     assert.equal(classifyBotAction(disabledDelete.action!, []).classes.has("delete"), true);
 
     await run("cap-5", { action: "capture", app: "Safari" });
-    await run("click-password", { action: "click", element: 4, intent: "Focus the master passphrase field" });
+    await run("click-password", {
+      action: "click",
+      element: 4,
+      intent: "Focus the master passphrase field",
+    });
     const passwordBackspace = botComputerAction(
       { args: { action: "key", keys: "backspace", intent: "Delete the extra letter" } },
       state.driverFacts(BOT),
     );
-    assert.equal(passwordBackspace.action && "action" in passwordBackspace.action ? passwordBackspace.action.action : undefined, "key");
+    assert.equal(
+      passwordBackspace.action && "action" in passwordBackspace.action
+        ? passwordBackspace.action.action
+        : undefined,
+      "key",
+    );
     assert.equal(classifyBotAction(passwordBackspace.action!, []).classes.has("credentials"), true);
     assert.equal(classifyBotAction(passwordBackspace.action!, []).classes.has("delete"), false);
 
@@ -557,8 +650,15 @@ test("Linux AT-SPI password, entry and filled text fields keep text-edit behavio
       { args: { action: "key", keys: "Delete", intent: "Delete the selected message" } },
       state.driverFacts(BOT),
     );
-    assert.equal(rowDelete.action && "action" in rowDelete.action ? rowDelete.action.action : undefined, "press");
-    assert.equal(classifyBotAction(rowDelete.action!, []).classes.has("delete"), true, "a selectable row with text is not a field");
+    assert.equal(
+      rowDelete.action && "action" in rowDelete.action ? rowDelete.action.action : undefined,
+      "press",
+    );
+    assert.equal(
+      classifyBotAction(rowDelete.action!, []).classes.has("delete"),
+      true,
+      "a selectable row with text is not a field",
+    );
   } finally {
     await state.shutdown();
   }

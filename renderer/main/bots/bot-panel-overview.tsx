@@ -98,7 +98,8 @@ export function botComputerOverviewStatus(computer: BotComputerStatus): string {
     case "running":
       if (computer.controller === "person") return "You’re using it";
       // On a shared computer another Bot may hold the turn; this Bot waits in line.
-      if (computer.queuePosition !== undefined) return `Waiting its turn (#${computer.queuePosition})`;
+      if (computer.queuePosition !== undefined)
+        return `Waiting its turn (#${computer.queuePosition})`;
       return computer.activity?.trim() || "Running";
     case "starting":
     case "waiting_for_slot":

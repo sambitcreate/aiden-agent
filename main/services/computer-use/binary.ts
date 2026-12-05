@@ -363,7 +363,10 @@ export async function resolveVendoredLinuxCuaDriverExecutable(
   const resolvedDir = await realpath(driverDir);
   const resolvedDriver = await realpath(driverPath);
   if (!resolvedDriver.startsWith(`${resolvedDir}${path.sep}`)) {
-    throw new CuaDriverError("invalid_driver_path", "The Linux arm64 cua-driver escaped its directory.");
+    throw new CuaDriverError(
+      "invalid_driver_path",
+      "The Linux arm64 cua-driver escaped its directory.",
+    );
   }
   const handle = await open(resolvedDriver, "r");
   try {
@@ -378,7 +381,9 @@ export async function resolveVendoredLinuxCuaDriverExecutable(
   } finally {
     await handle.close();
   }
-  if ((await hashFile(resolvedDriver, signal)) !== CUA_DRIVER_LINUX_ARM64_UPSTREAM_PIN.binarySha256) {
+  if (
+    (await hashFile(resolvedDriver, signal)) !== CUA_DRIVER_LINUX_ARM64_UPSTREAM_PIN.binarySha256
+  ) {
     throw new CuaDriverError(
       "driver_integrity_failed",
       `The Linux arm64 cua-driver does not match Aiden's pinned ${CUA_DRIVER_VERSION} release.`,

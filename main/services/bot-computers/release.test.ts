@@ -40,7 +40,10 @@ test("the Linux image pin is a fixed Debian 13 generic arm64 raw URL with verifi
   );
   assert.match(BOT_COMPUTER_LINUX_IMAGE.sha256, /^[0-9a-f]{64}$/u);
   assert.match(BOT_COMPUTER_LINUX_IMAGE.sha512, /^[0-9a-f]{128}$/u);
-  assert.ok(Number.isSafeInteger(BOT_COMPUTER_LINUX_IMAGE.bytes) && BOT_COMPUTER_LINUX_IMAGE.bytes >= 1024 ** 3);
+  assert.ok(
+    Number.isSafeInteger(BOT_COMPUTER_LINUX_IMAGE.bytes) &&
+      BOT_COMPUTER_LINUX_IMAGE.bytes >= 1024 ** 3,
+  );
   assert.ok(BOT_COMPUTER_LINUX_DISK_BYTES >= BOT_COMPUTER_LINUX_IMAGE.bytes);
   assert.equal(BOT_COMPUTER_LINUX_MEMORY_BYTES, 4 * 1024 ** 3);
   assert.equal(BOT_COMPUTER_LINUX_BASE_SIZE_BYTES, 8_000_000_000);
@@ -53,7 +56,15 @@ test("the Linux image pin is a fixed Debian 13 generic arm64 raw URL with verifi
   assert.equal(security.protocol, "https:");
   assert.equal(security.hostname, "snapshot.debian.org");
   assert.match(BOT_COMPUTER_LINUX_APT_SNAPSHOT.date, /^\d{4}-\d{2}-\d{2}$/u);
-  assert.ok(archive.pathname.endsWith(`/archive/debian/${BOT_COMPUTER_LINUX_APT_SNAPSHOT.archiveTimestamp}`));
-  assert.ok(security.pathname.endsWith(`/archive/debian-security/${BOT_COMPUTER_LINUX_APT_SNAPSHOT.securityTimestamp}`));
+  assert.ok(
+    archive.pathname.endsWith(
+      `/archive/debian/${BOT_COMPUTER_LINUX_APT_SNAPSHOT.archiveTimestamp}`,
+    ),
+  );
+  assert.ok(
+    security.pathname.endsWith(
+      `/archive/debian-security/${BOT_COMPUTER_LINUX_APT_SNAPSHOT.securityTimestamp}`,
+    ),
+  );
   assert.ok(Object.isFrozen(BOT_COMPUTER_LINUX_APT_SNAPSHOT));
 });

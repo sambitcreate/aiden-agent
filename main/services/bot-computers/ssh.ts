@@ -288,7 +288,8 @@ export async function scanGuestHostKey(
     signal?: AbortSignal;
   },
 ): Promise<string> {
-  if (isIP(host) === 0) throw new BotComputerError("invalid", "The computer's address is not an IP address.");
+  if (isIP(host) === 0)
+    throw new BotComputerError("invalid", "The computer's address is not an IP address.");
   const timeoutSeconds = Math.max(1, Math.min(30, options.timeoutSeconds ?? 10));
   const run = options.run ?? runBoundedProcess;
   const result = await run(
@@ -304,7 +305,10 @@ export async function scanGuestHostKey(
     },
   );
   if (result.exitCode !== 0 || result.timedOut) {
-    throw new BotComputerError("start_failed", "The base computer did not report its SSH host key.");
+    throw new BotComputerError(
+      "start_failed",
+      "The base computer did not report its SSH host key.",
+    );
   }
   for (const rawLine of result.stdout.split(/\r?\n/u)) {
     const trimmed = rawLine.trim();
@@ -333,9 +337,15 @@ export function guestSshTunnelArgs(
   forward: GuestVncTunnelForward,
   connectTimeoutSeconds = 10,
 ): string[] {
-  if (isIP(target.host) === 0) throw new BotComputerError("invalid", "The computer's address is not an IP address.");
-  if (target.user !== BOT_COMPUTER_GUEST_USER) throw new BotComputerError("invalid", "Unexpected guest user.");
-  if (!Number.isInteger(forward.localPort) || forward.localPort <= 0 || forward.localPort > 65_535) {
+  if (isIP(target.host) === 0)
+    throw new BotComputerError("invalid", "The computer's address is not an IP address.");
+  if (target.user !== BOT_COMPUTER_GUEST_USER)
+    throw new BotComputerError("invalid", "Unexpected guest user.");
+  if (
+    !Number.isInteger(forward.localPort) ||
+    forward.localPort <= 0 ||
+    forward.localPort > 65_535
+  ) {
     throw new BotComputerError("invalid", "The local VNC tunnel port is invalid.");
   }
   if (
@@ -566,7 +576,9 @@ export async function openGuestVncTunnel(
       });
       child.once("exit", (code, sig) => {
         exited = true;
-        exitError = new Error(`SSH VNC tunnel exited (${code ?? sig ?? "unknown"}): ${stderr.trim()}`);
+        exitError = new Error(
+          `SSH VNC tunnel exited (${code ?? sig ?? "unknown"}): ${stderr.trim()}`,
+        );
         reject(exitError);
       });
     });
@@ -583,7 +595,10 @@ export async function openGuestVncTunnel(
         }
         const remaining = deadline - Date.now();
         if (remaining <= 0) {
-          throw new BotComputerError("start_failed", "The computer's screen tunnel didn't open in time.");
+          throw new BotComputerError(
+            "start_failed",
+            "The computer's screen tunnel didn't open in time.",
+          );
         }
         await Promise.race([
           readyPromise,
@@ -593,16 +608,25 @@ export async function openGuestVncTunnel(
               clearTimeout(timer);
               resolve();
             };
-            const timer = setTimeout(() => {
-              options.signal?.removeEventListener("abort", onAbort);
-              resolve();
-            }, Math.min(remaining, 100));
+            const timer = setTimeout(
+              () => {
+                options.signal?.removeEventListener("abort", onAbort);
+                resolve();
+              },
+              Math.min(remaining, 100),
+            );
             options.signal?.addEventListener("abort", onAbort, { once: true });
           }),
         ]);
       }
       if (exited || !tunnelReady) {
-        throw exitError ?? new BotComputerError("start_failed", "The computer's screen tunnel closed before opening.");
+        throw (
+          exitError ??
+          new BotComputerError(
+            "start_failed",
+            "The computer's screen tunnel closed before opening.",
+          )
+        );
       }
 
       while (!exited) {
@@ -655,7 +679,10 @@ export async function openGuestVncTunnel(
           };
         }
         if (Date.now() >= deadline) {
-          throw new BotComputerError("start_failed", "The computer's screen tunnel didn't open in time.");
+          throw new BotComputerError(
+            "start_failed",
+            "The computer's screen tunnel didn't open in time.",
+          );
         }
         await Promise.race([
           onExit,
@@ -672,7 +699,10 @@ export async function openGuestVncTunnel(
           }),
         ]);
       }
-      throw exitError ?? new BotComputerError("start_failed", "The computer's screen tunnel closed before opening.");
+      throw (
+        exitError ??
+        new BotComputerError("start_failed", "The computer's screen tunnel closed before opening.")
+      );
     } catch (error) {
       await stopChildProcess(child);
       releasePort();
@@ -682,7 +712,10 @@ export async function openGuestVncTunnel(
       const bindRace = /address already in use|cannot listen to port/iu.test(stderr);
       if (!bindRace || attempt === 2) {
         if (error instanceof BotComputerError) throw error;
-        throw new BotComputerError("start_failed", "Aiden couldn't open the computer's screen tunnel.");
+        throw new BotComputerError(
+          "start_failed",
+          "Aiden couldn't open the computer's screen tunnel.",
+        );
       }
     }
   }

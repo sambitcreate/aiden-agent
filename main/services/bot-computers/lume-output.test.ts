@@ -61,10 +61,19 @@ test("log lines Lume prints to stdout before the JSON are skipped", () => {
 
 test("errors map to the VM limit, low disk, a missing VM, a stale VM, or a stopped one", () => {
   assert.equal(classifyLumeError(fixture("lume-error-vm-limit.txt"), 1), "vm_limit");
-  assert.equal(classifyLumeError("Error: VM start rejected: host limit of 2 running macOS guests reached\n", 1), "vm_limit");
+  assert.equal(
+    classifyLumeError(
+      "Error: VM start rejected: host limit of 2 running macOS guests reached\n",
+      1,
+    ),
+    "vm_limit",
+  );
   assert.equal(classifyLumeError(fixture("lume-error-low-disk.txt"), 1), "low_disk");
   assert.equal(
-    classifyLumeError("Error: Not enough host free space for the resize (need ~1073741824 bytes, have 536870912 bytes); the disk was not modified.\n", 1),
+    classifyLumeError(
+      "Error: Not enough host free space for the resize (need ~1073741824 bytes, have 536870912 bytes); the disk was not modified.\n",
+      1,
+    ),
     "low_disk",
   );
   assert.equal(classifyLumeError(fixture("lume-error-not-found.txt"), 1), "not_found");

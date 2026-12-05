@@ -302,7 +302,8 @@ export function HandoffCard({
   const signIn = handoff.kind === "sign_in";
   const elsewhere = signIn && finishOn !== undefined;
   const host = handoff.open && !signIn ? linkHost(handoff.open.url) : undefined;
-  const sharedOtherBots = sharedComputer?.otherBotNames?.filter((botName) => botName.trim().length > 0) ?? [];
+  const sharedOtherBots =
+    sharedComputer?.otherBotNames?.filter((botName) => botName.trim().length > 0) ?? [];
   return (
     <BotNoticeCard
       label={`${name} needs you`}
