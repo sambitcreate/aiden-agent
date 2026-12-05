@@ -89,7 +89,8 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
 - Workflows cache toolchain downloads with 40-character SHA-pinned actions:
   `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) before
   every root `npm ci` that runs `electron/install.js` (isolating `fedora:44`
-  container keys from host Ubuntu runners because container `HOME` differs, and
+  and `archlinux:latest` container keys from host Ubuntu runners because
+  container `HOME` differs, and
   never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs) plus
   `electron-builder` caches on all packaging jobs,
   Playwright Chromium (`~/.cache/ms-playwright` and `~/Library/Caches/ms-playwright`,
@@ -246,9 +247,14 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
   closed if `changes`, `linux-build`, `linux`, or `linux-e2e` fails, cancels, or
   unexpectedly skips. The `x64` leg hands its verified RPM to the Fedora `linux-rpm`
-  job as `linux-rpm-x64-<run_id>` with `overwrite: true`, the one upload that is
-  run-scoped rather than attempt-scoped, so re-running only `linux-rpm` still
-  finds it and a `linux` re-run replaces it.
+  job as `linux-rpm-x64-<run_id>` and its verified DEB to the Arch Linux
+  `linux-arch` (`archlinux:latest`) job as `linux-deb-x64-<run_id>`, each with
+  `overwrite: true`, the run-scoped handoffs that let re-running only
+  `linux-rpm` or `linux-arch` still find the producer's artifact while a `linux`
+  re-run replaces it. `linux-arch` verifies the AUR `aiden-agent-bin` `PKGBUILD`,
+  native helpers (`test:linux-native`), Arch Linux contracts (`test:linux-contracts`),
+  installed package and shared-library resolution, `transcribe-cpp` CPU fallback
+  without `vulkan-icd-loader`, and `.tar.bz2` extraction (`tar` + `bzip2`).
 - Android retains unit tests, lint, test compilation and emulator coverage, with
   Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
   enabled and APK publication only on main. Hosted iOS compilation is not
