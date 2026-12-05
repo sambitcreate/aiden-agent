@@ -149,7 +149,9 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     `.executableTarget`, and `.testTarget` is statically parsed and must map to a
     workflow-invoked build or test script (`build:native`, `test:native`,
     `test:form-fill:native`) or be allowlisted in `manualSwiftTargets` with a
-    reason.
+    reason. A `node scripts/build-*.mjs --required` helper covers the
+    `const product` it builds, whether it calls `swift build` itself or
+    through the shared `buildSwiftHelperApp` in `scripts/swift-helper-build.mjs`.
   - **iOS UI tests (`ios/AidenOnTheGoUITests/*.swift`)**: every `XCTestCase`
     subclass (direct, or through another parsed test class in any file;
     including cross-file `extension` methods) and zero-argument
