@@ -1,0 +1,86 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Sidebar rows: rest, selected, trailing",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Today",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Selected chat",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Selected chat",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Chat with an icon",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Chat with an icon",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Chat with trailing 2",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Chat with trailing",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "StaticText",
+          "name": "2",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Disabled chat",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Disabled chat",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,363 @@
+//! `MessageBubble`, `MessageActions`, `TurnFooter`, `CopyButton` and `ForkMessageButton`
+//! (`renderer/components/message-bubble.tsx` and friends).
+
+use std::collections::BTreeSet;
+
+use aiden_markdown::{ChatMarkdown, MarkdownEvent, MarkdownTheme};
+use aiden_protocol::{ChatMessage, ChatRole};
+use aiden_shared::assistant_turn_stats::{TurnFooterKind, parse_assistant_turn_stats_v1, turn_footer_items};
+use aiden_shared::skill_provenance::parse_skill_provenance_v1;
+use aiden_transcript_core::effects::{ForkPosition, TranscriptEffect};
+use aiden_transcript_core::fold::user_message_may_fold;
+use aiden_transcript_core::rich_link::{WebLinkSegment, tokenize_web_links};
+use aiden_ui::components::button::{Button, Size, Variant};
+use rune::{El, LiveRegion, col, icon, row, text};
+
+use crate::host::TranscriptHost;
+use crate::strings::{
+    BY_VOICE, COPIED, COPIED_ANNOUNCEMENT, COPY_MESSAGE, EDIT_IN_FORK, FORK_FROM_HERE, SHOW_FULL_MESSAGE, SHOW_LESS,
+    response_details, skill_chip,
+};
+
+/// `max-w-[80%]` of the 52rem chat column.
+pub const USER_BUBBLE_MAX_W: f32 = 832.0 * 0.8;
+/// `--user-message-fold-lines`.
+pub const FOLD_LINES: usize = 6;
+
+/// A fork a settled row offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkOffer {
+    pub message_id: String,
+    pub position: ForkPosition,
+    /// Why it waits (a turn runs); the button stays but does nothing.
+    pub busy_reason: Option<String>,
+}
+
+/// `CopyButton`: the clipboard icon that turns into a check for a moment.
+pub fn copy_button<H: TranscriptHost + 'static>(key: &str, copy_text: &str, copied: bool, theme: &MarkdownTheme) -> El {
+    let p = &theme.pal;
+    let t = &theme.ty;
+    let id = key.to_owned();
+    let value = copy_text.to_owned();
+    let button = Button::<H>::new(key.to_owned(), COPY_MESSAGE)
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .icon(if copied { &aiden_icons::lucide::CHECK } else { &aiden_icons::lucide::COPY })
+        .icon_only()
+        .reduced(theme.reduced_motion)
+        .on_press(move |h, tx| {
+            h.transcript_effect(TranscriptEffect::CopyText(value.clone()), tx);
+            let now = h.now_ms();
+            h.transcript_ui_mut().copied = Some((id.clone(), now));
+        })
+        .build(p, t)
+        .help(if copied { COPIED } else { COPY_MESSAGE });
+    let announcement = rune::el()
+        .key(format!("{key}-status"))
+        .role("status")
+        .live_region(LiveRegion::Polite)
+        .label(if copied { COPIED_ANNOUNCEMENT } else { "" })
+        .w(0.0)
+        .h(0.0);
+    row().items_center().child(button).child(announcement)
+}
+
+/// `ForkMessageButton`.
+pub fn fork_button<H: TranscriptHost + 'static>(key: &str, offer: &ForkOffer, theme: &MarkdownTheme) -> El {
+    let p = &theme.pal;
+    let t = &theme.ty;
+    let (label, glyph) = match offer.position {
+        ForkPosition::Before => (EDIT_IN_FORK, &aiden_icons::lucide::SQUARE_PEN),
+        ForkPosition::At => (FORK_FROM_HERE, &aiden_icons::lucide::GIT_FORK),
+    };
+    let message_id = offer.message_id.clone();
+    let position = offer.position;
+    let busy = offer.busy_reason.is_some();
+    Button::<H>::new(key.to_owned(), label)
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .icon(glyph)
+        .icon_only()
+        .disabled(busy)
+        .reduced(theme.reduced_motion)
+        .on_press(move |h, tx| {
+            let chat_id = h.transcript().chat_id.clone();
+            h.transcript_effect(TranscriptEffect::Fork { chat_id, message_id: message_id.clone(), position }, tx);
+        })
+        .build(p, t)
+        .help(offer.busy_reason.clone().unwrap_or_else(|| label.to_owned()))
+}
+
+/// `TurnFooter`: the settled reply's facts; `None` when nothing is known.
+pub fn turn_footer(key: &str, message: &ChatMessage, theme: &MarkdownTheme) -> Option<El> {
+    let stats = message.turn_stats.as_ref().and_then(parse_assistant_turn_stats_v1);
+    let items = turn_footer_items(stats.as_ref(), message.timeline.as_ref(), message.model.as_deref());
+    if items.is_empty() {
+        return None;
+    }
+    let p = &theme.pal;
+    let t = &theme.ty;
+    let description = items.iter().map(|i| i.description.as_str()).collect::<Vec<_>>().join(", ");
+    let mut line = row()
+        .key(key.to_owned())
+        .role("note")
+        .label(response_details(&description))
+        .help(description.clone())
+        .items_center()
+        .gap(6.0)
+        .min_w(0.0);
+    for (i, item) in items.iter().enumerate() {
+        let mut part = row().gap(6.0).items_center().a11y_hidden();
+        if i > 0 {
+            part = part.child(text("·").font(t.mini).color(p.text3));
+        }
+        let label = text(item.text.clone()).font(t.mini).color(p.text3);
+        part = if item.kind == TurnFooterKind::Model {
+            part.min_w(0.0).child(label.truncate())
+        } else {
+            part.child(label.nowrap())
+        };
+        line = line.child(part);
+    }
+    Some(line)
+}
+
+/// `MessageActions`: copy, fork and the footer on one row after the reply's last row. A
+/// streaming reply keeps it laid out but invisible, so a new paragraph never moves it.
+pub fn message_actions<H: TranscriptHost + 'static>(
+    key: &str,
+    copy_text: &str,
+    hidden: bool,
+    footer: Option<El>,
+    fork: Option<&ForkOffer>,
+    copied: bool,
+    theme: &MarkdownTheme,
+) -> El {
+    let mut actions = row().key(key.to_owned()).w_full().items_center().gap(2.0);
+    if !copy_text.is_empty() {
+        actions = actions.child(
+            copy_button::<H>(&format!("{key}-copy"), copy_text, copied, theme)
+                .group_opacity(if copied { 1.0 } else { 0.0 }, 1.0),
+        );
+    }
+    if let Some(offer) = fork {
+        actions = actions.child(fork_button::<H>(&format!("{key}-fork"), offer, theme).group_opacity(0.0, 1.0));
+    }
+    if let Some(footer) = footer {
+        actions = actions.child(row().grow(1.0).min_w(0.0).justify_end().pl(12.0).child(footer));
+    }
+    if hidden {
+        actions = actions.opacity(0.0).a11y_hidden().inert();
+    }
+    actions
+}
+
+/// The user's text with web links pressable (`UserMessageContent`).
+fn user_text<H: TranscriptHost + 'static>(key: &str, content: &str, theme: &MarkdownTheme) -> El {
+    let p = &theme.pal;
+    let mut spans = Vec::new();
+    let mut links = Vec::new();
+    for segment in tokenize_web_links(content) {
+        if let WebLinkSegment::Link { href, start, end, .. } = segment {
+            spans.push(rune::Span::new(start, end).color(p.accent_text).underline(p.accent_text));
+            links.push(rune::Link::new(start..end, href.clone()).href(href));
+        }
+    }
+    let mut body = rune::rich(content.to_owned(), spans)
+        .key(key.to_owned())
+        .font(theme.ty.regular)
+        .color(p.text)
+        .wrap()
+        .selectable(true);
+    for link in links {
+        body = body.link(link);
+    }
+    body.on_link(|h: &mut H, href: &str, tx: &mut rune::Tx| {
+        h.transcript_effect(TranscriptEffect::OpenLink(href.to_owned()), tx)
+    })
+}
+
+/// One sent prompt: skill chip, attachments, the folding bubble, voice and lead-chat marks,
+/// and Edit in fork.
+pub fn user_message<H: TranscriptHost + 'static>(
+    host: &H,
+    key: &str,
+    message: &ChatMessage,
+    fork: Option<&ForkOffer>,
+    show_copy: bool,
+    theme: &MarkdownTheme,
+) -> El {
+    let p = &theme.pal;
+    let t = &theme.ty;
+    let ui = host.transcript_ui();
+    let content = message.content.as_str();
+    let mut stack =
+        col().key(format!("{key}-user")).max_w(USER_BUBBLE_MAX_W).min_w(0.0).items_end().gap(8.0).hover_group();
+    if let Some(skill) = message.skill.as_ref().and_then(parse_skill_provenance_v1) {
+        stack = stack.child(
+            row()
+                .key(format!("{key}-skill"))
+                .label(skill_chip(&skill.name, skill.source))
+                .items_center()
+                .gap(6.0)
+                .radius(aiden_theme::generated::RADII.menu)
+                .fill(p.status(aiden_ui::pal::Tone::Accent).surface)
+                .px(8.0)
+                .py(4.0)
+                .child(icon(&aiden_icons::marks::AIDEN, 14.0).color(p.accent_text).a11y_hidden())
+                .child(
+                    text(skill.name.clone())
+                        .font(rune::TextStyle { weight: 500.0, ..t.small })
+                        .color(p.text)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .child(text(capitalize(skill.source)).font(t.mini).color(p.text3).a11y_hidden()),
+        );
+    }
+    if let Some(attachments) = &message.attachments
+        && let Some(view) = crate::attachments::view(host, key, attachments, true, theme)
+    {
+        stack = stack.child(view);
+    }
+    if !content.is_empty() {
+        let foldable = user_message_may_fold(content);
+        let unfolded = ui.unfolded.contains(key);
+        let folded = foldable && !unfolded;
+        let body_key = format!("{key}-body");
+        let mut body = user_text::<H>(&body_key, content, theme);
+        if folded {
+            body = body.max_lines(FOLD_LINES);
+        }
+        let mut bubble = col()
+            .key(format!("{key}-bubble"))
+            .min_w(0.0)
+            .radius(aiden_theme::generated::RADII.dialog)
+            .fill(p.control)
+            .px(16.0)
+            .py(10.0)
+            .hover_group()
+            .child(body);
+        if foldable {
+            let toggle_key = key.to_owned();
+            let label = if unfolded { SHOW_LESS } else { SHOW_FULL_MESSAGE };
+            bubble = bubble.child(
+                row().w_full().justify_end().child(
+                    Button::<H>::new(format!("{key}-fold"), label)
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .icon(&aiden_icons::lucide::CHEVRON_DOWN)
+                        .icon_only()
+                        .expanded(unfolded)
+                        .reduced(theme.reduced_motion)
+                        .on_press(move |h, _tx| {
+                            let ui = h.transcript_ui_mut();
+                            if !ui.unfolded.remove(&toggle_key) {
+                                ui.unfolded.insert(toggle_key.clone());
+                            }
+                        })
+                        .build(p, t)
+                        .help(label)
+                        .controls(body_key.clone()),
+                ),
+            );
+        }
+        if show_copy {
+            let copy_key = format!("{key}-copy");
+            let copied = ui.copied.as_ref().is_some_and(|(k, _)| *k == copy_key);
+            bubble = bubble.child(
+                copy_button::<H>(&copy_key, content, copied, theme)
+                    .pin(None, Some(6.0), Some(6.0), None)
+                    .radius(aiden_theme::generated::RADII.pill)
+                    .fill(p.popover.alpha(0.95))
+                    .group_opacity(if copied { 1.0 } else { 0.0 }, 1.0),
+            );
+        }
+        stack = stack.child(bubble);
+    }
+    if message.extra.get("inputSource").and_then(|v| v.as_str()) == Some("voice") {
+        stack = stack.child(mark(&format!("{key}-voice"), &aiden_icons::lucide::MIC, BY_VOICE, theme));
+    }
+    if message.extra.get("fromLeadChat").and_then(|v| v.as_bool()) == Some(true)
+        && let Some(label) = &host.transcript().lead_chat_label
+    {
+        stack = stack.child(mark(&format!("{key}-lead"), &aiden_icons::lucide::MESSAGES_SQUARE, label, theme));
+    }
+    if let Some(offer) = fork {
+        stack = stack.child(
+            row().gap(2.0).child(fork_button::<H>(&format!("{key}-fork"), offer, theme).group_opacity(0.0, 1.0)),
+        );
+    }
+    row().w_full().justify_end().child(stack)
+}
+
+fn mark(key: &str, glyph: &'static aiden_icons::Icon, label: &str, theme: &MarkdownTheme) -> El {
+    let p = &theme.pal;
+    row()
+        .key(key.to_owned())
+        .items_center()
+        .gap(4.0)
+        .px(4.0)
+        .min_w(0.0)
+        .child(icon(glyph, 12.0).color(p.text3).a11y_hidden())
+        .child(text(label.to_owned()).font(theme.ty.mini).color(p.text3).truncate())
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+/// A reply's prose (`MessageBubble` for the assistant): chat Markdown with code-block actions,
+/// external image consent scoped to `scope`, and links through the host's opener.
+pub fn assistant_text<H: TranscriptHost + 'static>(
+    host: &H,
+    doc_key: &str,
+    scope: &str,
+    source: &str,
+    fading: bool,
+    theme: &MarkdownTheme,
+) -> El {
+    let ui = host.transcript_ui();
+    let previews: BTreeSet<usize> = ui.code_previews.iter().filter(|(k, _)| k == doc_key).map(|(_, i)| *i).collect();
+    let copied =
+        ui.copied.as_ref().and_then(|(k, _)| k.strip_prefix(&format!("{doc_key}#code-"))?.parse::<usize>().ok());
+    let images: Vec<(String, aiden_markdown::ImageView)> =
+        ui.images.keys().filter(|(s, _)| s == scope).map(|(s, src)| (src.clone(), ui.image_view(s, src))).collect();
+    let doc = doc_key.to_owned();
+    let image_scope = scope.to_owned();
+    ChatMarkdown::<H>::new(doc_key.to_owned(), source.to_owned())
+        .streaming(fading)
+        .previews(previews)
+        .copied(copied)
+        .images(move |src| images.iter().find(|(s, _)| s == src).map(|(_, v)| v.clone()).unwrap_or_default())
+        .svg({
+            let draw = host.svg_drawer();
+            move |svg| draw(svg)
+        })
+        .on_event(move |h: &mut H, event, tx| match event {
+            MarkdownEvent::OpenLink(url) => h.transcript_effect(TranscriptEffect::OpenLink(url), tx),
+            MarkdownEvent::Copy { block, text } => {
+                h.transcript_effect(TranscriptEffect::CopyText(text), tx);
+                let now = h.now_ms();
+                h.transcript_ui_mut().copied = Some((format!("{doc}#code-{block}"), now));
+            }
+            MarkdownEvent::TogglePreview(block) => {
+                let previews = &mut h.transcript_ui_mut().code_previews;
+                if !previews.remove(&(doc.clone(), block)) {
+                    previews.insert((doc.clone(), block));
+                }
+            }
+            MarkdownEvent::LoadImage(src) => {
+                if h.transcript_ui_mut().press_image(&image_scope, &src) {
+                    h.transcript_effect(TranscriptEffect::LoadTranscriptImage(src), tx);
+                }
+            }
+        })
+        .build(theme)
+}
+
+/// Whether a message is the person's.
+pub fn is_user(message: &ChatMessage) -> bool {
+    message.role == ChatRole::User
+}

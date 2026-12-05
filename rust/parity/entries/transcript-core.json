@@ -1,0 +1,479 @@
+[
+  {
+    "ts": "renderer/lib/agent-activity.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/agent_activity.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d5b121fe23b62814b2dbacb4b8c7951eebfa7ce3d9c5fe9df354dee755d3abd6"
+    }
+  },
+  {
+    "ts": "renderer/lib/agent-steps.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/agent_steps.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "fbebfbfa1de258ca20a9860721c7e5bb2f6c028e23f1a4b12d35a776a196df25"
+    }
+  },
+  {
+    "ts": "renderer/lib/approval-shortcuts.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/approval_shortcuts.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "6fa9de86b618b4cc919aae086618f104c4b06f4b3b214b2706c68338fc89a00f"
+    }
+  },
+  {
+    "ts": "renderer/lib/chat-message-queue.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/chat_message_queue.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9a5c3f0c351bf53a4050d7dfdba4ac02a1dec49efa0b4b331a3df49d3f164407"
+    }
+  },
+  {
+    "ts": "renderer/lib/composer-attach.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/composer_attach.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "e7951685bf5b687241aef7c3f7aa1e81f9fe7cf546ce93b7de8801a1d0b2ebf0"
+    },
+    "reason": "The pure core (aiden_composer_core::attach) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "renderer/lib/composer-attachment-operation.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/composer_attachment_operation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "0292b7f9bf159e3f13274ad673c0222a8493fc9b14f225b5df52bd4c5ab3b919"
+    }
+  },
+  {
+    "ts": "renderer/lib/composer-draft-store.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/composer_draft_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c9feb5b7bdee966912023b4369fbb3fb04a1beb054720fd3ddf3af53ad48e507"
+    }
+  },
+  {
+    "ts": "renderer/lib/composer-history.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/composer_history.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "565e535a485e73c70029b3c18dcb7e83b8453e77da3fb46bf75002352ec775a1"
+    },
+    "reason": "The pure core (aiden_composer_core::history (prompt history is not in the Rune composer; see composer-edit-last)) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "renderer/lib/composer-placeholder.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/composer_placeholder.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "66d2145cbe0e5f835e6c1508023a60f5a4a99054904b4c56d1e54aa66b87fc6b"
+    }
+  },
+  {
+    "ts": "renderer/lib/composer-submission.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/composer_submission.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "5d91f879c30916a90cc45cbb00fa34dddff520277c21fdb9607244fca3c3b745"
+    }
+  },
+  {
+    "ts": "renderer/lib/composer-type-focus.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/composer_type_focus.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b65578b9dd9d1c2f3a453af731656c77f4a249a49ca15b2527e36000f23ab19e"
+    },
+    "reason": "The pure core (aiden_composer_core::type_focus (no type-to-focus in the composer or shell yet)) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "renderer/lib/context-pressure-feed.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/context_pressure_feed.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "eac7e384612a1a011b289f1a83efd4c406b70b85c86a4ed1a90d29d49ced1baa"
+    }
+  },
+  {
+    "ts": "renderer/lib/dismiss-key.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/dismiss_key.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "a150814b46c432e9dabf03706cc3ea4d0fba0409732c89c43de7bfdd777920bf"
+    }
+  },
+  {
+    "ts": "renderer/lib/generation-stream.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/generation_stream.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "3c256c97a2322556d9630e6923696f327d89ad89cc8d8adf26bb7157702c4cf0"
+    },
+    "excludedCases": [
+      {
+        "title": "a subagent snapshot reaches the projection only for its own generation",
+        "reason": "helper runs (chat:subagents) are not in v0.1",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "a helper's live conversation reaches only its own stream and folds into the projection",
+        "reason": "helper transcripts (chat:subagent-transcript) are not in v0.1",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "a handed-over helper conversation resumes from its seed and catches up on updates sent during the handoff",
+        "reason": "helper transcripts (chat:subagent-transcript) are not in v0.1",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "native visuals ride the stream projection so a detached view keeps them",
+        "reason": "artifact and render_ui visuals (chat:artifact) are not in v0.1",
+        "milestone": "v0.4"
+      }
+    ],
+    "reason": "helper runs, helper transcripts, and artifact/native-visual channels are not part of v0.1; their cases port with those features"
+  },
+  {
+    "ts": "renderer/lib/reasoning-disclosure.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/reasoning_disclosure.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "860022e97106123668d2f624639cab6d428169d875263fbf705f5ae459990e4f"
+    }
+  },
+  {
+    "ts": "renderer/lib/rich-link.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/rich_link.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "00036f4f7d61deb31f5d98288eec96fd94c0aaa215c4e9f55ecab9b654c807b6"
+    }
+  },
+  {
+    "ts": "renderer/lib/scroll-follow.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/scroll_follow.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "68276db7111871058c3adc73419b500a83ada93c7c2e77b8ee131820b6d2f42b"
+    }
+  },
+  {
+    "ts": "renderer/lib/slash-command-core.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-slash/tests/parity/slash_command_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "4c99ea5cf6c1755c4be6b5391322b700804c0c33757e12d516db0f8aa8493914"
+    }
+  },
+  {
+    "ts": "renderer/lib/stored-attachments.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/stored_attachments.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "efbf94a5fdd7390b25fa39172da7f2b12521c69a4db3c53fbfa8b705d46bd668"
+    }
+  },
+  {
+    "ts": "renderer/lib/streaming-reveal.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/streaming_reveal.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "13b92df909f4022c18c4a2ae5070c981e1161571ff152e08dec406c9b5874374"
+    }
+  },
+  {
+    "ts": "renderer/lib/turn-thinking-level.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/turn_thinking_level.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "36406bebe8ff76c51042820bdc716591823f03aa8f53351a09f66f8b75d56c33"
+    }
+  },
+  {
+    "ts": "renderer/lib/user-message-fold.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/user_message_fold.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "803511f4e21f93d700e19ca8f1af44a37c75410c8f72607ce10666600df51a22"
+    }
+  },
+  {
+    "ts": "renderer/lib/work-details.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/work_details.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "8375ce39826a7f22d5f06d5737f4d0c3d3650c989d37d9ed218254db3820471b"
+    }
+  },
+  {
+    "ts": "renderer/shared/agent-slider.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/agent_slider.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d913a37c1c928b6de4982e5bd6a65e0ea798d3b75687fe0d624483e691442a5e"
+    }
+  },
+  {
+    "ts": "renderer/shared/ask-user-question.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/ask_user_question.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "cb54a7b56fb80cd946bd7f87ae6f6ad57aaf9526715396c1289de449fae34273"
+    }
+  },
+  {
+    "ts": "renderer/shared/claim-check.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/claim_check.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "15d9f114fb0c64c36a35b22d09308b4caee86f4a0f5dea2eebd2e72d2741544a"
+    },
+    "excludedCases": [
+      {
+        "title": "all generation settlement paths attach the structured claim check",
+        "reason": "greps main/services/llm-client.ts for attachClaimCheck call sites; the Rust settlement paths are covered where aiden-agent settles a turn",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/shared/context-pressure.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/context_pressure.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "008f8db4f6ea786454f3a5a42d1fbf9ac42177b24dce101bdc60b54f9761e0c6"
+    }
+  },
+  {
+    "ts": "renderer/shared/slash-commands.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-slash/tests/parity/slash_commands.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "064d16cd8a80628679ba38f4b6791db557e286def1940760380c0ea7b470c4af"
+    }
+  },
+  {
+    "ts": "renderer/shared/todo.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/todo.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "66d54df8f48f5041e51c10975ea824252e62bc66b613e445e40f5aae3279916f"
+    },
+    "excludedCases": [
+      {
+        "title": "chat pane connects initial reads and live notifications through the todo fence",
+        "reason": "reads renderer/main/chat-pane.tsx source for the fence wiring; the Rust fence itself is covered by TodoSnapshotReadFence and the shell wires it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ]
+  }
+]

@@ -1,0 +1,1302 @@
+# Rust/Rune port of Aiden: master plan
+
+Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API revision 73).
+
+**Status:** In progress, not yet v0.1. The scaffold and all three waves are in `rust/` (staged
+as 9.0(1) says): 49 crates, 7 feature crates and 3 apps (`aiden-desktop`, `aiden-server`,
+`aiden-sink`), about 229k lines of Rust. Checked on macOS on 2026-12-05 with Rust 1.99.1:
+
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `cargo xtask arch-check` and `cargo xtask parity check` are clean.
+- `cargo test --workspace --locked` passes 2643 tests in 231 binaries (0 failed, 10 ignored).
+- `apps/aiden-desktop/scripts/smoke.sh` renders all 7 desktop scenes offscreen in light and
+  dark. `aiden-server status` runs on a fresh profile.
+- Ledger: of the 287 v0.1 Appendix A files, 221 are `ported`, 36 `partial`, 29 `pending` and
+  1 `not-applicable`; 2152 of their 3949 TS cases are ported. Across the whole TS baseline that
+  is 2152 of 23775 cases in 2025 files.
+- The v0.1 gate (`parity check --milestone v0.1`) is not met: 189 errors, made of the 29
+  `pending` and 36 `partial` entries (mostly ported cores the app does not call yet) and 124
+  cases excluded to v0.1 itself. `cargo xtask ci` prints the gate result but does not fail on it.
+- What works: the desktop shell, sidebar, chat top bar, transcript, composer, approvals card,
+  Settings (Appearance, Approvals, Shortcuts, Providers, About; Electron has no General page)
+  and LM Studio onboarding on an existing profile, streaming through the three ported provider
+  protocols with the v0.1 coding tools; `aiden-server serve`, `pair` and `status` with the
+  phone core-loop routes of 8.1(6).
+- UX parity evidence: the design-primitive goldens compare against 279 React pixel references.
+  Every other surface (shell, transcript, composer, settings, models UI, the 7 desktop scenes)
+  compares only against Rust-blessed trees and accessibility trees; React references for those
+  are owed (8.3), and the shell-view story host still fails without the root providers.
+- Not in v0.1 yet besides 8.2: `web_fetch`/`web_search`, keyed-provider key storage, model
+  catalog refresh, Steer, compaction, transcript images, live tool-step rows, native menu
+  shortcuts while typing, window-state writes, and a full `cargo xtask ci` plus `parity verify`
+  in the Linux container (only some crates were run there).
+
+Next milestone: close the v0.1 gate (port the 29 pending files, wire the partial cores and the
+124 excluded cases, capture React references for the non-design surfaces, run the Linux
+container), then v0.2 (section 10). Section 8.3 and `rust/apps/aiden-desktop/README.md` list
+the known v0.1 gaps. Run instructions are in `rust/README.md`.
+
+This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
+conflicts. Where a spec and this plan disagree, this plan wins. The specs stay the detailed
+contract for their area.
+
+Revised 2026-12-05 after three plan reviews (feasibility, UX parity, parity and data safety).
+Section 13 records every finding and how it was applied or why it was rejected.
+
+| Area spec | Covers |
+| --- | --- |
+| [shell](rust-rune-port/shell.md) | Process lifecycle, windows, split view, sidebar, routes, keymap, menus |
+| [design](rust-rune-port/design.md) | Tokens, appearance engine, `aiden-ui` primitives, icons, golden harness |
+| [transcript](rust-rune-port/transcript.md) | Transcript, Markdown, composer, docked surfaces |
+| [settings](rust-rune-port/settings.md) | Settings shell and pages, onboarding, profile |
+| [agent](rust-rune-port/agent.md) | Agent loop, managed runs, approvals, tools, orchestration, slash |
+| [providers](rust-rune-port/providers.md) | pi-ai protocols, credentials, catalogs, model picker, Settings → Providers |
+| [storage](rust-rune-port/storage.md) | Profile, JSON byte compatibility, durable files, chats, config, secrets codec, memory |
+| [remote](rust-rune-port/remote.md) | Remote API host, pairing, TLS, streams, peers, `aiden serve` |
+| [integrations](rust-rune-port/integrations.md) | Git, analytics, web fetch and search, updater, later MCP/terminal/browser/Bots |
+| [tests](rust-rune-port/tests.md) | Test inventory, harnesses, parity ledger, checker, CI proposal |
+
+## 1. Goal
+
+Port the Aiden desktop app and its server to Rust, with every UI element drawn by
+[Rune](https://github.com/anomalyco/rune) and every backend service in Rust. The person using
+Aiden must see the same UX: the same layout, copy, keyboard behaviour, motion, states and data.
+Ports follow opencode-rune (`/Users/sambitbiswas/projects/opp/opencode-rune`): progressive
+disclosure layout, explicit state machines, object-safe feature hosts, offscreen `--snap`
+renders. They do not follow its "no tests" rule. Every TS test file gets a 1:1 Rust port or a
+recorded reason why it does not apply.
+
+### 1.1 Ground rules for every builder
+
+- Work only under `rust/` and `docs/`. Never edit `main/`, `renderer/`, `packages/`, `ios/`,
+  `android/`, `scripts/`, `tests/` or `protocol/`. TS sources and fixtures are read-only inputs.
+- Never open a window on the host display. UI is rendered offscreen to PNG (Rune `--snap`,
+  `Gpu::test_headless` + `Offscreen`). React reference shots come only from headless Playwright
+  Chromium.
+- Do not commit, push or open PRs; the orchestrator commits.
+- AGENTS.md network and privacy rules apply unchanged (section 6.4).
+- Rust: stable toolchain, edition 2024, `#![forbid(unsafe_code)]` in every headless crate,
+  clippy-clean with `-D warnings`, no `unwrap()` outside tests, no `expect()` on user data.
+- Coordination: append one timestamped line to the shared status file when you start, finish,
+  or claim a shared file. Read it before touching `rust/Cargo.toml` or `docs/plans/README.md`.
+  No secrets or log dumps in it.
+
+## 2. Architecture
+
+### 2.1 Tiers (progressive disclosure)
+
+```text
+rust/
+  Cargo.toml              workspace: every member and dependency is declared here (scaffold-owned)
+  rust-toolchain.toml     channel 1.99.1 + clippy + rustfmt
+  clippy.toml             disallowed methods and types (section 7.4)
+  .config/nextest.toml    profiles: default, ci, e2e, golden, manual
+  README.md, ARCHITECTURE.md
+  crates/                 Tier 3: headless libraries and the Rune UI foundation
+  features/               Tier 2: Rune feature crates, no cross-feature dependencies
+  apps/                   Tier 4: aiden-desktop, aiden-server, aiden-sink
+  xtask/                  aiden-xtask: parity, arch-check, goldens, ci
+  parity/                 tests.json (index), entries/*.json (ledger shards), fixtures/, reference/
+  tools/                  Node .mjs helpers: reference-shots (Playwright), ts-fixtures (read-only TS goldens)
+```
+
+There is no Luau plugin tier; Aiden has no plugin system to port.
+
+Dependency rules, enforced by `cargo xtask arch-check`:
+
+1. Headless crates (`crates/`, no `rune*` dependency) carry `#![forbid(unsafe_code)]` and never
+   depend on a Rune crate or a feature crate. No headless public API mentions a Rune type
+   (`Tx`, `Cx`, `El`): host traits whose methods need `&mut Tx` live in the feature crate.
+2. Rune foundation crates depend on headless crates, Rune, and earlier foundation crates in this
+   fixed acyclic order: `aiden-icons` < `aiden-ui` < {`aiden-markdown`, `aiden-shell`};
+   `aiden-kernel` depends on no other foundation crate; `aiden-rune-test` (dev) may depend on
+   `aiden-ui`. arch-check encodes this order.
+3. Feature crates (`features/*`) depend on crates only, never on another feature. Pure state and
+   `step` functions take `&dyn XHost` (object-safe). Views are generic at the Rune callback edge,
+   because Rune stores `'static` handler closures that downcast to the root state
+   (`on_press_tx<S: 'static>`, `Runtime::new(fn(&S, &mut Cx<S>) -> El)`):
+   `pub fn view<H: XHost + 'static>(host: &H, cx: &Cx<H>) -> El` (opencode-rune
+   `features/mentions/src/lib.rs` shape; re-verify `Cx` mutability at the pin). Harness tests mount
+   a fake state type that implements the host trait through a `fn` item. Composition (the
+   composer showing the approval card and model trigger, Settings hosting the Providers page)
+   happens in `aiden-desktop` through slots and page registries.
+4. Apps depend on anything. Only apps start runtimes, read the process environment, and touch
+   the real clock (through `aiden-core::Clock`).
+5. One Rune git rev across the workspace. No `std::env::set_var` anywhere.
+6. Dev-only crates (`aiden-testkit`, `aiden-agent-testkit`, `aiden-fake-provider`,
+   `aiden-rune-test`, `aiden-e2e`) appear only in `[dev-dependencies]`.
+
+### 2.2 Crates
+
+Owner = the build package (section 9) that writes the crate in v0.1.
+
+| Crate | Path | Kind | Owner | Purpose |
+| --- | --- | --- | --- | --- |
+| `aiden-core` | crates/aiden-core | headless | scaffold | `Clock`/`FakeClock`, `IdSource`, `Platform`, `HostCapabilities`, `HostIntegrations`, `Utf16Index`, env injection (`EnvSnapshot` values struct; renamed so it never collides with the kernel's `AppEnv` host trait), `Opener` trait |
+| `aiden-shared` | crates/aiden-shared | headless | scaffold | Pure TS modules imported across package boundaries (section 9.1 list): failed-turn predicate, skill-provenance parse, attachment limits, assistant-turn stats parse, generation thinking, Google provider id migration, model visibility, provider failure classification and legacy-Pi mapping, tool-approval scope and preview parse, Bot routine thinking labels, Linux title-bar preference |
+| `aiden-json` | crates/aiden-json | headless | scaffold | Order-preserving tolerant parser (lone surrogates), byte-identical `JSON.stringify` (compact and 2-space), `js_to_fixed`, `js_round`, bounded JSON, guards |
+| `aiden-protocol` | crates/aiden-protocol | headless | scaffold | Wire types shared by storage, agent, transcript and remote: `ChatMessage`, `Attachment`, `GenerationTimeline` v3, `AgentStep`, chat metadata; unknown keys kept |
+| `aiden-net-trust` | crates/aiden-net-trust | headless | scaffold | Verbatim copy of opencode-rune `crates/net-trust` (MIT, attributed): ureq agent configs and trust roots |
+| `aiden-testkit` | crates/aiden-testkit | dev | scaffold | `TempRoot`, `FakeClock`, seeded ids, `Recorder`, `FakeHttp`, loopback agent, git repo fixture, JSON compare |
+| `aiden-fs` | crates/aiden-fs | headless | w1-storage | Durable writes, safe reads, private storage, `DataStore<T>`, serial queue |
+| `aiden-profile` | crates/aiden-profile | headless | w1-storage | Runtime profile and paths, host platform capabilities, flock lease, Chromium ProcessSingleton probe |
+| `aiden-config` | crates/aiden-config | headless | w1-storage | `settings.json`, local `config.json`, `~/.aiden/config.json`, model cache, README seed, reload watcher, profile name; documents kept as ordered maps |
+| `aiden-chats` | crates/aiden-chats | headless | w1-storage | Chat store, image CAS, read markers, triage (read), summary revisions, in-read migrations |
+| `aiden-memory` | crates/aiden-memory | headless | w1-storage | Read-only SQLite memory facts and policy |
+| `aiden-secrets` | crates/aiden-secrets | headless | w1-provider-protocol | Electron `safeStorage` codec (v10/v11), Keychain/Secret Service key lookup, provider key map with bindings, Pi credential store, legacy migration (storage's `aiden-secure-storage` is merged here) |
+| `aiden-pi-ai` | crates/aiden-pi-ai | headless | w1-provider-protocol | Port of the pi-ai 1.6.0 subset: messages, `Model`, `ModelStream`, three protocols (anthropic-messages, openai-responses, openai-completions), auth, bundled catalog. Plays the role agent.md calls `aiden-ai` |
+| `aiden-provider-prefs` | crates/aiden-provider-prefs | headless | w1-provider-protocol | Renderer-side model logic: picker data, model display, provider display names, model selection, catalog revalidation, model preferences, per-provider thinking levels |
+| `aiden-fake-provider` | crates/aiden-fake-provider | dev | w1-provider-protocol | Loopback LM Studio/OpenAI-compatible fake with scenario API (port of `tests/e2e/fixtures.ts` mock) |
+| `aiden-theme` | crates/aiden-theme | headless | w1-design | Appearance types, presets, normalize, strict parse (same error strings), 69-token resolver, sRGB mixes, statics, intent |
+| `aiden-icons` | crates/aiden-icons | Rune | w1-design | 190 lucide glyphs generated offline from the installed `lucide-react` 0.542.0 `__iconNode` arrays (lucide-static is not a dependency), Aiden mark, provider logos |
+| `aiden-ui` | crates/aiden-ui | Rune | w1-design | `Pal`, `Type`, `Motion`, shapes, focus, layers, presence, focus return, modality, v0.1 component catalog |
+| `aiden-rune-test` | crates/aiden-rune-test | dev | w1-design | `Harness` (mount, query by role/name, click, press, type), `tree()`, `snap()`, `golden::{assert_tree, assert_rects, assert_pixels}` |
+| `aiden-keymap` | crates/aiden-keymap | headless | w1-shell-core | 69 command ids, chords, overrides v1, conflicts, menu model, dispatch |
+| `aiden-shell-core` | crates/aiden-shell-core | headless | w1-shell-core | Route, guarded history, window state, lifecycle close flow, startup gate, focus regions model, split state, sidebar model, drafts, title reveal, capabilities |
+| `aiden-kernel` | crates/aiden-kernel | Rune | w1-shell-core | `Feature`, `StateSlots`/`Slot`, `CommandRegistry`, `OverlayDispatcher`, host traits `AppEnv`/`AppFeedback`/`AppOverlays` (shape from opencode-kernel) |
+| `aiden-transcript-core` | crates/aiden-transcript-core | headless | w1-transcript-core | Rows, steps and activity copy, reveal parser and gate, follow reducer, fold, reasoning, work details, turn stats, claim check, rich links, image fetch policy |
+| `aiden-composer-core` | crates/aiden-composer-core | headless | w1-transcript-core | Draft store, history, placeholder, submission gating, busy mode (queue and steer), type-to-focus, attachments, queue, slider, thinking, context pressure, questions, todo |
+| `aiden-slash` | crates/aiden-slash | headless | w1-transcript-core | Slash catalog (copied 1:1), parse, rank, availability |
+| `aiden-approvals` | crates/aiden-approvals | headless | w1-approvals-tools | 9-step gate, tool classes, modes, scopes, coordinator, rules evaluation, `tool-approval-rules.json` document codec (Bot receipts, Bot rules and quarantine evidence kept), `canonical_json`, SHA-256 effect hashes, card model, previews |
+| `aiden-tools` | crates/aiden-tools | headless | w1-approvals-tools | `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `run_command`, `web_fetch`, `web_search`; descriptors, summaries, side-by-side policy, bounded shell |
+| `aiden-web` | crates/aiden-web | headless | w1-approvals-tools | Public-only resolver, fetch transport, page text, web search core with the default Exa route |
+| `aiden-git` | crates/aiden-git | headless | w1-integrations | Hardened git runner, porcelain v2 parsers, `info`, generation git context (read-only) |
+| `aiden-analytics` | crates/aiden-analytics | headless | w1-integrations | Event registry, prop specs, consent, `NoopTransport`/`LogTransport`; `PostHogTransport` only behind the `distribution` feature |
+| `aiden-updater` | crates/aiden-updater | headless | w1-integrations | Update snapshot types, copy, `unavailable` outcome |
+| `aiden-remote-proto` | crates/aiden-remote-proto | headless | w1-remote-foundation | Remote DTOs (omit, never null), capability and feature tokens, error envelope, SSE envelope, generated route table, strict JSON reader, `iso_millis` |
+| `aiden-remote-crypto` | crates/aiden-remote-crypto | headless | w1-remote-foundation | HKDF, AES-256-GCM, X25519, manual pairing envelope, setup code, SPKI digest, scrypt credential digests, constant-time compare |
+| `aiden-remote-tls` | crates/aiden-remote-tls | headless | w1-remote-foundation | Load Electron's SEC1 CA/leaf identity, renew with the same key (same SPKI pin), rustls `ServerConfig` |
+| `aiden-generation-core` | crates/aiden-generation-core | headless | w1-generation-core | Agent contracts shared by agent, remote and apps (`GenerationEvent`, `GenerationOwner`, `AgentCommand`, `UsagePort`, `SpendingPort`, `LimitsPort`, `MemoryFactsPort`) and the pure generation modules: timeline v3 projection, delta coalescer, settlement, generation messages, compaction shared types, prompt-cache breakpoints, thinking-level reconcile, managed run state, runtime events |
+| `aiden-providers` | crates/aiden-providers | headless | w2-providers | Registry, custom endpoints, discovery, auth coordinator, runtime resolution, pi.dev overlay, manual models.dev refresh, failure classification (re-exported from `aiden-shared`) |
+| `aiden-limits` | crates/aiden-limits | headless | w2-providers | Usage store, spending ledger reads and writes (per-response record, `allowMore`, dispatch receipts), spending and usage-limit enforcement on turn admission |
+| `aiden-agent-core` | crates/aiden-agent-core | headless | w2-agent (pass A) | Pi agent loop (steering, follow-ups, batches, hooks, nested tool calls) |
+| `aiden-agent-runtime` | crates/aiden-agent-runtime | headless | w2-agent (pass A) | Managed run gate, retries, cut-off and Stop continuations, effect store, terminal outcomes; `ModelRuntimePort`, `SessionPort` |
+| `aiden-compaction` | crates/aiden-compaction | headless | w2-agent (pass A) | LLM compaction with frozen prompts, token estimation, budgets |
+| `aiden-chat-orchestration` | crates/aiden-chat-orchestration | headless | w2-agent (pass B) | `GenerationService`: admission, owners, prompt assembly, context, run input, owed turns; file adapter for `tool-approval-rules.json` over `aiden-fs` |
+| `aiden-agent-testkit` | crates/aiden-agent-testkit | dev | w2-agent (pass A) | `FauxModel`, fake tools, in-memory `SessionPort`, paused clock |
+| `aiden-shell` | crates/aiden-shell | Rune | w2-shell-view | `SplitView`, leading cluster, window controls, sidebar views, rows, dialogs, Add workspace menu, roving rows, focus regions view side, resize divider, chat top bar (title menu, workspace chip, 52 px drag band) |
+| `aiden-markdown` | crates/aiden-markdown | Rune | w2-transcript-view | `rune_kit::Markdown` styled from tokens, code frame, highlighter, math policy, images |
+| `aiden-remote-host` | crates/aiden-remote-host | headless | w2-remote-host | State registry, pairing, operations (idempotency), stream service and journal, chat projections, port traits |
+| `aiden-remote-server` | crates/aiden-remote-server | headless | w3-server | tokio + hyper 1 + tokio-rustls LAN listener, router, auth and revocation fence, ETag/gzip, SSE cursor pump |
+| `aiden-feature-transcript` | features/transcript | Rune | w2-transcript-view | Message list, rows, bubbles, reasoning, activity, callouts, actions, follow wiring; `TranscriptSource`/`TranscriptActions` host traits |
+| `aiden-feature-composer` | features/composer | Rune | w2-composer-view | Composer shell, editor, chips, status lines, footer controls, slash palette, queued messages, questions, docked notices, workspace picker; `ComposerHost` trait |
+| `aiden-feature-approvals` | features/approvals | Rune | w2-composer-view | Approval card, answered line, ask frame, shortcuts |
+| `aiden-settings-core` | crates/aiden-settings-core | headless | w2-settings | Settings map, pages, search, copy tables, typed `AppSettings` (with `#[serde(flatten)] extra`), patch parser |
+| `aiden-settings-service` | crates/aiden-settings-service | headless | w2-settings | `SettingsService`, `OnboardingService`, `ProfileService`, effects |
+| `aiden-feature-settings` | features/settings | Rune | w2-settings | Settings shell and ported pages (General, Appearance, Approvals, Shortcuts read-only, About with update row) |
+| `aiden-feature-onboarding` | features/onboarding | Rune | w2-settings | Onboarding overlay, steps, guided chooser host |
+| `aiden-feature-models` | features/models | Rune | w2-models-ui | Model trigger, popover list view, detail card, thinking control |
+| `aiden-feature-providers` | features/providers | Rune | w2-models-ui | Settings → Providers, Connect AI chooser, API-key and Local dialogs, remove confirm |
+| `aiden-e2e` | crates/aiden-e2e | dev | w3-desktop | In-process `AppHarness` over `aiden-desktop` |
+| `aiden-desktop` | apps/aiden-desktop | app | w3-desktop | Library (`App::new(paths, env)`, `view`) plus binary; kernel wiring, host impls, tokio bridge, `--snap/--tree/--script/--settle` |
+| `aiden-server` | apps/aiden-server | app | w3-server | Headless Remote API server over the profile: `serve`, `pair`, `status` |
+| `aiden-sink` | apps/aiden-sink | app | w1-design | Component story binary for primitive goldens |
+| `aiden-xtask` | xtask | tool | scaffold | `parity`, `arch-check`, `goldens`, `ci` |
+
+Later crates (declared when their milestone starts, not in v0.1): `aiden-storage-usage`,
+`aiden-durable-jobs`, `aiden-genui-core`, `aiden-genui-view`, `aiden-mcp-client`,
+`aiden-mcp-oauth`, `aiden-mcp-host`, `aiden-terminal`, `aiden-schedule`, `aiden-voice`,
+`aiden-browser`, `aiden-browser-pane`, `aiden-artifacts`, `aiden-computer-use`, `aiden-acp`,
+`aiden-worktrees`, `aiden-github`, `aiden-bots`, `aiden-bot-computers`, `aiden-design`,
+`aiden-peer`, `aiden-remote-bots`, `aiden-serve`, and their `aiden-feature-*` crates.
+
+### 2.3 Runtime model
+
+- The Rune UI thread owns all view state. `AppSpec::setup` starts one multi-thread tokio runtime
+  on a named background thread for the agent and providers; nothing tokio crosses into feature
+  crates.
+- UI to agent: `AgentCommand` over a tokio mpsc. Agent to UI: `GenerationEvent` over std mpsc
+  plus `rune::Waker`. Cancellation is a `CancellationToken` per run.
+- Outbound HTTP uses one stack: `ureq` agents from `aiden-net-trust` on worker threads. pi-ai
+  streams bridge a ureq worker into a tokio mpsc. `hyper` and `rustls` are used only by the
+  Remote server.
+- One rustls crypto provider: `ring`. `rustls`, `tokio-rustls` and `rcgen` are declared with
+  `default-features = false` plus their ring feature, so `aws-lc-rs` is never linked.
+  `aiden-net-trust` builds clients with `ClientConfig::builder_with_provider(ring::default_provider()
+  .into())` (the one adaptation of the copied crate besides its name), so no code path depends on a
+  process-default provider.
+- Every feature is an explicit machine: `enum State`, `enum Event`, `fn step(&mut State, Event)
+  -> Effects`, using `rune_core::machine` where it fits. No hidden state in view closures.
+- Time and ids come from `aiden-core` seams. Only `aiden-core`'s real clock and the apps may
+  call `SystemTime::now`/`Instant::now` (clippy `disallowed-methods`, allowlisted by arch-check).
+
+## 3. Decisions that settle spec conflicts
+
+| # | Decision |
+| --- | --- |
+| D1 | `aiden-protocol` is the single wire-type crate (transcript open question 4). The scaffold writes it so wave 1 can share it. |
+| D2 | `aiden-pi-ai` is agent.md's `aiden-ai`. |
+| D3 | storage's `aiden-secure-storage` is merged into providers' `aiden-secrets`. OS key lookup uses `security-framework` and Secret Service with Chromium's schema, not `rune::credentials`. Service and account names derive from the resolved profile `appName` ("`<appName>` Safe Storage" / "`<appName>` Key": production "Aiden Agent …", development "Aiden Agent Dev …"). "Item not found" and "access denied" are different outcomes: not found creates exactly one item in Chromium's format (random 16-byte password, base64), verified against Electron in the package; denied fails closed as "secure storage unavailable" and never creates an item. If the creation format cannot be verified, API-key onboarding on a machine that never ran Aiden is a recorded v0.1 deviation (8.3). KWallet profiles: see D25. |
+| D4 | Layers, presence, focus return and input modality live in `aiden-ui`; `layer-stack.test.tsx` is ported once, there. `aiden-shell-core` does not own layers. |
+| D5 | Sidebar sizes: the `SplitView` primitive defaults to 260 px (220–340); the chat shell and Settings pass 272 px (236–340), as the React app does. |
+| D6 | One outbound HTTP stack (ureq via `aiden-net-trust`); tokio only in agent/providers runtime and the Remote server. |
+| D7 | `web_search` with the default Exa anonymous route ships in v0.1 so the declared tool list (and prompt bytes) match TS. Other search providers fall back to the TS "provider unavailable" behaviour. Full registry is v0.2. |
+| D8 | Approval mode Auto keeps its UI and behaves as Ask until the judge lands (the existing TS rule "Auto without a usable judge is Ask"). |
+| D9 | Busy send modes Queue and Steer both ship (agent-core ports steering). |
+| D10 | Unported providers, settings pages, sidebar rows and commands are hidden through the existing capability filters (`HostCapabilities`, `HostIntegrations`, `SettingsCapabilities.ported`), never shown disabled or stubbed. |
+| D11 | The Rust app never writes Pi journals in v0.1. Electron's `syncChatMessagesToPiSession` re-syncs visible messages when it reopens a chat. Rust run recovery and compaction summaries persist in a Rust-owned `rust-runs/` folder in userData. |
+| D12 | Renderer `localStorage` preferences (sidebar width, drafts, model choice) live in a Rust-owned `rust-ui-state.json` in userData. No LevelDB import in v0.1. |
+| D13 | The ledger is one index plus per-package shards (section 7.2) so packages never edit the same file. |
+| D14 | Per-area TOML parity manifests proposed in agent.md and storage.md are replaced by the single ledger. |
+| D15 | `aiden-server` is a new headless binary. It does not replace `packages/cli` in v0.1; `aiden serve` parity is v0.6. |
+| D16 | The desktop app hides Remote Access, Paired computers and Apps using Aiden in v0.1. Phones reach a Rust host through `aiden-server`. Desktop hosting of Remote is v0.2. |
+| D17 | `aiden-server` reports `contractRevision: 73` and advertises only the features it wires. Shipped clients gate some calls on capabilities rather than `features` (iOS pairing activation awaits `GET /workspaces` with `try`; iOS home calls `GET /models` and `GET /usage`; approvals are answered through `POST /approvals/{approvalId}/respond`), so every route the iOS or Android core loop calls with a hard failure path is wired in v0.1 (8.1(6)). Unwired routes return the router's existing "not available" error. |
+| D18 | Usage is recorded per turn (`usage.json`) and spend is recorded per response in `spending.json` (TS document format, compact, 0600, dispatch receipts), so existing spending and usage limits are enforced at turn admission in v0.1 with the existing notice, including "Allow $X more". Editing limits is v0.2. |
+| D19 | macOS durability: match Node (`fsync`, not `F_FULLFSYNC`) on the append path; keep `sync_all` for atomic renames of whole documents. Measured in the storage package. |
+| D20 | Development builds share `Aiden Agent Dev`, production shares `Aiden Agent`, exactly as Electron. |
+| D21 | Cross-package TS imports are cut before wave 1: the scaffold ports the shared pure modules into `aiden-shared` (9.1), and the six small test files whose module lands wholly there move to the `foundation` shard. Lookups a headless crate cannot make (open overlay layers, keyboard platform) become injected inputs. `agent-slider-view` moves to w1-provider-protocol (it needs `parseModel`) and `transcript-image-fetch` to w1-approvals-tools (it needs the fetch transport). A builder that still meets a cross-package import takes the value as an input or trait parameter and records it in the status file; it never duplicates logic. |
+| D22 | Approvals: "Always allow" persists to `tool-approval-rules.json`. `aiden-approvals` owns the document codec (byte goldens; `botGrantOperations`, Bot rules and quarantine evidence kept unchanged); `aiden-chat-orchestration` owns the durable file adapter over `aiden-fs` with the TS `DataStore` options and a TS loader-acceptance check. |
+| D23 | Linux uses the system title bar in v0.1, whatever `resolveWindowChrome` would pick; Aiden-drawn Linux controls follow Rune risk R3 in v0.2. The window-controls component is ported and behaviour-tested but not shown; its golden and `linux-window-controls.spec.ts` move to v0.2; the Appearance "Window" group is hidden. Recorded in 8.3. |
+| D24 | Platform rendering: on Linux text uses Rune's `FontSmoothing::WindfoilChromium` whatever `fontSmoothing` says (Electron ignores `-webkit-font-smoothing` there); the On/Off mapping applies on macOS only. `SystemMaterial::Sidebar` is used only on macOS with `translucentSidebar`; Linux windows are opaque with Electron's `backgroundColor` (`#181b21` / `#f6f7f9`) and only the CSS-equivalent glass `backdrop_blur(12)` inside Rune content. |
+| D25 | KWallet (Linux `kwallet*` safe-storage backends): `aiden-secrets` reads the Chromium KWallet entry over zbus (already in the tree through Rune's `dbus` feature) when its folder/key naming can be verified against Electron in the package; otherwise KWallet profiles show the existing "secure storage unavailable" copy and the cases go to `excludedCases` (v0.2) with this reason. |
+| D26 | Workspaces in v0.1: the composer's "Choose a workspace" picker (existing workspaces, folderless option, "Open folder as workspace…" through Rune `FileDialog::open_folder`) ships in w2-composer-view; the sidebar "Add workspace" menu ("Open folder as workspace…", "New empty workspace") and "New chat in…" ship in w2-shell-view. Workspace writes go to local `config.json` through `aiden-config`. |
+| D27 | Settings → Providers Advanced ships "Custom endpoints → Add custom endpoint" and "Update model catalogs" with a manual models.dev refresh (explicit click, fixed `https://models.dev/api.json`, AGENTS.md manual-only rule). The "Chat title generation" row and Apple Foundation Models row are hidden (D10); the disclosure summary and InfoHint copy stay verbatim, recorded in 8.3. |
+| D28 | The composer and `aiden-ui` `TextArea` turn spellcheck on (Chromium's textarea default). macOS uses Rune's system spellchecker; Linux enables Rune's `hunspell` feature if it needs nothing beyond the system libhunspell, otherwise Linux spellcheck is a recorded deviation. The scaffold checks this at the pin. |
+
+## 4. Data compatibility
+
+Both apps stay live on one profile, so the Rust app reads and writes the existing Aiden data in
+place. Nothing is imported into a new database and nothing is deleted.
+
+1. **Paths.** `aiden-profile` resolves the same userData folder, `~/.aiden` config folder and
+   runtime profile names as Electron on macOS and Linux, including every env/flag rule
+   (`runtime-profile-core`, `aiden-config-dir`). Windows is out of scope until v1.0 decides it.
+2. **One app per profile.** The Rust apps take a `flock` lease on `<userData>/aiden-rust.lock`
+   and probe Electron's Chromium ProcessSingleton socket. If Electron owns the profile, the Rust
+   desktop app sends its activation (or exits with the existing "already running" behaviour);
+   `aiden-server` refuses to start with a clear message. Electron cannot see the Rust lease, so
+   two more guards close the gap:
+   - The Rust desktop app claims the ProcessSingleton itself (SingletonLock, SingletonSocket,
+     SingletonCookie) and answers a later Electron launch's START message with ACK, so that
+     launch activates the Rust app instead of opening the profile. w1-storage records the
+     START/ACK framing empirically by running a windowless Electron main script from
+     `node_modules/electron` (temp `--user-data-dir`, `app.dock.hide()`, no `BrowserWindow`)
+     against a test listener; if the framing cannot be verified, the probe ships detection-only
+     and this gap is listed in 8.3.
+   - `aiden-server`, a long-running daemon, watches `<userData>/SingletonLock` while it runs. When
+     the lock names a live process that is not itself, it stops admitting requests, drains,
+     flushes and exits with a clear log line.
+   Full exclusion needs a small Electron change (flock `aiden-rust.lock` at bootstrap and quit like
+   a second instance if held). That change is outside this branch's write scope, needs owner
+   approval, and must land before `aiden-server` is advertised to users (section 11).
+3. **Byte-identical JSON.** All writes go through `aiden-json`: `JSON.stringify` key order and
+   number formatting (`ryu-js`), 2-space pretty where TS uses it, lone surrogates tolerated on
+   read and re-emitted as `\udXXX`, unknown keys preserved on rewrite. Golden tests compare
+   against output produced by the real TS code through `rust/tools/ts-fixtures/`. Fixture corpora
+   are split in two: known-field fixtures must match TS byte for byte; unknown-key fixtures
+   (the one intentional difference, storage.md §3.4) assert that Rust keeps the keys and that the
+   TS loader accepts the result without a privacy or provider rewrite (no `writeChat` triggered).
+4. **UTF-16 offsets.** Every offset on disk or on the wire is UTF-16; `Utf16Index` maps to Rust
+   byte offsets.
+5. **Secrets.** Electron `safeStorage` v10 on macOS (AES-128-CBC, PBKDF2-SHA1, 1003 iterations,
+   salt `saltysalt`, IV of 16 spaces) and v11 on Linux (same cipher, PBKDF2-SHA1 with 1 iteration
+   over the Secret Service or KWallet password; storage.md §3.8). Both are tested against
+   Chromium-produced vectors. Provider keys keep their bindings.
+6. **Migrations.** Rust runs the in-read migrations the TS store runs on load. A profile that
+   needs a migration Rust has not ported loads read-only for the affected document and logs it;
+   Rust never writes a document it could not fully parse.
+7. **Do no harm.** In v0.1 neither app creates, rewrites or deletes Remote state (except the
+   server's own files below), MCP approvals, terminal history, schedules, Bot state, design
+   canvases or Pi journals. Each app has an explicit write allowlist; both do-no-harm tests
+   (desktop and server) diff a fixture profile before and after a session against it, and every
+   changed file must be accepted by the named TS loader:
+
+   | File (folder per storage.md §1) | Desktop | Server | TS acceptance check |
+   | --- | --- | --- | --- |
+   | `chats/index.json`, `chats/<id>.json`, transaction markers, image CAS | yes | yes | storage `chat-store` loader |
+   | `chat-read-markers.json` | yes | no | storage loader |
+   | `settings.json` | yes | no | settings loader (`settings_roundtrip`) |
+   | local `config.json` (workspaces) | yes | no | storage `config-store` loader |
+   | `~/.aiden/config.json` (providers, custom endpoints) | yes | no | storage `portable-config` loader |
+   | `provider-keys.json`, `pi-provider-credentials.json` | yes | yes (OAuth refresh only) | provider-protocol loader |
+   | `provider-model-cache.json`, `pi-provider-models.json`, `models-dev-display-cache.json` | yes | yes (overlay only) | providers loader |
+   | `main-window-state.json` | yes | no | shell-core loader |
+   | `usage.json`, `spending.json` | yes | yes | providers loader |
+   | `tool-approval-rules.json` | yes | yes | approvals loader |
+   | `aiden-remote-v1.json`, `aiden-remote-operations-v1.json`, stream journal files, TLS leaf renewal | no | yes | remote-host and remote-foundation loaders |
+   | `aiden-rust.lock`, `rust-ui-state.json` (D12), `rust-runs/` (D11) | yes (`rust-ui-state.json` desktop only) | yes | Rust-owned; Electron ignores them |
+   | Workspace files changed by approved tools | per approval | per approval | n/a (user data, outside userData) |
+
+   The table lives in `aiden-profile` as data (`WriteAllowlist::desktop()` / `::server()`) so both
+   tests and runtime debug assertions use one source.
+8. **Compatibility tests.** `rust/tools/ts-fixtures/<area>/` scripts import the real TS stores
+   read-only to (a) generate synthetic fixture profiles and (b) load profiles the Rust stores
+   wrote and assert TS accepts them without quarantine, rescue copies, external-change errors
+   or migrations. No real profile data is ever copied.
+
+## 5. UX parity method
+
+1. **Tokens are generated, not retyped.** `rust/tools/ts-fixtures/design/tokens.mjs` reads
+   `renderer/styles.css` and imports `renderer/shared/appearance.ts` (read-only) and writes
+   `rust/parity/fixtures/design/tokens.json`: static tokens, the 69 resolved tokens for every
+   preset × scheme × contrast {0, default, 100} × high-contrast, typography, radii, the 9
+   elevation steps, motion durations and easings, z-order and layout constants. `aiden-theme`
+   has a `build.rs`-free generated module (`src/generated.rs`, checked in, regenerated with
+   `cargo xtask parity fixtures design`) and a test that the checked-in module matches the
+   fixture. The resolver itself is ported and must reproduce the fixture exactly: the 69 resolved
+   tokens equal `tokens.json` (generated from `resolveThemeTokens`) for every preset × scheme ×
+   contrast {0, default, 100} × high-contrast combination. Separately, the `PRESETS` table equals
+   `protocol/aiden-appearance-v1.json` slot for slot (10 presets × 2 schemes × 9 palette slots,
+   byte-equal hex); that file holds palettes only, no resolved tokens. Sonner toast behaviour
+   constants (4000 ms lifetime, 3 visible, width 356, gap 14, top-center offset 52) are read from
+   `node_modules/sonner` into the same fixture.
+2. **JS-exact arithmetic.** `js_to_fixed` and `js_round` reproduce `toFixed` and `Math.round`.
+   Colour mixing is done in sRGB, never with `rune::Color::mix` (linear light).
+3. **Reference shots.** `rust/tools/reference-shots/` serves the React `component-sink.html`
+   and per-package `.jsx` reference stories (which import real components from `renderer/`
+   read-only) through Vite on 127.0.0.1, renders them in headless Playwright Chromium, and
+   writes `rust/parity/reference/<shard>/<story>/{png,rects.json,tree.json}`. Themes: Aiden
+   light, Aiden dark, monochrome dark; UI font sizes 12, 14, 18. The files are checked in.
+   Playwright's Chromium is installed by the developer on demand; the tool never downloads
+   anything on its own. Mechanics (the component sink rewrites `data-reduce-motion` on mount and
+   reads its appearance from `localStorage`, not the URL):
+   - Appearance: `page.addInitScript` seeds `localStorage["aiden-agent.appearance-v1"]`
+     (`APPEARANCE_STORAGE_KEY`) with `{mode, [scheme].preset, uiFontSize, reduceMotion: "on"}`
+     before load; after mount the tool asserts `documentElement.dataset.reduceMotion === "true"`
+     and the expected `data-theme`, and fails otherwise. Per-package stories call
+     `applyAppearanceConfig` with the same config instead of stamping attributes.
+   - Capture: an element screenshot of each story's `SinkCase`/section selector (the sink is one
+     long page) or the story root.
+   - Story runtime (`rust/tools/reference-shots/lib/`): a `window.aidenAPI` stub installed with
+     `addInitScript` (`ipc.invoke` routed to per-story channel fixtures, `onNotification`,
+     `nativeTheme`), plus `QueryClient` and memory-router providers, so container components
+     (sidebar, composer, chat pane, Settings pages, onboarding, providers) render headlessly.
+     Each story loads one fixture JSON, `rust/parity/fixtures/<shard>/stories/<story>.json`, which
+     the Rust `Harness` feeds to the same host-trait fakes, so both sides render identical data.
+   - Rects: React components carry no `data-golden` attributes and this port may not add them.
+     Each story has a manifest (`stories/<shard>/<story>.golden.json`) mapping golden key → CSS
+     selector (React) and Rune key; `rects.json` holds `getBoundingClientRect` per key.
+   - Tree: `tree.json` comes from CDP `Accessibility.getFullAXTree` (Playwright 1.62 has no
+     `page.accessibility`; `locator.ariaSnapshot()` is the fallback), normalised to
+     `{role, name, states, children}`.
+4. **Golden render contract.** Both sides render under the same fixed parameters, recorded in
+   `rust/parity/reference/RENDER_CONTRACT.json` and asserted by both tools:
+   - Device scale factor 2 (Playwright `deviceScaleFactor: 2`, Rune `Env` scale 2.0).
+   - One opaque base per scheme, the Electron Linux window colours from
+     `main/windows/main-window-options.ts`: `#f6f7f9` light, `#181b21` dark (also for monochrome
+     dark). Playwright paints it under `body` through an injected style; Rune uses it as the
+     offscreen clear colour. Translucent tokens (`--surface-background` α .94, `--glass-fill` α .68)
+     therefore composite over the same base.
+   - `translucentSidebar = false` in every golden (vibrancy cannot be reproduced headlessly);
+     stories that must show the translucent sidebar mask it.
+   - Reduced motion on, settled (`--settle`), fake clock frozen.
+5. **Rune renders.** Each story is rendered offscreen by `aiden-rune-test` (in-process
+   `Gpu::test_headless` + `Offscreen`) or by `aiden-sink --snap`. Full screens are rendered by
+   `aiden-desktop --snap <png> --tree <json> --scene <name> --settle`.
+6. **One comparator** in `aiden-rune-test::golden`: rects ±0.5 px (text widths ±1 px); pixels
+   ΔE2000 ≤ 2 outside text and SSIM ≥ 0.985 overall; accessibility tree compared against the React
+   `tree.json` by role, name, state and order through a checked-in ARIA → AccessKit role and state
+   table (`aiden-rune-test/src/golden/aria_map.rs`), with documented gaps (for example
+   `aria-current` maps to AccessKit `selected`; attributes with no Rune builder, tests.md R5, are
+   masked per story). A Rust-owned tree snapshot is kept only as an extra regression check, never
+   as the parity oracle. Squircle corners are masked until Rune `continuous_corners` is confirmed
+   to match the CSS squircle.
+7. **Platforms.** References are captured on macOS. In v0.1 pixel and rect goldens run on macOS
+   only (Linux has no SF fonts, so every text-bearing box differs). Linux runs tree goldens plus
+   `Harness` behaviour tests. Linux verification is `cargo xtask ci` inside an OrbStack/docker
+   Linux container with `RUNE_ALLOW_NO_GPU=1`. Linux references from Linux Chromium with a pinned
+   test font registered through `Runtime::add_font` are v0.2.
+8. **Behaviour tests** use `Harness` (mount, `by_role`, `click`, `press("mod+shift+k")`,
+   `type_text`, `focused`) so focus order, keyboard paths and copy are asserted, not only
+   pixels.
+9. **Copy parity.** Strings are copied from the TS source and checked by Rust-only tests
+   (`copy_parity`, `section_map_parity`) that compare against fixtures generated from TS.
+10. **Accessibility gate.** Every v0.1 surface has a tree golden compared against its React
+    reference tree; `tests/e2e/accessibility.spec.ts` is ported as a gate over those trees.
+
+## 6. Cross-cutting contracts
+
+### 6.1 Host traits
+
+Feature crates talk to the app only through object-safe traits: `TranscriptSource`,
+`TranscriptActions`, `ComposerHost`, `ApprovalsHost`, `ModelsHost`, `ProvidersHost`,
+`SettingsHost`, `OnboardingHost`, and the foundation `SidebarHost`/`ChatTopBarHost` in
+`aiden-shell`. These traits live in the Rune crate that uses them (they extend the kernel's host
+traits, as opencode-rune does), because methods such as `open_link`, `copy_text` and `pick_files`
+take `&mut Tx`. The headless core crates hold only plain data, state machines and effect enums
+(for example `TranscriptEffect::OpenLink(href)`). Each crate ships an in-memory fake for its
+tests. The desktop app implements them over the headless services.
+
+### 6.2 Agent events
+
+`GenerationEvent` (Delta, ReasoningDelta, Tool, Status, Approval, ApprovalWithdrawn, Timeline,
+Done, Error) carries a `GenerationOwner { kind: Renderer | Remote | Headless, id }` and enough
+detail for `aiden-remote-host::streams::project_event` to build wire SSE events. The type lives in
+`aiden-generation-core` (wave 1), so the agent package produces it and the remote package consumes
+it directly, with no mirrored type.
+
+### 6.3 Remote ports
+
+`aiden-remote-host` defines `ChatStorePort`, `TurnPort`, `ApprovalPort`, `ModelsPort`,
+`WorkspacesPort` and `UsageReadPort`. The remote package implements `ChatStorePort` and
+`WorkspacesPort` (read-only projection of local `config.json` workspaces) over `aiden-chats` and
+`aiden-config`, and tests the rest with fakes. `aiden-server` wires `TurnPort` and `ApprovalPort`
+to `aiden-chat-orchestration`, `ModelsPort` to `aiden-providers`, and `UsageReadPort` to
+`aiden-limits`.
+
+### 6.4 Network and privacy
+
+- The only automatic network call is the pinned pi.dev model overlay at launch and hourly
+  (4 h freshness), as in Electron.
+- models.dev, image catalogs, harness runtimes, Bot computers and restore images stay
+  manual-only. Of these, only models.dev exists in v0.1, fetched solely on an explicit "Update
+  model catalogs" click (D27).
+- Analytics: `NoopTransport` in every v0.1 build; `LogTransport` with an explicit debug flag
+  passed by the app; PostHog only behind the `distribution` cargo feature with a build-time key,
+  registry events only, never chats, prompts, files, paths, credentials or free text.
+- Updater: `unavailable` outcome, zero update traffic in v0.1.
+- `web_fetch` is public-only (per-hop public address check, 5 MiB, 20 s, 5 redirects).
+- The Remote server binds only when `aiden-server serve` runs; the desktop app binds no port and
+  publishes no Bonjour record in v0.1.
+
+## 7. Test parity
+
+### 7.1 Conventions
+
+- Each crate has one integration test target `tests/parity/main.rs` that declares one module per
+  ported TS file: `tests/parity/<ts_stem_snake>.rs`. Ported Playwright specs live in a separate
+  target `tests/e2e/main.rs`, and golden tests in `tests/golden/main.rs`.
+- Test selection is by binary, never by name: nextest profiles use `binary(e2e)` and
+  `binary(golden)` filters (default and ci exclude both; e2e and golden select only theirs).
+- Each ported module starts with `//! port-of: <ts path>`; each ported test has
+  `/// ts: <exact TS title>` directly above its test attribute. Test function names are the
+  snake_case slug of the title.
+- Runner: `cargo xtask test --profile <p> -p <crate>...` is the one command builders and
+  acceptance criteria use. It runs `cargo nextest run --profile <p>` when `cargo-nextest` is
+  installed and otherwise falls back to `cargo test` with the same binary selection
+  (`--test parity`, `--test e2e`, `--test golden`, plus lib unit tests for ci), parsing libtest's
+  `test <path> ... ok|FAILED|ignored` lines into the same JUnit file for `parity verify`.
+- Unit tests of private items may live in `#[cfg(test)]` modules with the same markers.
+- Tests are deterministic: injected clock and ids, temp dirs, loopback servers only, no real
+  network, no sleeps (tokio paused clock), no env reads.
+- Byte goldens generated from TS live in `rust/parity/fixtures/<shard>/`, produced by
+  `rust/tools/ts-fixtures/<shard>/*.mjs` (run with `node --import tsx`, read-only over `main/`
+  and `renderer/`). No file under `rust/` is named `*.test.*`.
+
+### 7.2 Ledger
+
+- `rust/parity/tests.json`: `{ "version": 1, "tsBaseline": "bdb4b26c6", "schema":
+  "tests.schema.json", "shards": ["foundation", "storage", ...] }`.
+- `rust/parity/entries/<shard>.json`: an array of entries. One entry per tracked TS test file
+  (all 2,025 at the baseline, discovered as tests.md §3.6 describes):
+  `ts`, `area`, `spec`, `kind`, `milestone` (`v0.1`…`v0.6`, `later`, `n/a`), `status`
+  (`pending`, `partial`, `ported`, `not-applicable`, `ts-removed`), `rust[]`, `platforms`,
+  `excludedCases[{title, reason, milestone, naCategory, coveredBy}]`, `naCategory`, `coveredBy`, `reason`,
+  `portedAgainst{commit, sha256}`.
+- Shards: `foundation` (scaffold), one shard per v0.1 package named by the package id without
+  its wave prefix (`storage`, `provider-protocol`, `design`, `shell-core`, `transcript-core`,
+  `approvals-tools`, `integrations`, `remote-foundation`, `generation-core`, `providers`, `agent`, `shell-view`,
+  `transcript-view`, `composer-view`, `settings`, `models-ui`, `remote-host`, `desktop`,
+  `server`), and `later-<area>` shards for everything else. A package edits only its own shard.
+- v0.1 assignment is fixed by Appendix A. Any v0.1 entry may list `excludedCases`; the entry is
+  still `ported`. Each excluded case carries a reason and either a later milestone, or
+  `milestone: "n/a"` with `naCategory: "electron-source-grep"` when the case only greps Electron or
+  TS source (tests.md §3.4: such cases are dropped with a reason, never ported as change
+  detectors). `parity check --milestone v0.1` rejects an exclusion with neither. A case whose
+  reason claims a Rust test covers it names that test in `coveredBy`, which the checker resolves.
+- Not-applicable entries (Electron-only behaviour such as preload channels, Chromium console,
+  `axe-gate.test.ts`, `electron-evaluate.test.ts`) carry `naCategory` and, where something
+  replaces them, `coveredBy`.
+
+### 7.3 Checker
+
+`cargo xtask parity` subcommands: `seed`, `sync`, `check`, `check --strict`,
+`check --milestone v0.1`, `verify --junit <path>`, `report`, `fixtures <shard>`. Rules are those
+of tests.md §3.6, applied to the union of shards, plus: every entry lives in exactly one shard,
+and no `ts` path appears twice. Rust discovery walks `rust/crates/**`, `rust/features/**`,
+`rust/apps/**` and `rust/xtask/**` (tests.md §3.6 step 3 named only crates and apps). `cargo
+xtask arch-check` enforces section 2.1. `cargo xtask ci` runs fmt check, clippy `-D warnings`,
+arch-check, `parity check`, `xtask test --profile ci` and `--profile e2e`, and `parity verify`
+over both JUnit reports (plus the `golden` profile on macOS), then prints the
+`--milestone v0.1` gate result without failing on it until v0.1 is declared. The `check` summary
+line also prints TS cases ported out of all tracked TS cases, because an entry is `ported` once
+its milestone's cases are, with later cases still excluded. The checker has its own tests on fixture trees in `rust/xtask/tests/`,
+including a port-of file under `features/`.
+
+### 7.4 Lints
+
+Workspace lints (copied from opencode-rune, tightened):
+
+```toml
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+unwrap_used = "deny"
+expect_used = "warn"
+todo = "deny"
+unimplemented = "deny"
+let_underscore_must_use = "deny"
+undocumented_unsafe_blocks = "deny"
+```
+
+`rust/clippy.toml`: `allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, and
+`disallowed-methods` for `std::env::var`, `std::env::var_os`, `std::env::vars`,
+`std::env::set_var`, `std::env::remove_var`, `std::time::SystemTime::now`,
+`std::time::Instant::now`, `std::thread::sleep`, `rune::Tx::open_url` (use the `Opener` seam).
+Allowed call sites carry `#[allow(clippy::disallowed_methods, reason = "...")]` and are listed in
+arch-check's allowlist (`aiden-core` clock/env, apps).
+
+## 8. v0.1
+
+### 8.1 Definition
+
+v0.1 is a usable vertical slice on macOS (Apple silicon) and Linux (X11 and Wayland, system
+title bar, D23), working on an existing Aiden profile:
+
+1. **Launch and shell.** `aiden-desktop` launches single-instance with the profile lease and the
+   ProcessSingleton claim (4.2), the same main window (first launch 1280×800, minimum 390×456,
+   traffic lights at (14, 20), vibrancy on macOS, `main-window-state.json`), split view (272 px,
+   236–340, 300 ms collapse, divider drag and keys, compact mode below 700 px with scrim and focus
+   trap), back/forward, routes `/`, `/chat/:id`, `/settings`, not-found, the native macOS menu and
+   the Linux menu popup from the menu model. The keymap has all 69 command ids and overrides.
+   Dispatch is wired for `chat.new`, `chat.previous/next`, `chat.jump.1-9`, `sidebar.toggle`,
+   `navigate.back/forward`, `settings.open`, `chat.stop`, `chat.rename`, `chat.delete`,
+   `focus.sidebar/chat`, `shortcuts.show`, F6/⇧F6, `model.change` (⌘⇧M), `composer.attach` (⌘U),
+   `agentSlider.previous/next` (⌘⌥[ / ⌘⌥]) and `workspace.openFolder` (⌘⇧O). Commands with no
+   v0.1 surface are filtered out of the Shortcuts page and the menus through `requiresCapability`
+   (D10), never listed as dead keys.
+2. **Existing chats readable.** The sidebar lists the profile's existing chats: Workspaces and
+   Recent views, groups with "Show n more", status pills (including the helix-twist "Working"
+   mark), unread, ⌘1–⌘9 hints, rename and delete dialogs, multi-select, roving keys and typeahead,
+   the "Add workspace" menu and "New chat in…" (D26). The footer shows Settings; the Profile
+   button is hidden. Opening a chat shows the chat top bar (title menu with "Rename…" and "Copy
+   title", the display-only workspace chip with branch and status lines, the 52 px drag band) and
+   renders the full transcript identically: Markdown, code blocks with highlighting, images,
+   reasoning, activity and tool steps, approval history, callouts, user-message fold.
+3. **Real provider streaming.** Sending a prompt streams a reply through the three ported
+   protocols: anthropic-messages (API key and existing Claude OAuth tokens with refresh),
+   openai-responses, and openai-completions (OpenRouter, xAI, DeepSeek, Groq, Z.ai, Kimi, Vercel
+   AI Gateway, OpenCode, custom endpoints, LM Studio, Ollama). Same follow-bottom, reveal and
+   motion, retries (2/4/8/16/32 s), cut-off continuation (max 2), Stop, Queue and Steer, thinking
+   levels; composer model trigger, popover list view (on the `aiden-ui` Command list primitive),
+   thinking control. New chats choose a workspace in the composer's "Choose a workspace" picker
+   (D26). The pi.dev overlay refresh at launch and hourly is the only automatic network call.
+4. **Tool calls and approvals.** The agent runs `read_file`, `write_file`, `edit_file`,
+   `list_dir`, `glob`, `grep`, `run_command`, `web_fetch` (public-only) and `web_search` (default
+   Exa route) with the same 9-step gate and approval card, Ask / Never ask / Auto (= Ask until the
+   judge exists), Always-allow scopes once, chat and workspace (persisted to
+   `tool-approval-rules.json`, D22), ⌘↩ / ⌘⌫ and answered lines. Usage and spend are recorded per
+   turn and response, and existing spending and usage limits are enforced with the existing
+   notice (D18).
+5. **Settings basics.** Settings shell with search. Pages:
+   - General.
+   - Appearance, exactly as `appearance-settings.tsx`: Theme mode cards, theme tiles (all 10
+     presets), "Current theme", Chat width, Sidebar (Workspaces/Recent view), and the Chat group
+     ("Work details", "When to collapse work details", "Show tool activity", "Send behavior while
+     busy", "Show context usage in composer"). "Inline visuals" and the Linux "Window" group are
+     hidden (D10, D23). There are no Settings controls for contrast, fonts, smoothing,
+     translucency or Reduce Motion, because Electron has none; the appearance engine still honours
+     every such field read from `settings.json` (design.md §5).
+   - Approvals (mode cards).
+   - Shortcuts (read-only, capability-filtered).
+   - Providers: Your connections, the Connect AI chooser with all three methods, API-key and Local
+     dialogs, remove confirm, and Advanced with "Add custom endpoint" and "Update model catalogs"
+     (D27).
+   - About: version, usage-data switch, and a "Software update" row with "Open releases" and zero
+     update traffic.
+   First-run onboarding covers the LM Studio and API-key paths. `settings.json` reads and writes
+   use the full patch validator and keep unknown keys.
+6. **Server.** `aiden-server serve` serves the Remote API (`contractRevision` 73; advertises only
+   the features it wires) over LAN HTTPS with the profile's existing TLS identity (same SPKI pin)
+   to already-paired phones and to phones paired through `aiden-server pair` (terminal QR and
+   setup code). Wired routes: `/health`; pairing manual-bootstrap and exchange; `/server`; device
+   identity and capabilities; `/chat-summaries`; `/chats` list, create and get; the messages
+   window; `POST /chats/{id}/turns`; `/streams/{id}` status, SSE events, cancel, and
+   `GET /streams/{id}/approval`; `POST /approvals/{approvalId}/respond`; `GET /workspaces` and
+   `GET /workspaces/{workspaceId}` (read-only); `GET /models`; `GET /usage`. Responses are
+   byte-compatible with `contract.json` for those routes (omitted never null, `toISOString`
+   timestamps, weak ETag and gzip, the same error envelope). The route list is checked against the
+   real iOS and Android client call order (pairing activation = `/server` + `/workspaces`
+   concurrently; home = summaries + `/models` + `/usage`; approvals through `/approvals/{id}/respond`).
+   The server refuses to start while Electron or `aiden-desktop` holds the profile, and exits
+   cleanly if Electron takes the profile while it runs (4.2).
+7. **Parity ledger.** `cargo xtask parity check --milestone v0.1` passes: all 289 v0.1 TS test
+   files in Appendix A are `ported` (excluded cases listed with a later milestone, or `n/a` for
+   Electron-source greps) or `not-applicable`, and `parity verify` shows every ported test ran and
+   passed on macOS and Linux.
+8. **Gates.** `cargo xtask ci` is green; the accessibility-tree gate passes on every v0.1 surface
+   against the React reference trees; macOS pixel and rect goldens pass for every v0.1 story
+   under the golden render contract (5.4); the do-no-harm diff tests pass against the write
+   allowlists (4.7); Electron opens a profile the Rust app wrote without quarantine, rescue copy,
+   external-change error or migration.
+
+### 8.2 Not in v0.1 (hidden, never stubbed)
+
+Inbox, command palette (the Command list primitive ships; the palette surface does not), Quick
+Chat, Scheduled, Bots, Profile page and the sidebar Profile button, Design mode, Studios,
+terminal, browser, artifacts, MCP, Computer Use, dictation, Live, voice, subagents, goals, hooks,
+skills, chat fork/copy/export/clear and "Duplicate chat", triage writes, memory writes, Inline
+visuals, the Appearance "Window" group, Providers "Chat title generation" and Apple Foundation
+Models rows, Remote UI in the desktop app, peers, Bonjour and Tailscale in the server, Windows,
+packaging and signing.
+
+### 8.3 Documented deviations allowed in v0.1
+
+Each must also appear in the relevant ledger `excludedCases` or spec:
+
+- Renderer `localStorage` preferences start from defaults the first time (D12).
+- Pi journals are not written (D11).
+- Providers whose API is not ported are hidden in the chooser (D10).
+- Schedules due while only the Rust app runs do not run; Electron catches up on next launch.
+- Math rendering falls back to the TS error-fallback presentation if no Rust TeX layout passes
+  `markdown-math` goldens (decided by the transcript-view package; v0.2 closes it).
+- Linux always uses the system title bar; Aiden-drawn Linux controls are v0.2 (D23).
+- The Providers Advanced summary ("Custom endpoints, chat titles, and model catalogs") keeps its
+  verbatim copy while the chat titles row is hidden (D27).
+- If unverified at build time: ProcessSingleton claim/ACK (detection-only fallback, 4.2), creating
+  a new Keychain/Secret Service item on a machine that never ran Aiden (D3), KWallet (D25), and
+  Linux spellcheck (D28). Each is resolved or listed by the owning package.
+- Electron launched after `aiden-server` started still opens the profile until the owner-approved
+  Electron lease check lands (4.2); the server then exits cleanly.
+- The Remote chat and chat-summary projections (`aiden-remote-chats`,
+  `aiden-remote-chat-summaries`) moved to v0.2 with the phone core loop. v0.1 ships the
+  `ChatStorePort` and its `aiden-chats` adapter; both ledger entries carry the reason.
+- `aiden-server` lists image attachments in chat projections but answers 404 on
+  `GET /chats/{chatId}/attachments/{attachmentId}/content` until the route lands (v0.2).
+- The desktop does not consume live `chat:timeline` events: a running turn shows no tool-step rows
+  until its saved reply renders them.
+- Desktop scene goldens compare only against their own blessed trees. React reference PNGs for
+  the full-window scenes and the shell-view stories (whose story host lacks the root provider
+  tree) are still owed, and the goldens render at 1x where `RENDER_CONTRACT.json` says 2x.
+
+## 9. Build plan for v0.1
+
+### 9.0 Preflight (orchestrator, before the scaffold)
+
+1. **Git visibility.** `.git/info/exclude` (shared by every worktree) lists `/rust/`, a leftover of
+   an earlier experiment, so `git add rust/` silently skips the whole port. Removing that line is
+   a local git config change that needs the owner's approval. Until then, stage through the
+   tracked `rust/.gitignore` (`target/`, `/tools/**/node_modules/`, the golden test's
+   `rust-written/` output) rather than `git add -f rust/`, which would also force-add every build
+   directory:
+   `git ls-files -z -o --exclude-per-directory=.gitignore rust/ | git add -f --pathspec-from-file=- --pathspec-file-nul`
+   plus `git add -u rust/` for tracked changes. Gate: after the owner's change,
+   `git check-ignore rust/Cargo.toml` exits 1.
+2. **Node dependencies.** The worktree's `node_modules` is stale against `package-lock.json`
+   (`@earendil-works/*` at 1.5.2 while the lock pins 1.6.0). Run `npm ci` in the worktree before
+   any ts-fixtures or reference-shots run. `rust/tools/ts-fixtures/lib/preflight.mjs` (scaffold)
+   fails every fixture script when an installed package version differs from `package-lock.json`
+   (at least `@earendil-works/*`, `lucide-react`, `sonner`, `playwright-core`). No `npm pack`
+   scratch copies.
+3. **Test runner.** `cargo-nextest` is not installed. Installing it (`cargo install cargo-nextest
+   --locked --version <pinned>`) is a dev-tool download, so the orchestrator asks the owner once.
+   Builders never depend on it: `cargo xtask test` falls back to `cargo test` (7.1).
+4. **Rune pin and cache.** The local cargo git DB holds Rune `0d2cad2`, not the pin `15041b21`.
+   The scaffold's first step is `cargo fetch` at the pin.
+5. **Linux container.** Linux acceptance runs `cargo xtask ci` inside an OrbStack/docker Linux
+   container (`orb` and `docker` are installed) with `RUNE_ALLOW_NO_GPU=1`; the scaffold documents
+   the image and command in `rust/README.md`.
+
+### 9.1 Scaffold (before wave 1)
+
+One builder creates the workspace so every later package compiles against real crates:
+root `Cargo.toml` with all members and workspace dependencies, toolchain, lints, nextest
+profiles, stub crates for every member, the foundation crates (`aiden-core`, `aiden-json`,
+`aiden-protocol`, `aiden-shared`, `aiden-net-trust`, `aiden-testkit`) with the nine `foundation`
+TS test files, the `aiden-xtask` checker, arch-check and `xtask test` with tests, the ledger
+schema and the seeded ledger, and `rust/README.md` plus `rust/ARCHITECTURE.md`.
+
+- **Shared pure layer (D21).** The scaffold runs `rust/tools/ts-fixtures/foundation/import-graph.mjs`
+  over every package's `tsSources` and ports into `aiden-shared` each `renderer/shared/*` or
+  `main/shared/*` function imported by a package that does not own its module. The minimum list:
+  `isFailedAssistantTurn` (chat-row-state), `parseSkillProvenanceV1` and `SkillInvocationError`
+  (slash-commands), attachment-contract limits and `safeStoredAttachments`, assistant-turn-stats
+  parse, generation-thinking, `migrateLegacyPiProviderId` (google-provider), model-visibility,
+  provider failure (`parseProviderFailureV1`, `providerFailureFromLegacyPiMessage` and the
+  classification and copy of `main/services/provider-failure.ts`), tool-approval-scope and
+  tool-approval-preview parse, Bot routine thinking labels, the Linux title-bar preference
+  (window-chrome), ask-user-question parse, and the constants named by `generation-timeline.ts`.
+  The scan result is recorded in `rust/ARCHITECTURE.md` ("Shared layer"). Six test files whose
+  module lands wholly in `aiden-shared` move to the `foundation` shard (Appendix A).
+- **Dependencies and lockfile.** The scaffold writes each member's final dependency list into its
+  stub `Cargo.toml` (from this plan, the work package and the area specs), then runs `cargo
+  fetch` and `cargo build --workspace --all-targets` once to produce `Cargo.lock` and warm the
+  build. `Cargo.lock` is owned by the orchestrator after the scaffold. Packages build with
+  `--locked`, never add or remove a dependency themselves, and request changes through the status
+  file; the orchestrator applies them between turns.
+- **Target directories.** Headless packages share `rust/target/headless` (no Rune). Each Rune
+  package (design, shell-view, transcript-view, composer-view, settings, models-ui, desktop)
+  builds in `rust/target/<package-id>`, seeded from the scaffold's warmed `rust/target/warm` with
+  `cp -cR` (APFS clones, no extra disk until files diverge). This avoids cargo build-lock
+  serialisation without eight full Rune builds.
+
+Full instructions are in the structured build output returned with this plan and summarised in
+Appendix B.
+
+### 9.2 Waves
+
+| Wave | Package | Crates and paths | v0.1 TS files |
+| --- | --- | --- | --- |
+| 0 | scaffold | aiden-core, aiden-json, aiden-protocol, aiden-shared, aiden-net-trust, aiden-testkit, xtask, ledger | 9 |
+| 1 | w1-storage | aiden-fs, aiden-profile, aiden-config, aiden-chats, aiden-memory | 19 |
+| 1 | w1-provider-protocol | aiden-secrets, aiden-pi-ai, aiden-provider-prefs, aiden-fake-provider | 18 |
+| 1 | w1-design | aiden-theme, aiden-icons, aiden-ui, aiden-rune-test, apps/aiden-sink, tools/reference-shots | 14 |
+| 1 | w1-shell-core | aiden-keymap, aiden-shell-core, aiden-kernel | 23 |
+| 1 | w1-transcript-core | aiden-transcript-core, aiden-composer-core, aiden-slash | 29 |
+| 1 | w1-approvals-tools | aiden-approvals, aiden-tools, aiden-web | 21 |
+| 1 | w1-integrations | aiden-git, aiden-analytics, aiden-updater | 10 |
+| 1 | w1-remote-foundation | aiden-remote-proto, aiden-remote-crypto, aiden-remote-tls | 3 |
+| 1 | w1-generation-core | aiden-generation-core | 9 |
+| 2 | w2-providers | aiden-providers, aiden-limits | 18 |
+| 2 | w2-agent | pass A: aiden-agent-core, aiden-agent-runtime, aiden-compaction, aiden-agent-testkit; pass B: aiden-chat-orchestration | 19 |
+| 2 | w2-shell-view | aiden-shell | 15 |
+| 2 | w2-transcript-view | aiden-markdown, aiden-feature-transcript | 16 |
+| 2 | w2-composer-view | aiden-feature-composer, aiden-feature-approvals | 13 |
+| 2 | w2-settings | aiden-settings-core, aiden-settings-service, aiden-feature-settings, aiden-feature-onboarding | 15 |
+| 2 | w2-models-ui | aiden-feature-models, aiden-feature-providers | 4 |
+| 2 | w2-remote-host | aiden-remote-host | 10 |
+| 3 | w3-desktop | apps/aiden-desktop, aiden-e2e, e2e ports, accessibility gate | 21 |
+| 3 | w3-server | aiden-remote-server, apps/aiden-server | 3 (plus Rust-only phone-flow and contract tests) |
+
+Total: 289 v0.1 files. Package size is kept near 300 TS cases per builder: `w2-agent` runs as two
+sequential builder passes inside wave 2 (pass A, about 250 cases; pass B, about 200 cases, which
+may depend on pass A), and the Remote server library moved to wave 3 so `w2-remote-host` is about
+345 cases and `w3-server` about 230 plus the app.
+
+### 9.3 Acceptance and gates
+
+Within a wave, packages own disjoint paths and depend only on the scaffold and earlier waves.
+Each package's acceptance is scoped to its own crates: `cargo xtask test --profile ci -p <crate>`
+passes, `cargo clippy -p <crate> --all-targets -- -D warnings` is clean, `cargo check --workspace
+--all-targets --locked` still passes, `cargo xtask arch-check` passes, its ledger shard entries
+are `ported` or `not-applicable` and `parity check` reports no error for its shard, and UI
+packages have macOS golden tests passing against checked-in references. No package's acceptance
+requires another package of the same wave to be finished.
+
+Orchestrator gates: after each wave, `cargo xtask ci` on the whole workspace (macOS and the Linux
+container). After wave 3, `cargo xtask parity check --milestone v0.1` and `cargo xtask parity
+verify --junit` on both platforms; these are not package criteria.
+
+## 10. Milestones
+
+| Milestone | Scope |
+| --- | --- |
+| v0.1 | Section 8. |
+| v0.2 daily driver | Chat delete/clear/fork/copy/export, triage writes, Inbox and Dock badge, command palette and ⌘/ dialog, Quick Chat, keybinding editor, approval rules page and Auto judge, `ask_user_question`, todo, btw, advisor, display image, on-demand tools, tool output store, skills, full web search registry and key pools, MCP client (stdio, HTTP, OAuth; direct and auto exposure), terminal drawer, memory writes and migrations, legacy migrations, diagnostics journal, desktop-hosted Remote (LAN + Bonjour, Remote Access settings, pairing dialog), limits editing, Linux pixel and rect goldens (Linux Chromium references, pinned test font), Aiden-drawn Linux title bar and `linux-window-controls` e2e, `aiden-remote-platform-contract` (Bonjour part), `check-aiden-rules` port, `parity check --strict` on PRs, CI wiring. |
+| v0.3 capabilities | Settings → Storage, scheduled tasks, git mutations, managed worktrees, GitHub, hooks, goals, check-backs, generative UI, voice and dictation, Composio, updater engines, PostHog in distribution builds, full desktop Remote host parity (Tailscale, pairing requests, workspaces, files, git, schedules, progress, host feed), Apps using Aiden. |
+| v0.4 peers and delegation | Peers (`aiden-peer`, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses. |
+| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |
+| v0.6 design and serve | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
+| v1.0 | Signed packaging and updates for macOS and Linux, Windows decision, full ledger (no `pending` entries), performance budgets, cutover plan for retiring the Electron app. |
+
+## 11. Risks
+
+1. **Rune pin not fetched locally.** Specs verified Rune APIs at `0d2cad2`; the pin is
+   `15041b21d7f9728c9c9284be4871d6c0924f11b9`. The scaffold fetches it first and every package
+   re-verifies the APIs it uses; differences go to the status file.
+2. **Two apps on one profile.** A gap in the ProcessSingleton interop can lose chat index rows.
+   The lease, probe and claim/ACK are tested against the installed Electron before v0.1 ships, and
+   `aiden-server` exits when Electron takes the profile (4.2). Full exclusion needs an
+   owner-approved Electron change (flock `aiden-rust.lock` at bootstrap); it must land before
+   `aiden-server` is advertised to users.
+3. **Byte drift.** Number formatting, key order, escapes, UTF-16 lengths or null-vs-omitted
+   differences break bindings, revisions, ETags and strict phone decoders. Mitigation: TS-generated
+   byte goldens for every persisted and wire type; recorded server responses run through the iOS
+   and Android contract decoders (v0.2 CI).
+4. **Keychain prompt.** A differently signed binary triggers a Keychain access prompt; denial
+   must degrade to "secure storage unavailable".
+5. **Pixel parity limits.** Squircles, `backdrop-filter: saturate`, font hinting and syntax
+   highlighting differ between Rune and Chromium. Tolerances and masks are explicit; anything
+   outside them is a ledger exclusion, not a silent change.
+6. **Highlighter.** `rune_kit`'s default `syntax` feature (rune-highlights, about 80 languages)
+   covers 38 of Aiden's 39 highlight.js grammars; `ini` uses a `Highlighter` fallback. Aiden's CSS
+   colours only six `--syntax-*` tokens, so the transcript-view package maps rune `Syntax` kinds to
+   those six and must pass `syntax-highlight` and `code-block` tests plus goldens. syntect or
+   tree-sitter is added only if those fail (C build and binary size).
+7. **Scope.** 289 TS files and about 4,100 cases in v0.1. The waves keep packages independent
+   and near 300 cases per builder (9.2); partial ports must list excluded cases so nothing is lost
+   silently.
+8. **Strict mobile decoders.** One `null` where a key must be omitted breaks shipped phones; all
+   optional response fields use `skip_serializing_if`.
+9. **Two runtime models.** tokio + hyper next to Rune's thread model; measured idle CPU and
+   binary size are reported at v0.1.
+10. **CI.** Rust CI lanes need edits under `.github/` and `scripts/ci-test-registry.json`, outside
+    this branch's write scope. Until approved, `cargo xtask ci` (macOS plus the Linux container) is
+    the local gate.
+11. **Golden infrastructure.** Reference stories for container components depend on the
+    `window.aidenAPI` stub and shared story fixtures (5.3). If a component cannot render from the
+    stub, its story falls back to a lower-level component plus a full-screen `--snap` comparison
+    in w3-desktop; the gap is recorded in the shard, never silently skipped.
+12. **Owner approvals pending.** Removing `/rust/` from `.git/info/exclude`, installing
+    `cargo-nextest`, and the Electron-side lease change (9.0, 4.2) need the owner. None blocks the
+    build: `git add -f`, the `cargo test` fallback and the server's SingletonLock watch cover the
+    gap.
+
+## 12. Open questions (defaults chosen; the owner may override)
+
+1. Rust CI wiring (tests.md Q2): default is to add it in v0.2 after owner approval.
+2. Math rendering engine (RaTeX-like crate vs fallback): default fallback for v0.1 (8.3).
+3. Should the Rust app add a `runtime: "rust"` analytics super property? Default no (registry
+   change needs owner approval).
+4. Software update row: default "Open releases" as in an unpackaged Electron build.
+5. Windows: default out of scope until v1.0.
+6. Owner approvals listed in risk 12 (git exclude line, cargo-nextest install, Electron lease
+   check). Defaults: `git add -f`, `cargo test` fallback, server SingletonLock watch.
+
+## 13. Review dispositions
+
+Three reviews (feasibility, UX parity, parity and data safety) returned 50 findings on
+2026-12-05, some overlapping. All were verified against the repo before applying. None was
+rejected outright; the rows marked "modified" applied a different fix than the one proposed, for
+the reason given.
+
+| # | Finding (short) | Disposition |
+| --- | --- | --- |
+| 1 | Server misses `/workspaces`, `/models` (iOS pairing fails) | Applied: D17, 8.1(6), w2-remote-host `WorkspacesPort`, w3-server phone-flow test replays the iOS order. |
+| 2 | Wave-1 packages import each other's TS modules | Applied: D21, `aiden-shared` (9.1) with an import-graph scan, six tests to `foundation`, two tests moved between packages, injected inputs for layer and keyboard-platform lookups. |
+| 3 | Host traits taking `rune::Tx` in headless crates | Applied: 2.1 rule 1, 6.1; traits live in feature crates, cores keep data, machines and effect enums. |
+| 4 | `view(&State, &dyn Host)` does not fit Rune handlers | Applied: 2.1 rule 3 generic `view<H>`; `&dyn` only in pure state and step functions. |
+| 5 | `cargo nextest` not installed | Modified: `cargo xtask test` falls back to `cargo test` with binary selection and libtest-line parsing (7.1); installing nextest is an owner-approved option (9.0), not a precondition. libtest JSON needs nightly, so it is not used. |
+| 6 | Shared `Cargo.lock` and target dir race; pin not cached | Applied: 9.1 (final deps in stubs, one warm build, `--locked`, orchestrator owns the lock, per-Rune-package target dirs cloned with `cp -cR`), 9.0 step 4. |
+| 7 | Stale `node_modules` (pi 1.5.2 vs 1.6.0) | Applied: 9.0 step 2 (`npm ci`, preflight version check, no scratch `npm pack`). |
+| 8 | `lucide-static` not in the repo | Applied: icons come from `lucide-react` `__iconNode` arrays (2.2, w1-design, design.md §3.8). |
+| 9 | No method for React `tree.json`, no role map | Applied: 5.3 (CDP `getFullAXTree`, `ariaSnapshot` fallback), 5.6 (ARIA → AccessKit table, masked R5 gaps). |
+| 10 | Linux rects vs macOS-captured references; no Linux environment | Applied: 5.7 (rect and pixel goldens macOS-only in v0.1; Linux tree and behaviour tests in an OrbStack/docker container with `RUNE_ALLOW_NO_GPU=1`). |
+| 11 | `w2-agent` and `w2-remote-host` too large | Modified: a fourth wave is not used (the build schema allows at most three). Instead nine pure generation tests move to the new wave-1 `w1-generation-core`, `w2-agent` runs as two sequential builder passes, and `aiden-remote-server` plus its router, service and chat-http tests move to `w3-server` (9.2). |
+| 12 | Wave-3 packages each require the whole workspace green | Applied: 9.3; whole-workspace `xtask ci` and `parity check --milestone v0.1` are orchestrator gates. |
+| 13 | Arch rule 2 forbids foundation → foundation deps | Applied: 2.1 rule 2 fixed acyclic order. |
+| 14 | Two items named `AppEnv` | Applied: aiden-core's is `EnvSnapshot`. |
+| 15 | Highlighter risk misstates Rune coverage | Applied: risk 6, w2-transcript-view, transcript.md risk 4 (rune-highlights plus `ini` fallback; syntect/tree-sitter only if goldens fail). |
+| 16 | net-trust relies on a process-default rustls provider | Applied: 2.3, Appendix B (ring only, `builder_with_provider`). |
+| 17 | Composer spellcheck parity gap | Applied: D28 (Linux `hunspell` conditional on its build needs). |
+| 18 | KWallet keys unreadable | Applied: D25 (read over zbus if verifiable, else recorded deviation). |
+| 19 | ProcessSingleton question can be settled locally | Applied: 4.2 (empirical START/ACK with a windowless Electron script; claim plus ACK; detection-only fallback recorded). |
+| 20 | Wrong `tsSources` paths | Applied in the work packages (`main/shared/serial-queue.ts`, `layer-stack.ts`, `focus-return.ts`, real implementation files for `reduced-motion`, `appearance-intent`, `native-menu-command-contract`). |
+| 21 | Chat top bar unowned | Applied: w2-shell-view owns it (2.2, 8.1(2)), `chat-top-bar-presence.test.tsx` added; "Duplicate chat" hidden (8.2). |
+| 22 | Golden backdrop and scale undefined | Applied: 5.4 golden render contract. |
+| 23 | Sink overwrites `data-reduce-motion`; appearance from `localStorage` | Applied: 5.3 mechanics and design.md §3.9. |
+| 24 | No fake for the preload IPC bridge | Applied: 5.3 story runtime and shared story fixtures; per-story golden manifests replace `data-golden`. |
+| 25 | Tree oracle self-recorded | Applied: 5.6, 5.10; tests.md `assert_tree` now compares to the React reference. |
+| 26 | Linux rect goldens required and impossible | Applied with #10. |
+| 27 | Appearance page controls invented | Applied: 8.1(5), w2-settings, settings.md §5 (real page groups; Chat group ships so Queue/Steer and the context meter are reachable). |
+| 28 | Linux title-bar default undocumented | Applied: D23 (system title bar in v0.1; spec and golden to v0.2; Window group hidden). |
+| 29 | Missing primitives (Command list, HoverCard, helix) | Applied: w1-design catalog, design.md §5. |
+| 30 | Workspace picker unowned | Applied: D26 (picker in w2-composer-view, Add workspace menu and "New chat in…" in w2-shell-view, `workspace-picker.test.tsx` added). |
+| 31 | Dispatch list misses v0.1 shortcuts | Applied: 8.1(1), shell.md §5, w3-desktop (capability filtering for the rest). |
+| 32 | Toast behaviour unspecified | Applied: 5.1 (Sonner constants in `tokens.json`), w1-design `ToastStack`, design.md §2.10. |
+| 33 | Settings FieldSet/Field values wrong in design.md | Applied: design.md §2.4 and §2.10 corrected; w1-design builds a `settings()` variant. |
+| 34 | Providers Advanced cut inconsistent | Modified: D27 ships the manual models.dev refresh (allowed by AGENTS.md) and "Add custom endpoint", hides the chat-title row, and keeps the summary copy verbatim as a recorded deviation, instead of hiding the button. |
+| 35 | Profile button disabled; Linux smoothing; Linux material | Applied: Profile hidden (8.1(2), 8.2), D24. |
+| 36 | `aiden-appearance-v1.json` has no tokens | Applied: 5.1 restated criterion; w1-design acceptance. |
+| 37 | `/rust/` in `.git/info/exclude` | Applied: 9.0 step 1. The exclude line itself is local git config; the plan reviser did not change it (owner approval). |
+| 38 | Server misses `/usage`, `/approvals/{id}/respond` | Applied with #1; w3-server test answers through `/approvals/{id}/respond`. |
+| 39 | Stale `node_modules` (duplicate of #7) | Applied with #7. |
+| 40 | `tool-approval-rules.json` unowned | Applied: D22, 4.7. |
+| 41 | Spending never recorded | Applied: D18 (writes chosen over a deviation), w2-providers, two test files added. |
+| 42 | Do-no-harm contradicts the server's writes | Applied: 4.7 per-app write allowlist. |
+| 43 | `aiden-server` daemon vs Electron | Applied: 4.2 SingletonLock watch, risk 2, open question 6. |
+| 44 | Secrets plan vs onboarding, names, Linux iterations | Applied: D3, 4.5. |
+| 45 | Source-grep tests cannot be ported | Applied: 7.2 exclusion rule replaces the fixed partial list; Appendix A marks `runtime-profile-bootstrap` not-applicable and defers `aiden-remote-platform-contract`. |
+| 46 | Checker never scans `rust/features/` | Applied: 7.3, tests.md §3.6. |
+| 47 | Test names vs nextest filters | Applied: 7.1 selection by binary; tests.md §3.7. |
+| 48 | Wrong Remote API doc path | Applied: specRefs use `docs/aiden-remote-api-v1.md` with section anchors; remote.md note. |
+| 49 | TLS renewal triggers incomplete | Applied: w1-remote-foundation ports leaf expiry, hostname coverage and CA expiry, plus a TS loader check. |
+| 50 | Byte goldens vs unknown-key preservation | Applied: 4.3 split corpus; w1-storage acceptance. |
+
+## Appendix A. v0.1 test files by package
+
+Each file below is a v0.1 ledger entry in the package's shard (289 files). Any entry may list
+`excludedCases` (7.2): deferred cases carry a later milestone and a reason; cases that only grep
+Electron or TS source carry `milestone: "n/a"` and `naCategory: "electron-source-grep"`. Entries
+that are wholly not-applicable stay listed here with status `not-applicable`:
+
+- `main/runtime-profile-bootstrap.test.ts`: all 9 cases read Electron bootstrap sources (Vulkan
+  flags, crashReporter, esbuild entry); `naCategory: "electron-only"`, `coveredBy` the
+  runtime-profile-core port. storage.md §4 row 2 is corrected accordingly.
+
+Moved out of v0.1: `main/services/aiden-remote-platform-contract.test.ts` (its one case greps
+`aiden-remote-service-main.ts` for the Bonjour publisher and Bot gating; milestone v0.2 for
+Bonjour, with the Bot part noted for v0.5) and `tests/e2e/linux-window-controls.spec.ts` (v0.2,
+D23). Moved within v0.1 (D21): six shared-module tests to `scaffold`, `agent-slider-view` to
+w1-provider-protocol, `transcript-image-fetch` to w1-approvals-tools, nine pure generation tests to
+w1-generation-core, the Remote router, service and chat-http tests to w3-server. Added:
+`spending-service` and `spending-dispatch-ledger` (D18), `chat-top-bar-presence` (chat top bar),
+`workspace-picker` (D26; Bot and peer cases excluded to their milestones).
+
+#### `scaffold`
+
+- `main/shared/guards.test.ts`
+- `main/services/bounded-json.test.ts`
+- `renderer/shared/chat-message-contract.test.ts`
+- `renderer/shared/chat-row-state.test.ts`
+- `renderer/shared/window-chrome.test.ts`
+- `renderer/shared/attachment-contract.test.ts`
+- `renderer/shared/assistant-turn-stats.test.ts`
+- `renderer/shared/tool-approval-preview.test.ts`
+- `main/services/provider-failure.test.ts`
+
+#### `w1-storage`
+
+- `main/runtime-profile-core.test.ts`
+- `main/runtime-profile-bootstrap.test.ts`
+- `main/runtime-mode.test.ts`
+- `main/services/aiden-config-dir.test.ts`
+- `main/services/host-platform-capabilities.test.ts`
+- `main/services/durable-fs.test.ts`
+- `main/services/data-store.test.ts`
+- `main/services/data-store.resilience.test.ts`
+- `main/services/chat-store-core.test.ts`
+- `main/services/chat-image-storage.test.ts`
+- `main/services/chat-read-markers.test.ts`
+- `main/services/chat-triage.test.ts`
+- `main/services/portable-config-core.test.ts`
+- `main/services/portable-config-core.roundtrip.test.ts`
+- `main/services/portable-config-watch-core.test.ts`
+- `main/services/config-store-core.test.ts`
+- `main/services/profile.test.ts`
+- `main/services/memory-policy.test.ts`
+- `main/services/memory-store.test.ts`
+
+#### `w1-provider-protocol`
+
+- `main/services/secure-storage-core.test.ts`
+- `main/services/secret-map-core.test.ts`
+- `main/services/secrets.test.ts`
+- `main/services/pi-credential-store-core.test.ts`
+- `main/services/pi-credential-store.test.ts`
+- `main/services/legacy-pi-credential-migration-core.test.ts`
+- `renderer/lib/model-picker-data.test.ts`
+- `renderer/lib/model-display.test.ts`
+- `renderer/lib/pi-provider-display.test.ts`
+- `renderer/lib/use-model-selection.test.ts`
+- `renderer/lib/provider-catalog-revalidation.test.ts`
+- `renderer/shared/model-preferences.test.ts`
+- `renderer/lib/model-preferences.test.tsx`
+- `renderer/shared/anthropic-thinking.test.ts`
+- `renderer/shared/codex-thinking.test.ts`
+- `renderer/shared/google-thinking.test.ts`
+- `renderer/shared/provider-thinking.test.ts`
+- `renderer/lib/agent-slider-view.test.ts`
+
+#### `w1-design`
+
+- `renderer/shared/appearance.test.ts`
+- `renderer/lib/reduced-motion.test.ts`
+- `renderer/lib/appearance-intent.test.ts`
+- `renderer/lib/dialog-motion-contract.test.ts`
+- `renderer/lib/button-appearance-contract.test.ts`
+- `renderer/lib/text-entry-focus-contract.test.ts`
+- `renderer/lib/scrollbar-gutter-contract.test.ts`
+- `renderer/components/ui-primitives.test.tsx`
+- `renderer/components/ui-info-hint.test.tsx`
+- `renderer/lib/input-modality.test.ts`
+- `renderer/lib/use-presence.test.tsx`
+- `renderer/lib/layer-stack.test.tsx`
+- `renderer/lib/focus-return.test.tsx`
+- `renderer/components/aiden-activity-mark.test.tsx`
+
+#### `w1-shell-core`
+
+- `main/application-lifecycle-core.test.ts`
+- `main/handlers/window-controls.test.ts`
+- `main/windows/main-window-navigation.test.ts`
+- `main/services/aiden-app-navigation.test.ts`
+- `main/services/application-menu-core.test.ts`
+- `main/services/main-window-state-core.test.ts`
+- `main/services/native-menu-command-contract.test.ts`
+- `main/services/renderer-readiness-core.test.ts`
+- `main/services/startup-ipc-admission.test.ts`
+- `renderer/main/studio-capability-route.test.tsx`
+- `renderer/lib/chat-draft.test.ts`
+- `renderer/lib/chat-draft-git-mode.test.ts`
+- `renderer/lib/chat-title-reveal.test.ts`
+- `renderer/lib/command-system-core.test.ts`
+- `renderer/lib/sidebar-chat-shortcuts.test.ts`
+- `renderer/lib/sidebar-organization.test.ts`
+- `renderer/lib/sidebar-workspace-groups.test.ts`
+- `renderer/lib/use-sidebar-view.test.tsx`
+- `renderer/lib/chat-row-context.test.ts`
+- `renderer/lib/guarded-history.test.ts`
+- `renderer/lib/app-capabilities.test.ts`
+- `renderer/shared/keybindings.test.ts`
+- `renderer/shared/studio-routes.test.ts`
+
+#### `w1-transcript-core`
+
+- `renderer/lib/agent-steps.test.ts`
+- `renderer/lib/agent-activity.test.ts`
+- `renderer/lib/scroll-follow.test.ts`
+- `renderer/lib/streaming-reveal.test.ts`
+- `renderer/lib/user-message-fold.test.ts`
+- `renderer/lib/reasoning-disclosure.test.ts`
+- `renderer/lib/work-details.test.ts`
+- `renderer/lib/rich-link.test.ts`
+- `renderer/lib/generation-stream.test.ts`
+- `renderer/shared/claim-check.test.ts`
+- `renderer/lib/stored-attachments.test.tsx`
+- `renderer/lib/composer-history.test.ts`
+- `renderer/lib/composer-draft-store.test.ts`
+- `renderer/lib/composer-placeholder.test.ts`
+- `renderer/lib/composer-submission.test.ts`
+- `renderer/lib/composer-type-focus.test.ts`
+- `renderer/lib/composer-attach.test.ts`
+- `renderer/lib/composer-attachment-operation.test.ts`
+- `renderer/lib/dismiss-key.test.ts`
+- `renderer/lib/approval-shortcuts.test.ts`
+- `renderer/lib/chat-message-queue.test.ts`
+- `renderer/lib/turn-thinking-level.test.ts`
+- `renderer/lib/context-pressure-feed.test.ts`
+- `renderer/shared/context-pressure.test.ts`
+- `renderer/shared/ask-user-question.test.ts`
+- `renderer/shared/todo.test.ts`
+- `renderer/shared/agent-slider.test.ts`
+- `renderer/shared/slash-commands.test.ts`
+- `renderer/lib/slash-command-core.test.ts`
+
+#### `w1-approvals-tools`
+
+- `main/services/tool-approval.test.ts`
+- `main/services/tool-approval-rules.test.ts`
+- `main/services/approval-gate/gate.test.ts`
+- `main/services/approval-gate/gate-modes.test.ts`
+- `main/services/approval-gate/decision-table.test.ts`
+- `main/services/approval-gate/approval-mode.test.ts`
+- `main/services/approval-gate/tool-classes.test.ts`
+- `main/services/approval-gate/run-approval.test.ts`
+- `main/services/approval-gate/workspace-tool-approval.test.ts`
+- `renderer/shared/approval-card-model.test.ts`
+- `main/services/coding-tools.test.ts`
+- `main/services/bounded-shell-command.test.ts`
+- `main/services/side-by-side-tools.test.ts`
+- `main/services/web-fetch.test.ts`
+- `main/services/public-only-fetch.test.ts`
+- `main/services/web-fetch-transport.test.ts`
+- `main/services/web-page-text.test.ts`
+- `main/services/web-search-core.test.ts`
+- `main/services/web-search-exa-core.test.ts`
+- `main/services/web-search-provider-registry-core.test.ts`
+- `main/services/transcript-image-fetch.test.ts`
+
+#### `w1-integrations`
+
+- `main/services/generation-git-context.test.ts`
+- `main/services/git-executable.test.ts`
+- `main/services/git.test.ts`
+- `main/services/analytics/analytics-core.test.ts`
+- `main/services/analytics/analytics-consent.test.ts`
+- `main/services/analytics/analytics-docs.test.ts`
+- `main/services/analytics/analytics-service.test.ts`
+- `main/handlers/analytics.test.ts`
+- `scripts/analytics-build-config.test.mjs`
+- `renderer/shared/app-update.test.ts`
+
+#### `w1-remote-foundation`
+
+- `main/services/aiden-remote-protocol.test.ts`
+- `main/services/aiden-remote-sealed-envelope.test.ts`
+- `main/services/aiden-remote-tls-identity.test.ts`
+
+#### `w1-generation-core`
+
+- `main/services/generation-timeline.test.ts`
+- `main/services/generation-delta-coalescer.test.ts`
+- `main/services/generation-settlement.test.ts`
+- `main/services/generation-messages.test.ts`
+- `renderer/shared/compaction.test.ts`
+- `main/services/prompt-cache-breakpoints.test.ts`
+- `main/services/chat-thinking-level-reconcile.test.ts`
+- `main/services/pi-managed-run-state.test.ts`
+- `main/services/pi-runtime-events.test.ts`
+
+#### `w2-providers`
+
+- `main/services/provider-registry.test.ts`
+- `main/services/model-runtime-core.test.ts`
+- `main/services/generation-runtime.test.ts`
+- `main/services/models.test.ts`
+- `main/services/onboarding-provider-validation.test.ts`
+- `main/services/provider-registry-legacy-migration-core.test.ts`
+- `main/services/pi-remote-catalog.test.ts`
+- `main/services/pi-provider-contract.test.ts`
+- `main/services/provider-list-core.test.ts`
+- `main/services/provider-model-info-core.test.ts`
+- `main/services/custom-model-options.test.ts`
+- `main/services/usage-store-core.test.ts`
+- `main/services/spending-core.test.ts`
+- `main/services/usage-limit-core.test.ts`
+- `renderer/shared/spending.test.ts`
+- `renderer/shared/usage-limits.test.ts`
+- `main/services/spending-service.test.ts`
+- `main/services/spending-dispatch-ledger.test.ts`
+
+#### `w2-agent`
+
+- `main/services/pi-agent-runtime-harness.test.ts`
+- `main/services/pi-agent-runtime-harness-finish-turn.test.ts`
+- `main/services/pi-runtime-effect-store.test.ts`
+- `main/services/pi-session-port.test.ts`
+- `main/services/generation-context.test.ts`
+- `main/services/generation-initialization-terminal.test.ts`
+- `main/services/generation-emergency-outcome.test.ts`
+- `main/services/chat-generation-start.test.ts`
+- `main/services/chat-generation-owner.test.ts`
+- `main/services/chat-turn-admission.test.ts`
+- `main/services/chat-turn-admission-lifecycle.test.ts`
+- `main/services/chat-run-input-admission.test.ts`
+- `main/services/chat-owed-turns.test.ts`
+- `main/services/chat-prompt-assembly.test.ts`
+- `main/services/chat-prompt-sections.test.ts`
+- `main/services/prompt-prefix-stability.test.ts`
+- `main/services/pi-thinking-disclosure.integration.test.ts`
+- `main/services/pi-compaction-core.test.ts`
+- `main/handlers/chat.parse.test.ts`
+
+#### `w2-shell-view`
+
+- `renderer/components/sidebar/chat-list-selection.test.tsx`
+- `renderer/components/sidebar/chat-row.test.tsx`
+- `renderer/components/sidebar/sidebar-overflow-menu.test.ts`
+- `renderer/components/chat-row-context.test.tsx`
+- `renderer/components/chat-row-status.test.tsx`
+- `renderer/components/chat-sidebar.test.tsx`
+- `renderer/components/sidebar-organize-menu.test.tsx`
+- `renderer/components/sidebar-primary-nav.test.tsx`
+- `renderer/components/window-controls.test.tsx`
+- `renderer/lib/command-system.test.tsx`
+- `renderer/lib/focus-regions.test.tsx`
+- `renderer/lib/roving-rows.test.tsx`
+- `renderer/lib/focus-recovery.test.ts`
+- `renderer/lib/use-resize-handle.test.tsx`
+- `renderer/components/chat-top-bar-presence.test.tsx`
+
+#### `w2-transcript-view`
+
+- `renderer/lib/streaming-motion-contract.test.ts`
+- `renderer/lib/sticky-section.test.ts`
+- `renderer/lib/syntax-highlight.test.ts`
+- `renderer/components/message-bubble.test.tsx`
+- `renderer/components/message-list-settle.test.tsx`
+- `renderer/components/scroll-area-follow.test.tsx`
+- `renderer/components/activity-feed.test.tsx`
+- `renderer/components/reasoning-block.test.tsx`
+- `renderer/components/streaming-markdown-reveal.test.tsx`
+- `renderer/components/code-block.test.tsx`
+- `renderer/components/markdown-math.test.tsx`
+- `renderer/components/transcript-image.test.tsx`
+- `renderer/components/provider-failure-callout.test.tsx`
+- `renderer/components/message-attachments-snapshots.test.tsx`
+- `renderer/components/interface-polish.test.tsx`
+- `renderer/components/ask-user-question-recap.test.tsx`
+
+#### `w2-composer-view`
+
+- `renderer/components/composer.test.tsx`
+- `renderer/components/composer-attachments-mounted.test.tsx`
+- `renderer/components/composer-restore-unsent.test.tsx`
+- `renderer/components/composer-edit-last.test.tsx`
+- `renderer/components/context-meter.test.tsx`
+- `renderer/components/todo-panel.test.tsx`
+- `renderer/components/chat-approval-card.test.tsx`
+- `renderer/components/agent-approval-card.test.tsx`
+- `renderer/components/ask-user-question-composer.test.ts`
+- `renderer/components/ask-user-question-composer-keys.test.tsx`
+- `renderer/components/ask-user-question-expiry-notice.test.tsx`
+- `renderer/components/spending/spending-limit-notice.test.tsx`
+- `renderer/components/workspace-picker.test.tsx`
+
+#### `w2-settings`
+
+- `renderer/components/settings/settings-page.test.tsx`
+- `renderer/components/settings/settings-design.test.tsx`
+- `renderer/components/settings/appearance-settings.test.tsx`
+- `renderer/components/settings/approval-mode-settings.test.tsx`
+- `renderer/components/settings/about-settings.test.tsx`
+- `renderer/components/settings/shortcut-settings.test.tsx`
+- `renderer/lib/settings-section.test.ts`
+- `renderer/shared/onboarding.test.ts`
+- `renderer/lib/onboarding-state.test.ts`
+- `renderer/components/onboarding-flow.test.tsx`
+- `renderer/components/usage-data.test.tsx`
+- `main/handlers/settings-patch.test.ts`
+- `main/services/onboarding-state-core.test.ts`
+- `main/services/settings-application-effects-core.test.ts`
+- `main/services/appearance-preview-core.test.ts`
+
+#### `w2-models-ui`
+
+- `renderer/components/thinking-control.test.tsx`
+- `renderer/components/model-picker.test.tsx`
+- `renderer/components/agent-model-popover.test.tsx`
+- `renderer/components/settings/providers-settings.test.tsx`
+
+#### `w2-remote-host`
+
+- `main/services/aiden-remote-state.test.ts`
+- `main/services/aiden-remote-revocation.test.ts`
+- `main/services/aiden-remote-pairing.test.ts`
+- `main/services/aiden-remote-ports.test.ts`
+- `main/services/aiden-remote-lan-hostname.test.ts`
+- `main/services/aiden-remote-operation-contract.test.ts`
+- `main/services/aiden-remote-durable-operation.test.ts`
+- `main/services/aiden-remote-streams.test.ts`
+
+#### `w3-desktop`
+
+- `main/desktop-cli-core.test.ts`
+- `main/native-ipc-core.test.ts`
+- `main/windows/main-window-options.test.ts`
+- `main/services/shortcut-registration-core.test.ts`
+- `main/services/shortcut-transaction-core.test.ts`
+- `renderer/main/chat-transition.test.tsx`
+- `main/handlers/transcript-images.test.ts`
+- `tests/e2e/chat-shell-interactions.spec.ts`
+- `tests/e2e/draft-agent-chats.spec.ts`
+- `tests/e2e/chat-follow-bottom.spec.ts`
+- `tests/e2e/cut-off-reply.spec.ts`
+- `tests/e2e/model-call-retry.spec.ts`
+- `tests/e2e/provider-failure-actions.spec.ts`
+- `tests/e2e/providers-settings.spec.ts`
+- `tests/e2e/no-workspace-chat.spec.ts`
+- `tests/e2e/onboarding-lmstudio.spec.ts`
+- `tests/e2e/settings-unification.spec.ts`
+- `tests/e2e/usage-data.spec.ts`
+- `tests/e2e/transcript-image-consent.spec.ts`
+- `tests/e2e/chat-message-queue.spec.ts`
+- `tests/e2e/accessibility.spec.ts`
+
+#### `w3-server`
+
+- `main/services/aiden-remote-router.test.ts`
+- `main/services/aiden-remote-service.test.ts`
+- `main/services/aiden-remote-chat-http.test.ts`
+
+## Appendix B. Workspace pins
+
+Rune pin block (copied from opencode-rune; verify the Linux backend features at the pin):
+
+```toml
+rune = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9", default-features = false, features = ["accessibility", "dbus", "metal-backend", "svg"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+```
+
+Toolchain: `channel = "1.99.1"`, components `clippy`, `rustfmt`. Workspace: `resolver = "3"`,
+`edition = "2024"`, `[profile.dev.package."*"] debug = false, opt-level = 1`, opt-level 3 for
+`rune`, `rune-text`, `rune-image`, `parley_engine`, `image`, `flate2`, `crc32fast`, `memchr`.
+Third-party crate versions are recorded in `rust/Cargo.toml` and `Cargo.lock` by the scaffold
+after checking crates.io; this plan records intent only (serde, serde_json with
+`preserve_order`, indexmap, ryu-js, thiserror, uuid, sha2, sha1, hmac, pbkdf2, aes, cbc,
+aes-gcm, hkdf, x25519-dalek, scrypt, subtle, zeroize, base64, rusqlite (bundled), rustix,
+security-framework (macOS), secret-service or zbus (Linux), tokio, tokio-util, futures-util,
+async-trait, ureq 3.4, url, hyper 1, hyper-util, http, http-body-util, tokio-rustls, rustls
+0.23, rustls-pki-types, rcgen (rustls, tokio-rustls and rcgen with `default-features = false` and
+their `ring` feature, section 2.3), p256, flate2, qrcode, regex, globset, ignore, similar, walkdir,
+time, image, tempfile, jsonschema).

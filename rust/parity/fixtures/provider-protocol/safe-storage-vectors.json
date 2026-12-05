@@ -1,0 +1,146 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/provider-protocol/safe-storage-vectors.mjs",
+    "tsCommit": "bdb4b26c6",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures provider-protocol`."
+  },
+  "source": "node:crypto (OpenSSL) following Chromium components/os_crypt",
+  "vectors": [
+    {
+      "platform": "darwin",
+      "prefix": "v10",
+      "password": "QUlERU4tVEVTVC1LRVlDSEFJTi1QVw==",
+      "iterations": 1003,
+      "plaintext": "",
+      "keyHex": "680897ca182a9048a90a92d533f8705a",
+      "ciphertextBase64": "djEweLhladFLsXAE9lNt5XFTLg=="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v11",
+      "password": "bGludXgtdGVzdC1wYXNzd29yZA==",
+      "iterations": 1,
+      "plaintext": "",
+      "keyHex": "432e6ac1b76cbd508428cd30b67b1943",
+      "ciphertextBase64": "djExO6gwALlWV8Hzfgdx3UI//w=="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v10",
+      "password": "peanuts",
+      "iterations": 1,
+      "plaintext": "",
+      "keyHex": "fd621fe5a2b402539dfa147ca9272778",
+      "ciphertextBase64": "djEwK7xxe29GDDor0ALcseSKlw=="
+    },
+    {
+      "platform": "darwin",
+      "prefix": "v10",
+      "password": "QUlERU4tVEVTVC1LRVlDSEFJTi1QVw==",
+      "iterations": 1003,
+      "plaintext": "sk-SENTINEL-provider-9f3c2a",
+      "keyHex": "680897ca182a9048a90a92d533f8705a",
+      "ciphertextBase64": "djEwCtbFFIQwTJSDhNSZ7cWMSc+eL9AbdJLpDGZpQL4eObU="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v11",
+      "password": "bGludXgtdGVzdC1wYXNzd29yZA==",
+      "iterations": 1,
+      "plaintext": "sk-SENTINEL-provider-9f3c2a",
+      "keyHex": "432e6ac1b76cbd508428cd30b67b1943",
+      "ciphertextBase64": "djExRAMSMO6LFsYzMKhmwmwQQ9to8wUo2shZSCD682y1dj8="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v10",
+      "password": "peanuts",
+      "iterations": 1,
+      "plaintext": "sk-SENTINEL-provider-9f3c2a",
+      "keyHex": "fd621fe5a2b402539dfa147ca9272778",
+      "ciphertextBase64": "djEw5RP81294qMD4NE5UFUMsMliDZaq/GmlZ7iQ9iboBb/U="
+    },
+    {
+      "platform": "darwin",
+      "prefix": "v10",
+      "password": "QUlERU4tVEVTVC1LRVlDSEFJTi1QVw==",
+      "iterations": 1003,
+      "plaintext": "exactly sixteen!",
+      "keyHex": "680897ca182a9048a90a92d533f8705a",
+      "ciphertextBase64": "djEw/7TIYy2zq0Bn31NeTJ5Rn9Zq2Kcj6r2sALYl3YrhviY="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v11",
+      "password": "bGludXgtdGVzdC1wYXNzd29yZA==",
+      "iterations": 1,
+      "plaintext": "exactly sixteen!",
+      "keyHex": "432e6ac1b76cbd508428cd30b67b1943",
+      "ciphertextBase64": "djExBnS8rKbrbCx/vbM3WdnIguihxBf4KJqo+LnNeuPc0D8="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v10",
+      "password": "peanuts",
+      "iterations": 1,
+      "plaintext": "exactly sixteen!",
+      "keyHex": "fd621fe5a2b402539dfa147ca9272778",
+      "ciphertextBase64": "djEwjWpMzDKh+fnUeyQNW0v6FbbNZeHIeJ85oWBFgH4tdQA="
+    },
+    {
+      "platform": "darwin",
+      "prefix": "v10",
+      "password": "QUlERU4tVEVTVC1LRVlDSEFJTi1QVw==",
+      "iterations": 1003,
+      "plaintext": "{\"type\":\"oauth\",\"access\":\"a\",\"refresh\":\"r\",\"expires\":2000000000000}",
+      "keyHex": "680897ca182a9048a90a92d533f8705a",
+      "ciphertextBase64": "djEwM2VGSoPRDr6Fg97PUACfoYCGRuLax7abed1l/OxQ2II7VaXpuFy9rBEBgmOey0nkdcQ2MAyDpx+m9rCDYbvHRkvRUnR5r+rp74elEeWZ6AQ="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v11",
+      "password": "bGludXgtdGVzdC1wYXNzd29yZA==",
+      "iterations": 1,
+      "plaintext": "{\"type\":\"oauth\",\"access\":\"a\",\"refresh\":\"r\",\"expires\":2000000000000}",
+      "keyHex": "432e6ac1b76cbd508428cd30b67b1943",
+      "ciphertextBase64": "djExP9K/OjKnCwY7gjbWXl3jmchKh49/UTNASnKIXOdqLSFStOmXPRTripx+WCT80qqlT3QFQZXvLP96VJwhhiLMhSGVSQYdArxbLhsHAzz0jig="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v10",
+      "password": "peanuts",
+      "iterations": 1,
+      "plaintext": "{\"type\":\"oauth\",\"access\":\"a\",\"refresh\":\"r\",\"expires\":2000000000000}",
+      "keyHex": "fd621fe5a2b402539dfa147ca9272778",
+      "ciphertextBase64": "djEwPllsS3RzmNucXCES06dEcykO4ScreujeiX1D+spPOl77HEhJJMWAVnZwhCr+5hCyoXj/coUg3+r20lFxd+d6gTHlzdhei2s6xmmbR8ktqwY="
+    },
+    {
+      "platform": "darwin",
+      "prefix": "v10",
+      "password": "QUlERU4tVEVTVC1LRVlDSEFJTi1QVw==",
+      "iterations": 1003,
+      "plaintext": "üñíçødé 😀 keys",
+      "keyHex": "680897ca182a9048a90a92d533f8705a",
+      "ciphertextBase64": "djEwWEcduEAtgFb3Lli/yVB+m6PY59iqbR8Sz9OaGUUGnvM="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v11",
+      "password": "bGludXgtdGVzdC1wYXNzd29yZA==",
+      "iterations": 1,
+      "plaintext": "üñíçødé 😀 keys",
+      "keyHex": "432e6ac1b76cbd508428cd30b67b1943",
+      "ciphertextBase64": "djEx91cNs5n1kK0gTjWP0SQKg63JLq5Izj8/VE8/x9u/cl4="
+    },
+    {
+      "platform": "linux",
+      "prefix": "v10",
+      "password": "peanuts",
+      "iterations": 1,
+      "plaintext": "üñíçødé 😀 keys",
+      "keyHex": "fd621fe5a2b402539dfa147ca9272778",
+      "ciphertextBase64": "djEwshHFzlTBBBg90fiLAv5nkdXmZpO+oRbwq7agUeBB+HU="
+    }
+  ]
+}

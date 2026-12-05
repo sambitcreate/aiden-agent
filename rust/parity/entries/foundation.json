@@ -1,0 +1,137 @@
+[
+  {
+    "ts": "main/services/bounded-json.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-json/tests/parity/bounded_json.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "8e1eb835c4dc7db5a8daf0eb051cd3d27facbe238cd072b50a9573e6ef005f38"
+    }
+  },
+  {
+    "ts": "main/services/provider-failure.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/provider_failure.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "7d662395f4e857e71aaf77c13d69964cf446db348813a38053f49dd1e7d9bb90"
+    }
+  },
+  {
+    "ts": "main/shared/guards.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-json/tests/parity/guards.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "00b68b1cb880f9f9335a8bbd43c250de59a60d37848ca5a94d2c1636584fb30b"
+    }
+  },
+  {
+    "ts": "renderer/shared/assistant-turn-stats.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/assistant_turn_stats.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "29bcbf104e8970ef8f0f125230a36d93936e6ee90dba06928300c6338bb87b41"
+    }
+  },
+  {
+    "ts": "renderer/shared/attachment-contract.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/attachment_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d015df990166a4a9f523d7c1523702904f5a70adaa41f00662d82daa5d814692"
+    }
+  },
+  {
+    "ts": "renderer/shared/chat-message-contract.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-protocol/tests/parity/chat_message_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9f34b2ad5a71f161f1ee19de7081b851e7cdc38c0664b5d55c8f04a5b73b56f8"
+    }
+  },
+  {
+    "ts": "renderer/shared/chat-row-state.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/chat_row_state.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "8d18782be648cfe98f066d741c7f1860141b2bebf269063d1869e67fac7540f1"
+    }
+  },
+  {
+    "ts": "renderer/shared/tool-approval-preview.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/tool_approval_preview.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "8f0c6a0e0ce1c8ea717d3c98a059600f5544f3360deb81bba0d90517ace0b0bf"
+    }
+  },
+  {
+    "ts": "renderer/shared/window-chrome.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/window_chrome.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "02fb1a3b1e71d0afe1ecb8b2957ad1bd4a5b2238046afb3d16c4ea9a81bb97b3"
+    }
+  }
+]

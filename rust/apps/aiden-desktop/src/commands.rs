@@ -1,0 +1,188 @@
+//! The v0.1 command table (master plan D10): the kernel's handlers for every dispatchable
+//! command, and key routing from a Rune key press through the keymap's resolver.
+
+use aiden_kernel::{CommandHandler, Kernel, KernelBuilder};
+use aiden_keymap::accelerator::KeyboardPlatform;
+use aiden_keymap::dispatch::{DispatchFlags, resolve_command_for_key_event};
+use aiden_keymap::{CommandId, CommandSurface};
+use aiden_shell::split::split_event;
+use aiden_shell_core::route::Route;
+use aiden_ui::components::shell::SplitEvent;
+use rune::{KeyEvent, Tx};
+
+use crate::app::App;
+
+/// A displayed sidebar chat, for the keymap's navigation helpers.
+struct DisplayedChat(String);
+
+impl aiden_keymap::chat_shortcuts::ChatIdentity for DisplayedChat {
+    fn chat_id(&self) -> &str {
+        &self.0
+    }
+}
+
+/// This Mac's chats in the order the sidebar shows them now (sections after sort, view,
+/// search and collapse), as `shortcutGroups` flattens them.
+fn displayed_chats(s: &App) -> Vec<String> {
+    aiden_shell::sidebar::SidebarModel::of(s).selectable
+}
+
+/// `chat.previous` / `chat.next` (`sidebarChatNavigationTargets`): the neighbour in the
+/// displayed order; nothing at either end, and nothing when no chat is open.
+fn step_chat(s: &mut App, previous: bool) {
+    let rows: Vec<DisplayedChat> = displayed_chats(s).into_iter().map(DisplayedChat).collect();
+    let targets = aiden_keymap::chat_shortcuts::sidebar_chat_navigation_targets(&rows, s.open_chat_id());
+    let target = if previous { targets.previous } else { targets.next };
+    if let Some(DisplayedChat(id)) = target {
+        let id = id.clone();
+        s.navigate(Route::Chat { chat_id: id });
+    }
+}
+
+/// `chat.jump.N`: the chat the sidebar numbers N (`createSidebarChatShortcutAssignments`).
+fn jump(s: &mut App, number: usize) {
+    let chats = displayed_chats(s);
+    let assignments = aiden_keymap::chat_shortcuts::create_sidebar_chat_shortcut_assignments([chats.as_slice()]);
+    if let Some(assignment) = assignments.into_iter().find(|a| a.number == number) {
+        s.navigate(Route::Chat { chat_id: assignment.chat });
+    }
+}
+
+macro_rules! jumps {
+    ($($id:ident => $n:expr),* $(,)?) => {
+        [$(CommandHandler::new(CommandId::$id, |s: &mut App, _| jump(s, $n))),*]
+    };
+}
+
+fn open_chat(s: &App) -> bool {
+    s.open_chat_id().is_some()
+}
+
+/// The handlers.
+pub fn handlers() -> Vec<CommandHandler<App>> {
+    let mut out = vec![
+        CommandHandler::new(CommandId::ChatNew, |s: &mut App, _| s.new_chat(None)),
+        CommandHandler::new(CommandId::ChatNewIn, |s: &mut App, tx| aiden_shell::host::SidebarHost::new_chat_in(s, tx)),
+        CommandHandler::new(CommandId::ChatPrevious, |s: &mut App, _| step_chat(s, true)),
+        CommandHandler::new(CommandId::ChatNext, |s: &mut App, _| step_chat(s, false)),
+        CommandHandler::new(CommandId::SidebarToggle, |s: &mut App, tx| split_event(s, SplitEvent::Toggle, tx)),
+        CommandHandler::new(CommandId::NavigateBack, |s: &mut App, _| s.traverse_history(-1)),
+        CommandHandler::new(CommandId::NavigateForward, |s: &mut App, _| s.traverse_history(1)),
+        CommandHandler::new(CommandId::SettingsOpen, |s: &mut App, _| s.navigate(Route::Settings { section: None })),
+        CommandHandler::new(CommandId::ChatStop, |s: &mut App, _| s.stop()).enabled_when(App::open_chat_busy),
+        CommandHandler::new(CommandId::ChatRename, |s: &mut App, _| {
+            if let Some(id) = s.open_chat_id().map(str::to_owned) {
+                s.shell.open_dialog(aiden_shell::host::ShellDialog::Rename { chat: id, from_title: true }, None);
+            }
+        })
+        .enabled_when(open_chat),
+        CommandHandler::new(CommandId::ChatDelete, |s: &mut App, _| {
+            if let Some(id) = s.open_chat_id().map(str::to_owned) {
+                aiden_shell::sidebar::confirm_delete(s, &[id], None);
+            }
+        })
+        .enabled_when(open_chat),
+        CommandHandler::new(CommandId::FocusSidebar, |_s: &mut App, tx| {
+            tx.focus(aiden_shell::sidebar::SEARCH_KEY, true);
+        }),
+        CommandHandler::new(CommandId::FocusChat, |_s: &mut App, tx| {
+            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
+        }),
+        CommandHandler::new(CommandId::ShortcutsShow, |s: &mut App, _| {
+            s.navigate(Route::Settings { section: Some("shortcuts".to_owned()) });
+        }),
+        CommandHandler::new(CommandId::ModelChange, |s: &mut App, tx| {
+            aiden_feature_models::popover::open_model_popover(s, tx);
+        }),
+        CommandHandler::new(CommandId::ComposerAttach, |s: &mut App, tx| {
+            aiden_feature_composer::ComposerHost::pick_files(s, tx);
+        }),
+        // The Agent Slider is not in v0.1: its commands stay unregistered, so their keys reach
+        // the focused control instead of being swallowed by a no-op.
+        CommandHandler::new(CommandId::WorkspaceOpenFolder, |_s: &mut App, tx| {
+            aiden_shell::sidebar::open_folder_as_workspace::<App>(tx);
+        }),
+    ];
+    out.extend(jumps![
+        ChatJump1 => 1, ChatJump2 => 2, ChatJump3 => 3, ChatJump4 => 4, ChatJump5 => 5,
+        ChatJump6 => 6, ChatJump7 => 7, ChatJump8 => 8, ChatJump9 => 9,
+    ]);
+    out
+}
+
+/// The assembled kernel over the v0.1 surface. Commands outside it are never registered.
+pub fn kernel() -> Kernel<App> {
+    let surface = CommandSurface::v0_1();
+    let mut builder: KernelBuilder<App> = Kernel::builder(surface);
+    for handler in handlers() {
+        if CommandSurface::v0_1().dispatchable(handler.id) {
+            // A duplicate id would be a programming error in the table above; the first wins.
+            builder.add_command(handler).ok();
+        }
+    }
+    match builder.build() {
+        Ok(kernel) => kernel,
+        Err(_) => {
+            Kernel::builder(CommandSurface::v0_1()).build().unwrap_or_else(|_| unreachable!("an empty kernel builds"))
+        }
+    }
+}
+
+/// The command the key runs, if any, given what has focus.
+pub fn command_for_key(s: &App, ev: &KeyEvent, tx: &Tx) -> Option<CommandId> {
+    let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
+    let editable = is_text_field(tx.focused());
+    let flags = DispatchFlags { editable, modal: s.modal_open(), repeat: dom.repeat, ..DispatchFlags::default() };
+    let platform = KeyboardPlatform::from_host(s.env.platform);
+    resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform)
+        .filter(|id| CommandSurface::v0_1().dispatchable(*id))
+}
+
+/// The v0.1 window's text fields, by the key of the focused input: a command that is not
+/// allowed while typing (`allowInEditable: false`) never fires from them (`isEditableTarget`).
+pub fn text_field_keys() -> Vec<String> {
+    vec![
+        aiden_feature_composer::COMPOSER_INPUT_KEY.to_owned(),
+        aiden_shell::sidebar::SEARCH_KEY.to_owned(),
+        aiden_shell::dialogs::RENAME_INPUT.to_owned(),
+        // `SearchField` keys its input `<key>-input`.
+        format!("{}-input", aiden_feature_settings::shell::SEARCH_KEY),
+        format!("{}-input", aiden_feature_settings::shortcuts::SEARCH_KEY),
+        // The workspace picker's search (`picker.rs`, private to the composer).
+        "workspace-search".to_owned(),
+        aiden_feature_onboarding::view::NAME_KEY.to_owned(),
+        aiden_feature_providers::dialogs::KEY_INPUT.to_owned(),
+    ]
+}
+
+/// Whether the focused element (its key path) is a text field. Besides the fields above,
+/// inputs keyed `…-input` (field components) and `…-filter` (list filters) are text fields.
+pub fn is_text_field(focused: Option<&str>) -> bool {
+    let Some(focused) = focused else { return false };
+    let leaf = focused.rsplit('/').next().unwrap_or(focused);
+    text_field_keys().iter().any(|key| leaf == key) || leaf.ends_with("-input") || leaf.ends_with("-filter")
+}
+
+/// Runs the command a key press names. True when one ran.
+pub fn dispatch_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(id) = command_for_key(s, ev, tx) else { return false };
+    let kernel = s.kernel.clone();
+    kernel.commands.dispatch(id, s, tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_v0_1_text_field_counts_as_editable() {
+        for key in text_field_keys() {
+            assert!(is_text_field(Some(&key)), "{key}");
+            assert!(is_text_field(Some(&format!("app/chat/{key}"))), "{key} in a container");
+        }
+        assert!(is_text_field(Some("agent-model-list-filter")));
+        assert!(!is_text_field(None));
+        assert!(!is_text_field(Some("composer-model-trigger")));
+        assert!(!is_text_field(Some("sidebar-search-field")));
+    }
+}

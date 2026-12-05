@@ -1,0 +1,118 @@
+[
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search chats…"
+  },
+  {
+    "role": "group",
+    "name": "Chats"
+  },
+  {
+    "role": "navigation",
+    "name": "Primary"
+  },
+  {
+    "role": "button",
+    "name": "New Agent"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "New Agent"
+  },
+  {
+    "role": "button",
+    "name": "New chat in…"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Workspaces"
+  },
+  {
+    "role": "button",
+    "name": "Organize sidebar"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Add workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status"
+  },
+  {
+    "role": "text",
+    "name": "No workspaces yet"
+  },
+  {
+    "role": "text",
+    "name": "Add a folder or create an empty workspace to begin."
+  },
+  {
+    "role": "button",
+    "name": "Settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Settings"
+  },
+  {
+    "role": "separator",
+    "name": "Resize sidebar"
+  },
+  {
+    "role": "banner"
+  },
+  {
+    "role": "heading",
+    "name": ""
+  },
+  {
+    "role": "text",
+    "name": ""
+  },
+  {
+    "role": "main",
+    "name": "Conversation"
+  },
+  {
+    "role": "button",
+    "name": "Hide sidebar",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go back"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go forward"
+  },
+  {
+    "role": "icon"
+  }
+]

@@ -1,0 +1,636 @@
+//! `ProvidersSettings` (renderer/components/settings/providers-settings.tsx) and
+//! `GuidedProviderChooser` (renderer/components/guided-provider-chooser.tsx).
+
+use aiden_core::Platform;
+use aiden_provider_prefs::pi_provider_display::{resolve_provider_icon_slug, split_pi_builtin_providers};
+use aiden_provider_prefs::types::Provider;
+use aiden_theme::generated::{RADII, SETTINGS};
+use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::overlay::{info_hint_content, info_hint_trigger};
+use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_with, settings_card_fill, settings_disclosure};
+use aiden_ui::components::text::{BadgeColor, badge, separator};
+use aiden_ui::{Pal, Type};
+use rune::{El, Tx, col, el, icon, row, text};
+
+use crate::Look;
+use crate::dialogs;
+use crate::host::{ChooserMethod, ProvidersHost, ProvidersLoad, ProvidersRequest, Runtime};
+
+/// Element keys.
+pub const CONNECT_KEY: &str = "providers-connect";
+pub const ADVANCED_KEY: &str = "providers-advanced";
+pub const ADD_CUSTOM_KEY: &str = "providers-add-custom";
+pub const UPDATE_CATALOGS_KEY: &str = "providers-update-catalogs";
+pub const HINT_KEY: &str = "providers-hint";
+pub const CODEX_ID: &str = "openai-codex";
+
+/// `localComputerNoun`.
+pub fn local_computer_noun(platform: Platform) -> &'static str {
+    if platform == Platform::MacOs { "Mac" } else { "computer" }
+}
+
+/// `statusBadge`: (label, colour, check icon).
+pub fn status_badge(p: &Provider) -> (&'static str, BadgeColor, bool) {
+    if p.is_builtin == Some(true) {
+        return if p.has_key {
+            ("Configured", BadgeColor::Gray, false)
+        } else {
+            ("Needs attention", BadgeColor::Warning, false)
+        };
+    }
+    if !p.needs_key {
+        ("No key needed", BadgeColor::Blue, false)
+    } else if p.has_key {
+        ("Key saved", BadgeColor::Green, true)
+    } else {
+        ("Needs API key", BadgeColor::Warning, false)
+    }
+}
+
+/// The page's connection lists: (configured built-ins, custom providers, all built-ins).
+pub fn connections(list: &[Provider]) -> (Vec<Provider>, Vec<Provider>, Vec<Provider>) {
+    let list: Vec<&Provider> = list.iter().filter(|p| p.id != CODEX_ID).collect();
+    let builtins: Vec<Provider> = list.iter().filter(|p| p.is_builtin == Some(true)).map(|p| (*p).clone()).collect();
+    let custom: Vec<Provider> = list.iter().filter(|p| p.is_builtin != Some(true)).map(|p| (*p).clone()).collect();
+    let configured: Vec<Provider> =
+        builtins.iter().filter(|p| p.has_key || p.can_logout == Some(true)).cloned().collect();
+    (configured, custom, builtins)
+}
+
+/// A provider mark in a 32 px control tile (`size-8 rounded-control bg-control`).
+pub fn provider_tile(provider: &Provider, p: &Pal) -> El {
+    el().size(32.0, 32.0).radius(RADII.control).fill(p.control).items_center().justify_center().child(provider_mark(
+        &provider.id,
+        &provider.label,
+        18.0,
+        p,
+    ))
+}
+
+/// `ProviderIcon`: the provider's logo, else its initial (`MarkInitial`).
+pub fn provider_mark(id: &str, label: &str, size: f32, p: &Pal) -> El {
+    resolve_provider_icon_slug(id, None)
+        .and_then(|slug| aiden_ui::components::marks::provider_icon(slug, size, p))
+        .unwrap_or_else(|| {
+            let initial: String = label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            el().size(size, size)
+                .radius(size * 0.28)
+                .fill(p.control)
+                .items_center()
+                .justify_center()
+                .child(text(initial).font(rune::TextStyle::new(size * 0.62, 600.0)).color(p.text2))
+        })
+}
+
+fn status(provider: &Provider, p: &Pal, t: &Type) -> El {
+    let (label, color, check) = status_badge(provider);
+    let b = badge(label, color, false, p, t);
+    if check {
+        row().items_center().gap(2.0).child(icon(&aiden_icons::lucide::CHECK, 12.0).color(p.text2)).child(b)
+    } else {
+        b
+    }
+}
+
+fn setup_row(provider: &Provider, subtitle: String, action: El, p: &Pal, t: &Type) -> El {
+    row()
+        .key(format!("provider-row-{}", provider.id))
+        .items_center()
+        .gap(12.0)
+        .px(16.0)
+        .py(12.0)
+        .child(provider_tile(provider, p))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    row()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(8.0)
+                        .child(text(provider.label.clone()).font(t.strong).color(p.text).truncate().min_w(0.0))
+                        .child(status(provider, p, t)),
+                )
+                .child(text(subtitle).font(t.small).color(p.text3).truncate().mt(2.0)),
+        )
+        .child(action)
+}
+
+fn card(p: &Pal) -> El {
+    col().w_full().radius(SETTINGS.card_radius).fill(settings_card_fill(p))
+}
+
+fn connect_toggle<H: ProvidersHost>(s: &mut H, _: &mut Tx) {
+    let ui = s.providers_ui_mut();
+    ui.chooser_open = !ui.chooser_open;
+    ui.chooser = Default::default();
+}
+
+/// `refreshProviders`: one manual catalog update per press, never while one runs.
+pub fn update_catalogs<H: ProvidersHost>(s: &mut H) {
+    if s.providers_ui().catalog_pending.is_some() {
+        return;
+    }
+    s.providers_ui_mut().catalog_outcome = None;
+    let id = s.request(ProvidersRequest::UpdateCatalogs);
+    s.providers_ui_mut().catalog_pending = Some(id);
+}
+
+/// The Model catalog field's live line.
+pub fn catalog_line<H: ProvidersHost>(host: &H) -> String {
+    if let Some(o) = &host.providers_ui().catalog_outcome {
+        return o.clone();
+    }
+    let status = host.catalog_status();
+    let source = if status.source == "device-cache" { "device cache" } else { "bundled snapshot" };
+    match status.fetched_at {
+        Some(at) => format!("Model details: {source} · updated {at}"),
+        None => format!("Model details: {source}"),
+    }
+}
+
+fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = host.providers_ui();
+    let custom = field(
+        "providers-custom-endpoints",
+        "Custom endpoints",
+        Some("Connect a self-hosted or private OpenAI- or Anthropic-compatible server."),
+        row().gap(8.0).child(
+            Button::new(ADD_CUSTOM_KEY, "Add custom endpoint")
+                .variant(Variant::Filled)
+                .size(Size::Small)
+                .on_press(|s: &mut H, tx| dialogs::open_custom_editor(s, Some(ADD_CUSTOM_KEY), tx))
+                .build(p, t),
+        ),
+        FieldLayout::Trailing,
+        Chrome::Settings,
+        p,
+        t,
+    );
+    let updating = ui.catalog_pending.is_some();
+    let mut update = Button::new(UPDATE_CATALOGS_KEY, if updating { "Updating…" } else { "Update model catalogs" })
+        .variant(Variant::Filled)
+        .size(Size::Small)
+        .icon(&aiden_icons::lucide::REFRESH_CW)
+        .disabled(updating)
+        .on_press(|s: &mut H, _| update_catalogs(s))
+        .build(p, t);
+    update = update.busy(updating);
+    let catalog_hint = info_hint_trigger("providers-catalog-hint", "model catalogs", false, p);
+    let catalog = field_with(
+        "providers-model-catalog",
+        "Model catalog",
+        Some(catalog_hint),
+        None,
+        update,
+        FieldLayout::Trailing,
+        Chrome::Settings,
+        p,
+        t,
+    );
+    let description = col()
+        .px(SETTINGS.row_inset)
+        .pb(12.0)
+        .child(text(catalog_line(host)).key("providers-catalog-status").font(t.small).color(p.text2).live_region(rune::LiveRegion::Polite).wrap())
+        .child(
+            text("Updating contacts built-in catalog services and models.dev. It sends no prompts, chats or device identifier. A provider's own catalog service may use your sign-in for that provider; models.dev gets no credentials.")
+                .font(t.small)
+                .color(p.text2)
+                .mt(2.0)
+                .wrap(),
+        );
+    let body = col()
+        .child(custom)
+        .child(el().mx(SETTINGS.row_inset).h(1.0).fill(p.separator))
+        .child(catalog)
+        .child(description);
+    settings_disclosure(
+        ADVANCED_KEY,
+        "Advanced",
+        Some("Custom endpoints, chat titles, and model catalogs"),
+        None,
+        ui.advanced_open,
+        body,
+        |s: &mut H| {
+            let ui = s.providers_ui_mut();
+            ui.advanced_open = !ui.advanced_open;
+        },
+        Chrome::Settings,
+        p,
+        t,
+    )
+}
+
+/// Settings → Providers.
+pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = host.providers_ui();
+    let hint_open = ui.hint.is_open();
+    let mut page = col().key("providers-settings").w_full().gap(24.0);
+    let heading = col()
+        .gap(4.0)
+        .child(
+            row()
+                .items_center()
+                .gap(4.0)
+                .child(text("Providers").role("heading").level(1).font(t.settings_h1).color(p.text))
+                .child(
+                    info_hint_trigger(HINT_KEY, "provider connections", hint_open, p)
+                        .on_press(|s: &mut H| s.providers_ui_mut().hint.click())
+                        .on_hover_change(|s: &mut H, on, _| {
+                            let now = s.now_ms() as f64;
+                            if on {
+                                s.providers_ui_mut().hint.pointer_enter(false, now)
+                            } else {
+                                s.providers_ui_mut().hint.pointer_leave(now)
+                            }
+                        }),
+                ),
+        )
+        .child(text("Choose which AI services Aiden can use for chat.").font(t.regular).color(p.text2));
+    page = page.child(heading);
+    let (list, loading, failed) = match host.provider_list() {
+        ProvidersLoad::Loading => (&[][..], true, false),
+        ProvidersLoad::Failed => (&[][..], false, true),
+        ProvidersLoad::Ready(list) => (list, false, false),
+    };
+    if loading {
+        page = page.child(col().role("status").label("Loading connections").child(card(p).h(120.0)));
+    } else if failed {
+        page = page.child(
+            row()
+                .role("alert")
+                .items_center()
+                .gap(8.0)
+                .padding(16.0)
+                .radius(SETTINGS.card_radius)
+                .fill(settings_card_fill(p))
+                .child(text("Couldn’t read all connections.").font(t.regular).color(p.text))
+                .child(
+                    Button::new("providers-retry", "Try again")
+                        .size(Size::Small)
+                        .on_press(|s: &mut H, _| s.refetch_providers())
+                        .build(p, t),
+                ),
+        );
+    }
+    let (configured, custom, _) = connections(list);
+    let has_connections = !configured.is_empty() || !custom.is_empty();
+    if has_connections {
+        page = page.child(text("Your connections").role("heading").level(2).font(t.settings_group).color(p.text));
+    }
+    if !configured.is_empty() {
+        let mut c = card(p);
+        for (i, provider) in configured.iter().enumerate() {
+            if i > 0 {
+                c = c.child(separator(p).mx(16.0));
+            }
+            let subtitle = if provider.id == "google" && host.gemini_usage_scope() == Some("transcription_only") {
+                "Transcription only · chat models hidden".to_owned()
+            } else {
+                crate::available_chat_model(provider, host.hidden_models(), host.gemini_usage_scope())
+                    .map_or_else(|| "No chat model available".to_owned(), str::to_owned)
+            };
+            let target = provider.clone();
+            let action = Button::new(
+                format!("provider-manage-{}", provider.id),
+                if provider.has_key { "Manage" } else { "Reconnect" },
+            )
+            .size(Size::Small)
+            .on_press(move |s: &mut H, tx| dialogs::open_builtin_setup(s, &target, None, tx))
+            .build(p, t);
+            c = c.child(setup_row(provider, subtitle, action, p, t));
+        }
+        page = page.child(c);
+    }
+    if !custom.is_empty() {
+        let mut c = card(p);
+        for (i, provider) in custom.iter().enumerate() {
+            if i > 0 {
+                c = c.child(separator(p).mx(16.0));
+            }
+            let subtitle = crate::available_chat_model(provider, host.hidden_models(), host.gemini_usage_scope())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if provider.needs_key && !provider.has_key {
+                        "Add an API key".into()
+                    } else {
+                        "No chat model available".into()
+                    }
+                });
+            let (edit, remove) = (provider.clone(), provider.clone());
+            let manage_key = format!("provider-manage-{}", provider.id);
+            let opener = manage_key.clone();
+            let actions = row()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    Button::new(manage_key, "Manage")
+                        .size(Size::Small)
+                        .on_press(move |s: &mut H, tx| dialogs::open_editor(s, edit.clone(), Some(&opener), tx))
+                        .build(p, t),
+                )
+                .child(
+                    Button::new(format!("provider-remove-{}", provider.id), format!("Remove {}", provider.label))
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .icon(&aiden_icons::lucide::TRASH_2)
+                        .icon_only()
+                        .on_press(move |s: &mut H, tx| dialogs::open_remove(s, remove.clone(), tx))
+                        .build(p, t),
+                );
+            c = c.child(setup_row(provider, subtitle, actions, p, t));
+        }
+        page = page.child(c);
+    }
+    let mut connect = col().gap(12.0).items_start();
+    if !has_connections {
+        connect = connect.padding(16.0).radius(SETTINGS.card_radius).fill(settings_card_fill(p)).w_full();
+        if !loading && !failed {
+            connect = connect.child(
+                col()
+                    .child(text("Give Aiden a way to reply").role("heading").level(2).font(t.strong).color(p.text))
+                    .child(
+                        text(format!(
+                            "Connect an account, use an API key or run a model on your {}.",
+                            local_computer_noun(host.platform())
+                        ))
+                        .font(t.small)
+                        .color(p.text2),
+                    ),
+            );
+        }
+    }
+    connect = connect.child(
+        Button::new(CONNECT_KEY, if has_connections { "Connect another AI" } else { "Connect AI" })
+            .variant(if has_connections { Variant::Filled } else { Variant::Accent })
+            .size(Size::Small)
+            .icon(&aiden_icons::lucide::PLUS)
+            .expanded(ui.chooser_open)
+            .on_press(connect_toggle::<H>)
+            .build(p, t),
+    );
+    if ui.chooser_open {
+        connect = connect.child(col().w_full().child(connection_chooser(host, false, look)));
+    }
+    page = page.child(connect).child(advanced(host, look));
+    if hint_open {
+        page = page.child(info_hint_content(
+            "providers-hint-content",
+            HINT_KEY,
+            "Connect an account, an API key or a local model. Custom endpoints and catalog updates are in Advanced.",
+            &look.m,
+            p,
+            t,
+        ));
+    }
+    page
+}
+
+/// The dialogs the page has open, to layer at the window root.
+pub fn providers_overlays<H: ProvidersHost + 'static>(host: &H, look: &Look) -> Vec<El> {
+    dialogs::overlays(host, look)
+}
+
+fn choose_method<H: ProvidersHost>(s: &mut H, method: Option<ChooserMethod>, tx: &mut Tx) {
+    let previous = s.providers_ui().chooser.method;
+    let ui = &mut s.providers_ui_mut().chooser;
+    ui.method = method;
+    if method == Some(ChooserMethod::Other) {
+        ui.advanced_open = true;
+    }
+    match (method, previous) {
+        (Some(_), _) => tx.focus("chooser-heading", true),
+        (None, Some(m)) => tx.focus(method_key(m), true),
+        _ => {}
+    }
+}
+
+fn method_key(m: ChooserMethod) -> &'static str {
+    match m {
+        ChooserMethod::OAuth => "chooser-method-oauth",
+        ChooserMethod::ApiKey => "chooser-method-api_key",
+        ChooserMethod::Local => "chooser-method-local",
+        ChooserMethod::Other => "chooser-method-other",
+    }
+}
+
+fn auth_types(p: &Provider) -> Vec<String> {
+    p.auth_methods
+        .as_ref()
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|m| m.get("canLogin").and_then(|c| c.as_bool()) == Some(true))
+                .filter_map(|m| m.get("type").and_then(|t| t.as_str()).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The providers one chooser method lists.
+pub fn method_choices(providers: &[Provider], method: ChooserMethod) -> Vec<Provider> {
+    let builtins: Vec<Provider> =
+        providers.iter().filter(|p| p.is_builtin == Some(true) && p.id != CODEX_ID).cloned().collect();
+    let (featured, more) = split_pi_builtin_providers(&builtins, |p: &Provider| p.id.as_str());
+    featured
+        .into_iter()
+        .chain(more)
+        .filter(|p| {
+            let available = auth_types(p);
+            match method {
+                ChooserMethod::Other => available.is_empty() || p.id == "antigravity",
+                ChooserMethod::OAuth => available.iter().any(|t| t == "oauth"),
+                ChooserMethod::ApiKey => available.iter().any(|t| t == "api_key"),
+                ChooserMethod::Local => false,
+            }
+        })
+        .collect()
+}
+
+fn choice_button<H: ProvidersHost + 'static>(
+    id: &str,
+    label: &str,
+    on: impl Fn(&mut H, &mut Tx) + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let l = aiden_ui::components::button::look(p, Variant::Muted, false);
+    row()
+        .key(format!("chooser-choice-{id}"))
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .items_center()
+        .justify_start()
+        .gap(6.0)
+        .min_h(32.0)
+        .px(16.0)
+        .py(2.0)
+        .radius(aiden_ui::shape::squircle_radius(RADII.button))
+        .fill(l.rest)
+        .hover_fill(l.hover)
+        .press_fill(l.active)
+        .focus_fill(l.focus)
+        .focus_ring(2.0, 2.0, p.focus_ring)
+        .child(provider_mark(id, label, 16.0, p))
+        .child(text(label.to_owned()).font(t.button).color(l.ink))
+        .on_press_tx(on)
+}
+
+/// `GuidedProviderChooser`: three methods, then the providers for one.
+pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: bool, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = &host.providers_ui().chooser;
+    let providers = match host.provider_list() {
+        ProvidersLoad::Ready(list) => list,
+        _ => &[][..],
+    };
+    let Some(method) = ui.method else {
+        let mut methods = col().gap(8.0);
+        for (m, label, hint, glyph) in [
+            (
+                ChooserMethod::OAuth,
+                "I have an account",
+                "Sign in with ChatGPT or another service.",
+                &aiden_icons::lucide::USER_ROUND,
+            ),
+            (
+                ChooserMethod::ApiKey,
+                "I have an API key",
+                "Use a key from your AI provider.",
+                &aiden_icons::lucide::KEY_ROUND,
+            ),
+            (ChooserMethod::Local, "I run a local model", "Connect LM Studio or Ollama.", &aiden_icons::lucide::LAPTOP),
+        ] {
+            let l = aiden_ui::components::button::look(p, Variant::Muted, false);
+            methods = methods.child(
+                row()
+                    .key(method_key(m))
+                    .role("button")
+                    .label(format!("{label} {hint}"))
+                    .focusable(true)
+                    .items_center()
+                    .gap(12.0)
+                    .px(16.0)
+                    .py(12.0)
+                    .radius(aiden_ui::shape::squircle_radius(RADII.button))
+                    .fill(l.rest)
+                    .hover_fill(l.hover)
+                    .press_fill(l.active)
+                    .focus_fill(l.focus)
+                    .focus_ring(2.0, 2.0, p.focus_ring)
+                    .child(icon(glyph, 20.0).color(p.text2))
+                    .child(
+                        col()
+                            .min_w(0.0)
+                            .child(text(label).font(t.small_strong).color(p.text))
+                            .child(text(hint).font(t.small).color(p.text2).wrap()),
+                    )
+                    .on_press_tx(move |s: &mut H, tx| choose_method(s, Some(m), tx)),
+            );
+        }
+        let mut advanced_body = col().gap(8.0).px(16.0).py(12.0);
+        if show_endpoints {
+            advanced_body = advanced_body.child(choice_button(
+                "custom",
+                "Custom endpoint",
+                |s: &mut H, tx| dialogs::open_custom_editor(s, None, tx),
+                p,
+                t,
+            ));
+        }
+        advanced_body = advanced_body.child(
+            Button::new(method_key(ChooserMethod::Other), "Other setup methods")
+                .on_press(|s: &mut H, tx| choose_method(s, Some(ChooserMethod::Other), tx))
+                .build(p, t),
+        );
+        let advanced = settings_disclosure(
+            "chooser-advanced",
+            "Advanced connection",
+            Some("Custom endpoints, Tailscale servers, and other setup methods"),
+            None,
+            ui.advanced_open,
+            advanced_body,
+            |s: &mut H| {
+                let c = &mut s.providers_ui_mut().chooser;
+                c.advanced_open = !c.advanced_open;
+            },
+            Chrome::Default,
+            p,
+            t,
+        );
+        return col().key("provider-chooser").min_w(0.0).gap(12.0).child(methods).child(advanced.mb(0.0));
+    };
+    let heading = match method {
+        ChooserMethod::OAuth => "Choose your account",
+        ChooserMethod::ApiKey => "Who issued your key?",
+        ChooserMethod::Local => "Which app runs your model?",
+        ChooserMethod::Other => "Other setup methods",
+    };
+    let head = row()
+        .items_center()
+        .gap(8.0)
+        .child(
+            Button::new("chooser-back", "Connection methods")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&aiden_icons::lucide::CHEVRON_LEFT)
+                .on_press(|s: &mut H, tx| choose_method(s, None, tx))
+                .build(p, t),
+        )
+        .child(
+            text(heading)
+                .key("chooser-heading")
+                .role("heading")
+                .level(3)
+                .focusable(true)
+                .tab_index(-1)
+                .font(t.small_strong)
+                .color(p.text),
+        );
+    let mut grid = col().gap(8.0);
+    let choices = method_choices(providers, method);
+    if method == ChooserMethod::Local {
+        for runtime in [Runtime::LmStudio, Runtime::Ollama] {
+            let id = if runtime == Runtime::LmStudio { "lmstudio" } else { "ollama" };
+            grid = grid.child(choice_button(
+                id,
+                runtime.label(),
+                move |s: &mut H, tx| dialogs::open_local(s, runtime, tx),
+                p,
+                t,
+            ));
+        }
+    } else {
+        for provider in &choices {
+            let label = if method == ChooserMethod::OAuth && provider.id == "openai" {
+                "ChatGPT"
+            } else {
+                provider.label.as_str()
+            };
+            let (target, method_name) = (
+                provider.clone(),
+                match method {
+                    ChooserMethod::OAuth => Some("oauth"),
+                    ChooserMethod::ApiKey => Some("api_key"),
+                    _ => None,
+                },
+            );
+            grid = grid.child(choice_button(
+                &provider.id,
+                label,
+                move |s: &mut H, tx| dialogs::choose_builtin(s, &target, method_name, tx),
+                p,
+                t,
+            ));
+        }
+    }
+    let mut body = col().key("provider-chooser").min_w(0.0).gap(12.0).child(head).child(grid);
+    if method != ChooserMethod::Local && method != ChooserMethod::OAuth && choices.is_empty() {
+        body = body.child(text("No providers offer this setup method.").font(t.small).color(p.text2));
+    }
+    body
+}

@@ -1,0 +1,111 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "RadioChoiceCard: borderless selection cards",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "radiogroup",
+      "name": "Approval policy",
+      "states": [],
+      "children": [
+        {
+          "role": "LabelText",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "Ask before running Recommended Review commands and edits before Aiden applies them.",
+              "states": [
+                "checked"
+              ],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Ask before running",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Recommended",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Review commands and edits before Aiden applies them.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "LabelText",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "Full access Elevated Run workspace commands without pausing for approval.",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Full access",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Elevated",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Run workspace commands without pausing for approval.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "LabelText",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "Managed by organization Unavailable in this profile.",
+              "states": [
+                "disabled"
+              ],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Managed by organization",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Unavailable in this profile.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

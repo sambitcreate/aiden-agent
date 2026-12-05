@@ -1,0 +1,540 @@
+//! port-of: renderer/components/ui-primitives.test.tsx
+
+use aiden_rune_test::Harness;
+use aiden_theme::Scheme;
+use aiden_ui::components::button::Button;
+use aiden_ui::components::command;
+use aiden_ui::components::controls::{self, Choice, ChoiceCard};
+use aiden_ui::components::data::{self, Column};
+use aiden_ui::components::field::{self, Density, Focus, ListSearch, SelectSize};
+use aiden_ui::components::overlay::{self, MenuHandlers, MenuItem, MenuState};
+use aiden_ui::components::settings::{self, Chrome, FIELD_ROW_SHAPE};
+use aiden_ui::components::text::{self, BadgeColor, Ink, Step};
+use aiden_ui::layers::LayerStack;
+use aiden_ui::tooltip::TooltipState;
+use aiden_ui::{Motion, Pal, Type};
+use rune::{El, TextEdit, col};
+
+fn kit() -> (Pal, Type) {
+    (Pal::fallback(Scheme::Light), Type::at(14.0, 12.0))
+}
+
+fn root(children: Vec<El>) -> El {
+    col().items_start().gap(8.0).padding(8.0).children(children)
+}
+
+#[derive(Default)]
+struct Choose {
+    value: String,
+    changes: Vec<String>,
+}
+
+/// ts: Segmented is a labelled single-choice group that follows arrow keys
+#[test]
+fn segmented_is_a_labelled_single_choice_group_that_follows_arrow_keys() {
+    let mut h = Harness::mount(
+        Choose { value: "all".into(), ..Choose::default() },
+        |s: &Choose, _| {
+            let (p, t) = kit();
+            let opts = [Choice::new("all", "All"), Choice::new("active", "Active"), Choice::new("paused", "Paused")];
+            root(vec![controls::segmented(
+                "seg",
+                "Filter tasks",
+                &opts,
+                &s.value,
+                |s: &mut Choose, v: &str| {
+                    s.changes.push(v.to_owned());
+                    s.value = v.to_owned();
+                },
+                &p,
+                &t,
+            )])
+        },
+        (400.0, 200.0),
+        false,
+    );
+    assert!(h.by_role("radiogroup", "Filter tasks").is_some());
+    assert!(h.by_role("radio", "All").is_some());
+    assert_eq!(h.state().value, "all", "All is checked");
+    h.focus("seg-all");
+    h.press("ArrowRight");
+    assert_eq!(
+        h.focused().as_deref().map(|k| k.ends_with("seg-active")),
+        Some(true),
+        "focus moves to Active: {:?}",
+        h.focused()
+    );
+    h.click("seg-paused");
+    assert_eq!(h.state().changes.last().map(String::as_str), Some("paused"));
+    assert_eq!(h.state().value, "paused");
+}
+
+/// ts: Tabs exposes the selected tab and supports Home and End
+#[test]
+fn tabs_exposes_the_selected_tab_and_supports_home_and_end() {
+    let mut h = Harness::mount(
+        Choose { value: "a".into(), ..Choose::default() },
+        |s: &Choose, _| {
+            let (p, t) = kit();
+            let items = [Choice::new("a", "Alpha"), Choice::new("b", "Beta"), Choice::new("c", "Gamma")];
+            root(vec![controls::tabs(
+                "tabs",
+                "Sections",
+                &items,
+                &s.value,
+                |s: &mut Choose, v: &str| s.value = v.to_owned(),
+                &p,
+                &t,
+            )])
+        },
+        (400.0, 200.0),
+        false,
+    );
+    assert!(h.by_role("tab", "Alpha").is_some());
+    assert_eq!(h.state().value, "a");
+    h.focus("tabs-a");
+    h.press("End");
+    assert_eq!(h.focused().as_deref().map(|k| k.ends_with("tabs-c")), Some(true), "End focuses the last tab");
+    h.click("tabs-b");
+    assert_eq!(h.state().value, "b");
+}
+
+/// ts: Checkbox toggles by click and is named by its label
+#[test]
+fn checkbox_toggles_by_click_and_is_named_by_its_label() {
+    let mut h = Harness::mount(
+        false,
+        |on: &bool, _| {
+            let (p, t) = kit();
+            root(vec![controls::checkbox("bill", "Bill annually", *on, false, |s: &mut bool| *s = !*s, &p, &t)])
+        },
+        (300.0, 100.0),
+        false,
+    );
+    assert!(h.by_role("checkbox", "Bill annually").is_some());
+    assert!(!*h.state());
+    h.click("bill");
+    assert!(*h.state());
+}
+
+/// ts: Slider moves by its step from the keyboard and shows its value
+#[test]
+fn slider_moves_by_its_step_from_the_keyboard_and_shows_its_value() {
+    let mut h = Harness::mount(
+        3.0_f64,
+        |v: &f64, _| {
+            let (p, t) = kit();
+            let label = format!("{v} rows");
+            root(vec![controls::slider(
+                "rows",
+                "Rows",
+                *v,
+                (1.0, 5.0, 1.0),
+                Some(&label),
+                false,
+                |s: &mut f64, n| *s = n,
+                &p,
+                &t,
+            )])
+        },
+        (300.0, 100.0),
+        false,
+    );
+    assert!(h.by_role("slider", "Rows").is_some());
+    assert_eq!(*h.state(), 3.0);
+    h.focus("rows");
+    h.press("ArrowRight");
+    assert_eq!(*h.state(), 4.0);
+    assert!(h.by_label("4 rows").is_some());
+}
+
+/// ts: Progress is a named progressbar with its value, or indeterminate
+#[test]
+fn progress_is_a_named_progressbar_with_its_value_or_indeterminate() {
+    let mut h = Harness::mount(
+        Some(42.0_f64),
+        |v: &Option<f64>, _| {
+            let p = kit().0;
+            root(vec![controls::progress(
+                "progress",
+                if v.is_some() { "Update download progress" } else { "Working" },
+                *v,
+                &p,
+            )])
+        },
+        (300.0, 100.0),
+        false,
+    );
+    let bar = h.by_role("progressbar", "Update download progress").expect("progressbar");
+    let indicator = h.by_key("progress-indicator").expect("indicator");
+    assert!((indicator.info.rect[2] - 0.42 * bar.info.rect[2]).abs() < 0.01);
+    assert_eq!(controls::progress_transform(Some(42.0)).as_deref(), Some("scaleX(0.42)"));
+    h.update(|s, _| *s = None);
+    assert!(h.by_role("progressbar", "Working").is_some());
+    assert_eq!(controls::progress_transform(None), None, "indeterminate has no value");
+}
+
+/// ts: Disclosure toggles its content and reports its state
+#[test]
+fn disclosure_toggles_its_content_and_reports_its_state() {
+    let mut h = Harness::mount(
+        false,
+        |open: &bool, _| {
+            let (p, t) = kit();
+            root(vec![data::disclosure(
+                "disc",
+                "Show the code",
+                *open,
+                rune::text("secret body"),
+                |s: &mut bool| *s = !*s,
+                &p,
+                &t,
+            )])
+        },
+        (300.0, 200.0),
+        false,
+    );
+    assert!(h.by_role("button", "Show the code").is_some());
+    assert!(h.by_label("secret body").is_none());
+    h.click("disc");
+    assert!(*h.state());
+    assert!(h.by_label("secret body").is_some());
+}
+
+/// ts: DataTable renders column headers and rows as a real table
+#[test]
+fn data_table_renders_column_headers_and_rows_as_a_real_table() {
+    let h = Harness::mount(
+        (),
+        |_: &(), _| {
+            let (p, t) = kit();
+            let cols = [
+                Column { key: "region".into(), label: "Region".into(), align_end: false },
+                Column { key: "revenue".into(), label: "Revenue".into(), align_end: true },
+            ];
+            let rows = vec![vec!["EMEA".to_owned(), "$2,400".to_owned()], vec!["AMER".to_owned(), "$3,100".to_owned()]];
+            root(vec![data::data_table("Revenue by region", &cols, &rows, &p, &t)])
+        },
+        (400.0, 200.0),
+        false,
+    );
+    assert!(h.by_role("table", "Revenue by region").is_some());
+    let headers: Vec<String> =
+        h.all_by_role("columnheader").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    assert_eq!(headers, ["Region", "Revenue"]);
+    assert_eq!(h.all_by_role("row").len(), 3);
+}
+
+/// ts: Stat and Kbd present their content accessibly
+#[test]
+fn stat_and_kbd_present_their_content_accessibly() {
+    let h = Harness::mount(
+        (),
+        |_: &(), _| {
+            let (p, t) = kit();
+            root(vec![data::stat("Total", "$6,930", Some(0.12), Some("vs Q2"), &p, &t), text::kbd("⌘K", &p, &t)])
+        },
+        (300.0, 200.0),
+        false,
+    );
+    assert!(h.by_label("$6,930").is_some());
+    assert!(h.by_label("Total").is_some());
+    assert!(h.elements().iter().any(|e| e.text.as_deref().is_some_and(|s| s.contains("12%"))));
+    assert!(h.by_role("code", "⌘K").is_some(), "Kbd is a keycap (KBD)");
+}
+
+#[derive(Default)]
+struct Composed {
+    layers: LayerStack,
+    menu: MenuState,
+    picked: bool,
+    name: TextEdit,
+    notes: TextEdit,
+    notifications: bool,
+    command: command::CommandState,
+}
+
+/// ts: shared UI primitives attach direct React 19 refs and compose Radix asChild triggers
+#[test]
+fn shared_ui_primitives_attach_direct_react_19_refs_and_compose_radix_as_child_triggers() {
+    let state = Composed { name: TextEdit::new("Ada"), notes: TextEdit::new("Hello"), ..Composed::default() };
+    let mut h = Harness::mount(
+        state,
+        |s: &Composed, _| {
+            let (p, t) = kit();
+            let mut kids = vec![
+                Button::<Composed>::new("plain", "Plain action").build(&p, &t),
+                Button::<Composed>::new("slotted", "Slotted link").as_link().build(&p, &t),
+                overlay::menu_trigger(
+                    Button::<Composed>::new("trigger", "Menu trigger")
+                        .on_press(|s: &mut Composed, _| {
+                            let open = !s.menu.open;
+                            s.menu.set_open(&mut s.layers, open, false);
+                        })
+                        .build(&p, &t),
+                    s.menu.open,
+                ),
+                text::label("name-label", "Name", &p, &t),
+                field::input(
+                    "name",
+                    "Name",
+                    &s.name,
+                    |s: &mut Composed| &mut s.name,
+                    "",
+                    (false, false),
+                    Focus { focused: false, set: |_, _| {} },
+                    &p,
+                    &t,
+                ),
+                field::textarea(
+                    "notes",
+                    "Notes",
+                    &s.notes,
+                    |s: &mut Composed| &mut s.notes,
+                    "",
+                    (false, false),
+                    Density::Default,
+                    Focus { focused: false, set: |_, _| {} },
+                    &p,
+                    &t,
+                ),
+                text::separator(&p),
+                controls::switch(
+                    "notifications",
+                    "Notifications",
+                    s.notifications,
+                    |s: &mut Composed| s.notifications = !s.notifications,
+                    &p,
+                ),
+                field::select_trigger(
+                    "choice",
+                    "Choice",
+                    "One",
+                    false,
+                    (SelectSize::Default, false),
+                    |_: &mut Composed| {},
+                    &p,
+                    &t,
+                ),
+                command::command_input(
+                    "command",
+                    "Search commands",
+                    &s.command,
+                    |s: &mut Composed| &mut s.command,
+                    &p,
+                    &t,
+                ),
+            ];
+            if s.menu.open {
+                kids.push(overlay::menu(
+                    "menu",
+                    "trigger",
+                    &[MenuItem::new("first", "First item").into()],
+                    s.menu.highlighted,
+                    MenuHandlers {
+                        select: std::rc::Rc::new(|s: &mut Composed, id: &str, _tx: &mut rune::Tx| {
+                            if id == "first" {
+                                s.picked = true;
+                            }
+                            s.menu.set_open(&mut s.layers, false, false);
+                        }),
+                        highlight: std::rc::Rc::new(|s: &mut Composed, row| s.menu.hover(row)),
+                        dismiss: Box::new(|s: &mut Composed, _tx: &mut rune::Tx| {
+                            s.menu.set_open(&mut s.layers, false, false)
+                        }),
+                    },
+                    &Motion::new(false),
+                    &p,
+                    &t,
+                ));
+            }
+            root(kids)
+        },
+        (500.0, 700.0),
+        false,
+    );
+    assert!(h.by_role("button", "Plain action").is_some());
+    assert!(h.by_role("link", "Slotted link").is_some(), "the slotted link keeps the button chrome");
+    assert!(h.by_role("button", "Menu trigger").is_some());
+    h.click("trigger");
+    assert!(h.state().menu.open);
+    assert!(h.by_role("menuitem", "First item").is_some());
+    h.click("menu-first");
+    assert!(h.state().picked);
+
+    assert!(h.by_role("label", "Name").is_some());
+    assert!(h.by_role("textbox", "Name").is_some());
+    assert!(h.by_role("textbox", "Notes").is_some());
+    assert!(!h.all_by_role("separator").is_empty(), "a horizontal separator");
+    assert!(h.by_role("switch", "Notifications").is_some());
+    assert!(h.by_role("combobox", "Choice").is_some());
+    assert!(h.by_role("combobox", "Search commands").is_some());
+}
+
+/// ts: RadioChoiceCard selects its RadioGroup option when the card label is clicked and forwards ref
+#[test]
+fn radio_choice_card_selects_its_radio_group_option_when_the_card_label_is_clicked_and_forwards_ref() {
+    let mut h = Harness::mount(
+        Choose { value: "ask".into(), ..Choose::default() },
+        |s: &Choose, _| {
+            let (p, t) = kit();
+            let cards = [
+                ChoiceCard {
+                    value: "ask".into(),
+                    title: "Ask first".into(),
+                    description: "Confirm before running commands.".into(),
+                    badge: Some(("Default".into(), BadgeColor::Blue)),
+                },
+                ChoiceCard {
+                    value: "auto".into(),
+                    title: "Auto-approve".into(),
+                    description: "Run workspace actions automatically.".into(),
+                    badge: None,
+                },
+            ];
+            root(vec![controls::radio_cards(
+                "approval",
+                "Approval mode",
+                &cards,
+                &s.value,
+                |s: &mut Choose, v: &str| {
+                    s.changes.push(v.to_owned());
+                    s.value = v.to_owned();
+                },
+                &p,
+                &t,
+            )])
+        },
+        (500.0, 300.0),
+        false,
+    );
+    assert_eq!(h.all_by_role("radio").len(), 2);
+    assert_eq!(h.state().value, "ask");
+    let label = h.by_label("Auto-approve").expect("card text");
+    h.click_node(&label);
+    assert_eq!(h.state().changes.last().map(String::as_str), Some("auto"));
+    assert_eq!(h.state().value, "auto");
+}
+
+/// ts: FieldRowButton renders a flush clickable row inside FieldSet and fires onClick
+#[test]
+fn field_row_button_renders_a_flush_clickable_row_inside_field_set_and_fires_on_click() {
+    let mut h = Harness::mount(
+        0_u32,
+        |_: &u32, _| {
+            let (p, t) = kit();
+            let row = settings::field_row_button(
+                "digest",
+                None,
+                "Morning digest",
+                Some("Every weekday at 9:00 AM"),
+                Some((text::badge("Active", BadgeColor::Green, true, &p, &t), "Active")),
+                |s: &mut u32| *s += 1,
+                &p,
+                &t,
+            );
+            root(vec![settings::field_set("routines", "Routines", None, vec![row], Chrome::Default, &p, &t)])
+        },
+        (500.0, 300.0),
+        false,
+    );
+    let row = h
+        .all_by_role("button")
+        .into_iter()
+        .find(|n| n.name().is_some_and(|s| s.contains("Morning digest")))
+        .expect("row");
+    assert_eq!(FIELD_ROW_SHAPE, "flush");
+    assert_eq!(row.info.radius, 0.0, "flush");
+    h.click("digest");
+    assert_eq!(*h.state(), 1);
+}
+
+#[derive(Default)]
+struct Search {
+    edit: TextEdit,
+    focused: bool,
+}
+
+/// ts: ListSearchField updates value, clears, and returns focus to the input
+#[test]
+fn list_search_field_updates_value_clears_and_returns_focus_to_the_input() {
+    let mut h = Harness::mount(
+        Search::default(),
+        |s: &Search, _| {
+            let (p, t) = kit();
+            root(vec![
+                ListSearch {
+                    key: "skills",
+                    noun: "skills",
+                    edit: &s.edit,
+                    access: |s: &mut Search| &mut s.edit,
+                    full_width: true,
+                    clearable: true,
+                    clear_label: Some("Clear skill search"),
+                    placeholder: None,
+                    aria_label: None,
+                    focus: Focus { focused: s.focused, set: |s: &mut Search, on| s.focused = on },
+                }
+                .build(&p, &t),
+            ])
+        },
+        (400.0, 100.0),
+        false,
+    );
+    assert!(h.by_role("searchbox", "Search skills").is_some());
+    assert!(h.by_role("button", "Clear skill search").is_none());
+    h.focus("skills-input");
+    h.type_text("review");
+    assert_eq!(h.state().edit.text, "review");
+    assert!(h.by_role("button", "Clear skill search").is_some());
+    h.focus("skills-clear");
+    assert_eq!(h.focused().as_deref().map(|k| k.ends_with("skills-clear")), Some(true));
+    h.click("skills-clear");
+    assert_eq!(h.state().edit.text, "");
+    assert!(h.by_role("button", "Clear skill search").is_none());
+    assert_eq!(
+        h.focused().as_deref().map(|k| k.ends_with("skills-input")),
+        Some(true),
+        "focus returns to the input: {:?}",
+        h.focused()
+    );
+}
+
+/// ts: Badge compact size, Status error, Text scale variants, and Tooltip content render cleanly
+#[test]
+fn badge_compact_size_status_error_text_scale_variants_and_tooltip_content_render_cleanly() {
+    let mut h = Harness::mount(
+        TooltipState::default(),
+        |tip: &TooltipState, _| {
+            let (p, t) = kit();
+            let mut kids = vec![
+                text::heading("Section", 2, Step::Heading2, &p, &t),
+                text::heading("Subsection", 3, Step::LargeStrong, &p, &t),
+                text::styled("Alert", Step::Mini, Ink::Red, &p, &t),
+                text::badge("Needs you", BadgeColor::Warning, true, &p, &t),
+                text::status("Offline", true, &p, &t),
+                Button::<TooltipState>::new("run", "Run")
+                    .size(aiden_ui::components::button::Size::Small)
+                    .build(&p, &t)
+                    .on_focus_change(|s: &mut TooltipState, on: bool, _tx: &mut rune::Tx| {
+                        if on {
+                            s.focus(false);
+                        }
+                    }),
+            ];
+            if tip.is_open() {
+                kids.push(overlay::tooltip("tooltip-content", "run", "Shortcut hint", &p, &t));
+            }
+            root(kids)
+        },
+        (400.0, 300.0),
+        false,
+    );
+    assert!(h.by_role("heading", "Section").is_some());
+    assert!(h.by_role("heading", "Subsection").is_some());
+    assert!(h.by_label("Needs you").is_some());
+    assert!(h.by_label("Offline").is_some());
+    h.focus("run");
+    let tip = h.by_role("tooltip", "Shortcut hint").expect("tooltip");
+    assert_eq!(tip.key(), "tooltip-content");
+}

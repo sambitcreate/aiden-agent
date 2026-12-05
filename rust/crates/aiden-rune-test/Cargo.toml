@@ -1,0 +1,21 @@
+[package]
+name = "aiden-rune-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Rune test harness: mount, query by role/name, input, `tree()`, `snap()` and goldens (`assert_tree`, `assert_rects`, `assert_pixels`). Dev-only."
+
+[dependencies]
+rune.workspace = true
+rune-core.workspace = true
+aiden-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

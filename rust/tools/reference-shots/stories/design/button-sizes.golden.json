@@ -1,0 +1,19 @@
+{
+  "story": "button-sizes",
+  "rune": {
+    "story": "button-sizes"
+  },
+  "case": {
+    "title": "Sizes, icon-only, link, joined squircle group"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

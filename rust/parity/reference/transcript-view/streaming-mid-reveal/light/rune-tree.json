@@ -1,0 +1,28 @@
+[
+  {
+    "role": "log"
+  },
+  {
+    "role": "text",
+    "name": "Explain the follow behaviour."
+  },
+  {
+    "role": "button",
+    "name": "Copy message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "text",
+    "name": "The transcript follows the newest line while a reply streams."
+  },
+  {
+    "role": "text",
+    "name": "Scrolling up stops following until you come back near the end, and the jump"
+  }
+]

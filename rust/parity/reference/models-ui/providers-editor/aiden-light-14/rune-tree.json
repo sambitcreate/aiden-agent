@@ -1,0 +1,93 @@
+[
+  {
+    "role": "dialog",
+    "name": "Configure Custom Provider"
+  },
+  {
+    "role": "heading",
+    "name": "Configure Custom Provider"
+  },
+  {
+    "role": "text",
+    "name": "Set the connection details and models for this custom endpoint."
+  },
+  {
+    "role": "group",
+    "name": "Connection"
+  },
+  {
+    "role": "text",
+    "name": "Connection"
+  },
+  {
+    "role": "text",
+    "name": "Name"
+  },
+  {
+    "role": "textbox",
+    "name": "Name",
+    "focused": true
+  },
+  {
+    "role": "text",
+    "name": "Base URL"
+  },
+  {
+    "role": "textbox",
+    "name": "Base URL"
+  },
+  {
+    "role": "text",
+    "name": "Base address of an OpenAI- or Anthropic-compatible API."
+  },
+  {
+    "role": "text",
+    "name": "Authentication"
+  },
+  {
+    "role": "combobox",
+    "name": "Authentication"
+  },
+  {
+    "role": "text",
+    "name": "No authentication"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "The server accepts requests without a key."
+  },
+  {
+    "role": "button",
+    "name": "Discover models"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Discover models"
+  },
+  {
+    "role": "text",
+    "name": "No models loaded. Discover models after entering a valid endpoint."
+  },
+  {
+    "role": "button",
+    "name": "Cancel"
+  },
+  {
+    "role": "text",
+    "name": "Cancel"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  }
+]

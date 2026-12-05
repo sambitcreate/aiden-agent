@@ -1,0 +1,117 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/approvals-tools/approvals.mjs",
+    "tsCommit": "bdb4b26c6",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures approvals-tools`."
+  },
+  "cases": {
+    "empty object": {
+      "input": {},
+      "file": "{\n  \"version\": 2,\n  \"rules\": []\n}\n"
+    },
+    "not an object": {
+      "input": [
+        1,
+        2
+      ],
+      "file": "{\n  \"version\": 2,\n  \"rules\": []\n}\n"
+    },
+    "v1 rules only": {
+      "input": {
+        "rules": [
+          {
+            "id": "a1",
+            "toolName": "run_command",
+            "pattern": " npm test ",
+            "workspaceId": "w1",
+            "workspaceIdentity": {
+              "lexical": "/workspace",
+              "canonical": "/workspace",
+              "device": "1",
+              "inode": "2",
+              "birthtime": "3"
+            },
+            "createdAt": "2026-11-01T00:00:00Z"
+          }
+        ]
+      },
+      "file": "{\n  \"version\": 2,\n  \"rules\": []\n}\n"
+    },
+    "unknown tool dropped": {
+      "input": {
+        "rules": [
+          {
+            "id": "a1",
+            "toolName": "rm",
+            "pattern": "x",
+            "workspaceId": "w1",
+            "workspaceIdentity": {
+              "lexical": "/workspace",
+              "canonical": "/workspace",
+              "device": "1",
+              "inode": "2",
+              "birthtime": "3"
+            },
+            "createdAt": "2026-11-01T00:00:00.000Z"
+          }
+        ]
+      },
+      "file": "{\n  \"version\": 2,\n  \"rules\": []\n}\n"
+    },
+    "missing identity dropped": {
+      "input": {
+        "rules": [
+          {
+            "id": "a1",
+            "toolName": "run_command",
+            "pattern": "ls",
+            "workspaceId": "w1",
+            "createdAt": "2026-11-01T00:00:00.000Z"
+          }
+        ]
+      },
+      "file": "{\n  \"version\": 2,\n  \"rules\": []\n}\n"
+    },
+    "bot rules kept": {
+      "input": {
+        "rules": [],
+        "botRules": [
+          {
+            "id": "b1",
+            "botId": "bot-1",
+            "target": {
+              "kind": "connection",
+              "serverId": "gmail",
+              "tool": "send_email"
+            },
+            "label": "Send",
+            "createdAt": "2026-11-02T00:00:00.000Z",
+            "uses": 2,
+            "lastUsedAt": "2026-11-03T00:00:00.000Z"
+          }
+        ]
+      },
+      "file": "{\n  \"version\": 2,\n  \"rules\": [],\n  \"botGrantOperationsUnreadable\": true,\n  \"botGrantOperationsEvidence\": {\n    \"rules\": [],\n    \"botRules\": [\n      {\n        \"id\": \"b1\",\n        \"botId\": \"bot-1\",\n        \"target\": {\n          \"kind\": \"connection\",\n          \"serverId\": \"gmail\",\n          \"tool\": \"send_email\"\n        },\n        \"label\": \"Send\",\n        \"createdAt\": \"2026-11-02T00:00:00.000Z\",\n        \"uses\": 2,\n        \"lastUsedAt\": \"2026-11-03T00:00:00.000Z\"\n      }\n    ]\n  }\n}\n"
+    },
+    "receipts not an array quarantine": {
+      "input": {
+        "rules": [],
+        "botRules": [],
+        "botGrantOperations": "nope"
+      },
+      "file": "{\n  \"version\": 2,\n  \"rules\": [],\n  \"botGrantOperationsUnreadable\": true,\n  \"botGrantOperationsEvidence\": {\n    \"rules\": [],\n    \"botRules\": [],\n    \"botGrantOperations\": \"nope\"\n  }\n}\n"
+    },
+    "receipts malformed entry quarantine": {
+      "input": {
+        "rules": [],
+        "botGrantOperations": [
+          {
+            "operationId": "op-1"
+          }
+        ]
+      },
+      "file": "{\n  \"version\": 2,\n  \"rules\": [],\n  \"botGrantOperationsUnreadable\": true,\n  \"botGrantOperationsEvidence\": {\n    \"rules\": [],\n    \"botGrantOperations\": [\n      {\n        \"operationId\": \"op-1\"\n      }\n    ]\n  }\n}\n"
+    }
+  }
+}

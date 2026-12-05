@@ -1,0 +1,29 @@
+[
+  {
+    "role": "text",
+    "name": "Input: empty, filled, disabled, invalid"
+  },
+  {
+    "role": "label",
+    "name": "Empty"
+  },
+  {
+    "role": "textbox",
+    "name": "Empty"
+  },
+  {
+    "role": "textbox",
+    "name": "Filled"
+  },
+  {
+    "role": "textbox",
+    "name": "Disabled",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "textbox",
+    "name": "Invalid"
+  }
+]

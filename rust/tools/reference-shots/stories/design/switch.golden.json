@@ -1,0 +1,23 @@
+{
+  "story": "switch",
+  "rune": {
+    "story": "switch"
+  },
+  "case": {
+    "title": "Switch: off, on, disabled"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    },
+    "switch-on": {
+      "selector": "[role=switch][aria-checked=true]",
+      "rune": "switch-on"
+    }
+  }
+}

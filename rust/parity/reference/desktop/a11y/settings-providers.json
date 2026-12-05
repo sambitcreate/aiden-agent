@@ -1,0 +1,181 @@
+[
+  {
+    "role": "button",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "All settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search settings"
+  },
+  {
+    "role": "navigation",
+    "name": "Settings"
+  },
+  {
+    "role": "text",
+    "name": "Models & Context"
+  },
+  {
+    "role": "button",
+    "name": "Providers"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Providers"
+  },
+  {
+    "role": "text",
+    "name": "Autonomy & Devices"
+  },
+  {
+    "role": "button",
+    "name": "Approvals"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Approvals"
+  },
+  {
+    "role": "text",
+    "name": "App"
+  },
+  {
+    "role": "button",
+    "name": "Appearance"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Appearance"
+  },
+  {
+    "role": "button",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "button",
+    "name": "About"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "About"
+  },
+  {
+    "role": "separator",
+    "name": "Resize sidebar"
+  },
+  {
+    "role": "group",
+    "name": "Settings"
+  },
+  {
+    "role": "heading",
+    "name": "Providers"
+  },
+  {
+    "role": "button",
+    "name": "About provider connections"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Choose which AI services Aiden can use for chat."
+  },
+  {
+    "role": "heading",
+    "name": "Your connections"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "LM Studio (local)"
+  },
+  {
+    "role": "text",
+    "name": "No key needed"
+  },
+  {
+    "role": "text",
+    "name": "aiden-e2e-vision"
+  },
+  {
+    "role": "button",
+    "name": "Manage"
+  },
+  {
+    "role": "text",
+    "name": "Manage"
+  },
+  {
+    "role": "button",
+    "name": "Remove LM Studio (local)"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Connect another AI"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Connect another AI"
+  },
+  {
+    "role": "button",
+    "name": "Advanced Custom endpoints, chat titles, and model catalogs"
+  },
+  {
+    "role": "text",
+    "name": "Advanced"
+  },
+  {
+    "role": "text",
+    "name": "Custom endpoints, chat titles, and model catalogs"
+  },
+  {
+    "role": "icon"
+  }
+]

@@ -1,0 +1,12 @@
+// Reference story: the thinking control at rest (rust/features/models/tests/golden `thinking-collapsed`).
+import * as React from "react";
+import { ThinkingControl } from "../../../../../renderer/components/thinking-control";
+
+export default function Story() {
+  const [level, setLevel] = React.useState("medium");
+  return (
+    <div data-reference-story className="flex h-[220px] w-[240px] items-end bg-background p-10">
+      <ThinkingControl level={level} levels={["off", "low", "medium", "high"]} providerLabel="Acme Cloud" onChange={setLevel} />
+    </div>
+  );
+}

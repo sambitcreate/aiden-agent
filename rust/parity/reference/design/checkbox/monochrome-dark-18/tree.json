@@ -1,0 +1,75 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Checkbox: off, on, disabled",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "checkbox",
+      "name": "Unchecked",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "LabelText",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Unchecked",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "checkbox",
+      "name": "Toggle me",
+      "states": [
+        "checked"
+      ],
+      "children": []
+    },
+    {
+      "role": "LabelText",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Toggle me",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "checkbox",
+      "name": "Disabled",
+      "states": [
+        "checked",
+        "disabled"
+      ],
+      "children": []
+    },
+    {
+      "role": "LabelText",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Disabled",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

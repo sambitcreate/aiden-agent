@@ -1,0 +1,79 @@
+[
+  {
+    "role": "text",
+    "name": "Segmented, Tabs"
+  },
+  {
+    "role": "radiogroup",
+    "name": "Filter"
+  },
+  {
+    "role": "radio",
+    "name": "All",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "All"
+  },
+  {
+    "role": "radio",
+    "name": "Active"
+  },
+  {
+    "role": "text",
+    "name": "Active"
+  },
+  {
+    "role": "radio",
+    "name": "Paused"
+  },
+  {
+    "role": "text",
+    "name": "Paused"
+  },
+  {
+    "role": "radiogroup",
+    "name": "Disabled filter",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "radio",
+    "name": "Disabled",
+    "states": [
+      "checked",
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "tablist",
+    "name": "Sections"
+  },
+  {
+    "role": "tab",
+    "name": "General",
+    "states": [
+      "selected"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "General"
+  },
+  {
+    "role": "tab",
+    "name": "Advanced"
+  },
+  {
+    "role": "text",
+    "name": "Advanced"
+  }
+]

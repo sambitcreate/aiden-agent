@@ -1,0 +1,111 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Sizes, icon-only, link, joined squircle group",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Small",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Small",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Medium",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Medium",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Large",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Large",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Add",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Notifications",
+      "states": [
+        "pressed"
+      ],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Press feedback",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Press feedback",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "link",
+      "name": "Button link",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Button link",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Allow once",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Allow once",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "More allow scopes",
+      "states": [],
+      "children": []
+    }
+  ]
+}

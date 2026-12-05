@@ -1,0 +1,19 @@
+{
+  "story": "tooltip-hint-hovercard",
+  "rune": {
+    "story": "tooltip-hint-hovercard"
+  },
+  "case": {
+    "title": "Tooltip, InfoHint, HoverCard"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

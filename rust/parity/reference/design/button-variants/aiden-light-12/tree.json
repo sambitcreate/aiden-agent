@@ -1,0 +1,463 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Variants: rest, disabled, loading",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "filled",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Saving…",
+      "states": [
+        "busy=1",
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Saving…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "muted",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Saving…",
+      "states": [
+        "busy=1",
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Saving…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "transparent",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Saving…",
+      "states": [
+        "busy=1",
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Saving…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "glass",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Saving…",
+      "states": [
+        "busy=1",
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Saving…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "toolbar",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Saving…",
+      "states": [
+        "busy=1",
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Saving…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "bar",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Saving…",
+      "states": [
+        "busy=1",
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Saving…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "glassAccent",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Saving…",
+      "states": [
+        "busy=1",
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Saving…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "accent",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Saving…",
+      "states": [
+        "busy=1",
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Saving…",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "destructive",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Save",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Save",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Saving…",
+      "states": [
+        "busy=1",
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Saving…",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+[package]
+name = "aiden-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Provider registry, custom endpoints, discovery, auth coordinator, runtime resolution, the pi.dev overlay, the manual models.dev refresh and failure classification."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-fs.workspace = true
+aiden-provider-prefs.workspace = true
+aiden-shared.workspace = true
+aiden-net-trust.workspace = true
+indexmap.workspace = true
+ureq.workspace = true
+url.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+
+[lints]
+workspace = true

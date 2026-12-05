@@ -1,0 +1,143 @@
+//! Tree, rect and pixel goldens (nextest `binary(golden)`, `cargo xtask test --profile golden`).
+//!
+//! Every `--scene` renders full screen (1280x800) in light and dark on the real app, hosted by
+//! `aiden-e2e` over a seeded LM Studio profile with the fake provider and a fixed clock.
+//! - The accessibility tree is checked against the Rust-owned `rune-tree.json` under
+//!   `rust/parity/reference/desktop/<scene>/<variant>/`. `AIDEN_BLESS_GOLDENS=1` writes a missing one.
+//! - The tree goldens are Rust-blessed regression goldens, not a UX parity signal: parity comes
+//!   from `reference.png` captured from the React app. No scene has one yet (the full-window
+//!   React stories and `reference-shots` story capture are owed), so every scene is listed in
+//!   [`PIXEL_REFERENCE_PENDING`]. A listed scene must still lack its reference (capturing one
+//!   fails here until the scene is unlisted, which turns its pixel comparison on); an unlisted
+//!   scene without a reference fails instead of passing silently.
+//! - `AIDEN_SNAP_DIR` also writes each render there as `w3-desktop-<scene>-<light|dark>.png`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing goldens")]
+
+use aiden_e2e::{AppHarness, Options};
+use aiden_rune_test::golden::{assert_pixels, assert_tree, reference_dir};
+
+const SHARD: &str = "desktop";
+
+/// Scenes whose React `reference.png` is not captured yet, so their pixels are unchecked.
+const PIXEL_REFERENCE_PENDING: &[&str] = &[
+    "first-launch",
+    "chat-history",
+    "streaming",
+    "approval-pending",
+    "workspace-picker",
+    "settings-appearance",
+    "onboarding",
+];
+
+/// Fails an unlisted scene with no `reference.png`, and a listed one that has gained it.
+#[track_caller]
+fn check_reference_status(scene: &str, dir: &std::path::Path) {
+    if !aiden_rune_test::pixel_goldens_enabled("pixel") {
+        return;
+    }
+    let captured = dir.join("reference.png").exists();
+    let pending = PIXEL_REFERENCE_PENDING.contains(&scene);
+    assert!(
+        captured || pending,
+        "{}/reference.png is missing: capture it from the React app with rust/tools/reference-shots \
+         (stories/desktop) or list {scene} in PIXEL_REFERENCE_PENDING",
+        dir.display()
+    );
+    assert!(
+        !(captured && pending),
+        "{scene} now has a React reference.png: remove it from PIXEL_REFERENCE_PENDING so its pixels are compared"
+    );
+    if pending {
+        println!("aiden-desktop golden: {scene} pixel parity is pending (no React reference.png yet)");
+    }
+}
+
+/// The scene's readiness predicate: Settings → Appearance has its config (the page is busy,
+/// inert and at 0.72 opacity until then).
+fn ready(scene: &str, app: &AppHarness) -> bool {
+    match scene {
+        "settings-appearance" => aiden_feature_settings::host::SettingsHost::appearance_config(app.state()).is_some(),
+        _ => true,
+    }
+}
+
+fn variant(dark: bool) -> &'static str {
+    if dark { "aiden-dark-14-1280x800" } else { "aiden-light-14-1280x800" }
+}
+
+fn render(scene: &str) {
+    let (_, apply) = aiden_desktop::scenes::SCENES
+        .iter()
+        .find(|(name, _)| *name == scene)
+        .unwrap_or_else(|| panic!("no scene {scene}"));
+    let env = aiden_core::EnvSnapshot::capture(["AIDEN_BLESS_GOLDENS", "AIDEN_SNAP_DIR"]);
+    for dark in [false, true] {
+        let mut app = AppHarness::launch(Options { dark, ..Options::default() });
+        app.h.update(|s, _| apply(s));
+        for _ in 0..8 {
+            app.pump();
+        }
+        // A scene is captured hydrated, never in its loading state.
+        app.wait_until(&format!("{scene} is ready"), |a| ready(scene, a));
+        app.h.settle();
+        assert!(ready(scene, &app), "{scene} is not ready at capture");
+
+        let dir = reference_dir(SHARD, scene, variant(dark));
+        let tree = app.h.tree();
+        let stored = dir.join("rune-tree.json");
+        let expected = match std::fs::read_to_string(&stored).ok().and_then(|s| serde_json::from_str(&s).ok()) {
+            Some(v) => v,
+            None if env.get("AIDEN_BLESS_GOLDENS").is_some() => {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(&stored, format!("{}\n", serde_json::to_string_pretty(&tree).unwrap())).unwrap();
+                tree.clone()
+            }
+            None => panic!("{} is missing; run with AIDEN_BLESS_GOLDENS=1 to write it", stored.display()),
+        };
+        assert_tree(&tree, &dir, &expected);
+        if let Some(snap) = app.h.snap() {
+            if let Some(out) = env.get("AIDEN_SNAP_DIR") {
+                let theme = if dark { "dark" } else { "light" };
+                snap.write_png(&std::path::Path::new(out).join(format!("w3-desktop-{scene}-{theme}.png"))).unwrap();
+            }
+            check_reference_status(scene, &dir);
+            assert_pixels(&snap, &dir, None);
+        }
+    }
+}
+
+#[test]
+fn first_launch() {
+    render("first-launch");
+}
+
+#[test]
+fn chat_history() {
+    render("chat-history");
+}
+
+#[test]
+fn streaming() {
+    render("streaming");
+}
+
+#[test]
+fn approval_pending() {
+    render("approval-pending");
+}
+
+#[test]
+fn workspace_picker() {
+    render("workspace-picker");
+}
+
+#[test]
+fn settings_appearance() {
+    render("settings-appearance");
+}
+
+#[test]
+fn onboarding() {
+    render("onboarding");
+}

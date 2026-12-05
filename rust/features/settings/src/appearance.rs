@@ -1,0 +1,954 @@
+//! Settings → Appearance (`appearance-settings.tsx`, `styles.css:2135-2480`): the theme mode
+//! cards, the ten theme tiles, Current theme, the Chat group, Chat width and Sidebar.
+//!
+//! Every edit applies at once (`preview_appearance`) and saves after 220 ms of quiet; a failed
+//! save shows the banner with Retry. Mode changes run one at a time through the native theme
+//! source: the radios never disable while one is pending, the newest choice wins, and a refused
+//! mode puts the previous one back with a toast. Links, Inline visuals, Quick Chat, the Linux
+//! Window group (D23) and the Inbox view are not in v0.1.
+
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use aiden_theme::generated::RADII;
+use aiden_theme::{
+    AppearanceConfig, AppearanceMode, BusySend, ChatWidth, CollapseTiming, PRESETS, PresetId, Scheme, ThemeSelection,
+    WorkDetails, effective_scheme, preset_variant, resolve_theme_tokens,
+};
+use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::controls;
+use aiden_ui::components::field::{SelectSize, select_trigger};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
+use aiden_ui::components::settings::{Chrome, FieldLayout, field_set};
+use aiden_ui::pal::to_color;
+use aiden_ui::{FocusExt, Pal};
+use rune::{El, Tx, col, el, icon, row, text};
+
+use crate::Look;
+use crate::host::{OpenSelect, SettingsHost, SidebarView};
+use crate::widgets::SelectValue;
+use crate::widgets::{
+    choice_ink, hex_color, option_key, page_heading, roving, section_heading, srgb_mix, with_shadows,
+};
+
+/// `scheduleSave`'s quiet period.
+pub const SAVE_DEBOUNCE_MS: i64 = 220;
+
+/// Copy, verbatim from `appearance-settings.tsx` and `sidebar-view-picker.tsx`.
+pub mod copy {
+    pub const TITLE: &str = "Appearance";
+    pub const DESCRIPTION: &str =
+        "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.";
+    pub const NOT_SAVED: &str = "Appearance changes are not saved.";
+    pub const RETRY: &str = "Retry";
+    pub const SAVE_FAILED: &str = "Aiden could not save appearance settings.";
+    pub const MODE_FAILED: &str = "Aiden could not change the theme mode.";
+    pub const THEME: &str = "Theme";
+    pub const THEME_MODE: &str = "Theme mode";
+    pub const THEMES: &str = "Themes";
+    pub const CUSTOM: &str = "Custom";
+    pub const CHAT: &str = "Chat";
+    pub const WORK_DETAILS: &str = "Work details";
+    pub const WORK_DETAILS_DESCRIPTION: &str = "Choose how much tool activity to show. Verbose keeps it open in history. Thinking always stays one line until you open it.";
+    pub const COLLAPSE: &str = "When to collapse work details";
+    pub const COLLAPSE_DESCRIPTION: &str = "Choose when to automatically collapse work previews. Verbose keeps them open; manual choices always take priority.";
+    pub const TOOL_ACTIVITY: &str = "Show tool activity";
+    pub const TOOL_ACTIVITY_DESCRIPTION: &str = "In Bot chats on this computer, show the steps a Bot takes while it works. They fold to one line when it finishes.";
+    pub const BUSY_SEND: &str = "Send behavior while busy";
+    pub const BUSY_SEND_DESCRIPTION: &str = "Enter and the Send button use this default while a response runs. Cmd/Ctrl+Enter uses the other action. Steer accepts text only.";
+    pub const CONTEXT_USAGE: &str = "Show context usage in composer";
+    pub const CONTEXT_USAGE_DESCRIPTION: &str =
+        "Show the token meter beside your message. Context details remain available in the workspace panel.";
+    pub const CHAT_WIDTH: &str = "Chat width";
+    pub const CHAT_WIDTH_DESCRIPTION: &str = "Sets how wide messages and the composer can grow in the conversation.";
+    pub const SIDEBAR: &str = "Sidebar";
+    pub const SIDEBAR_DESCRIPTION: &str =
+        "Chooses how the sidebar lists chats. The sidebar\u{2019}s Organize menu switches the same setting.";
+    pub const BY_WORKSPACE: &str = "By workspace";
+    pub const RECENT_ONLY: &str = "Recent only";
+
+    /// `Current theme: <label>`.
+    pub fn current_theme(label: &str) -> String {
+        format!("Current theme: {label}")
+    }
+}
+
+/// Element keys.
+pub const PAGE_KEY: &str = "appearance-page";
+pub const MODE_GROUP_KEY: &str = "appearance-mode";
+pub const THEME_GROUP_KEY: &str = "appearance-theme";
+pub const WIDTH_GROUP_KEY: &str = "appearance-width";
+pub const SIDEBAR_GROUP_KEY: &str = "appearance-sidebar";
+pub const BANNER_KEY: &str = "appearance-status";
+pub const RETRY_KEY: &str = "appearance-retry";
+pub const TOOL_ACTIVITY_KEY: &str = "appearance-tool-activity";
+pub const CONTEXT_USAGE_KEY: &str = "appearance-context-usage";
+pub const WORK_DETAILS_KEY: &str = "appearance-work-details";
+pub const COLLAPSE_KEY: &str = "appearance-collapse";
+pub const BUSY_SEND_KEY: &str = "appearance-busy-send";
+
+/// The swatch key of a theme tile, carrying the scheme it previews (`data-preview-scheme`).
+pub fn tile_swatch_key(preset: PresetId, scheme: Scheme) -> String {
+    format!("appearance-tile-swatch-{}-{}", preset.as_str(), scheme.as_str())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobPhase {
+    /// `setThemeSource(mode)` is running.
+    Setting,
+    /// A superseded job is putting the saved mode back.
+    Restoring,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ModeJob {
+    mode: AppearanceMode,
+    revision: u64,
+    phase: JobPhase,
+}
+
+/// The page's state: the appearance intent counter, the serialized mode jobs, and the
+/// debounced save (`pendingSaveRef`, `saveTimerRef`, `requestedModeRef`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppearanceUi {
+    /// `beginAppearanceIntent()`'s counter.
+    pub revision: u64,
+    /// The mode just chosen, shown at once while the native change runs.
+    pub requested: Option<(AppearanceMode, u64)>,
+    queue: VecDeque<ModeJob>,
+    running: Option<ModeJob>,
+    /// The config waiting to be saved and its revision.
+    pub pending_save: Option<(AppearanceConfig, u64)>,
+    /// When the pending save runs (host clock, ms).
+    pub save_due_ms: Option<i64>,
+    /// The banner's message.
+    pub save_error: Option<String>,
+}
+
+impl AppearanceUi {
+    fn begin(&mut self) -> u64 {
+        self.revision += 1;
+        self.revision
+    }
+}
+
+fn message_or(message: String, fallback: &str) -> String {
+    if message.trim().is_empty() { fallback.to_owned() } else { message }
+}
+
+/// `update(updater)`: applies an edit to every window at once and schedules its save.
+pub fn update<H: SettingsHost>(host: &mut H, edit: impl FnOnce(&mut AppearanceConfig)) {
+    let Some(mut config) = host.appearance_config().cloned() else { return };
+    let revision = host.settings_ui_mut().appearance.begin();
+    edit(&mut config);
+    apply_revision(host, config, revision);
+}
+
+fn apply_revision<H: SettingsHost>(host: &mut H, config: AppearanceConfig, revision: u64) {
+    host.preview_appearance(&config);
+    let due = host.now_ms() + SAVE_DEBOUNCE_MS;
+    let ui = &mut host.settings_ui_mut().appearance;
+    ui.pending_save = Some((config, revision));
+    ui.save_due_ms = Some(due);
+}
+
+/// Runs a save whose quiet period has passed. The app calls it on its tick.
+pub fn tick<H: SettingsHost>(host: &mut H) {
+    let due = host.settings_ui().appearance.save_due_ms;
+    if due.is_some_and(|due| host.now_ms() >= due) {
+        flush(host);
+    }
+}
+
+/// Saves the pending config now (`queueSave`): Retry, and leaving the page with unsaved edits.
+pub fn flush<H: SettingsHost>(host: &mut H) {
+    let ui = &mut host.settings_ui_mut().appearance;
+    ui.save_due_ms = None;
+    let Some((config, revision)) = ui.pending_save.clone() else { return };
+    match host.save_appearance(&config) {
+        Ok(()) => {
+            let ui = &mut host.settings_ui_mut().appearance;
+            if ui.pending_save.as_ref().is_some_and(|(_, r)| *r == revision) {
+                ui.pending_save = None;
+            }
+            ui.save_error = None;
+        }
+        Err(message) => host.settings_ui_mut().appearance.save_error = Some(message_or(message, copy::SAVE_FAILED)),
+    }
+}
+
+/// The banner's Retry.
+pub fn retry<H: SettingsHost>(host: &mut H) {
+    if host.settings_ui().appearance.pending_save.is_none() {
+        return;
+    }
+    host.settings_ui_mut().appearance.save_error = None;
+    flush(host);
+}
+
+/// A native theme-source change is running (the host owes [`theme_source_finished`]).
+pub fn mode_change_running<H: SettingsHost>(host: &H) -> bool {
+    host.settings_ui().appearance.running.is_some()
+}
+
+/// `changeMode`: claims the intent, shows the mode at once and queues the native change.
+pub fn change_mode<H: SettingsHost>(host: &mut H, mode: AppearanceMode) {
+    let Some(config) = host.appearance_config() else { return };
+    let saved = config.mode;
+    let ui = &host.settings_ui().appearance;
+    let shown = ui.requested.map_or(saved, |(m, _)| m);
+    if mode == shown {
+        return;
+    }
+    let ui = &mut host.settings_ui_mut().appearance;
+    let revision = ui.begin();
+    ui.requested = Some((mode, revision));
+    ui.queue.push_back(ModeJob { mode, revision, phase: JobPhase::Setting });
+    start_next(host);
+}
+
+fn start_next<H: SettingsHost>(host: &mut H) {
+    loop {
+        let ui = &mut host.settings_ui_mut().appearance;
+        if ui.running.is_some() {
+            return;
+        }
+        let Some(job) = ui.queue.pop_front() else { return };
+        if job.revision != ui.revision {
+            // Stale when its turn came: it never runs.
+            settle(ui, job.revision);
+            continue;
+        }
+        ui.running = Some(job);
+        host.request_theme_source(job.mode);
+        return;
+    }
+}
+
+fn settle(ui: &mut AppearanceUi, revision: u64) {
+    if ui.requested.is_some_and(|(_, r)| r == revision) {
+        ui.requested = None;
+    }
+}
+
+/// The host's report that the running `setThemeSource` finished (`Err` carries its message).
+pub fn theme_source_finished<H: SettingsHost>(host: &mut H, result: Result<(), String>) {
+    let Some(job) = host.settings_ui_mut().appearance.running.take() else { return };
+    let current = job.revision == host.settings_ui().appearance.revision;
+    match (job.phase, result, current) {
+        (JobPhase::Setting, Ok(()), true) => {
+            if let Some(mut config) = host.appearance_config().cloned() {
+                config.mode = job.mode;
+                apply_revision(host, config, job.revision);
+            }
+        }
+        (JobPhase::Setting, Ok(()), false) => {
+            // Superseded: put the saved mode back before the next job runs.
+            let saved = host.appearance_config().map_or(AppearanceMode::System, |c| c.mode);
+            host.settings_ui_mut().appearance.running =
+                Some(ModeJob { mode: saved, revision: job.revision, phase: JobPhase::Restoring });
+            host.request_theme_source(saved);
+            return;
+        }
+        (JobPhase::Setting, Err(message), true) => host.toast_error(&message_or(message, copy::MODE_FAILED), None),
+        _ => {}
+    }
+    settle(&mut host.settings_ui_mut().appearance, job.revision);
+    start_next(host);
+}
+
+/// `changeTheme`: both looks take the preset's variants.
+pub fn change_theme<H: SettingsHost>(host: &mut H, preset: PresetId) {
+    update(host, |c| {
+        c.light = preset_variant(preset, Scheme::Light);
+        c.dark = preset_variant(preset, Scheme::Dark);
+    });
+}
+
+/// `changeChatWidth`.
+pub fn change_chat_width<H: SettingsHost>(host: &mut H, width: ChatWidth) {
+    if host.appearance_config().is_some_and(|c| c.chat_width == width) {
+        return;
+    }
+    update(host, |c| c.chat_width = width);
+}
+
+/// The mode the radios show: the pending choice, else the saved one.
+pub fn shown_mode<H: SettingsHost>(host: &H) -> Option<AppearanceMode> {
+    let saved = host.appearance_config()?.mode;
+    Some(host.settings_ui().appearance.requested.map_or(saved, |(m, _)| m))
+}
+
+/// The scheme the tiles preview: a just-requested Light or Dark, else the applied scheme.
+pub fn tile_scheme<H: SettingsHost>(host: &H) -> Scheme {
+    match host.settings_ui().appearance.requested {
+        Some((AppearanceMode::Light, _)) => Scheme::Light,
+        Some((AppearanceMode::Dark, _)) => Scheme::Dark,
+        _ => effective_scheme(host.appearance_config().map_or(AppearanceMode::System, |c| c.mode), host.system_dark()),
+    }
+}
+
+/// The preset both looks share, or `None` (Custom).
+pub fn selected_preset(config: &AppearanceConfig) -> Option<PresetId> {
+    match (config.light.preset, config.dark.preset) {
+        (ThemeSelection::Preset(light), ThemeSelection::Preset(dark)) if light == dark => Some(light),
+        _ => None,
+    }
+}
+
+/// `appearanceSafetyIssues(config).length > 0`: the mode radios disable.
+fn has_safety_issues(config: &AppearanceConfig) -> bool {
+    !aiden_theme::theme_variant_safety_issues(&config.light, Scheme::Light).is_empty()
+        || !aiden_theme::theme_variant_safety_issues(&config.dark, Scheme::Dark).is_empty()
+}
+
+/// The page body (it draws its own heading).
+pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let hydrated = host.appearance_config().is_some();
+    let config = host.appearance_config().cloned().unwrap_or_default();
+    let mut page = col().key(PAGE_KEY).w_full().pb(28.0).child(page_heading(
+        "appearance-heading",
+        copy::TITLE,
+        Some(copy::DESCRIPTION),
+        look,
+    ));
+    if let Some(error) = &host.settings_ui().appearance.save_error {
+        page = page.child(banner::<H>(error, look));
+    }
+    page = page
+        .child(theme_section(host, &config, look))
+        .child(chat_group(host, &config, look))
+        .child(chat_width_section::<H>(&config, look))
+        .child(sidebar_section(host, look));
+    if !hydrated {
+        page = page.busy(true).inert().opacity(0.72);
+    }
+    page
+}
+
+fn banner<H: SettingsHost + 'static>(error: &str, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    // `color-mix(in srgb, var(--support-red) 9%, var(--surface-popover))`.
+    let fill = srgb_mix(p.popover, p.support[0].fill, 0.09);
+    let line = t.small.lh(t.small.size * 1.4);
+    row()
+        .key(BANNER_KEY)
+        .role("alert")
+        .items_start()
+        .justify_between()
+        .gap(12.0)
+        .mx(4.0)
+        .mt(-12.0)
+        .mb(18.0)
+        .px(12.0)
+        .py(10.0)
+        .radius(12.0)
+        .fill(fill)
+        .child(
+            col()
+                .min_w(0.0)
+                .child(text(copy::NOT_SAVED).font(rune::TextStyle { weight: 700.0, ..line }).color(p.text))
+                .child(text(error.to_owned()).font(line).color(p.text).wrap()),
+        )
+        .child(
+            Button::new(RETRY_KEY, copy::RETRY)
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .on_press(|s: &mut H, _| retry(s))
+                .build(p, t),
+        )
+}
+
+fn mode_options() -> [(AppearanceMode, &'static str, &'static rune::Icon); 3] {
+    [
+        (AppearanceMode::System, "System", &aiden_icons::lucide::MONITOR),
+        (AppearanceMode::Light, "Light", &aiden_icons::lucide::SUN),
+        (AppearanceMode::Dark, "Dark", &aiden_icons::lucide::MOON),
+    ]
+}
+
+fn theme_section<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let selected = selected_preset(config);
+    let label = selected.map_or(copy::CUSTOM, |id| id.preset().label);
+    col()
+        .key("appearance-theme-section")
+        .w_full()
+        .child(section_heading("appearance-theme-title", copy::THEME, look))
+        .child(mode_picker(host, config, look))
+        .child(theme_grid(host, selected, look))
+        .child(text(copy::current_theme(label)).font(t.small).color(p.text2).mx(4.0).mt(14.0))
+}
+
+fn mode_picker<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
+    let p = &look.p;
+    let shown = shown_mode(host).unwrap_or(config.mode);
+    let disabled = has_safety_issues(config);
+    let values: Rc<[String]> = mode_options().iter().map(|(m, _, _)| m.as_str().to_owned()).collect();
+    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+        if let Some(mode) = AppearanceMode::parse(value) {
+            change_mode(s, mode);
+        }
+    });
+    let mut group = row()
+        .key(MODE_GROUP_KEY)
+        .role("radiogroup")
+        .label(copy::THEME_MODE)
+        .w_full()
+        .equal_columns(3)
+        .gap(12.0)
+        .mb(18.0)
+        .focus_group();
+    for (i, (mode, label, glyph)) in mode_options().into_iter().enumerate() {
+        let checked = mode == shown;
+        let ink = choice_ink(p, checked);
+        let label_row = row()
+            .items_center()
+            .gap(5.0)
+            .mt(8.0)
+            .px(8.0)
+            .py(3.0)
+            .radius(RADII.control)
+            .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR })
+            .child(icon(glyph, 14.0).color(ink))
+            .child(text(label).font(look.t.small_strong).color(ink));
+        let sel = select.clone();
+        let value = mode.as_str().to_owned();
+        let mut option = col()
+            .key(option_key(MODE_GROUP_KEY, mode.as_str()))
+            .role("radio")
+            .label(label)
+            .checked(checked)
+            .focus_selected(checked)
+            .focusable(true)
+            .min_w(0.0)
+            .items_center()
+            .radius(13.0)
+            .focus_default(p)
+            .child(mode_preview(mode, config, look))
+            .child(label_row);
+        if disabled {
+            option = option.disabled(true);
+        } else {
+            option = option.on_press_tx(move |s: &mut H, tx| sel(s, &value, tx)).on_key(roving(
+                MODE_GROUP_KEY,
+                values.clone(),
+                i,
+                select.clone(),
+            ));
+        }
+        group = group.child(option);
+    }
+    group
+}
+
+/// `ThemeModePreview`: System shows a light and a dark half.
+fn mode_preview(mode: AppearanceMode, config: &AppearanceConfig, look: &Look) -> El {
+    let schemes: &[Scheme] = match mode {
+        AppearanceMode::System => &[Scheme::Light, Scheme::Dark],
+        AppearanceMode::Light => &[Scheme::Light],
+        AppearanceMode::Dark => &[Scheme::Dark],
+    };
+    let mut preview = row().w_full().aspect_ratio(1.52).radius(RADII.control).clip_rounded(RADII.control);
+    preview = with_shadows(preview, look.p.elevation.control);
+    for scheme in schemes {
+        let variant = match scheme {
+            Scheme::Light => &config.light,
+            Scheme::Dark => &config.dark,
+        };
+        let tokens = resolve_theme_tokens(variant, *scheme, false);
+        let bg = to_color(tokens.rgba("--surface-popover"));
+        let sidebar = to_color(tokens.rgba("--theme-sidebar"));
+        let muted = to_color(tokens.rgba("--text-tertiary"));
+        let bar = |frac: f32| el().h(4.0).w_frac(frac).radius(99.0).fill(muted);
+        // Scene geometry (`styles.css:2231-2237`) as fractions of the scene.
+        let scene = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .fill(bg)
+            .child(row().h_frac(0.13).w_full())
+            .child(row().w_full().child(el().w_frac(0.08)).child(el().h(5.0).w_frac(0.38).radius(99.0).fill(muted)))
+            .child(el().h_frac(0.29 - 0.13).w_full())
+            .child(
+                row()
+                    .grow(1.0)
+                    .w_full()
+                    .child(el().w_frac(0.08))
+                    .child(el().w_frac(0.30).h_full().corners([8.0, 0.0, 0.0, 0.0]).fill(sidebar))
+                    .child(
+                        col()
+                            .w_frac(0.54)
+                            .h_full()
+                            .corners([0.0, 8.0, 0.0, 0.0])
+                            .fill(bg)
+                            .gap(7.0)
+                            .px(6.0)
+                            .py(8.0)
+                            .child(bar(0.62))
+                            .child(bar(0.90))
+                            .child(bar(0.74)),
+                    ),
+            );
+        preview = preview.child(scene);
+    }
+    preview.a11y_hidden()
+}
+
+fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let scheme = tile_scheme(host);
+    let values: Rc<[String]> = PRESETS.iter().map(|preset| preset.id.as_str().to_owned()).collect();
+    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+        if let Some(id) = PresetId::parse(value) {
+            change_theme(s, id);
+        }
+    });
+    let focus_index = selected.and_then(|id| PRESETS.iter().position(|preset| preset.id == id)).unwrap_or(0);
+    let mut rows = col().key(THEME_GROUP_KEY).role("radiogroup").label(copy::THEMES).w_full().gap(16.0).focus_group();
+    for chunk in PRESETS.chunks(5).enumerate() {
+        let (row_index, presets) = chunk;
+        let mut line = row().w_full().equal_columns(5).gap(10.0);
+        for (j, preset) in presets.iter().enumerate() {
+            let index = row_index * 5 + j;
+            let checked = selected == Some(preset.id);
+            let palette = preset.palette(scheme);
+            let mut swatch = el()
+                .key(tile_swatch_key(preset.id, scheme))
+                .w_full()
+                .aspect_ratio(1.52)
+                .radius(RADII.control)
+                .fill(hex_color(palette.canvas))
+                .items_center()
+                .justify_center()
+                .child(
+                    text("Aa")
+                        .font(rune::TextStyle {
+                            size: 30.0,
+                            weight: 500.0,
+                            line_height: 0.0,
+                            tracking: -0.02 * 30.0,
+                            ..t.regular
+                        })
+                        .color(hex_color(palette.foreground)),
+                )
+                .child(with_shadows(
+                    el().pin(None, None, Some(8.0), Some(8.0))
+                        .size(11.0, 11.0)
+                        .radius(RADII.pill)
+                        .fill(hex_color(palette.accent)),
+                    &ACCENT_DOT_SHADOW,
+                ));
+            swatch = with_shadows(swatch, p.elevation.control);
+            if checked {
+                let check = el()
+                    .pin(None, Some(-7.0), Some(-7.0), None)
+                    .size(21.0, 21.0)
+                    .radius(RADII.pill)
+                    .fill(p.popover)
+                    .items_center()
+                    .justify_center()
+                    .box_shadow(rune::Shadow {
+                        x: 0.0,
+                        y: 0.0,
+                        blur: 0.0,
+                        spread: 1.0,
+                        color: p.separator,
+                        inset: false,
+                    })
+                    .child(icon(&aiden_icons::lucide::CHECK, 11.0).color(p.accent));
+                swatch = swatch.child(with_shadows(check, p.elevation.control));
+            }
+            let label = text(preset.label)
+                .font(t.small_strong)
+                .color(choice_ink(p, checked))
+                .px(9.0)
+                .py(3.0)
+                .radius(RADII.control)
+                .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR });
+            let sel = select.clone();
+            let value = preset.id.as_str().to_owned();
+            line = line.child(
+                col()
+                    .key(option_key(THEME_GROUP_KEY, preset.id.as_str()))
+                    .role("radio")
+                    .label(preset.label)
+                    .checked(checked)
+                    .focus_selected(index == focus_index)
+                    .focusable(true)
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(7.0)
+                    .radius(14.0)
+                    .focus_offset(p, 3.0)
+                    .child(swatch.a11y_hidden())
+                    .child(label)
+                    .on_press_tx(move |s: &mut H, tx| sel(s, &value, tx))
+                    .on_key(roving(THEME_GROUP_KEY, values.clone(), index, select.clone())),
+            );
+        }
+        rows = rows.child(line);
+    }
+    rows
+}
+
+/// `0 0 0 1.5px rgb(255 255 255 / .55), 0 1px 3px rgb(0 0 0 / .3)` (`styles.css:2306`).
+const ACCENT_DOT_SHADOW: [aiden_theme::ShadowSpec; 2] = [
+    aiden_theme::ShadowSpec {
+        x: 0.0,
+        y: 0.0,
+        blur: 0.0,
+        spread: 1.5,
+        color: aiden_theme::Rgba::new(255, 255, 255, 0.55),
+        inset: false,
+    },
+    aiden_theme::ShadowSpec {
+        x: 0.0,
+        y: 1.0,
+        blur: 3.0,
+        spread: 0.0,
+        color: aiden_theme::Rgba::new(0, 0, 0, 0.3),
+        inset: false,
+    },
+];
+
+/// `showsBotToolActivity(config.showToolActivity, bots)`.
+pub fn shows_tool_activity<H: SettingsHost>(host: &H, config: &AppearanceConfig) -> bool {
+    config.show_tool_activity.unwrap_or_else(|| host.bots_detailed_activity())
+}
+
+fn chat_group<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let chrome = Chrome::Settings;
+    let open = host.settings_ui().open_select;
+    let tool_activity = shows_tool_activity(host, config);
+    field_set(
+        "appearance-chat",
+        copy::CHAT,
+        None,
+        vec![
+            select_field(
+                host,
+                OpenSelect::WorkDetails,
+                (WORK_DETAILS_KEY, copy::WORK_DETAILS, copy::WORK_DETAILS_DESCRIPTION),
+                config.work_details.label(),
+                open,
+                look,
+            ),
+            select_field(
+                host,
+                OpenSelect::CollapseTiming,
+                (COLLAPSE_KEY, copy::COLLAPSE, copy::COLLAPSE_DESCRIPTION),
+                config.work_details_collapse_timing.label(),
+                open,
+                look,
+            ),
+            crate::widgets::field(
+                "appearance-tool-activity-row",
+                copy::TOOL_ACTIVITY,
+                Some(copy::TOOL_ACTIVITY_DESCRIPTION),
+                controls::switch(
+                    TOOL_ACTIVITY_KEY,
+                    copy::TOOL_ACTIVITY,
+                    tool_activity,
+                    move |s: &mut H| update(s, |c| c.show_tool_activity = Some(!tool_activity)),
+                    p,
+                ),
+                FieldLayout::Trailing,
+                look,
+            ),
+            select_field(
+                host,
+                OpenSelect::BusySend,
+                (BUSY_SEND_KEY, copy::BUSY_SEND, copy::BUSY_SEND_DESCRIPTION),
+                config.busy_send_behavior.label(),
+                open,
+                look,
+            ),
+            crate::widgets::field(
+                "appearance-context-usage-row",
+                copy::CONTEXT_USAGE,
+                Some(copy::CONTEXT_USAGE_DESCRIPTION),
+                controls::switch(
+                    CONTEXT_USAGE_KEY,
+                    copy::CONTEXT_USAGE,
+                    config.show_composer_context_usage,
+                    |s: &mut H| update(s, |c| c.show_composer_context_usage = !c.show_composer_context_usage),
+                    p,
+                ),
+                FieldLayout::Trailing,
+                look,
+            ),
+        ],
+        chrome,
+        p,
+        t,
+    )
+}
+
+/// One select's options: `(stored value, label)`.
+fn select_options(which: OpenSelect) -> Vec<(&'static str, &'static str)> {
+    match which {
+        OpenSelect::WorkDetails => WorkDetails::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
+        OpenSelect::CollapseTiming => CollapseTiming::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
+        OpenSelect::BusySend => BusySend::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
+    }
+}
+
+fn select_key(which: OpenSelect) -> &'static str {
+    match which {
+        OpenSelect::WorkDetails => WORK_DETAILS_KEY,
+        OpenSelect::CollapseTiming => COLLAPSE_KEY,
+        OpenSelect::BusySend => BUSY_SEND_KEY,
+    }
+}
+
+/// Applies a select's choice.
+pub fn choose<H: SettingsHost>(host: &mut H, which: OpenSelect, value: &str) {
+    host.settings_ui_mut().open_select = None;
+    host.settings_ui_mut().select_highlight = None;
+    match which {
+        OpenSelect::WorkDetails => {
+            if let Some(v) = WorkDetails::parse(value) {
+                update(host, |c| c.work_details = v);
+            }
+        }
+        OpenSelect::CollapseTiming => {
+            if let Some(v) = CollapseTiming::parse(value) {
+                update(host, |c| c.work_details_collapse_timing = v);
+            }
+        }
+        OpenSelect::BusySend => {
+            if let Some(v) = BusySend::parse(value) {
+                update(host, |c| c.busy_send_behavior = v);
+            }
+        }
+    }
+}
+
+fn select_field<H: SettingsHost + 'static>(
+    host: &H,
+    which: OpenSelect,
+    (key, label, description): (&'static str, &'static str, &'static str),
+    value: &str,
+    open: Option<OpenSelect>,
+    look: &Look,
+) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let is_open = open == Some(which);
+    let trigger = select_trigger(
+        key,
+        label,
+        value,
+        is_open,
+        (SelectSize::Small, false),
+        move |s: &mut H| {
+            let ui = s.settings_ui_mut();
+            ui.open_select = if ui.open_select == Some(which) { None } else { Some(which) };
+            ui.select_highlight = None;
+        },
+        p,
+        t,
+    );
+    // `SelectTrigger` is `w-full`: it fills the field's control column.
+    let mut control = row().w_full().child(trigger.w_full());
+    if is_open {
+        let entries: Vec<MenuEntry> = select_options(which)
+            .into_iter()
+            .map(|(id, text)| MenuEntry::Radio { item: MenuItem::new(id, text), checked: text == value })
+            .collect();
+        control = control.child(menu(
+            &format!("{key}-menu"),
+            key,
+            &entries,
+            host.settings_ui().select_highlight,
+            MenuHandlers {
+                select: Rc::new(move |s: &mut H, id: &str, tx: &mut Tx| {
+                    choose(s, which, id);
+                    tx.focus(select_key(which), true);
+                }),
+                highlight: Rc::new(|s: &mut H, row: Option<usize>| s.settings_ui_mut().select_highlight = row),
+                dismiss: Box::new(|s: &mut H, _tx: &mut Tx| {
+                    s.settings_ui_mut().open_select = None;
+                    s.settings_ui_mut().select_highlight = None;
+                }),
+            },
+            &look.m,
+            p,
+            t,
+        ));
+    }
+    crate::widgets::field(&format!("{key}-row"), label, Some(description), control, FieldLayout::Split, look)
+}
+
+fn width_column(width: ChatWidth) -> f32 {
+    match width {
+        ChatWidth::Narrow => 0.44,
+        ChatWidth::Default => 0.58,
+        ChatWidth::Wide => 0.74,
+        ChatWidth::Full => 1.0,
+    }
+}
+
+/// A choice card of the width and sidebar pickers (`.appearance-width-option`).
+#[allow(clippy::too_many_arguments, reason = "one card's parts")]
+fn choice_card<H: SettingsHost + 'static>(
+    group: &str,
+    value: &str,
+    label: &str,
+    checked: bool,
+    preview: El,
+    index: usize,
+    values: Rc<[String]>,
+    select: SelectValue<H>,
+    look: &Look,
+) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let sel = select.clone();
+    let v = value.to_owned();
+    col()
+        .key(option_key(group, value))
+        .role("radio")
+        .label(label.to_owned())
+        .checked(checked)
+        .focus_selected(checked)
+        .focusable(true)
+        .min_w(0.0)
+        .items_center()
+        .gap(7.0)
+        .radius(13.0)
+        .focus_offset(p, 3.0)
+        .child(preview.a11y_hidden())
+        .child(
+            text(label.to_owned())
+                .font(t.small_strong)
+                .color(choice_ink(p, checked))
+                .px(9.0)
+                .py(3.0)
+                .radius(RADII.control)
+                .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR }),
+        )
+        .on_press_tx(move |s: &mut H, tx| sel(s, &v, tx))
+        .on_key(roving(group, values, index, select))
+}
+
+fn preview_frame(p: &Pal, look: &Look) -> El {
+    with_shadows(
+        row().w_full().aspect_ratio(1.52).radius(RADII.control).clip_rounded(RADII.control).fill(p.popover),
+        look.p.elevation.control,
+    )
+}
+
+fn chat_width_section<H: SettingsHost + 'static>(config: &AppearanceConfig, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let values: Rc<[String]> = ChatWidth::ALL.iter().map(|w| w.as_str().to_owned()).collect();
+    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+        if let Some(width) = ChatWidth::parse(value) {
+            change_chat_width(s, width);
+        }
+    });
+    let muted = p.text3.alpha(p.text3.a * 0.55);
+    let bar = |frac: f32| el().h(4.0).w_frac(frac).radius(99.0).fill(muted);
+    let mut group = row()
+        .key(WIDTH_GROUP_KEY)
+        .role("radiogroup")
+        .label(copy::CHAT_WIDTH)
+        .w_full()
+        .equal_columns(4)
+        .gap(10.0)
+        .focus_group();
+    for (i, width) in ChatWidth::ALL.iter().enumerate() {
+        let column = col()
+            .w_frac(width_column(*width))
+            .h_full()
+            .gap(6.0)
+            .px(6.0)
+            .py(8.0)
+            .corners([7.0, 7.0, 0.0, 0.0])
+            .fill(p.list_selection)
+            .child(bar(0.70))
+            .child(bar(1.0))
+            .child(bar(0.84));
+        let preview = preview_frame(p, look).justify_center().pt(10.0).child(column);
+        group = group.child(choice_card::<H>(
+            WIDTH_GROUP_KEY,
+            width.as_str(),
+            width.label(),
+            config.chat_width == *width,
+            preview,
+            i,
+            values.clone(),
+            select.clone(),
+            look,
+        ));
+    }
+    col()
+        .key("appearance-chat-width-section")
+        .w_full()
+        .mt(32.0)
+        .child(section_heading("appearance-chat-width-title", copy::CHAT_WIDTH, look).mb(4.0))
+        .child(text(copy::CHAT_WIDTH_DESCRIPTION).font(t.small.lh(t.small.size * 1.5)).color(p.text2).mx(4.0).mb(12.0))
+        .child(group)
+}
+
+/// The v0.1 sidebar views (Inbox is not in v0.1).
+pub const SIDEBAR_VIEWS: [(SidebarView, &str); 2] =
+    [(SidebarView::Projects, copy::BY_WORKSPACE), (SidebarView::Recent, copy::RECENT_ONLY)];
+
+fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let current = host.sidebar_view();
+    let values: Rc<[String]> = SIDEBAR_VIEWS.iter().map(|(v, _)| v.as_str().to_owned()).collect();
+    let select: SelectValue<H> = Rc::new(|s: &mut H, value: &str, _tx: &mut Tx| {
+        if let Some((view, _)) = SIDEBAR_VIEWS.iter().find(|(v, _)| v.as_str() == value) {
+            s.set_sidebar_view(*view);
+        }
+    });
+    let label_ink = p.text4.alpha(p.text4.a * 0.7);
+    let row_ink = p.text3.alpha(p.text3.a * 0.55);
+    let group_label =
+        |first: bool| el().h(3.0).w_frac(0.46).radius(99.0).fill(label_ink).mt(if first { 0.0 } else { 2.0 });
+    let item = |frac: f32| el().h(4.0).w_frac(frac).radius(99.0).fill(row_ink);
+    let mut group = row()
+        .key(SIDEBAR_GROUP_KEY)
+        .role("radiogroup")
+        .label(copy::SIDEBAR)
+        .w_full()
+        .equal_columns(3)
+        .gap(10.0)
+        .focus_group();
+    for (i, (view, label)) in SIDEBAR_VIEWS.iter().enumerate() {
+        let mut column =
+            col().w_frac(0.46).h_full().gap(5.0).px(6.0).py(8.0).corners([7.0, 7.0, 0.0, 0.0]).fill(p.list_selection);
+        column = match view {
+            SidebarView::Projects => column
+                .child(group_label(true))
+                .child(item(0.88))
+                .child(item(0.72))
+                .child(group_label(false))
+                .child(item(0.88)),
+            _ => column.child(item(0.88)).child(item(0.72)).child(item(0.88)).child(item(0.72)).child(item(0.88)),
+        };
+        let preview = preview_frame(p, look).justify_start().pt(10.0).pl(10.0).child(column);
+        group = group.child(choice_card::<H>(
+            SIDEBAR_GROUP_KEY,
+            view.as_str(),
+            label,
+            current == *view,
+            preview,
+            i,
+            values.clone(),
+            select.clone(),
+            look,
+        ));
+    }
+    col()
+        .key("appearance-sidebar-section")
+        .w_full()
+        .mt(32.0)
+        .child(section_heading("appearance-sidebar-title", copy::SIDEBAR, look).mb(4.0))
+        .child(
+            text(copy::SIDEBAR_DESCRIPTION).font(t.small.lh(t.small.size * 1.5)).color(p.text2).mx(4.0).mb(12.0).wrap(),
+        )
+        .child(group)
+}

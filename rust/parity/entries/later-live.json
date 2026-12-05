@@ -1,0 +1,202 @@
+[
+  {
+    "ts": "main/services/gemini-live-transcription-core.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/acceptance-evidence.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/app-control/debugger-port.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/app-control/provider.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/app-control/screen.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/computer-use-bridge.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/display-capture-acceptance-core.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/display-media-contract.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/display-source-picker.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/feature-flag.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/live-chat-tools.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/live-tool-providers.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/live-tools.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/protocol.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/sdk-contract.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/gemini-live/service.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-live-core.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/assistant/use-live-chat-voice-approvals.test.tsx",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/browser-annotation-delivery.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/browser-element-grab-delivery.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/gemini-live-media-core.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-speech-onsets.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/live-voice-phrases.test.ts",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/gemini-live-electron-spike-core.test.mjs",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/gemini-live-google-acceptance.test.mjs",
+    "area": "live",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  }
+]

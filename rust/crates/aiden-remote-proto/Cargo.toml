@@ -1,0 +1,23 @@
+[package]
+name = "aiden-remote-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Remote API DTOs (omit, never null), capability and feature tokens, error and SSE envelopes, the route table, the strict JSON reader and `iso_millis`."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-protocol.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-remote-crypto.workspace = true
+fancy-regex.workspace = true
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

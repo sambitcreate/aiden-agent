@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aiden.invalid/rust/parity/tests.schema.json",
+  "title": "Aiden Rust port parity ledger",
+  "description": "tests.json (the index) and entries/<shard>.json (arrays of entries). Rules beyond shape are enforced by `cargo xtask parity check` (tests.md 3.5-3.6, master plan 7.2).",
+  "oneOf": [{ "$ref": "#/$defs/index" }, { "$ref": "#/$defs/shard" }],
+  "$defs": {
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["$schema", "version", "tsBaseline", "shards"],
+      "properties": {
+        "$schema": { "const": "./tests.schema.json" },
+        "version": { "const": 1 },
+        "tsBaseline": { "type": "string", "minLength": 1 },
+        "shards": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9-]+$" }
+        }
+      }
+    },
+    "shard": { "type": "array", "items": { "$ref": "#/$defs/entry" } },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ts", "area", "spec", "kind", "milestone", "status"],
+      "properties": {
+        "ts": { "type": "string", "pattern": "^(main|renderer|scripts|tests|packages/cli/tests)/" },
+        "area": {
+          "enum": [
+            "shell", "design", "settings", "agent", "storage", "transcript", "providers", "remote", "integrations",
+            "bots", "design-mode", "subagents", "computer-use", "devices", "live", "build-ci-release", "unassigned"
+          ]
+        },
+        "spec": { "type": "string", "pattern": "^docs/" },
+        "kind": { "enum": ["unit", "integration", "contract", "view", "golden", "e2e", "source-contract", "policy"] },
+        "milestone": { "$ref": "#/$defs/milestone" },
+        "status": { "enum": ["pending", "partial", "ported", "not-applicable", "ts-removed"] },
+        "rust": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^rust/(crates|features|apps|xtask)/.+\\.rs$" }
+        },
+        "platforms": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["macos", "linux"] } },
+        "excludedCases": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "reason"],
+            "properties": {
+              "title": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string", "minLength": 1 },
+              "milestone": { "$ref": "#/$defs/milestone" },
+              "naCategory": { "enum": ["electron-source-grep"] },
+              "coveredBy": { "$ref": "#/$defs/entry/properties/coveredBy" }
+            }
+          }
+        },
+        "naCategory": { "enum": ["electron-only", "build-tooling", "replaced", "out-of-scope", "removed-feature"] },
+        "coveredBy": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9_]+(::[A-Za-z0-9_]+)+$" } },
+        "reason": { "type": "string", "minLength": 1 },
+        "portedAgainst": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["commit", "sha256"],
+          "properties": {
+            "commit": { "type": "string", "minLength": 1 },
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "not-applicable" } } },
+          "then": { "required": ["naCategory", "reason"] }
+        },
+        {
+          "if": { "properties": { "status": { "enum": ["ported", "partial"] } } },
+          "then": { "required": ["rust", "portedAgainst"] }
+        },
+        {
+          "if": { "properties": { "status": { "const": "partial" } } },
+          "then": { "required": ["reason"] }
+        },
+        {
+          "if": { "properties": { "naCategory": { "const": "replaced" } }, "required": ["naCategory"] },
+          "then": { "required": ["coveredBy"] }
+        }
+      ]
+    },
+    "milestone": { "enum": ["v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "later", "n/a"] }
+  }
+}

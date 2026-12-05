@@ -1,0 +1,614 @@
+[
+  {
+    "ts": "main/services/aiden-remote-chat-summaries.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending",
+    "reason": "chat, message-window and summary projections over the ChatStorePort port with the phone core loop; v0.1 ships the port and its aiden-chats adapter"
+  },
+  {
+    "ts": "main/services/aiden-remote-chats.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending",
+    "reason": "chat, message-window and summary projections over the ChatStorePort port with the phone core loop; v0.1 ships the port and its aiden-chats adapter"
+  },
+  {
+    "ts": "main/services/aiden-remote-durable-operation.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_durable_operation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9e512fc2a52b18bb4f1c235fa2b75a41c2fa2a41022ef8e5c39ff97860a42b0a"
+    },
+    "excludedCases": [
+      {
+        "title": "a request joined to a running action reports that action's result, whatever its own disk does",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a join or replay during the outcome write learns what the owner learns",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a replay of a rejection waits for the owner to record it",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a request with other input still conflicts while a rejection is being recorded",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an earlier owner finishing cannot expose a later owner's unrecorded outcome",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an outcome still being written does not expire into a second execution",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a result that cannot be recorded is unknown to its caller, as it is on disk",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an earlier owner's failed write leaves a later owner's recorded outcome alone",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a failed outcome write published by another scope's save restarts as the true outcome",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a failed admission published by another scope's save restarts unknown and never runs",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a replay reports the settled outcome and writes nothing",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an outcome that could not be written stays unknown past the replay window in the same process",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a falsy action failure still reaches the caller after its outcome is written",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an action that owns its own receipt frees the key, on disk too, so its retry can reconcile",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "generated request, failure and restart orders never run a key twice or forget an unknown",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "only reconciliation leaves unknown, and only a failed write unsettles an outcome",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "mutation-failure-ambiguity fixture matches executeAidenDurableOperation, AidenRemoteServiceError, and bot-outbox-delivery",
+        "reason": "canonical contract fixture parsing is owned by aiden-remote-proto; these cases port with the contract fixture parser",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a 409 revision_conflict proves nothing was written, so the client drops the key and a fresh one commits",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a same-key retry after an unknown outcome stays in flight and never turns into revision_conflict",
+        "reason": "remaining durable-operation ordering cases (joined owners, outcome races, generated orders); the executor is implemented and these cases port next",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/aiden-remote-lan-hostname.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_lan_hostname.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "efe44fc4e369ef510b75b3749c8c02a5e73be8ba9ed46c5c9df136abc56fbf8f"
+    }
+  },
+  {
+    "ts": "main/services/aiden-remote-operation-contract.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_operation_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "8d250aab5a30d03ab4cb41d3e517ebf24aeef344d79856468509b15abca038a5"
+    },
+    "excludedCases": [
+      {
+        "title": "non-durable fulfilled results retain an unknown operation instead of becoming retryable",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a rejection that cannot fit the snapshot budget remains durably in flight",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "invalid runtime error codes are canonicalized before durable rejection storage",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "idempotency rejects overflow while every bounded entry is still in flight",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "restarted in-flight entries retain a safe operation reference until authoritative reconciliation",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "restarted in-flight entries survive a clock rollback when created in the future",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "restart rejects malformed timestamps instead of silently reopening idempotency scopes",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "restart rejects idempotency entries with state-incompatible or non-durable terminal fields",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "restart enforces exact snapshot and state-specific entry allowlists",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "restart refuses to evict active idempotency entries when a snapshot exceeds capacity",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "durable operation registry restores only exact bounded identities and rejects duplicate IDs",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "canonical revision-14 fixtures parse into explicit bounded contract views",
+        "reason": "canonical contract fixture parsing is owned by aiden-remote-proto; these cases port with the contract fixture parser",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Bot fixture parsing tolerates response additions and rejects authority-shaping ambiguity",
+        "reason": "Bot contract fixtures arrive with Bots",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "Bot capability catalogs allow the documented per-provider model bound",
+        "reason": "Bot contract fixtures arrive with Bots",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "Bot policy mutations bind catalog and Bot-policy revisions without hiding drift",
+        "reason": "Bot contract fixtures arrive with Bots",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "canonical Bot operation fixtures preserve exact identities and applied mutations",
+        "reason": "Bot contract fixtures arrive with Bots",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "canonical Chat fixtures validate bounded classification and every known Message field",
+        "reason": "canonical contract fixture parsing is owned by aiden-remote-proto; these cases port with the contract fixture parser",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "replay-safe failures reconcile their durable receipt after ledger reconstruction without another effect",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "plan_expired pre-effect refusals leave no rejected receipt across ledger reconstruction",
+        "reason": "remaining idempotency-ledger edge cases (restart allowlists, clock rollback for in-flight entries, aggregate rejection budgets); the ledger is implemented and these cases port next",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/aiden-remote-pairing.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_pairing.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "cab63031dadb23f197a9cd1b7c5fc728338787fedbe6efc549fa8b49e1573daf"
+    },
+    "excludedCases": [
+      {
+        "title": "manual bootstrap follows pairing expiry, replacement, consumption, and exact code grammar",
+        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "closing or replacing a consumed window fences deferred credential issuance",
+        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a window closed while the device record is being written leaves no working device",
+        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a revocation that fails after a closed window still reports the window as closed",
+        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a credential issued before bootstrap expiry remains finishing after the scan deadline",
+        "reason": "deferred-issuance fencing and bootstrap-expiry races port with the pairing HTTP routes in the phone core loop; the fence is implemented",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a paired phone counts once with its route and the phones in use; a desktop or a failed issue does not",
+        "reason": "phone_paired analytics bucketing is owned by the analytics registry, which arrives with headless serve and analytics",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "phone count metadata cannot move an earlier pairing to a new analytics sender",
+        "reason": "phone_paired analytics bucketing is owned by the analytics registry, which arrives with headless serve and analytics",
+        "milestone": "v0.6"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/aiden-remote-ports.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_ports.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "89f5c10a39c0d33707571a2a2d683be27d37d8db0763f75b05054f4d8d43bbfc"
+    }
+  },
+  {
+    "ts": "main/services/aiden-remote-revocation.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_revocation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "2366579edc2ffb5b3697a2ca448a254f826de8397471d6f38b92350503de4216"
+    },
+    "reason": "The pure core (aiden_remote_host::revocation) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "main/services/aiden-remote-state.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_state.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "1af4a2d5452970d2f202e083fafb095ea4721c73133293bcc4a1e6b6226a0dab"
+    }
+  },
+  {
+    "ts": "main/services/aiden-remote-streams.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_streams.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "f326b3b4b788ea0233dcc1f0fd09653c76415c4ab242508a5ac6f071cc763992"
+    },
+    "excludedCases": [
+      {
+        "title": "remote stream forwards the renderer-safe chronological timeline without raw tool data",
+        "reason": "forwarding the renderer-safe generation timeline needs the full generation-timeline parser parity; the projection is wired but this case is not ported yet",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "privileged approval details remain host-only and mobile can deny but cannot allow",
+        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "implementer run grants remain Mac-only approvals",
+        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "agent hook proposals remain Mac-only approvals",
+        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "bounded standard schedule approvals remain mobile-allowable without exposing details",
+        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a schedule card reaches only a device that asks for one and never changes whether it may allow",
+        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "approval detail fields outside the declared shape never reach the host, a device or the journal",
+        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "Bot inbox activity is batched and approval response authority stays device-owned",
+        "reason": "Bot chats, Bot inbox activity and Bot stop routes arrive with Bots",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "legacy label-only timeline journals load into the current safe timeline shape",
+        "reason": "legacy and unreadable journal recovery (single-file journal split, quarantine, legacy timeline migration) is not ported yet",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "legacy timeline migration strips only label and still rejects unknown payload fields",
+        "reason": "legacy and unreadable journal recovery (single-file journal split, quarantine, legacy timeline migration) is not ported yet",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a single-file journal from an earlier build restores and is split on the next write",
+        "reason": "legacy and unreadable journal recovery (single-file journal split, quarantine, legacy timeline migration) is not ported yet",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "SSE replay waits for drain and delivers terminal completion in order",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a blocked subscriber does not buffer live events or stall healthy subscribers",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "stalled SSE output skips heartbeats and times out without cancelling generation",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "heartbeat backpressure pauses live delivery until drain",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "disconnect and response errors release blocked SSE delivery",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a subscriber overtaken by journal retention disconnects for snapshot recovery",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "terminal replay drains each accepted frame exactly once before ending",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "revocation destroys blocked delivery and removes drain ownership",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a synchronous socket write failure cannot interrupt generation publication",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "aggregate pressure preserves blocked terminal delivery until ${settlement}",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "stream capacity does not reclaim genuinely active generations",
+        "reason": "active-generation capacity accounting is exercised with the server's run admission in the phone core loop",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "run input admission binds to the stream owner and returns an accepted receipt",
+        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "input a lead chat sends to a chat it started reaches the host as the lead's, and a phone's as the person's",
+        "reason": "lead-chat (agent) attribution of run input arrives with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "run input admission rejects terminal and cancelled streams without calling the host",
+        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "run input admission replays the original outcome and rejects conflicting reuse",
+        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "run input admission reports committed rejections and stays hidden when unwired",
+        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "run input admission validates the body and binds to the owning device",
+        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "run input admission replays settled outcomes across a durable ledger restore",
+        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "run input admission reports an unknown outcome when outcome persistence fails",
+        "reason": "run input admission (POST /streams/{id}/input) arrives with the phone core loop",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "queued run input while a question is pending keeps the waiting state",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "remote question prompts bind to their stream and resolve once",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "desktop can recover and answer a phone question without crossing chats or settling twice",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "remote question responses are semantically validated against the stored prompt",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "remote questions expire and are dropped on terminal state",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "remote questions expire at the agent deadline, never later than the Remote lifetime",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "questionnaire publishes reject unbound prompts and duplicate stream prompts",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "question prompts stay unadvertised without a host responder",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "resolving one pending surface keeps the other's waiting prompt",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "revocation settles a revoked device's pending question without waiting for expiry",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "cancellation settles a pending question with a cancelled response",
+        "reason": "remote question prompts (questions:respond, progress vocabulary) arrive with desktop host parity",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "image prompts cannot be authorized through a truncated Remote summary",
+        "reason": "image-generation tool summaries (coding-tools summarizeToolCall) arrive with media",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "an older client's stream cancel stops a running Bot chat turn without the Bot stop route",
+        "reason": "Bot chats, Bot inbox activity and Bot stop routes arrive with Bots",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "lagging-cursor reconnect on a live stream stays connection-local without disturbing healthy subscribers or persistence",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "snapshot reason field is projected only for devices that negotiated stream:snapshot-reasons across reset and aggregate pressure",
+        "reason": "the stream:snapshot-reasons audience projection across reset and live delivery is tested through the server transport; openEvents already takes the negotiated flag",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "blocked synthetic gap snapshot drains retained tail in order or disconnects cleanly if retention overtakes it again",
+        "reason": "SSE delivery to an HTTP response (drain, heartbeats, backpressure, socket errors) belongs to the aiden-remote-server transport, which arrives with the phone core loop; this crate exposes a pull cursor instead",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a lead chat's started chat keeps approvals and questions open 30 minutes; a phone keeps 5",
+        "reason": "lead-chat (agent) audiences arrive with desktop host parity; the 30-minute chat-audience lifetime is implemented behind is_chat_audience",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "revision 69: a phone's stream approval carries the command's plain words only when it holds the opt-in",
+        "reason": "approval plain words (approval:plain-words opt-in) arrive with desktop host parity",
+        "milestone": "v0.3"
+      }
+    ]
+  }
+]

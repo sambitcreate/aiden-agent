@@ -1,0 +1,18 @@
+[
+  {
+    "role": "text",
+    "name": "Popover at an anchor"
+  },
+  {
+    "role": "text",
+    "name": "Anchor"
+  },
+  {
+    "role": "button",
+    "name": "Open at the anchor"
+  },
+  {
+    "role": "text",
+    "name": "Open at the anchor"
+  }
+]

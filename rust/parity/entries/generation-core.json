@@ -1,0 +1,170 @@
+[
+  {
+    "ts": "main/services/chat-thinking-level-reconcile.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/chat_thinking_level_reconcile.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "76a4b2efc0b1c6469085d9518cbeedbbe00953fafc6b20d617bb78b6381997f8"
+    }
+  },
+  {
+    "ts": "main/services/generation-delta-coalescer.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/generation_delta_coalescer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "ba17e6b663a108546cc1bec608a756c3fda87dba7e737e19ca38f9418a6885f3"
+    },
+    "reason": "The pure core (aiden_generation_core::coalescer) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "main/services/generation-messages.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/generation_messages.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c7aac9df3dccd5c922f578d8eb3a15c06979595915da914041b4d921f937435e"
+    },
+    "excludedCases": [
+      {
+        "title": "stored Pi provenance rejects malformed nested provider protocol",
+        "reason": "tests pi-message-storage.ts (stored Pi provenance), which the agent runtime crate owns; no Rust reader exists yet",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "stored Pi provenance strips raw provider errors and diagnostics",
+        "reason": "tests pi-message-storage.ts (stored Pi provenance), which the agent runtime crate owns; no Rust reader exists yet",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "grabbed elements serialize deterministically for vision and text-only models without noisy fallbacks",
+        "reason": "grabbed browser elements (renderer/shared/browser-element-grab.ts) arrive with the browser element grab feature",
+        "milestone": "later"
+      },
+      {
+        "title": "grabbed elements without thumbnails still serialize with empty user text and omit unavailable-image noise",
+        "reason": "grabbed browser elements (renderer/shared/browser-element-grab.ts) arrive with the browser element grab feature",
+        "milestone": "later"
+      },
+      {
+        "title": "explicit skill invocation includes grabbed elements once and keeps thumbnails for vision models",
+        "reason": "grabbed browser elements (renderer/shared/browser-element-grab.ts) arrive with the browser element grab feature",
+        "milestone": "later"
+      },
+      {
+        "title": "model image references exclude grabbed-element thumbnails from list_image_references and resolve",
+        "reason": "grabbed browser elements (renderer/shared/browser-element-grab.ts) arrive with the browser element grab feature; also pi-model-image-references.ts",
+        "milestone": "later"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/generation-settlement.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/generation_settlement.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "3e6530776b2763504a090f2372ef36919b9a1eb89ce82fde760ae1bc95650081"
+    }
+  },
+  {
+    "ts": "main/services/generation-timeline.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/generation_timeline.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d35d2af6896374539ced8f479c9e4e09592556fb7f997266f3afacd706d8d634"
+    }
+  },
+  {
+    "ts": "main/services/pi-managed-run-state.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/pi_managed_run_state.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "153393883711d10f5fa88ab097379b97a65ca5cfafe4668ff1763616592556f4"
+    }
+  },
+  {
+    "ts": "main/services/pi-runtime-events.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/pi_runtime_events.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9d4779412b7be8f38cbca6bda807e488026a1c6de5edac684ceeeeb5c243b067"
+    }
+  },
+  {
+    "ts": "main/services/prompt-cache-breakpoints.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/prompt_cache_breakpoints.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b462dcc46397b984f821c9c08f64b33036676bceb011ede1a3a928002bb2a92d"
+    }
+  },
+  {
+    "ts": "renderer/shared/compaction.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/compaction.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c2f5ff2a9ad3f63b08650927d0d694b0dc305286396270ba0533f996578703a9"
+    }
+  }
+]

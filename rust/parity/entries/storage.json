@@ -1,0 +1,1649 @@
+[
+  {
+    "ts": "main/runtime-mode.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-profile/tests/parity/runtime_mode.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "0c14a2c64b4af47504fda2097ac25b332adddf2f66bb8c8c3fd1d75fa20eb39d"
+    }
+  },
+  {
+    "ts": "main/runtime-profile-bootstrap.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "not-applicable",
+    "reason": "All 9 cases read Electron bootstrap sources (Vulkan flags, crashReporter, esbuild entry); the runtime profile behaviour is covered by the main/runtime-profile-core.test.ts port.",
+    "naCategory": "electron-only"
+  },
+  {
+    "ts": "main/runtime-profile-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-profile/tests/parity/runtime_profile_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "32cb54fda52b4efec626ac415df8c02a7b34efc68fc20e673e9b772e362624c7"
+    }
+  },
+  {
+    "ts": "main/services/aiden-config-dir.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-profile/tests/parity/aiden_config_dir.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "e85ed1d1cc092fed7b3a692e46187521601a0e86b27699f1d457213c1992a717"
+    }
+  },
+  {
+    "ts": "main/services/chat-image-storage.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_image_storage.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b3f43bec424f73ed659e36939e393fc6c06cbe0f4e69d2f69311b7c1827a051c"
+    },
+    "reason": "Content-addressed put, read and inline-image migration are ported; sweep, export, copy and the image link handler are not in v0.1.",
+    "excludedCases": [
+      {
+        "title": "a copied chat shares its source's image file",
+        "reason": "Chat copy is not in v0.1.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a delete that fails after the chat file is gone still leaves its images to a later sweep",
+        "reason": "The image sweep is not in v0.1 (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a put after a failed sync syncs the existing file again before it succeeds",
+        "reason": "Put retry after a failed sync is exercised through sweep in TS; ports with the sweep in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a saved chat keeps image references on disk and still returns the bytes to the app",
+        "reason": "The aiden-attachment image link and renderer projection (with pixel sizes) are not in v0.1; v0.1 stores no width/height (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a staging file left by an interrupted write is cleaned up once it is old enough",
+        "reason": "The image sweep is not in v0.1 (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a sweep that cannot finish is tried again later, without another delete",
+        "reason": "The image sweep is not in v0.1 (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a sweep that overlaps a delete does not use up the deleted chat's cleanup",
+        "reason": "The image sweep is not in v0.1 (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an exported chat carries its images inline and leaves out one whose file is gone",
+        "reason": "Chat export is not in v0.1.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an image link only works for an image the chat still lists",
+        "reason": "The aiden-attachment image link and renderer projection (with pixel sizes) are not in v0.1; v0.1 stores no width/height (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "images of a deleted chat are swept while images another chat still uses stay",
+        "reason": "The image sweep is not in v0.1 (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "storing bytes that are already on disk renews them, so a sweep keeps them",
+        "reason": "The image sweep is not in v0.1 (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "sweeping keeps referenced, recent and protected images and removes the rest",
+        "reason": "The image sweep is not in v0.1 (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the window's image link serves the stored bytes and revalidates by hash",
+        "reason": "The aiden-attachment image link and renderer projection (with pixel sizes) are not in v0.1; v0.1 stores no width/height (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "unused images still inside their grace are swept once it runs out, without another delete",
+        "reason": "The image sweep is not in v0.1 (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "writes, metadata mutations and reference reads read zero stored image files while get and export still inline bytes",
+        "reason": "Chat export is not in v0.1.",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/chat-read-markers.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_read_markers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "a86ec3b7de18f1aa40c3505d1c671fedd710a5181e4e200be31fbaef58792347"
+    }
+  },
+  {
+    "ts": "main/services/chat-store-core.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_store_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9a3cc6eeb3fbb5a4f7400e409dfc8a25b875e03a78b3dcb7fe9bd9b9367dc382"
+    },
+    "reason": "Core create, append, rename, title, model, transaction, quarantine and privacy-migration cases are ported; remove, fork, copy, export, design mode, Computer Use, Bots and feature-owned message fields are not in v0.1.",
+    "excludedCases": [
+      {
+        "title": "Bot model authority changes durably without changing history or activity time",
+        "reason": "Bot and owner chat authority ship with Bots, not in v0.1.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Computer Use access setters reject a missing chat",
+        "reason": "Computer Use grants and markers are not in v0.1 (8.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a Computer Use continue marker survives reopening the store until cleared",
+        "reason": "Computer Use grants and markers are not in v0.1 (8.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a design mode change and a rename on the same chat both survive",
+        "reason": "Design mode is not in v0.1 (master plan 8.2); the store reads designMode but has no setter.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a fork or copy of a design-mode chat starts in the normal layout",
+        "reason": "Design mode is not in v0.1 (master plan 8.2); the store reads designMode but has no setter.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a slow write to one chat does not block writes to another chat",
+        "reason": "v0.1 uses one store-wide lock instead of per-chat lanes (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a stored design mode value other than true reads as off",
+        "reason": "Design mode is not in v0.1 (master plan 8.2); the store reads designMode but has no setter.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a valid index remains intact when canonical payload validation hits transient I/O",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an in-chat task run on another model leaves the chat's own model unchanged",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an owner is main-only, exclusive with Bots, and never copied",
+        "reason": "Bot and owner chat authority ship with Bots, not in v0.1.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "appending to one chat reads only that chat's payload once the index is verified",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "assistant persistence fails closed when its generation workspace is stale",
+        "reason": "The generation-workspace fence comes from the agent runtime port (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "assistant turn stats survive restart and reach the renderer; malformed or misplaced stats do not",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "canonicalizes privacy-safe provider failure metadata across restart and IPC projection",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "corrupt-index recovery aborts on operational payload reads without publishing an empty index",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "create reconciles a newly installed payload after a transient index installation failure",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "create reconciles a payload installed before a transient directory-sync failure",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "create reports a private reconciliation error when installed metadata cannot be repaired",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "design mode is refused for Bot, Assistant and feature-owned chats",
+        "reason": "Design mode is not in v0.1 (master plan 8.2); the store reads designMode but has no setter.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "design mode persists per chat across a restart without reordering it",
+        "reason": "Design mode is not in v0.1 (master plan 8.2); the store reads designMode but has no setter.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "does not move a chat after its conversation has started",
+        "reason": "Moving a chat between workspaces is not in the v0.1 store API.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "drops a timeline injected into a stored non-assistant message",
+        "reason": "Read path: v0.1 keeps unknown keys of messages already on disk (recorded deviation); new messages are rebuilt from the known-field allow-list.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "feature-owned chats leave regular listings but stay in the full index across a restart",
+        "reason": "Feature-owned chats are created by features not in v0.1; list_regular exists but this case is not ported.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "first-message committer reports browser_grab_sent once on commit and not on replay",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "follow-up notices survive a restart on user messages only, in their exact shape",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "getMeta answers from the index without reading the chat's transcript",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "grabbedElements round-trip across createWithFirstMessage, append, restart, fork, export, title policy, and renderer projection",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "index observers see each committed summary change and stop after unsubscribing",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "keeps the chat index when payload removal fails operationally",
+        "reason": "ChatStore.remove is not in the v0.1 API (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "loads legacy Azure chat identities through the renamed native provider",
+        "reason": "Provider alias resolution for stored chats needs the aiden-providers registry (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "mixed-index recovery reconstructs only successfully validated same-id payloads",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "moves an empty chat between workspace lists",
+        "reason": "Moving a chat between workspaces is not in the v0.1 store API.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "persists a per-chat Computer Use grant without reordering the chat index",
+        "reason": "Computer Use grants and markers are not in v0.1 (8.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "persists a protected custom alias for historical chats",
+        "reason": "Provider alias resolution for stored chats needs the aiden-providers registry (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "persists canonical Pi assistant provenance across restart without crossing the visible-copy boundary",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "quarantines a corrupt index and reconstructs surviving chats during deletion",
+        "reason": "ChatStore.remove is not in the v0.1 API (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "rejects a traversal-shaped chat id before removing any payload",
+        "reason": "ChatStore.remove is not in the v0.1 API (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "removes an indexed chat even when its payload is corrupt",
+        "reason": "ChatStore.remove is not in the v0.1 API (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "renderer-authored appends cannot write into a feature-owned conversation",
+        "reason": "Feature-owned chats are created by features not in v0.1; list_regular exists but this case is not ported.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "repeating a design mode change leaves the chat untouched",
+        "reason": "Design mode is not in v0.1 (master plan 8.2); the store reads designMode but has no setter.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "same-chat calls commit in call order even when index checks finish out of order",
+        "reason": "v0.1 uses one store-wide lock instead of per-chat lanes (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the By voice marker survives a restart on user messages only",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the From-the-lead-chat marker survives a restart on plain user messages only",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "transaction intent preserves assistant subagent references and index time",
+        "reason": "Stored message fields owned by features not in v0.1; v0.1 keeps unknown message keys unchanged (recorded deviation).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "transaction intent removes same-id metadata for a mismatched payload before clearing",
+        "reason": "ChatStore.remove is not in the v0.1 API (storage.md 3.4).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "transaction reconciliation preserves its marker and index on operational payload reads",
+        "reason": "Failure-injection or observer case not yet ported; the recovery path exists in aiden-chats but the TS seam this case drives has no Rust hook yet.",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/chat-triage.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_triage.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "cfac82ecdca6bff1e2f92f07462c495c55af27183ad920bd3715be26b4983f56"
+    },
+    "reason": "The triage store (pin, done, snooze, revisions, pruning) is ported; timers, run wake signals and the desktop IPC guard are not in v0.1.",
+    "excludedCases": [
+      {
+        "title": "a failed clear still re-arms, and a wake check after a clock jump clears a passed snooze",
+        "reason": "Snooze timers and run-state wake signals are not in v0.1 (the v0.1 triage store has no timers).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a failed snooze clear waits before retrying and recovers once storage is writable",
+        "reason": "Snooze timers and run-state wake signals are not in v0.1 (the v0.1 triage store has no timers).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a listener that throws on a write is logged, and never fails the write or stops the next snooze",
+        "reason": "Snooze timers and run-state wake signals are not in v0.1 (the v0.1 triage store has no timers).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a run that needs approval, input or has failed wakes its snoozed chat",
+        "reason": "Snooze timers and run-state wake signals are not in v0.1 (the v0.1 triage store has no timers).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "answering an approval while the run's question still waits keeps a snooze set during the wait",
+        "reason": "Snooze timers and run-state wake signals are not in v0.1 (the v0.1 triage store has no timers).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "answering one of two approvals keeps a snooze set while the run waits; a new ask wakes it",
+        "reason": "Snooze timers and run-state wake signals are not in v0.1 (the v0.1 triage store has no timers).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "inverse patches restore only the fields an action touched",
+        "reason": "Renderer-shared triage patch helpers port with the sidebar triage surface in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "one timer wakes the next snooze and wake() brings a chat back early",
+        "reason": "Snooze timers and run-state wake signals are not in v0.1 (the v0.1 triage store has no timers).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "patch validation accepts only known, well-formed fields",
+        "reason": "Renderer-shared triage patch helpers port with the sidebar triage surface in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "snooze presets land on the acting device's local clock",
+        "reason": "Renderer-shared triage patch helpers port with the sidebar triage surface in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "start() clears snoozes that passed while the app was closed",
+        "reason": "Snooze timers and run-state wake signals are not in v0.1 (the v0.1 triage store has no timers).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the desktop IPC parser copies only known fields and refuses bad input",
+        "reason": "The desktop triage IPC parser and host-list guard port with the sidebar triage surface in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the desktop IPC refuses chats this host doesn't list, Bot chats and feature-owned chats, as the Remote route does",
+        "reason": "The desktop triage IPC parser and host-list guard port with the sidebar triage surface in v0.2.",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/config-store-core.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-config/tests/parity/config_store_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "dc6e129d70a0c63d8bfec5ea60ce0af1776d7098f81ddfa796162a9448909d86"
+    },
+    "reason": "The v0.1 config store core (settings load and save, pins and recents, workspaces, skill bounds) is ported; provider and secret migration, the hand-edit rescue flow and setting-specific seams are v0.2.",
+    "excludedCases": [
+      {
+        "title": "Aiden Live switches default on and persist an explicit off",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Azure preferences migrate durably with current-model precedence and custom alias priority",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Gemini usage scope gates Google models without changing local or OpenAI voice",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Gemini usage scope repairs divergent imported Google policy state",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Gemini voice setup atomically selects voice and gates every Google chat model",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "MCP servers and skills are portable; workspaces and settings are not",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Web Search config updates are durable and do not touch provider transport",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a JSON typo introduced after startup is blocked without an explicit reload",
+        "reason": "Portable-file write protection after a hand-edit typo and its rescue flow port with the legacy split in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a JSON typo introduced after startup stays write-protected after reload",
+        "reason": "Portable-file write protection after a hand-edit typo and its rescue flow port with the legacy split in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a copied portable provider survives first launch on a fresh local root",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a custom Gemini alias cannot fall through to built-in Google key migration",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a failed secret migration never blocks startup reads and retries later",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a first upgrade with an existing portable file repairs its missing providers field",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a first-ever launch has no providers and records that it seeded",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a future web page settings document survives and reads as off",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a future-shaped custom alias source stays unresolved when its destination is absent",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a healthy file is never shadowed by a rescue copy",
+        "reason": "Portable-file write protection after a hand-edit typo and its rescue flow port with the legacy split in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a launch that changes nothing leaves the portable file byte-identical",
+        "reason": "Portable-file write protection after a hand-edit typo and its rescue flow port with the legacy split in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a legacy gemini key beside a current google key converges instead of re-running per read",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a malformed hand-edited slider reads as absent and is never rewritten",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a post-startup edit missing providers is normalized inside the next write",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a previously split config without providers is repaired before startup migration",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a provider rename moves only the provider IDs of a slider this build cannot read",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a provider with no local cache lists with an empty model list",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a saved provider splits across the portable file and the local cache",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a string legacy key cannot bypass a future-shaped custom destination",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a write after a JSON typo is blocked without touching the source",
+        "reason": "Portable-file write protection after a hand-edit typo and its rescue flow port with the legacy split in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "admitted provider removal finishes cache and visibility cleanup after renderer navigation",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "alias chains resolve fully and re-home oldest cache and secret data",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "alias lookup never reads inherited object properties",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "already-migrated malformed portable state blocks every config write",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an active provider ID is never redirected through an alias",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an already-migrated corrupt portable file cannot be overwritten by a UI write",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an edited legacy preset is retained under a reserved ID with its cache re-homed",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an external edit of config.json changes the slider and a stray settings.json copy never shadows it",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an interrupted provider-ID migration re-homes legacy cache on the next launch",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an unresolvable legacy secret is migrated and reported once per process",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an untouched legacy preset is still retired when seeding follows the split",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an upsert that omits modelMetadata keeps what is already cached",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "analytics consent stays in machine-local settings.json, apart from app settings",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "approval mode: a fresh install stays unset (Auto once a model exists) across restarts",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "approval mode: an install already in use starts in Ask, never Auto, and keeps its Full workspace",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "approval mode: an install whose settings file is unreadable runs in Ask, never Auto",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "approval mode: changing the global mode tells workspace observers, so phones see the new access tier",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "approval mode: onboarding finished on an earlier release counts as in use",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "blank and duplicate cached model IDs are removed before renderer consumers see them",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "botMessaging validates booleans and persists only off",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "cache warming is off by default and persists only an explicit boolean opt-in",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "cached credential safety checks do not consume an external reload signal",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "chat appearance mutations merge inside the settings lease and reject stale controls",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "chat color theme and new-chat model controls save what Settings would save",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "chat controls cannot widen a disabled or revoked paired-host policy",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "clearing the voice provider returns to Automatic after a restart",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "compaction preference defaults to LLM and survives a restart independently of memory",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "compaction settings track writes and hand-edits while reusing the parsed snapshot between them",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "config-store migration follows every legacy Exa flag/key combination",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "conflicting custom Gemini ciphertexts stay unbound and never reach Google",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "conflicting custom alias ciphertexts stay preserved and unbound",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "converging custom alias sources migrate all-or-none",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "corrupt portable roots cannot move or bind legacy provider secrets",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "credential reconciliation reloads authoritative portable config from disk",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "custom model overrides survive restart and reset through the config store",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "damaged analytics state reads back as the default instead of failing",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "deferred migration leaves an unarchived corrupt legacy source read-only",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "duplicate portable MCP and skill IDs are rejected as ambiguous identities",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "duplicate provider IDs are rejected before one endpoint can borrow another cache",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "duplicate workspace IDs never route one record's path through another",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "editing MCP servers and skills preserves unknown future fields",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "fresh config-store startup materializes the enabled anonymous Exa route",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "future Web Search settings survive unrelated writes and project closed across restart",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "future nested settings versions survive unrelated writes",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "getProvider recombines intent with this machine's cache",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "global skills preference persists independently of individual skill choices",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "hand-edited dictation preferences reach consumers only in supported shapes",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "hour-long prompt caches are off by default and persist only an explicit boolean opt-in",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "listProviders recombines intent with this machine's cache",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "listStoredProviders returns composed providers without consulting the keychain",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "local classifier opt-in persists independently of cached models and can be disabled",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "local reasoning visibility is a durable boolean presentation preference",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "malformed known settings fields are dropped before type-assuming consumers",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "malformed legacy settings are normalized before same-process consumers run",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "malformed metadata embedded directly in portable intent cannot reach consumers",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "malformed nested model metadata is dropped before renderer consumers see it",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "malformed portable MCP and skill entries stay byte-identical and read as empty",
+        "reason": "Portable-file write protection after a hand-edit typo and its rescue flow port with the legacy split in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "malformed provider data does not crash startup or overwrite the portable file",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "model visibility updates are atomic and provider-scoped",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "per-model compaction budgets merge atomically and clear without disturbing other models",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "per-model compaction budgets persist, reset and reject invalid patches atomically",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "portable mutations validate the resulting document before publication",
+        "reason": "Portable-file write protection after a hand-edit typo and its rescue flow port with the legacy split in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "prototype-sensitive model IDs survive all thinking-preference reads and writes",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "prototype-sensitive provider IDs retain their local model cache",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider identity migration re-homes pins and recent models with canonical precedence",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider keys are re-homed onto the reserved ID during seeding",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider migration compresses a maximum-depth alias graph before publication",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider migration folds complementary caches from every historical alias",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider migration never publishes beyond the maximum alias count",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider normalization keeps the nearest alias cache and resolves remembered chains",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "reads and writes survive a restart of the whole store",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "recent models are machine-local history and never reach the portable config",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "released onboarding local identity migration re-homes cache and remembered provider",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "removing a provider clears its cache entry and its key",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "removing a provider clears its model visibility preferences",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "removing a provider drops its pins and recent models",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "removing a provider keeps the slider stops that use it",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "resetUserSetup clears setup and preferences while preserving skills and workspaces",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "resolveProviderId reads the aliases from the portable file",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "retry-safe cache repair keeps destination metadata while restoring legacy models",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "retry-safe cache repair never overwrites a newer destination cache",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "saved legacy SSE MCP servers are dropped on load without discarding the other servers",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "saved voice language and decode preferences survive a restart",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "secret migration preserves unknown future-shaped source and destination records",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "seeding runs once even under concurrent first reads",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "setSettings remaps a legacy lastProviderId through the portable aliases",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "slider stops follow a renamed provider in the same portable write, and a new slider resolves aliases",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the Agent Slider lives only in the portable config and reads back through settings",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the Agent Slider never goes through the settings patch, and bad sliders are refused",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the first-run seed writes only when config.json holds no slider at all",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the new-chat level is cleared when the new-chat model changes without one",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "unsafe or active-source aliases never move or delete provider keys",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "valid-JSON malformed local roots are normalized before startup reads",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "valid-JSON malformed model-cache roots cannot block migrated startup",
+        "reason": "Provider identity, alias, cache and secret migration needs aiden-providers and aiden-secrets (v0.2); v0.1 reads providers as stored.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "valid-JSON malformed settings roots are normalized before reads and writes",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "web page settings persist through their own seam and never through a broad settings patch",
+        "reason": "Setting-specific normalizer or write seam not in the v0.1 aiden-config core; ports with the settings surface that owns it (v0.2).",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/data-store.resilience.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/data_store_resilience.rs",
+      "rust/crates/aiden-fs/tests/parity/data_store_resilience.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "6f8a6328378298f55bb9c7b2e57f1ef6bb7ed73b508e779f3d2a5e8f63aa526e"
+    }
+  },
+  {
+    "ts": "main/services/data-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-fs/tests/parity/data_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b8e69d0f125f2290dbca0709853db5d614d2ee6a1889946108a65838b40723ee"
+    }
+  },
+  {
+    "ts": "main/services/durable-fs.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-fs/tests/parity/durable_fs.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "fcb72e65fdc46dfadf9252c0ebbdcd3f99a9cf9a538cb35575d737a94d26157f"
+    }
+  },
+  {
+    "ts": "main/services/host-platform-capabilities.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-profile/tests/parity/host_platform_capabilities.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "8abbaf9f9adfeff0b23dd2eb0447d171db05a826dc01ba2598c6ff9d91df980b"
+    }
+  },
+  {
+    "ts": "main/services/memory-policy.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-memory/tests/parity/memory_policy.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "4c13dcb0365e605b7e6bd3f8db07dc55ef4778df06d0920a875f4f2286141662"
+    }
+  },
+  {
+    "ts": "main/services/memory-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/portable-config-core.roundtrip.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-config/tests/parity/portable_config_core_roundtrip.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "a4202f97ace54a2d7b2b72023d887134d00cfdcb78e1875521a85906cf8b10c5"
+    }
+  },
+  {
+    "ts": "main/services/portable-config-core.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-config/tests/parity/portable_config_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "022e24533f747c0f07e0a94f903765a09d955e387c5325f30510f6ce5a94f244"
+    },
+    "reason": "Portable config ingestion, fresh-install creation, alias validation and the deleted-file fallback are ported; the legacy split migration, provider split helpers and private-storage race cases are v0.2.",
+    "excludedCases": [
+      {
+        "title": "a complete recovery archive prevents resurrection through an unusable canonical archive",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a corrupt portable file is treated as present, so migration cannot clobber it",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a crash between archiving and slimming still converges on the next launch",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a dangling portable config symlink defers migration without blocking startup",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a legacy edit after archive publication stays live and is recovered on retry",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a legacy edit between split publication and archive creation is recovered on retry",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a link partway along the path is refused when another user could replace it",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a permissive secondary file created right after readdir during cold hardening cannot remain unhardened behind a cached signature",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a portable root link is refused when another user could replace it",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a portable root linked to a folder this user owns is protected and used through the link",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a post-startup unsafe local edit cannot be erased by a workspace write",
+        "reason": "Not yet ported; the v0.1 aiden-config core implements the base behaviour, this edge case ports with the legacy split pass in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "active provider IDs cannot also redirect through the alias map",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an archive symlink blocks migration without changing the linked legacy bytes",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an existing archive is never overwritten",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an invalid UTF-8 archive cannot authorize stale legacy resurrection",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an unusable older archive gets a second complete recovery copy before slimming",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an unusable portable root defers migration while local settings remain readable",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "cached signatures invalidate immediately on permission changes, symlink retargets, config links, or foreign owners",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "complete portable migration restores a missing matching cache before retiring legacy data",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "composeStoredProvider ignores cache fields smuggled into portable intent",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "composeStoredProvider round-trips a provider through the split",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "composeStoredProvider yields an empty model list when nothing is cached",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "concurrent configStore reads and atomic publications never spuriously fail while still rejecting unapproved hard links",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "credential-bearing config IDs share the journal length bound",
+        "reason": "Not yet ported; the v0.1 aiden-config core implements the base behaviour, this edge case ports with the legacy split pass in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "duplicate portable provider IDs defer migration instead of sharing one cache identity",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "first-upgrade migration regenerates a malformed model-cache root",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "first-upgrade migration replaces an empty normalized cache entry from legacy data",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "hardenPrivateFileAsync and hardenPrivateFile reject a link-count-preserving alias swap during the final owned-alias check",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "hardenPrivateFileAsync rejects an unapproved third hard link created during the final owned-alias check",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "invalid stored compaction budgets fall back without rewriting the saved preferences",
+        "reason": "Runtime settings export ports with the agent runtime in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "legacy migration defers instead of consuming over-bound skill lists",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "legacy migration removes blank and duplicate model IDs without dropping the provider",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "legacy migration salvages valid siblings from mixed malformed lists",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "legacy provider URLs with embedded credentials defer without retiring the source",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "legacy providers salvage valid intent while dropping malformed optional metadata",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "legacy providers survive absent or malformed model lists",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "malformed portable providers defer migration without retiring legacy data",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "malformed portable roots are preserved and defer retiring valid legacy data",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration archives the pre-split config instead of leaving it readable",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration extracts UI settings into settings.json",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration is idempotent across processes",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration keeps model caches out of the hand-editable file",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration leaves a hand-edited portable config alone",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration never attaches a legacy cache to a same-id provider at another endpoint",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration never follows or overwrites an existing README symlink",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration never overwrites a README the user has edited",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration preserves unknown top-level local state in the active local file",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration seeds a README describing the folder",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration writes the portable fields to the portable root",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "oversized portable and legacy config files fail before JSON ingestion",
+        "reason": "Not yet ported; the v0.1 aiden-config core implements the base behaviour, this edge case ports with the legacy split pass in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "partial portable migration imports legacy providers without replacing portable fields",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "partial portable migration repairs each missing field and restores matching cache",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "portable MCP OAuth metadata validates authority without requiring new fields on old configs",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "portable classifier capability accepts explicit local custom intent only",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "portable file aliases fail visibly without chmod or replacing their targets",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "portable files and owned recovery archives are private without changing their bytes",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "portable provider URLs reject embedded credentials and URL-only state",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "pre-marker unsafe workspaces defer migration without consuming the local source",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "private storage rejects canonical home aliases and replaceable ancestors without changing permissions",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "private storage rejects ownership mismatches before changing root or config modes",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "private-storage helpers preserve ctimeNs when modes already equal 0o700 and 0o600",
+        "reason": "Private-storage hardening edge cases (link races, ownership, signature cache) are not yet ported; aiden-fs harden_private_file covers the base contract.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "retry reuses an existing complete recovery archive",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "runtime settings export botMessaging only when off",
+        "reason": "Runtime settings export ports with the agent runtime in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "runtime settings keep the Bot bubble switches only when they are booleans",
+        "reason": "Runtime settings export ports with the agent runtime in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "runtime settings preserve valid Quick Chat preferences and drop invalid values",
+        "reason": "Runtime settings export ports with the agent runtime in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "signature cache is bypassed whenever ownedPublicationPaths or archivePublicationPaths is non-empty",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "splitStoredProvider carries only the cache keys the caller supplied",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "splitStoredProvider separates portable intent from regenerable cache",
+        "reason": "Provider split, compose and portable-provider validation port with aiden-providers in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the migration marker is separate from the pre-existing seeded flag",
+        "reason": "Legacy ~/.aiden split migration, recovery archives and README seeding are v0.2 (storage.md Appendix row 14).",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "warm configStore workspace and MCP reads run zero sync fs syscalls and zero readdir scans across directories, absent configs, and owned symlinks",
+        "reason": "Syscall-count performance case needs an fs tracing seam that v0.1 does not have.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "workspaces stay machine-local because their paths only resolve here",
+        "reason": "Not yet ported; the v0.1 aiden-config core implements the base behaviour, this edge case ports with the legacy split pass in v0.2.",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/portable-config-watch-core.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-config/tests/parity/portable_config_watch_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "eb60db627313d0e315e490f07c06feb15d08fb26a83be29a722bd383d2fcff2b"
+    },
+    "reason": "Watch and reload are ported; the credential snapshot listener lands with aiden-secrets in v0.2.",
+    "excludedCases": [
+      {
+        "title": "portable credential snapshot notifications await the installed listener",
+        "reason": "The portable credential snapshot listener feeds aiden-secrets credential reconciliation, which lands in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "portable mutation sync releases an inner credential queue before reconciliation",
+        "reason": "The portable credential snapshot listener feeds aiden-secrets credential reconciliation, which lands in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the first portable mutation seeds its baseline before absorbing an external edit",
+        "reason": "The portable credential snapshot listener feeds aiden-secrets credential reconciliation, which lands in v0.2.",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/profile.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-config/tests/parity/profile.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "31173480be34a81031415bff1f79bd3ecd862a4e2ca0ea453b0fcedd5092d35e"
+    }
+  }
+]

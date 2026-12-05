@@ -1,0 +1,201 @@
+//! port-of: renderer/components/chat-sidebar.test.tsx
+//!
+//! The TS file greps sources; the cases with a behaviour the Rune shell owns are ported as
+//! behaviour against the mounted shell. The rest are excluded in the ledger.
+
+use aiden_rune_test::Harness;
+use aiden_shell::fake::{Call, FakeShell};
+use aiden_shell::host::LoadState;
+use aiden_shell::sidebar::{ADD_WORKSPACE_KEY, ORGANIZE_KEY, group_key};
+use aiden_shell::split::TOGGLE_KEY;
+use aiden_ui::platform::Host;
+
+use crate::support::{a11y_node, chat, mount, one_workspace};
+
+fn rect(h: &Harness<FakeShell>, key: &str) -> [f32; 4] {
+    h.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k == key || k.ends_with(&format!("/{key}"))))
+        .map(|e| e.rect)
+        .unwrap()
+}
+
+fn three_workspaces() -> FakeShell {
+    let mut s = one_workspace(&["Alpha"]);
+    s.data.workspaces.push(FakeShell::workspace("w2", "Notes", 2.0));
+    s.data.workspaces.push(FakeShell::workspace("w3", "Site", 3.0));
+    s.data.chats.push(chat("n1", "w2", "Outline", 8_000_000.0));
+    s.data.chats.push(chat("n2", "w2", "Draft post", 7_000_000.0));
+    s.ui.expanded.clear();
+    s
+}
+
+/// ts: chat pane toolbar no longer exposes a duplicate new-chat control
+#[test]
+fn the_top_bar_has_no_new_chat_control() {
+    let h = mount(one_workspace(&["Alpha"]));
+    let names: Vec<String> =
+        crate::support::a11y_names(&h, "chat-top-bar").into_iter().filter(|n| n.contains("New chat")).collect();
+    assert!(names.is_empty(), "{names:?}");
+}
+
+/// ts: workspace outline expands groups without creating or opening chats
+#[test]
+fn expanding_a_group_creates_and_opens_nothing() {
+    let mut h = mount(three_workspaces());
+    assert!(h.state().calls.is_empty());
+    assert!(h.click(&group_key("w2")));
+    assert!(h.by_role("button", "Outline").is_some(), "the group shows its chats");
+    assert!(!h.state().calls.iter().any(|c| matches!(c, Call::NewChat(_) | Call::Open(_))), "{:?}", h.state().calls);
+    // An empty group offers New chat, which starts one there.
+    assert!(h.click(&group_key("w3")));
+    assert!(h.click("ws-w3-new-chat"));
+    assert!(h.state().calls.contains(&Call::NewChat(Some("w3".into()))));
+    // Open latest chat opens the newest chat without creating one.
+    h.update(|s, _| s.calls.clear());
+    assert!(h.click("ws-w2-more"));
+    h.settle();
+    assert!(h.click("workspace-menu-open-latest"));
+    assert_eq!(h.state().calls, [Call::Open("n1".into())]);
+    // Loading and failure are list states, with a retry.
+    h.update(|s, _| s.data.load = LoadState::Loading);
+    assert!(h.by_label("Loading chats…").is_some());
+    h.update(|s, _| s.data.load = LoadState::Error);
+    assert!(h.by_role("alert", "Chats couldn’t load").is_some());
+    assert!(h.click("sidebar-retry"));
+    assert!(h.state().calls.contains(&Call::Retry));
+}
+
+/// ts: sidebar overflow menus name what they act on
+#[test]
+fn overflow_menus_name_what_they_act_on() {
+    let h = mount(three_workspaces());
+    assert_eq!(a11y_node(&h, ORGANIZE_KEY).unwrap()["name"], "Organize sidebar");
+    assert_eq!(a11y_node(&h, ADD_WORKSPACE_KEY).unwrap()["name"], "Add workspace");
+    assert_eq!(a11y_node(&h, "ws-w2-more").unwrap()["name"], "Actions for Notes");
+    for key in [ORGANIZE_KEY, ADD_WORKSPACE_KEY, "ws-w2-more"] {
+        assert_eq!(a11y_node(&h, key).unwrap()["hasPopup"], "menu", "{key}");
+    }
+}
+
+/// rust-only (narrowed from the TS case "settings reuses the chat sidebar width so the chrome does not jump"; the case is excluded in the ledger)
+#[test]
+fn the_sidebar_is_272_between_236_and_340() {
+    let h = mount(one_workspace(&["Alpha"]));
+    let range = &a11y_node(&h, "shell-divider").unwrap()["range"];
+    assert_eq!((range[0].as_f64(), range[1].as_f64(), range[2].as_f64()), (Some(272.0), Some(236.0), Some(340.0)));
+}
+
+/// ts: sidebar collapse keeps shared chrome geometry on one synchronized motion curve
+#[test]
+fn collapse_moves_the_chrome_on_one_curve() {
+    let mut h = mount(one_workspace(&["Alpha"]));
+    let title_x = |h: &Harness<FakeShell>| rect(h, "chat-top-bar-title")[0];
+    let open_x = title_x(&h);
+    assert!(h.click(TOGGLE_KEY));
+    h.advance(150.0);
+    let (mid_sidebar, mid_title) = (rect(&h, "shell-sidebar")[2], title_x(&h));
+    h.advance(200.0);
+    let (end_sidebar, end_title) = (rect(&h, "shell-sidebar")[2], title_x(&h));
+    assert_eq!(end_sidebar, 0.0);
+    assert!(mid_sidebar > 0.0 && mid_sidebar < 272.0, "the sidebar eases ({mid_sidebar})");
+    // The title clears the leading cluster once the sidebar is gone.
+    // The title starts past the inset (plus the title button's own padding).
+    let inset = aiden_shell::look::collapsed_header_inset(Host::MacOs);
+    assert!(end_title >= inset && end_title - inset < 4.0, "{end_title} vs {inset}");
+    assert!(
+        mid_title < open_x && mid_title > end_title - 1.0,
+        "the header moves with it ({open_x} → {mid_title} → {end_title})"
+    );
+    // Reduced motion settles at once.
+    let mut h = mount(one_workspace(&["Alpha"]));
+    h.rt.set_system_reduced_motion(true);
+    assert!(h.click(TOGGLE_KEY));
+    h.advance(16.0);
+    assert_eq!(rect(&h, "shell-sidebar")[2], 0.0);
+}
+
+/// ts: sidebar breakpoint hands layout width through an animated spacer
+#[test]
+fn the_breakpoint_hands_width_through_the_spacer() {
+    let h = mount(one_workspace(&["Alpha"]));
+    assert_eq!(rect(&h, "shell-spacer")[2], 272.0, "the docked sidebar reserves its width");
+    let mut s = one_workspace(&["Alpha"]);
+    s.ui = aiden_shell::host::ShellUi::new(s.ui.host, (600.0, 800.0), false, 272.0);
+    s.ui.expanded.insert("w1".into());
+    let mut h = mount(s);
+    assert_eq!(rect(&h, "shell-spacer")[2], 0.0, "a compact window reserves nothing");
+    assert!(h.click(TOGGLE_KEY));
+    h.settle();
+    // The compact sheet floats over the page: the page keeps the full width.
+    assert_eq!(rect(&h, "shell-spacer")[2], 0.0);
+    assert!(rect(&h, "shell-sidebar")[2] > 0.0);
+    assert!(h.by_role("button", "Close sidebar").is_some());
+}
+
+/// ts: compact split view starts collapsed before first paint
+#[test]
+fn a_compact_split_starts_collapsed() {
+    let mut s = one_workspace(&["Alpha"]);
+    s.ui = aiden_shell::host::ShellUi::new(s.ui.host, (600.0, 800.0), false, 272.0);
+    let h =
+        Harness::mount(s, |s: &FakeShell, cx| aiden_shell::split::chat_shell(s, cx, rune::el()), (600.0, 800.0), false);
+    // The first frame, before anything settles.
+    assert_eq!(rect(&h, "shell-sidebar")[2], 0.0);
+    assert!(h.by_key("sidebar-search").is_none(), "the hidden sidebar is inert");
+    assert_eq!(h.by_key(TOGGLE_KEY).unwrap().name(), Some("Show sidebar"));
+}
+
+/// ts: sidebar list items use a fill focus state instead of a focus ring
+#[test]
+fn list_items_use_a_fill_focus_state() {
+    let mut h = mount(one_workspace(&["Alpha", "Bravo"]));
+    h.focus("chat-c2");
+    h.settle();
+    let row = h.by_key("chat-c2").unwrap();
+    assert!(row.info.focused);
+    // The focus fill shows as the row's highlight; there is no ring or border.
+    assert_eq!(row.info.hover, 1.0, "the focused row paints its focus fill");
+    assert_eq!(row.info.border_color, None);
+    h.focus("sidebar-settings");
+    h.settle();
+    assert_eq!(h.by_key("sidebar-settings").unwrap().info.hover, 1.0);
+}
+
+/// rust-only: hovering a chat row, or focusing it from the keyboard, gives the ••• button its
+/// room (`group-hover:pr-10 group-focus-within:pr-10`) and hides the trailing slot, so a long
+/// title never runs under the button.
+#[test]
+fn a_hovered_or_focused_row_reserves_room_for_its_overflow_button() {
+    let long = "A very long chat title that certainly runs past the sidebar's edge";
+    let title_width = |h: &Harness<FakeShell>| h.by_key("chat-c1-title").expect("title slot").info.rect[2];
+    let mut h = mount(one_workspace(&[long, "Second"]));
+    let rest = title_width(&h);
+
+    assert!(h.hover("chat-c1-row"));
+    h.settle();
+    assert_eq!(h.state().ui.hovered_row.as_deref(), Some("chat-c1"));
+    assert!((rest - title_width(&h) - 30.0).abs() < 0.5, "hover narrows the title by the ••• room");
+
+    assert!(h.hover("conversation"));
+    h.settle();
+    assert!((title_width(&h) - rest).abs() < 0.5);
+
+    h.focus("chat-c1");
+    h.settle();
+    assert_eq!(h.state().ui.focused_row.as_deref(), Some("chat-c1"));
+    assert!((rest - title_width(&h) - 30.0).abs() < 0.5, "focus narrows the title by the ••• room");
+}
+
+/// rust-only: the shell draws with the person's applied appearance (Settings → Appearance), not
+/// the built-in fallback: a larger UI font size makes a chat row's title taller.
+#[test]
+fn the_shell_draws_with_the_applied_appearance() {
+    let title_height = |h: &Harness<FakeShell>| h.by_key("chat-c1-title").expect("title slot").info.rect[3];
+    let fallback = mount(one_workspace(&["Fix the build"]));
+    let mut larger = one_workspace(&["Fix the build"]);
+    let config = aiden_theme::AppearanceConfig { ui_font_size: 18.0, ..aiden_theme::AppearanceConfig::default() };
+    larger.ui.appearance = Some(aiden_theme::apply(&config, aiden_theme::SystemAppearance::default()));
+    let larger = mount(larger);
+    assert!(title_height(&larger) > title_height(&fallback));
+}

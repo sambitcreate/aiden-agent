@@ -1,0 +1,14 @@
+[
+  {
+    "role": "text",
+    "name": "Command list in a popover, as the pickers use it"
+  },
+  {
+    "role": "button",
+    "name": "Open command list"
+  },
+  {
+    "role": "text",
+    "name": "Open command list"
+  }
+]

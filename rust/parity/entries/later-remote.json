@@ -1,0 +1,991 @@
+[
+  {
+    "ts": "main/handlers/aiden-remote.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/peer-host-live.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/peer-intents.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/peer-pairing.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/peer-project-clone.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-mcp-server.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-approval-plain-words.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-approval-schedule.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-approved-roots.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bot-allowed.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bot-files.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bot-handoffs.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bot-open-work.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bot-peers.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bot-routine-models.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bot-session.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bot-ux.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bot-watches.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-bots.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-chat-progress-authorize.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-chat-progress.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-files.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/aiden-remote-git.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-host-feed.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-host-runs.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-live-voice.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-memory-settings.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-new-worktree.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-opaque-handles.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-pairing-request-host.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-pairing-requests-router.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-pairing-requests.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-platform-contract.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-schedules.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-simulators.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-speech.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-tailscale-route.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-tailscale.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-workspace-browser.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-workspace-git-cache.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-workspace-http.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-remote-workspaces.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/devices/peer-devices.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/host-run-registry.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/host-runs.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-remote-transport.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-bootstrap-transport.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-bot-sessions.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-discovery.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-host-feed-cache.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-host-manager.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-host-pairing.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-host-registry.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-intent-store.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-lan-addresses.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-multi-host-acceptance.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-operation.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-pairing-client.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-project-file-io.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-project-source.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-remote-chat-context.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-remote-chat-control.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-remote-chat-fork.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-remote-chat-view.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-remote-new-chat.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-run-subscriptions.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/peer-transport.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/analytics.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/background-subagents.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/bundle.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "source-contract",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "X (docs/plans/rust-rune-port/remote.md)."
+  },
+  {
+    "ts": "packages/cli/tests/daemon-turns.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/extensions.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/inbox-host.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/mcp-apps.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/parity.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/reachability.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/runtime.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/serve-lifetime.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/serve-startup.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/server-visuals.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/service.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "packages/cli/tests/workspace-folder-missing.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/remote-connection-popover.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/remote-pairing-request-sheet.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/aiden-mcp-settings.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/remote-access-settings.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/sidebar-remote.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/bot-peers-api.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-3d/phone-viewer.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-stream-mobile-fixture.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/chat-session-control.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/host-resources.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/local-host-adapter.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/new-chat-targets.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/observed-local-run.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/peer-host-feed-state.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/remote-bot-session.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/remote-chat-mapper.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/remote-new-chat.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/remote-queue-fence.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/remote-stream-translator.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/remote-turn-selection.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/hosts/use-peer-host-sidebar.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/peer-connections.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/remote-approval.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/remote-bot-seen.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/remote-connection-status.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/remote-pairing-lifecycle.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/remote-settings-polling.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/sidebar-remote-groups.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/main/bots/bot-peers.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/main/peer-project-clone-dialog.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/main/remote-bot-chat-view.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/main/remote-chat-images.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/main/remote-chat-view.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/main/remote-new-chat-view.test.tsx",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/aiden-mcp-token-env.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/peer-project-clone.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/aiden-remote-lan-transport-spike.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/docs-contract.test.mjs",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/bot-peers.spec.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/peer-project-clone.spec.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/remote-access-lifecycle.spec.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  }
+]

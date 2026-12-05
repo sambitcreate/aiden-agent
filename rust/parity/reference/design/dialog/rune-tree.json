@@ -1,0 +1,38 @@
+[
+  {
+    "role": "text",
+    "name": "Dialog: plain, busy, confirm off; destructive alert"
+  },
+  {
+    "role": "button",
+    "name": "Open dialog"
+  },
+  {
+    "role": "text",
+    "name": "Open dialog"
+  },
+  {
+    "role": "button",
+    "name": "Busy dialog"
+  },
+  {
+    "role": "text",
+    "name": "Busy dialog"
+  },
+  {
+    "role": "button",
+    "name": "Confirm off"
+  },
+  {
+    "role": "text",
+    "name": "Confirm off"
+  },
+  {
+    "role": "button",
+    "name": "Delete…"
+  },
+  {
+    "role": "text",
+    "name": "Delete…"
+  }
+]

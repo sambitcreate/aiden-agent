@@ -1,0 +1,31 @@
+[
+  {
+    "role": "alertdialog",
+    "name": "Remove this provider?"
+  },
+  {
+    "role": "heading",
+    "name": "Remove this provider?"
+  },
+  {
+    "role": "text",
+    "name": "“LM Studio (local)” and its saved key will be removed."
+  },
+  {
+    "role": "button",
+    "name": "Cancel",
+    "focused": true
+  },
+  {
+    "role": "text",
+    "name": "Cancel"
+  },
+  {
+    "role": "button",
+    "name": "Remove"
+  },
+  {
+    "role": "text",
+    "name": "Remove"
+  }
+]

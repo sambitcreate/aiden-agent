@@ -1,0 +1,710 @@
+[
+  {
+    "ts": "main/services/analytics/analytics-client.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/analytics/analytics-crash-reporting.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/analytics/analytics-crash.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/analytics/analytics-feature-reports.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/analytics/analytics-sanitize.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/analytics/analytics-save-events.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/app-updater-core.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/app-updater-linux-package.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/app-updater-linux.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/diagnostics-contract.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/keep-awake/keep-awake-core.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/keep-awake/keep-awake-inputs.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/onboarding-reset-core.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/onboarding-reset-lifecycle.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/process-diagnostics.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/profile-share-core.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/profile-share-files.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/profile-share.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/renderer-crash-recovery.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/scheduled-settings-core.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/browser-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/chat-preferences.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/device-host-diagnostics.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/onboarding-bots-step.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/onboarding-feature-gallery.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/agent-slider-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/app-control-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/approval-rules-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/bot-bubbles-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/bot-computers-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/chat-check-backs-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/compaction-budget-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/computer-use-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/connections-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/diagnostics-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/dictation-dictionary-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/dictation-history-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/dictation-shortcut-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/dictation-vocabulary-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/gemini-live-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/gemini-voice-setup.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/harness-runtime-section.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/hooks-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/image-generation-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/links-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/live-chat-access-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/live-voice-approval-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/local-voice-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/mcp-preset-icons.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/mcp-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/memory-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/quick-chat-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/scheduled-tasks-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/sidebar-view-picker.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/simulator-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/simulator-ssh-hosts.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/skills-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/storage-settings.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/subagent-agent-detail-sheet.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/subagent-agents-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/subagent-models-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/subagent-watchdog-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/telegram-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/tts-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/voice-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/web-page-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/web-search-key-pool.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/settings/web-search-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/workspace-settings-dialog.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/profile-share-data.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/shortcut-settings-contract.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/usage-profile-data.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/workspace-settings-view.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/aiden-live-settings.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/hooks-settings.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/keep-awake.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/web-fetch-settings.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/configure-electron-fuses.test.mjs",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/e2e-shutdown-diagnostics.test.mjs",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/eslint-config.test.mjs",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "tests/e2e/agent-slider-settings.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/aiden-mcp-settings.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/crash-reporting.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/diagnostics-production.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/settings-connectors.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/settings-model-picker.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/settings-simulator-ssh-hosts.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/workspace-settings.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  }
+]

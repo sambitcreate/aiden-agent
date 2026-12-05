@@ -1,0 +1,606 @@
+//! `MessageList` (`renderer/components/message-list.tsx`): rows with stable keys, the live reply
+//! settling in place, the activity slot, callouts and the follow wiring.
+//!
+//! Keys (transcript.md 3.3): a sent prompt is `message:{id}`; a reply is `reply:{prompt id}`
+//! (`reply:start` before any prompt). The live reply renders under the key its saved message
+//! will take, so the finished reply settles without a remount; a saved reply that would collide
+//! with the live row takes `~1`, `~2`… ([`plan_rows`]).
+//!
+//! The view is pure. [`sync`] is the TS layout effects: it advances reveal gates, remembers
+//! live reasoning lines and the keys handed over, forgets state of rows that left, and returns
+//! when it needs to run again. The host calls it after every snapshot change and at that time.
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use aiden_markdown::MarkdownTheme;
+use aiden_protocol::{AgentStep, Attachment, ChatMessage, ChatRole, GenerationTimeline};
+use aiden_shared::provider_failure::parse_provider_failure_v1;
+use aiden_transcript_core::effects::ForkPosition;
+use aiden_transcript_core::presentation::{
+    PresentationRow, activity_timeline_fragment, assistant_presentation_rows, is_questionnaire_step,
+    live_assistant_presentation_rows,
+};
+use aiden_transcript_core::reveal::RevealGateInput;
+use aiden_transcript_core::steps::reasoning_activity_label;
+use aiden_transcript_core::timeline::{has_active_thinking_step, is_tool_step, questionnaire};
+use aiden_transcript_core::work_details::latest_work_details_start;
+use aiden_ui::components::button::{Button, Size, Variant};
+use rune::{Cx, El, GrowthSpec, ScrollSpec, col, row};
+
+use crate::activity_feed::{self, FeedModel};
+use crate::bubble::{self, ForkOffer};
+use crate::callouts;
+use crate::host::{TranscriptHost, TranscriptSnapshot};
+use crate::reasoning::{self, ReasoningProps};
+use crate::recap;
+use crate::reveal::reveal_source;
+use crate::strings::SCROLL_TO_BOTTOM;
+use crate::ui::TranscriptUi;
+
+/// The transcript's root key.
+pub const TRANSCRIPT_KEY: &str = "transcript";
+/// `--scroll-fade-size` of `.scroll-edge-mask` (styles.css).
+pub const SCROLL_EDGE_FADE: f32 = 14.0;
+
+/// The scrollport's key (`Tx::scroll_to_bottom` target).
+pub const SCROLL_KEY: &str = "transcript-scroll";
+/// The row stack's key.
+pub const STACK_KEY: &str = "transcript-stack";
+/// `--chat-content-max-width: 52rem`.
+pub const CHAT_COLUMN_MAX_W: f32 = 832.0;
+/// The jump button shows this far from the end (`scroll-follow.ts`, idle threshold).
+pub const JUMP_THRESHOLD: f32 = 80.0;
+/// The row list's key: a virtual growth stack at every length, so crossing a length never
+/// reparents and remounts the rows (TS defers layout of all but the last 32 messages).
+pub const ROWS_KEY: &str = "transcript-rows";
+/// A row's estimated height before it is measured.
+pub const ESTIMATED_ROW_HEIGHT: f32 = 160.0;
+
+/// `clamp(1rem, 50% - 26rem + 6rem, 6rem)`: the column's inline padding at `width`.
+pub fn column_gutter(width: f32) -> f32 {
+    (width / 2.0 - 320.0).clamp(16.0, 96.0)
+}
+
+/// One transcript row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowSlot {
+    /// `messages[index]`.
+    Message { index: usize, key: String },
+    /// The live reply.
+    Live { key: String },
+}
+
+impl RowSlot {
+    pub fn key(&self) -> &str {
+        match self {
+            RowSlot::Message { key, .. } | RowSlot::Live { key } => key,
+        }
+    }
+}
+
+/// The rows and the bookkeeping [`sync`] keeps between frames.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowPlan {
+    pub rows: Vec<RowSlot>,
+    /// A reply streams (text, reasoning or a timeline).
+    pub live_visible: bool,
+    /// The live row's base and key.
+    pub live_key: Option<(String, String)>,
+    /// The prompt the live run started from.
+    pub prompt_id: Option<String>,
+    /// The saved message the live row stands in for.
+    pub settling: Option<String>,
+    pub settled_reply_keys: BTreeSet<String>,
+    /// `latestWorkDetailsStart`.
+    pub latest_exchange_start: usize,
+}
+
+fn reply_row_key(previous: Option<&ChatMessage>) -> String {
+    format!("reply:{}", previous.map_or("start", |m| m.id.as_str()))
+}
+
+fn transcript_row_key(message: &ChatMessage, previous: Option<&ChatMessage>) -> String {
+    if message.role == ChatRole::Assistant { reply_row_key(previous) } else { format!("message:{}", message.id) }
+}
+
+fn role_str(role: &ChatRole) -> &'static str {
+    match role {
+        ChatRole::User => "user",
+        ChatRole::Assistant => "assistant",
+        ChatRole::System => "system",
+    }
+}
+
+/// Whether a reply streams (`streamingRowVisible`).
+pub fn live_visible(snap: &TranscriptSnapshot) -> bool {
+    snap.timeline.is_some()
+        || snap.streaming_reasoning.as_deref().is_some_and(|r| !r.is_empty())
+        || snap.streaming_text.as_deref().is_some_and(|t| !t.is_empty())
+}
+
+/// The rows and their keys for `snap`, given what `ui` held at the last [`sync`].
+pub fn plan_rows(snap: &TranscriptSnapshot, ui: &TranscriptUi) -> RowPlan {
+    let messages = &snap.messages;
+    let visible = live_visible(snap);
+    let settling = if visible { snap.persisted_handoff_message_id.clone() } else { None };
+    let settling_index = settling.as_ref().and_then(|id| messages.iter().position(|m| &m.id == id));
+    let live_run = ui
+        .live_run
+        .as_ref()
+        .filter(|(_, handoff)| visible && handoff.as_ref().is_none_or(|h| Some(h) == settling.as_ref()));
+    let started_from = live_run.and_then(|(prompt, _)| messages.iter().find(|m| &m.id == prompt));
+    let prompt = started_from.or_else(|| match settling_index {
+        Some(i) => i.checked_sub(1).and_then(|p| messages.get(p)),
+        None => messages.last(),
+    });
+    let mut rows = Vec::with_capacity(messages.len() + 1);
+    let mut settled_reply_keys = BTreeSet::new();
+    let mut previous: Option<&ChatMessage> = None;
+    let mut settled_keys = Vec::with_capacity(messages.len());
+    for message in messages {
+        if Some(&message.id) != settling.as_ref() {
+            let key = ui.handed_off.get(&message.id).cloned().unwrap_or_else(|| transcript_row_key(message, previous));
+            if message.role == ChatRole::Assistant {
+                settled_reply_keys.insert(key.clone());
+            }
+            settled_keys.push(Some(key));
+        } else {
+            settled_keys.push(None);
+        }
+        previous = Some(message);
+    }
+    let live_key = visible.then(|| {
+        let base = reply_row_key(prompt);
+        let held = ui.live_key.as_ref().filter(|(b, k)| *b == base && !settled_reply_keys.contains(k));
+        let key = match held {
+            Some((_, k)) => k.clone(),
+            None => {
+                let mut key = base.clone();
+                let mut n = 1;
+                while ui.settled_reply_keys.contains(&key) || settled_reply_keys.contains(&key) {
+                    key = format!("{base}~{n}");
+                    n += 1;
+                }
+                key
+            }
+        };
+        (base, key)
+    });
+    for (index, key) in settled_keys.into_iter().enumerate() {
+        match key {
+            Some(key) => rows.push(RowSlot::Message { index, key }),
+            None => {
+                if let Some((_, live)) = &live_key {
+                    rows.push(RowSlot::Live { key: live.clone() });
+                }
+            }
+        }
+    }
+    if settling_index.is_none()
+        && let Some((_, live)) = &live_key
+    {
+        rows.push(RowSlot::Live { key: live.clone() });
+    }
+    RowPlan {
+        rows,
+        live_visible: visible,
+        live_key,
+        prompt_id: prompt.map(|m| m.id.clone()),
+        settling,
+        settled_reply_keys,
+        latest_exchange_start: latest_work_details_start(messages.iter().map(|m| role_str(&m.role))),
+    }
+}
+
+/// The live reply's inputs.
+struct Live<'a> {
+    complete: bool,
+    reduced: bool,
+    ui: &'a TranscriptUi,
+}
+
+/// One reply's content: what `AssistantResponse` takes.
+struct Reply<'a> {
+    row_key: &'a str,
+    scope: String,
+    content: &'a str,
+    timeline: Option<&'a GenerationTimeline>,
+    reasoning: &'a str,
+    attachments: &'a [Attachment],
+    footer: Option<El>,
+    fork: Option<ForkOffer>,
+    retain: bool,
+    /// `Some` while it streams.
+    live: Option<Live<'a>>,
+}
+
+fn reasoning_key(row_key: &str, part: &str) -> String {
+    format!("{row_key}-{part}")
+}
+
+fn text_doc_key(row_key: &str, part: &str) -> String {
+    format!("{row_key}-{part}")
+}
+
+/// `AssistantResponse`: chronological rows when the timeline places them, else the
+/// activity-first layout; one action row closes the turn.
+fn reply_view<H: TranscriptHost + 'static>(host: &H, reply: Reply<'_>, theme: &MarkdownTheme) -> Vec<El> {
+    let snap = host.transcript();
+    let ui = host.transcript_ui();
+    let streaming = reply.live.is_some();
+    let complete = reply.live.as_ref().is_none_or(|l| l.complete);
+    let running = streaming && !complete;
+    let paused = host.window_hidden() || ui.far;
+    let rows = if streaming {
+        live_assistant_presentation_rows(reply.content, reply.timeline, reply.reasoning)
+    } else {
+        assistant_presentation_rows(reply.content, reply.timeline, reply.reasoning)
+    };
+    let row_key = reply.row_key;
+    let retain = reply.retain || running;
+    let mut out: Vec<El> = Vec::new();
+    let text_row = |part: &str, content: &str, closed: bool| -> El {
+        let doc = text_doc_key(row_key, part);
+        let source = match &reply.live {
+            Some(live) => {
+                let gate = live.ui.reveal.get(&doc).map(|r| &r.gate);
+                reveal_source(content, gate, live.complete, closed, live.reduced, 0)
+            }
+            None => crate::reveal::RevealSource { source: content.to_owned(), fading: false },
+        };
+        col().key(format!("{doc}-wrap")).w_full().min_w(0.0).child(bubble::assistant_text(
+            host,
+            &doc,
+            &reply.scope,
+            &source.source,
+            source.fading,
+            theme,
+        ))
+    };
+    let feed = |key: String, timeline: Option<&GenerationTimeline>| -> Option<El> {
+        let choice = ui.activity_choice.get(&key).copied();
+        FeedModel::new(timeline, snap.work_details, retain, choice)
+            .map(|m| activity_feed::view::<H>(&key, &m, paused, theme))
+    };
+    let reasoning_row = |key: String, content: &str, active: bool, label: &str| -> El {
+        let props = ReasoningProps { key: &key, content, streaming: active, active, label, paused };
+        reasoning::view::<H>(&props, &ui.reasoning(&key), theme)
+    };
+    match (rows, reply.timeline) {
+        (Some(rows), Some(timeline)) => {
+            let count = rows.len();
+            for (i, presentation) in rows.iter().enumerate() {
+                match presentation {
+                    PresentationRow::Reasoning { key, content, step } => {
+                        let active = running && step.finished_at.is_none();
+                        let fragment = activity_timeline_fragment(timeline, &[AgentStep::Thinking(step.clone())]);
+                        let label = reasoning_activity_label(Some(&fragment), active);
+                        out.push(reasoning_row(reasoning_key(row_key, key), content, active, &label));
+                    }
+                    PresentationRow::Questionnaire { key, step } => {
+                        if let Some(r) = questionnaire(step)
+                            .and_then(aiden_composer_core::ask_user_question::parse_ask_user_question_recap)
+                        {
+                            out.push(recap::view(&format!("{row_key}-{key}"), &r, theme));
+                        }
+                    }
+                    PresentationRow::Activity { key, steps, .. } => {
+                        let fragment = activity_timeline_fragment(timeline, steps);
+                        out.extend(feed(format!("{row_key}-{key}"), Some(&fragment)));
+                    }
+                    PresentationRow::Text { key, content, .. } => out.push(text_row(key, content, i + 1 < count)),
+                    // Web extraction recaps and browser recordings arrive in v0.2.
+                    PresentationRow::Extraction { .. } | PresentationRow::Recording { .. } => {}
+                }
+            }
+        }
+        _ => {
+            let activity = reply.timeline.map(|t| {
+                let steps: Vec<AgentStep> =
+                    t.steps.iter().filter(|s| is_tool_step(s) && !is_questionnaire_step(s)).cloned().collect();
+                activity_timeline_fragment(t, &steps)
+            });
+            out.extend(feed(format!("{row_key}-activity"), activity.as_ref()));
+            if let Some(t) = reply.timeline {
+                for step in t.steps.iter().filter(|s| is_questionnaire_step(s)) {
+                    if let AgentStep::Tool(tool) = step
+                        && let Some(r) = questionnaire(tool)
+                            .and_then(aiden_composer_core::ask_user_question::parse_ask_user_question_recap)
+                    {
+                        out.push(recap::view(&format!("{row_key}-questionnaire-{}", tool.id), &r, theme));
+                    }
+                }
+            }
+            if !reply.reasoning.is_empty() {
+                let active = running
+                    && (has_active_thinking_step(reply.timeline)
+                        || (reply.timeline.is_none() && reply.content.is_empty()));
+                let label = reasoning_activity_label(reply.timeline, active);
+                out.push(reasoning_row(reasoning_key(row_key, "reasoning"), reply.reasoning, active, &label));
+            }
+            if !reply.content.is_empty() {
+                out.push(text_row("text-0", reply.content, false));
+            }
+        }
+    }
+    if let Some(media) = crate::attachments::view(host, row_key, reply.attachments, false, theme) {
+        out.push(media);
+    }
+    let actions_key = format!("{row_key}-actions");
+    let copied = ui.copied.as_ref().is_some_and(|(k, _)| *k == format!("{actions_key}-copy"));
+    let fork = if streaming { None } else { reply.fork.as_ref() };
+    if !reply.content.is_empty() {
+        out.push(bubble::message_actions::<H>(&actions_key, reply.content, running, reply.footer, fork, copied, theme));
+    } else if fork.is_some() {
+        out.push(bubble::message_actions::<H>(&actions_key, "", false, reply.footer, fork, false, theme));
+    } else if let Some(footer) = reply.footer {
+        out.push(footer);
+    }
+    out
+}
+
+fn fork_offer(snap: &TranscriptSnapshot, message: &ChatMessage) -> Option<ForkOffer> {
+    if !snap.can_fork || message.role == ChatRole::System || message.extra.contains_key("notice") {
+        return None;
+    }
+    let position = if message.role == ChatRole::User { ForkPosition::Before } else { ForkPosition::At };
+    Some(ForkOffer { message_id: message.id.clone(), position, busy_reason: snap.fork_busy_reason.clone() })
+}
+
+/// One saved message's row.
+fn settled_row<H: TranscriptHost + 'static>(
+    host: &H,
+    plan: &RowPlan,
+    index: usize,
+    key: &str,
+    theme: &MarkdownTheme,
+) -> El {
+    let snap = host.transcript();
+    let message = &snap.messages[index];
+    let scope = format!("{}:{key}", snap.chat_id);
+    let mut row_el = col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0);
+    match message.role {
+        ChatRole::Assistant => {
+            let attachments = crate::attachments::attachments_shown_with_visuals(message);
+            let footer = bubble::turn_footer(&format!("{key}-footer"), message, theme);
+            let reply = Reply {
+                row_key: key,
+                scope,
+                content: message.content.as_str(),
+                timeline: message.timeline.as_ref(),
+                reasoning: message.reasoning.as_ref().map_or("", |r| r.as_str()),
+                attachments: &attachments,
+                footer,
+                fork: fork_offer(snap, message),
+                retain: snap.retain_latest_work_details && index >= plan.latest_exchange_start,
+                live: None,
+            };
+            row_el = row_el.hover_group().children(reply_view(host, reply, theme));
+            if let Some(failure) = parse_provider_failure_v1(message.provider_failure.as_ref()) {
+                row_el = row_el.child(callouts::provider_failure::<H>(
+                    &format!("{key}-failure"),
+                    &message.id,
+                    &failure,
+                    snap.failure_actions.as_ref(),
+                    theme,
+                ));
+            }
+        }
+        ChatRole::User => {
+            row_el =
+                row_el.child(bubble::user_message(host, key, message, fork_offer(snap, message).as_ref(), true, theme));
+            if let Some(blocked) = &message.hook_blocked {
+                row_el = row_el.child(callouts::hook_blocked(
+                    &format!("{key}-hook-blocked"),
+                    blocked.reason.as_str(),
+                    theme,
+                ));
+            }
+        }
+        ChatRole::System => {
+            row_el = row_el.child(bubble::assistant_text(
+                host,
+                &format!("{key}-text-0"),
+                &scope,
+                message.content.as_str(),
+                false,
+                theme,
+            ));
+        }
+    }
+    row_el
+}
+
+/// The live reply's row, under the key its saved message will take.
+fn live_row<H: TranscriptHost + 'static>(host: &H, plan: &RowPlan, key: &str, theme: &MarkdownTheme) -> El {
+    let snap = host.transcript();
+    let settling_index = plan.settling.as_ref().and_then(|id| snap.messages.iter().position(|m| &m.id == id));
+    let reply = Reply {
+        row_key: key,
+        scope: format!("{}:{key}", snap.chat_id),
+        content: snap.streaming_text.as_deref().unwrap_or(""),
+        timeline: snap.timeline.as_ref(),
+        reasoning: snap.streaming_reasoning.as_deref().unwrap_or(""),
+        attachments: &[],
+        footer: None,
+        fork: None,
+        retain: snap.retain_latest_work_details && settling_index.is_none_or(|i| i >= plan.latest_exchange_start),
+        live: Some(Live { complete: snap.stream_complete, reduced: host.reduced_motion(), ui: host.transcript_ui() }),
+    };
+    col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0).hover_group().children(reply_view(host, reply, theme))
+}
+
+/// The transcript: rows, the activity slot, callouts, and the jump button over the scrollport.
+pub fn view<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>) -> El {
+    let snap = host.transcript();
+    let ui = host.transcript_ui();
+    let theme = host.markdown_theme();
+    let plan = Rc::new(plan_rows(snap, ui));
+    // Rows are built by index for the mounted window only; both closures read this commit's
+    // plan, so a row's key and its content always come from the same slot.
+    let (keys, built) = (plan.clone(), plan.clone());
+    let rows = col().key(ROWS_KEY).w_full().gap(20.0).growth(GrowthSpec::default()).virtual_rows(
+        plan.rows.len(),
+        ESTIMATED_ROW_HEIGHT,
+        move |_: &H, i| keys.rows.get(i).map_or(Cow::Borrowed(""), |slot| Cow::Owned(slot.key().to_owned())),
+        move |h: &H, i| match built.rows.get(i) {
+            Some(RowSlot::Message { index, key }) => settled_row(h, &built, *index, key, &theme),
+            Some(RowSlot::Live { key }) => live_row(h, &built, key, &theme),
+            None => col(),
+        },
+    );
+    let width = cx.layout(TRANSCRIPT_KEY).map_or(1024.0, |r| r[2]);
+    let mut stack = col()
+        .key(STACK_KEY)
+        .w_full()
+        // `.chat-content-column` is border-box (Tailwind preflight): the gutter sits inside the
+        // 52rem cap, so the text column is 832 - 2 * gutter wide.
+        .max_w(CHAT_COLUMN_MAX_W)
+        .px(column_gutter(width))
+        .py(24.0)
+        .gap(20.0);
+    if !plan.rows.is_empty() {
+        stack = stack.child(rows);
+    }
+    if let (Some(reply), false) = (&snap.interrupted, plan.live_visible) {
+        stack = stack.child(callouts::interrupted::<H>(reply, &theme));
+    }
+    let paused = host.window_hidden() || ui.far;
+    if let Some(slot) =
+        callouts::agent_activity::<H>(snap.agent_activity.as_ref(), snap.streaming_text.is_some(), paused, &theme)
+    {
+        stack = stack.child(slot);
+    }
+    if let Some(error) = &snap.error {
+        stack = stack.child(callouts::generation_failed(error, &theme));
+    }
+    if let Some(approval) = host.approval_slot() {
+        stack = stack.child(approval);
+    }
+    let scroll = col()
+        .key(SCROLL_KEY)
+        .scroll(ScrollSpec::stick_bottom())
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .items_center()
+        .role("log")
+        // `.scroll-edge-mask`: a 14 px linear fade on each edge while content is hidden under
+        // it (the mask a scroll listener toggles on in React), none at the edge it rests on.
+        .scroll_fade(rune::ScrollFade::strength(SCROLL_EDGE_FADE).full_at(1.0).linear())
+        .on_far_from_bottom(JUMP_THRESHOLD, |h: &mut H, far| {
+            let now = h.now_ms();
+            h.transcript_ui_mut().set_far(far, now);
+        })
+        .child(stack);
+    let mut root = col().key(TRANSCRIPT_KEY).w_full().h_full().min_h(0.0).fill(theme.pal.window_base).child(scroll);
+    if ui.jump_visible(host.now_ms()) {
+        let p = &theme.pal;
+        let reduced = theme.reduced_motion;
+        // `bg-popover/95 shadow-popover hover:bg-popover` (`ui.tsx` ScrollToBottomButton).
+        let mut jump = Button::<H>::new("transcript-jump", SCROLL_TO_BOTTOM)
+            .variant(Variant::Filled)
+            .size(Size::Medium)
+            .icon(&aiden_icons::lucide::ARROW_DOWN_TO_LINE)
+            .icon_only()
+            .reduced(reduced)
+            .on_press(move |h, tx| {
+                if reduced {
+                    tx.scroll_to_bottom_instant(SCROLL_KEY);
+                } else {
+                    tx.scroll_to_bottom(SCROLL_KEY);
+                }
+                let now = h.now_ms();
+                h.transcript_ui_mut().set_far(false, now);
+            })
+            .build(p, &theme.ty)
+            .help(SCROLL_TO_BOTTOM)
+            .fill(p.popover.alpha(0.95))
+            .hover_fill(p.popover);
+        for shadow in aiden_ui::Pal::shadows(p.elevation.popover) {
+            jump = jump.box_shadow(shadow);
+        }
+        root = root.child(row().pin(Some(0.0), None, Some(0.0), Some(12.0)).justify_center().child(jump));
+    }
+    root
+}
+
+/// Every reveal, reasoning and activity key the live row owns this frame.
+fn live_text_rows(snap: &TranscriptSnapshot) -> Vec<(String, String, bool)> {
+    let content = snap.streaming_text.as_deref().unwrap_or("");
+    let reasoning = snap.streaming_reasoning.as_deref().unwrap_or("");
+    match (live_assistant_presentation_rows(content, snap.timeline.as_ref(), reasoning), &snap.timeline) {
+        (Some(rows), Some(_)) => {
+            let count = rows.len();
+            rows.into_iter()
+                .enumerate()
+                .filter_map(|(i, r)| match r {
+                    PresentationRow::Text { key, content, .. } => Some((key, content, i + 1 < count)),
+                    _ => None,
+                })
+                .collect()
+        }
+        _ if !content.is_empty() => vec![("text-0".to_owned(), content.to_owned(), false)],
+        _ => Vec::new(),
+    }
+}
+
+/// The TS layout effects: advance the live reply's reveal gates, keep the live reasoning
+/// lines, record the keys handed over, and forget state of rows that left. Returns the next
+/// time (host ms) it needs to run again.
+pub fn sync<H: TranscriptHost>(host: &mut H) -> Option<f64> {
+    let now = host.now_ms();
+    let reduced = host.reduced_motion();
+    let snap = host.transcript().clone();
+    host.transcript_ui_mut().open_chat(&snap.chat_id);
+    let plan = plan_rows(&snap, host.transcript_ui());
+    let live_key = plan.live_key.as_ref().map(|(_, k)| k.clone());
+    let reasoning_live = live_key.as_ref().map(|key| {
+        let reasoning = snap.streaming_reasoning.clone().unwrap_or_default();
+        (key.clone(), reasoning)
+    });
+    let texts = if plan.live_visible { live_text_rows(&snap) } else { Vec::new() };
+    let ui = host.transcript_ui_mut();
+    if let Some(key) = &live_key {
+        for (part, content, closed) in texts {
+            let doc = text_doc_key(key, &part);
+            let input =
+                RevealGateInput { content: &content, complete: snap.stream_complete, closed, reduced_motion: reduced };
+            ui.advance_reveal(&doc, input, now);
+        }
+        if let Some((key, reasoning)) = reasoning_live {
+            let line = aiden_transcript_core::reasoning::latest_reasoning_line(&reasoning);
+            if !line.is_empty() && !snap.stream_complete {
+                let entry = ui.reasoning.entry(reasoning_key(&key, "reasoning")).or_default();
+                entry.last_line = line;
+            }
+        }
+    }
+    // `liveRunRef`, `liveKeyRef`, `handedOffKeysRef`, `settledReplyKeysRef`.
+    if plan.live_visible {
+        let handoff = plan.settling.clone();
+        ui.live_run = plan.prompt_id.clone().map(|p| (p, handoff.clone()));
+        ui.live_key = plan.live_key.clone();
+        if let (Some(settling), Some(key)) = (&plan.settling, &live_key) {
+            ui.handed_off.insert(settling.clone(), key.clone());
+        }
+    } else {
+        ui.live_run = None;
+        ui.live_key = None;
+    }
+    ui.settled_reply_keys = plan.settled_reply_keys.clone();
+    let present: Vec<String> = plan.rows.iter().map(|r| format!("{}-", r.key())).collect();
+    let keep = |k: &String| present.iter().any(|p| k.starts_with(p.as_str()));
+    ui.reasoning.retain(|k, _| keep(k));
+    ui.activity_choice.retain(|k, _| keep(k));
+    ui.reveal.retain(|k, _| keep(k));
+    ui.code_previews.retain(|(k, _)| keep(k));
+    ui.tick(now)
+}
+
+/// The visible rows' keys, top to bottom (tests and the e2e driver read it).
+pub fn row_keys(snap: &TranscriptSnapshot, ui: &TranscriptUi) -> Vec<String> {
+    plan_rows(snap, ui).rows.iter().map(|r| r.key().to_owned()).collect()
+}

@@ -1,0 +1,478 @@
+//! port-of: renderer/components/message-bubble.test.tsx
+
+use aiden_feature_transcript::bubble;
+use aiden_feature_transcript::fakes::{FakeHost, solid_image};
+use aiden_feature_transcript::strings::from_lead_chat_label;
+use aiden_feature_transcript::{TranscriptHost, TranscriptSource};
+use aiden_rune_test::Harness;
+use rune::{Cx, El};
+use serde_json::{Value, json};
+
+use crate::support::{H, all_text, count, host, messages, mount, nodes, timeline, top_of, wait};
+
+/// One bubble mounted alone, as the TS tests render `<MessageBubble>`.
+struct Bubble {
+    host: FakeHost,
+    show_copy: bool,
+}
+
+aiden_feature_transcript::delegate_transcript_host!(Bubble, host);
+
+fn bubble_view(s: &Bubble, _cx: &mut Cx<Bubble>) -> El {
+    let theme = s.markdown_theme();
+    let message = &s.transcript().messages[0];
+    rune::col().w_full().child(bubble::user_message(s, "message:m", message, None, s.show_copy, &theme))
+}
+
+fn render_bubble(message: Value, show_copy: bool) -> Harness<Bubble> {
+    let host = FakeHost::new("chat-1", messages(json!([message])));
+    let mut h = Harness::mount(Bubble { host, show_copy }, bubble_view, (900.0, 1200.0), false);
+    h.update(|_, _| {});
+    h
+}
+
+fn bubble_text(h: &Harness<Bubble>) -> String {
+    h.elements().into_iter().filter(|e| !e.inert).filter_map(|e| e.text.or(e.label)).collect::<Vec<_>>().join("\n")
+}
+
+fn copy_buttons<S>(h: &Harness<S>) -> usize {
+    h.all_by_role("button").iter().filter(|b| b.name() == Some("Copy message")).count()
+}
+
+fn png_attachment(id: &str) -> Value {
+    json!({ "id": id, "name": "preview.png", "mimeType": "image/png", "kind": "image", "size": 68, "data": "iVBORw0KGgo=" })
+}
+
+/// Reasoning headers (role button, keyed `…-header`) top to bottom: (label, top).
+fn reasoning_headers(h: &H) -> Vec<(String, f32)> {
+    h.elements()
+        .into_iter()
+        .filter(|e| {
+            !e.inert
+                && e.role == "button"
+                && e.label.is_some()
+                && e.key.as_deref().is_some_and(|k| k.ends_with("-header"))
+        })
+        .map(|e| (e.label.unwrap_or_default(), e.rect[1]))
+        .collect()
+}
+
+/// Reasoning labels shimmer (`{row}-…-label-shimmer`).
+fn shimmering(h: &H) -> bool {
+    h.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.ends_with("-label-shimmer")))
+}
+
+/// Activity feed disclosures (a header button named by its summary, not a label).
+fn feed_headers(h: &H) -> Vec<rune::ElementInfo> {
+    h.elements()
+        .into_iter()
+        .filter(|e| {
+            !e.inert
+                && e.role == "button"
+                && e.label.is_none()
+                && e.key.as_deref().is_some_and(|k| k.ends_with("-header"))
+        })
+        .collect()
+}
+
+/// Images shown inline (not leaving).
+fn images<S>(h: &Harness<S>) -> usize {
+    h.elements().iter().filter(|e| e.role == "img" && !e.inert && !e.exiting).count()
+}
+
+/// ts: user messages render only safe skill provenance
+#[test]
+fn user_messages_render_only_safe_skill_provenance() {
+    let h = render_bubble(
+        json!({ "id": "m", "role": "user", "content": "Inspect this.", "createdAt": 1,
+                "skill": { "version": 1, "name": "Review", "source": "workspace" } }),
+        true,
+    );
+    let text = bubble_text(&h);
+    assert!(text.contains("Review"));
+    assert!(text.contains("Review, workspace skill"), "{text}");
+    for hidden in ["invocationId", "instructions", "SKILL.md"] {
+        assert!(!text.contains(hidden));
+    }
+}
+
+/// ts: legacy messages render unchanged without provenance
+#[test]
+fn legacy_messages_render_unchanged_without_provenance() {
+    let h = render_bubble(json!({ "id": "m", "role": "user", "content": "Legacy message", "createdAt": 1 }), true);
+    let text = bubble_text(&h);
+    assert!(text.contains("Legacy message"));
+    assert!(!text.contains("skill"));
+    assert!(h.by_key("message:m-skill").is_none());
+}
+
+/// ts: a message Aiden Live sent shows By voice under it in the transcript; typed ones do not
+#[test]
+fn a_voice_message_shows_by_voice_under_it_typed_ones_do_not() {
+    let h = mount(host(json!([
+        { "id": "voice-1", "role": "user", "content": "Check the reset page too.", "inputSource": "voice", "createdAt": 1 },
+        { "id": "typed-1", "role": "user", "content": "And the login page.", "createdAt": 2 },
+    ])));
+    assert_eq!(all_text(&h).matches("By voice").count(), 1);
+    let (voice, label, typed) =
+        (top_of(&h, "Check the reset page too."), top_of(&h, "By voice"), top_of(&h, "And the login page."));
+    assert!(voice < label && label < typed, "the label sits with the voice message, not the typed one");
+}
+
+/// ts: in a chat another chat started, messages that chat sent say where they came from; the person's do not
+#[test]
+fn lead_chat_messages_say_where_they_came_from() {
+    let list = |label: Option<String>| {
+        let mut fake = host(json!([
+            { "id": "lead-1", "role": "user", "content": "Run the test suite and report.", "fromLeadChat": true, "createdAt": 1 },
+            { "id": "typed-1", "role": "user", "content": "Also check lint.", "createdAt": 2 },
+        ]));
+        fake.snapshot.lead_chat_label = label;
+        mount(fake)
+    };
+    let h = list(Some(from_lead_chat_label(Some("Release prep"))));
+    assert_eq!(all_text(&h).matches("From \u{201c}Release prep\u{201d}").count(), 1);
+    let (sent, label, typed) = (
+        top_of(&h, "Run the test suite and report."),
+        top_of(&h, "From \u{201c}Release prep\u{201d}"),
+        top_of(&h, "Also check lint."),
+    );
+    assert!(sent < label && label < typed, "the label sits with the lead's message, not the person's");
+    // A lead chat that was deleted is still named as the chat that started this one.
+    assert!(all_text(&list(Some(from_lead_chat_label(None)))).contains("From the chat that started this one"));
+    // Without lineage (an ordinary chat), nothing is labelled.
+    assert!(!all_text(&list(None)).contains("From "));
+}
+
+/// ts: a long prompt folds behind a chevron but keeps its whole text and one full copy
+#[test]
+fn a_long_prompt_folds_but_keeps_its_whole_text_and_one_full_copy() {
+    let content = format!("Please review this.\n{}END-OF-PROMPT", "The tail of a long pasted log line. ".repeat(20));
+    let mut h = render_bubble(json!({ "id": "m", "role": "user", "content": content, "createdAt": 1 }), true);
+    let toggle = h.by_role("button", "Show full message").expect("a long prompt offers a disclosure");
+    assert_eq!(toggle.key(), "message:m-fold");
+    let states = h.tree().to_string();
+    assert!(!states.contains("\"expanded\""), "collapsed: {states}");
+    let body = node_of(&h, "message:m-body");
+    assert!(
+        body.text.as_deref().is_some_and(|t| t.contains("END-OF-PROMPT")),
+        "selection and Find still get every word"
+    );
+    assert!(body.text_cut, "folded to its first lines");
+    assert_eq!(copy_buttons(&h), 1);
+    h.click_node(&toggle);
+    assert!(h.by_role("button", "Show less").is_some());
+    assert!(!node_of(&h, "message:m-body").text_cut);
+}
+
+fn node_of<S>(h: &Harness<S>, key: &str) -> rune::ElementInfo {
+    h.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}"))
+}
+
+/// ts: a short prompt shows no chevron, and a surface with its own copy action can drop the bubble's
+#[test]
+fn a_short_prompt_shows_no_chevron_and_show_copy_false_drops_copy() {
+    let short =
+        render_bubble(json!({ "id": "m", "role": "user", "content": "Say hello to my Umbrel.", "createdAt": 1 }), true);
+    assert!(short.by_key("message:m-fold").is_none());
+    assert!(!node_of(&short, "message:m-body").text_cut);
+    assert_eq!(copy_buttons(&short), 1);
+    // Bot rows copy from their own message menu, so the bubble adds no second Copy.
+    let bot = render_bubble(json!({ "id": "m", "role": "user", "content": "Say hello.", "createdAt": 1 }), false);
+    assert_eq!(copy_buttons(&bot), 0);
+}
+
+/// ts: user messages autolink web URLs without swallowing punctuation
+#[test]
+fn user_messages_autolink_web_urls_without_swallowing_punctuation() {
+    let h = render_bubble(
+        json!({ "id": "m", "role": "user", "content": "Review (https://github.com/openai/codex/pull/247), then https://example.com/docs.", "createdAt": 1 }),
+        true,
+    );
+    let mut links = Vec::new();
+    collect_links(&h.a11y(), &mut links);
+    // The closing parenthesis and the full stop stay prose, outside the links.
+    assert_eq!(links, ["https://github.com/openai/codex/pull/247", "https://example.com/docs"]);
+    assert!(bubble_text(&h).contains("), then https://example.com/docs."));
+}
+
+fn collect_links(node: &Value, out: &mut Vec<String>) {
+    if node["role"] == "link"
+        && let Some(url) = node["url"].as_str()
+    {
+        out.push(url.to_owned());
+    }
+    for child in node["children"].as_array().into_iter().flatten() {
+        collect_links(child, out);
+    }
+}
+
+/// ts: saved reasoning disclosures stay in order around tools and prose
+#[test]
+fn saved_reasoning_disclosures_stay_in_order_around_tools_and_prose() {
+    let t = json!({
+        "version": 3, "generationId": "stream-1", "status": "completed", "startedAt": 1, "finishedAt": 5,
+        "steps": [
+            { "id": "think-1", "order": 0, "kind": "thinking", "startedAt": 1, "updatedAt": 2,
+              "finishedAt": 2, "contentOffset": 0, "reasoningStartOffset": 0, "reasoningEndOffset": 5 },
+            { "id": "tool-1", "order": 1, "kind": "tool", "toolCallId": "call-1", "toolName": "read_file",
+              "label": "Read file", "status": "completed", "startedAt": 2, "updatedAt": 3, "finishedAt": 3, "contentOffset": 0 },
+            { "id": "think-2", "order": 2, "kind": "thinking", "startedAt": 3, "updatedAt": 4,
+              "finishedAt": 4, "contentOffset": 7, "reasoningStartOffset": 7, "reasoningEndOffset": 13 },
+        ],
+    });
+    let h = mount(host(json!([{ "id": "assistant-1", "role": "assistant", "content": "Before.After.",
+        "reasoning": "First\n\nSecond", "timeline": t, "createdAt": 1 }])));
+    let thoughts = reasoning_headers(&h);
+    assert_eq!(thoughts.len(), 2, "{thoughts:?}");
+    let feeds: Vec<f32> = h
+        .elements()
+        .into_iter()
+        .filter(|e| !e.inert && e.label.is_none() && e.key.as_deref().is_some_and(|k| k.ends_with("-header")))
+        .map(|e| e.rect[1])
+        .collect();
+    assert_eq!(feeds.len(), 1, "one activity feed");
+    let feed = feeds[0];
+    assert!(thoughts[0].1 < feed);
+    assert!(feed < top_of(&h, "Before."));
+    assert!(top_of(&h, "Before.") < thoughts[1].1);
+    assert!(thoughts[1].1 < top_of(&h, "After."));
+}
+
+fn summary_turn() -> Value {
+    json!([
+        { "id": "user-1", "role": "user", "content": "Summarize", "createdAt": 1 },
+        { "id": "assistant-1", "role": "assistant", "content": "Here is the summary.", "createdAt": 2,
+          "model": "claude-sonnet-4-5",
+          "turnStats": { "version": 1, "startedAt": 10000, "finishedAt": 22400,
+            "usage": { "input": 1200, "output": 830, "cacheRead": 11200, "cacheWrite": 0, "total": 13230, "requests": 2 } } },
+    ])
+}
+
+/// ts: a settled response carries a turn footer; the live response does not
+#[test]
+fn a_settled_response_carries_a_turn_footer_the_live_response_does_not() {
+    let mut fake = host(summary_turn());
+    fake.snapshot.streaming_text = Some("Still writing".into());
+    let mut h = mount(fake);
+    wait(&mut h, 1_000.0);
+    let footers: Vec<_> = h.all_by_role("note");
+    assert_eq!(footers.len(), 1);
+    // The footer belongs to the settled answer, ahead of the live one.
+    let at = footers[0].info.rect[1];
+    assert!(at > top_of(&h, "Here is the summary."));
+    assert!(at < top_of(&h, "Still writing"));
+    let shown: Vec<String> = h
+        .elements()
+        .into_iter()
+        .filter(|e| e.rect[1] >= at - 1.0 && e.rect[1] <= at + footers[0].info.rect[3])
+        .filter_map(|e| e.text)
+        .collect();
+    let line = shown.join(" ");
+    assert!(line.contains("12s"), "{line}");
+    assert!(line.contains("claude-sonnet-4-5"));
+    assert!(line.contains("12.4k in · 830 out"), "{line}");
+    assert_eq!(
+        footers[0].name(),
+        Some(
+            "Response details: Took 12s, Model claude-sonnet-4-5, 12,400 input tokens, 11,200 from cache, 830 output tokens across 2 requests."
+        )
+    );
+}
+
+/// ts: a response with no known facts renders no empty footer
+#[test]
+fn a_response_with_no_known_facts_renders_no_empty_footer() {
+    let h = mount(host(
+        json!([{ "id": "assistant-1", "role": "assistant", "content": "Imported answer.", "createdAt": 1 }]),
+    ));
+    assert!(h.all_by_role("note").is_empty());
+}
+
+/// ts: the reasoning shimmer returns for a later open thinking step after prose
+#[test]
+fn the_reasoning_shimmer_returns_for_a_later_open_thinking_step_after_prose() {
+    let mut fake = host(json!([]));
+    fake.snapshot.streaming_text = Some("Here is what I found.".into());
+    fake.snapshot.streaming_reasoning = Some("First thought".into());
+    fake.snapshot.timeline = Some(timeline(json!({
+        "version": 3, "generationId": "generation-1", "status": "running", "startedAt": 1,
+        "steps": [
+            { "id": "think-1", "order": 0, "kind": "thinking", "startedAt": 1, "updatedAt": 2, "finishedAt": 2, "durationMs": 1000 },
+            { "id": "tool-1", "order": 1, "kind": "tool", "toolCallId": "call-1", "toolName": "read_file", "label": "Read file",
+              "status": "completed", "startedAt": 2, "updatedAt": 3, "finishedAt": 3 },
+            { "id": "think-2", "order": 2, "kind": "thinking", "startedAt": 3, "updatedAt": 3 },
+        ],
+    })));
+    let h = mount(fake);
+    // The block header shimmers again for the reopened stretch even though the turn already has prose.
+    assert!(shimmering(&h));
+    assert!(reasoning_headers(&h).iter().any(|(l, _)| l == "Thinking"));
+    assert!(!all_text(&h).contains("Thinking…"));
+}
+
+/// ts: settled reasoning uses one duration-labelled disclosure without an activity duplicate
+#[test]
+fn settled_reasoning_uses_one_duration_labelled_disclosure() {
+    let mut fake = host(json!([]));
+    fake.snapshot.streaming_text = Some("Answer".into());
+    fake.snapshot.streaming_reasoning = Some("Stored thought".into());
+    fake.snapshot.timeline = Some(timeline(json!({
+        "version": 3, "generationId": "generation-1", "status": "completed", "startedAt": 1, "finishedAt": 2,
+        "steps": [{ "id": "think-1", "order": 0, "kind": "thinking", "startedAt": 1, "updatedAt": 2, "finishedAt": 2,
+                    "durationMs": 1000, "contentOffset": 0 }],
+    })));
+    let h = mount(fake);
+    let headers = reasoning_headers(&h);
+    assert_eq!(headers.len(), 1, "{headers:?}");
+    assert_eq!(headers[0].0, "Thought briefly");
+    assert!(feed_headers(&h).is_empty(), "no activity duplicate");
+    assert!(!all_text(&h).contains("Thinking"));
+    assert!(!shimmering(&h));
+}
+
+/// ts: legacy active image MIME is rendered as a file card instead of inline content
+#[test]
+fn legacy_active_image_mime_is_rendered_as_a_file_card() {
+    let h = render_bubble(
+        json!({ "id": "m", "role": "user", "content": "", "createdAt": 1,
+                "attachments": [{ "id": "legacy-svg", "name": "legacy.svg", "mimeType": "image/svg+xml", "kind": "image",
+                                  "size": 46, "data": "PHN2Zy8+" }] }),
+        true,
+    );
+    assert!(bubble_text(&h).contains("legacy.svg"));
+    assert_eq!(images(&h), 0, "never drawn inline");
+}
+
+/// ts: an image that fails browser decoding degrades to the safe attachment card
+#[test]
+fn an_image_that_fails_decoding_degrades_to_the_safe_attachment_card() {
+    let message =
+        json!({ "id": "m", "role": "user", "content": "", "createdAt": 1, "attachments": [png_attachment("image-1")] });
+    let mut h = render_bubble(message, true);
+    h.update(|s, _| {
+        s.host.images.insert("image-1".into(), Some(solid_image(1, 1)));
+    });
+    assert_eq!(images(&h), 1, "a decoded image shows inline");
+    h.update(|s, _| {
+        s.host.images.insert("image-1".into(), None);
+    });
+    assert_eq!(images(&h), 0);
+    assert!(bubble_text(&h).contains("preview.png"), "the file card names it");
+}
+
+/// ts: assistant prose and activity render in chronological order with one copy action
+#[test]
+fn assistant_prose_and_activity_render_in_chronological_order_with_one_copy_action() {
+    let tool = |order: u32, offset: usize, name: &str, target: &str| {
+        json!({ "id": format!("tool-{}", order + 1), "order": order, "kind": "tool", "toolCallId": format!("call-{}", order + 1),
+                "toolName": name, "label": name, "status": "completed", "startedAt": order + 1, "updatedAt": order + 1,
+                "finishedAt": order + 1, "contentOffset": offset, "target": target })
+    };
+    let t = json!({ "version": 3, "generationId": "generation-1", "status": "completed", "startedAt": 1, "finishedAt": 3,
+        "steps": [tool(0, "Before.".len(), "read_file", "first.txt"), tool(1, "Before.\n\nBetween.".len(), "edit_file", "second.txt")] });
+    let h = mount(host(json!([{ "id": "assistant-1", "role": "assistant", "content": "Before.\n\nBetween.\n\nAfter.",
+        "createdAt": 1, "timeline": t }])));
+    // Settled work folds; the reader opens each stretch to see its targets.
+    let mut h = h;
+    let keys: Vec<String> = feed_headers(&h).into_iter().filter_map(|e| e.key).collect();
+    assert_eq!(keys.len(), 2, "one stretch of work between each pair of paragraphs");
+    for key in keys {
+        h.click(&key);
+    }
+    let order = ["Before.", "first.txt", "Between.", "second.txt", "After."].map(|n| top_of(&h, n));
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    assert_eq!(copy_buttons(&h), 1);
+}
+
+/// ts: persisted assistant failure renders once with fixed private-safe copy
+#[test]
+fn persisted_assistant_failure_renders_once_with_fixed_private_safe_copy() {
+    let h = mount(host(
+        json!([{ "id": "assistant-failed", "role": "assistant", "content": "Saved partial response", "createdAt": 1,
+        "providerFailure": { "version": 1, "category": "network", "attempts": 2, "retryExhausted": true } }]),
+    ));
+    assert_eq!(h.all_by_role("alert").len(), 1);
+    let text = all_text(&h);
+    assert_eq!(text.matches("Generation failed").count(), 1, "{text}");
+    assert!(text.to_lowercase().contains("after retrying"), "{text}");
+}
+
+/// ts: a live generation error is announced as an alert with its reason
+#[test]
+fn a_live_generation_error_is_announced_as_an_alert_with_its_reason() {
+    let mut fake = host(json!([]));
+    fake.snapshot.error = Some("The model server closed the connection.".into());
+    let h = mount(fake);
+    let alert = h.all_by_role("alert");
+    assert_eq!(alert.len(), 1);
+    let a = alert[0].info.rect;
+    let inside: Vec<String> = h
+        .elements()
+        .into_iter()
+        .filter(|e| e.rect[1] >= a[1] && e.rect[1] + e.rect[3] <= a[1] + a[3] + 0.5)
+        .filter_map(|e| e.text)
+        .collect();
+    let inside = inside.join("\n");
+    assert!(
+        inside.contains("The model server closed the connection."),
+        "the failure reason sits inside the alert region"
+    );
+    assert!(inside.contains("Generation failed"));
+}
+
+fn fork_list(can_fork: bool, busy: Option<&str>) -> H {
+    let mut fake = host(json!([
+        { "id": "user-1", "role": "user", "content": "First question", "createdAt": 1 },
+        { "id": "assistant-1", "role": "assistant", "content": "First answer", "createdAt": 2 },
+        { "id": "user-2", "role": "user", "content": "Second question", "createdAt": 3 },
+    ]));
+    fake.snapshot.streaming_text = Some("Still writing".into());
+    fake.snapshot.can_fork = can_fork;
+    fake.snapshot.fork_busy_reason = busy.map(str::to_owned);
+    mount(fake)
+}
+
+/// ts: settled turns offer fork actions only when the chat can fork
+#[test]
+fn settled_turns_offer_fork_actions_only_when_the_chat_can_fork() {
+    let enabled = fork_list(true, None);
+    // Each sent prompt can be edited in a fork; only the settled reply forks after itself.
+    assert_eq!(count(&enabled, "button", "Edit in fork"), 2);
+    assert_eq!(count(&enabled, "button", "Fork from here"), 1);
+    let fork_at = enabled.by_role("button", "Fork from here").unwrap().info.rect[1];
+    assert!(fork_at > top_of(&enabled, "First answer"));
+    assert!(fork_at < top_of(&enabled, "Second question"));
+    assert!(
+        !nodes(&enabled)
+            .iter()
+            .any(|(_, n, s)| (n == "Fork from here" || n == "Edit in fork") && s.iter().any(|x| x == "disabled"))
+    );
+
+    let busy = fork_list(true, Some("Finish the current response"));
+    let disabled: Vec<_> = nodes(&busy).into_iter().filter(|(_, _, s)| s.iter().any(|x| x == "disabled")).collect();
+    assert_eq!(disabled.len(), 3, "{disabled:?}");
+    assert_eq!(busy.a11y().to_string().matches("Finish the current response").count(), 3);
+
+    let none = fork_list(false, None);
+    assert_eq!(count(&none, "button", "Edit in fork") + count(&none, "button", "Fork from here"), 0);
+}
+
+/// ts: settled replies without prose still offer Fork from here
+#[test]
+fn settled_replies_without_prose_still_offer_fork_from_here() {
+    let tool_only = json!({ "version": 3, "generationId": "generation-tool-only", "status": "completed", "startedAt": 1,
+        "steps": [{ "id": "tool-1", "order": 0, "kind": "tool", "toolCallId": "call-1", "toolName": "read_file",
+                    "label": "Read file", "status": "completed", "startedAt": 1, "updatedAt": 2, "finishedAt": 2 }] });
+    let mut fake = host(json!([
+        { "id": "user-1", "role": "user", "content": "Draw it", "createdAt": 1 },
+        { "id": "assistant-image", "role": "assistant", "content": "", "createdAt": 2, "attachments": [png_attachment("image-1")] },
+        { "id": "user-2", "role": "user", "content": "Check the file", "createdAt": 3 },
+        { "id": "assistant-tool", "role": "assistant", "content": "", "createdAt": 4, "timeline": tool_only },
+    ]));
+    fake.snapshot.can_fork = true;
+    let h = mount(fake);
+    assert_eq!(count(&h, "button", "Fork from here"), 2);
+    // With no prose there is nothing to copy; only the two prompts keep Copy.
+    assert_eq!(copy_buttons(&h), 2);
+}

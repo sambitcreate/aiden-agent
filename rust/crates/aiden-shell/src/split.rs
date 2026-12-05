@@ -1,0 +1,160 @@
+//! The chat shell (TS `SplitViewRoot` with the chat sidebar and the chat header): the sidebar at
+//! 272 pt (236–340, its width and collapse saved through the host) easing over 300 ms, the
+//! divider's drag and keys, the compact sheet below 700 pt with its scrim, the leading cluster
+//! (sidebar toggle, back, forward) past the traffic lights, the open menus and dialogs, F6 area
+//! navigation and the command bridge.
+
+use aiden_icons::lucide;
+use aiden_shell_core::focus::FocusRegion;
+use aiden_shell_core::split::{SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY};
+use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::shell::{SplitEffect, SplitEvent, SplitHandler};
+use rune::{Cx, El, Key, Tx, col, row};
+
+use crate::dialogs::shell_dialog;
+use crate::focus_regions::{AreaGuards, RegionSpec, area_focus_key};
+use crate::host::ShellHost;
+use crate::look::{HEADER_BAND, Look, collapsed_header_inset, leading_cluster_offset};
+use crate::sidebar::{SEARCH_KEY, SIDEBAR_KEY, SidebarModel, chat_key, sidebar, sidebar_menu};
+use crate::top_bar::{chat_top_bar, title_menu};
+
+/// The split view's key: `shell-sidebar`, `shell-divider`, `shell-main`, `shell-scrim`.
+pub const SHELL_KEY: &str = "shell";
+/// The leading cluster and its buttons.
+pub const LEADING_KEY: &str = "leading-cluster";
+pub const TOGGLE_KEY: &str = "sidebar-toggle";
+pub const BACK_KEY: &str = "history-back";
+pub const FORWARD_KEY: &str = "history-forward";
+
+/// Applies a split event and its effects: persistence through the host, focus moves.
+pub fn split_event<H: ShellHost>(s: &mut H, event: SplitEvent, tx: &mut Tx) {
+    let ui = s.ui_mut();
+    let effects = ui.split.step(&mut ui.layers, event);
+    for effect in effects {
+        match effect {
+            SplitEffect::PersistCollapsed(c) => s.persist(SIDEBAR_COLLAPSED_KEY, if c { "1" } else { "0" }.to_owned()),
+            SplitEffect::PersistWidth(w) => s.persist(SIDEBAR_WIDTH_KEY, format!("{}", w.round())),
+            SplitEffect::FocusToggle => tx.focus(TOGGLE_KEY, true),
+            SplitEffect::FocusFirstControl => tx.focus_when_shown(SEARCH_KEY, true),
+            SplitEffect::RestoreFocus => tx.return_focus(TOGGLE_KEY, tx.focus_visible()),
+        }
+    }
+}
+
+/// The window resized.
+pub fn set_viewport<H: ShellHost>(s: &mut H, viewport: (f32, f32), tx: &mut Tx) {
+    s.ui_mut().viewport = viewport;
+    split_event(s, SplitEvent::Viewport(viewport.0), tx);
+}
+
+/// The sidebar's area: its open chat's row, else the list's Tab stop.
+pub fn sidebar_region<H: ShellHost>(h: &H) -> RegionSpec {
+    let model = SidebarModel::of(h);
+    let open = h.sidebar().open_chat.as_deref().map(chat_key).filter(|k| model.rows.iter().any(|r| r.key == *k));
+    let entry =
+        open.or_else(|| h.ui().roving.stop(&model.rows).map(str::to_owned)).unwrap_or_else(|| SEARCH_KEY.to_owned());
+    let hidden = h.ui().split.state().collapsed;
+    RegionSpec { region: FocusRegion::Sidebar, container: SIDEBAR_KEY.to_owned(), entry: (!hidden).then_some(entry) }
+}
+
+/// Every area F6 visits.
+pub fn regions<H: ShellHost>(h: &H) -> Vec<RegionSpec> {
+    let mut specs = vec![sidebar_region(h)];
+    specs.extend(h.regions());
+    specs
+}
+
+fn leading_cluster<H: ShellHost>(h: &H, look: &Look) -> El {
+    let collapsed = h.ui().split.state().collapsed;
+    let (back, forward) = h.history();
+    let label = if collapsed { "Show sidebar" } else { "Hide sidebar" };
+    let shortcut = if look.mac() { "⌘B" } else { "Ctrl+B" };
+    let toggle = Button::<H>::new(TOGGLE_KEY, label)
+        .variant(Variant::Bar)
+        .size(Size::Small)
+        .icon(&lucide::PANEL_LEFT)
+        .icon_only()
+        .on_press(|s: &mut H, tx| split_event(s, SplitEvent::Toggle, tx))
+        .build(&look.p, &look.t)
+        .checked(!collapsed)
+        .help(format!("Toggle sidebar ({shortcut})"));
+    let history = |key: &str, label: &str, glyph: &'static rune::Icon, available: bool, direction: i32| {
+        let b = Button::<H>::new(key.to_owned(), label)
+            .variant(Variant::Bar)
+            .size(Size::Small)
+            .icon(glyph)
+            .icon_only()
+            .on_press(move |s: &mut H, tx| {
+                if available {
+                    s.traverse(direction, tx);
+                }
+            })
+            .build(&look.p, &look.t)
+            .help(label.to_owned());
+        // `aria-disabled`: reaching an end leaves the button focusable but quiet.
+        if available { b } else { b.opacity(aiden_ui::components::DISABLED_OPACITY).hover_fill(aiden_ui::pal::CLEAR) }
+    };
+    row()
+        .key(LEADING_KEY)
+        .absolute(leading_cluster_offset(look.host), 0.0)
+        .h(HEADER_BAND)
+        .items_center()
+        .gap(2.0)
+        .paint_order(40)
+        .child(toggle)
+        .child(history(BACK_KEY, "Go back", &lucide::ARROW_LEFT, back, -1))
+        .child(history(FORWARD_KEY, "Go forward", &lucide::ARROW_RIGHT, forward, 1))
+}
+
+/// The chat shell around `page` (the conversation and message box).
+pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
+    let ui = h.ui();
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let state = ui.split.state();
+    let inset = (state.collapsed || state.compact()).then(|| collapsed_header_inset(look.host));
+    let main = col()
+        .key("chat-page")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(chat_top_bar(h, inset, &look))
+        .child(page.grow(1.0).min_h(0.0));
+    let on_event: SplitHandler<H> = std::rc::Rc::new(|s: &mut H, e: SplitEvent, tx: &mut Tx| split_event(s, e, tx));
+    let split = ui.split.view(SHELL_KEY, sidebar(h, cx, &look), main, on_event, &look.m, &look.p);
+    let mut root = col()
+        .key("chat-shell")
+        .w_full()
+        .h_full()
+        .fill(look.p.window_base)
+        // The command bridge, then F6 area navigation, before any element sees the key (the web
+        // runs both in the capture phase).
+        .on_key_preview(|s: &mut H, ev, tx| {
+            let overlay = s.ui().overlay_open();
+            if !overlay && s.command_key(ev, tx) {
+                return true;
+            }
+            let guards = AreaGuards { overlay_open: overlay, ..AreaGuards::default() };
+            let specs = regions(s);
+            area_focus_key(&specs, ev, guards, tx)
+        })
+        .on_key(|s: &mut H, ev, tx| {
+            if ev.key == Key::Escape && s.ui().split.compact_open() && s.ui().dialog.is_none() && s.ui().menu.is_none()
+            {
+                split_event(s, SplitEvent::Escape, tx);
+                return true;
+            }
+            false
+        })
+        .child(split)
+        .child(leading_cluster(h, &look));
+    if let Some(m) = sidebar_menu(h, cx, &look) {
+        root = root.child(m);
+    }
+    if let Some(m) = title_menu(h, cx, &look) {
+        root = root.child(m);
+    }
+    if let Some(d) = shell_dialog(h, &look) {
+        root = root.child(d);
+    }
+    root
+}

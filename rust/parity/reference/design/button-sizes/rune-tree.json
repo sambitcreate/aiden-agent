@@ -1,0 +1,78 @@
+[
+  {
+    "role": "text",
+    "name": "Sizes, icon-only, link, joined squircle group"
+  },
+  {
+    "role": "button",
+    "name": "Small"
+  },
+  {
+    "role": "text",
+    "name": "Small"
+  },
+  {
+    "role": "button",
+    "name": "Medium"
+  },
+  {
+    "role": "text",
+    "name": "Medium"
+  },
+  {
+    "role": "button",
+    "name": "Large"
+  },
+  {
+    "role": "text",
+    "name": "Large"
+  },
+  {
+    "role": "button",
+    "name": "Add"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Notifications",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Press feedback"
+  },
+  {
+    "role": "text",
+    "name": "Press feedback"
+  },
+  {
+    "role": "link",
+    "name": "Button link"
+  },
+  {
+    "role": "text",
+    "name": "Button link"
+  },
+  {
+    "role": "button",
+    "name": "Allow once"
+  },
+  {
+    "role": "text",
+    "name": "Allow once"
+  },
+  {
+    "role": "button",
+    "name": "More allow scopes"
+  },
+  {
+    "role": "icon"
+  }
+]

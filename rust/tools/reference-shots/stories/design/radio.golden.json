@@ -1,0 +1,19 @@
+{
+  "story": "radio",
+  "rune": {
+    "story": "radio"
+  },
+  "case": {
+    "title": "Radio: vertical, disabled item"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

@@ -1,0 +1,1815 @@
+[
+  {
+    "ts": "main/handlers/aiden-mcp.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/approval-rules.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/goals.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/hooks.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/mcp-controls.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/mcp-preset-states.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/web-fetch.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/web-search-contract.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/web-search-key-pool.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/workspace-artifacts.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/workspace-intake.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/worktree-create-params.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/advisor-attempt-store.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/advisor-context.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/advisor-integration.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/advisor-runtime.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/agent-surface-hooks.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/approval-gate/approval-analytics.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/approval-gate/run-taint.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/approval-judge/judge.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/approval-judge/replay.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/approval-judge/spend.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/approval-rules/rules.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/ask-user-question-coordinator.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/ask-user-question-extension.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/assistant/mcp-tool.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/assistant/system-prompt.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/assistant/tool-loop-guard.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-attach-workspace.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-orchestration/audience.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-orchestration/child-chats.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-orchestration/completion-delivery.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-orchestration/links.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-orchestration/result-schema.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-orchestration/run-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-owed-turn-prompts.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-turn-tool-policy.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-workspace-authority.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-workspace-mutation-gate.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/close-guard-prompt.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/compaction-cached-prefix.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/context-lifecycle-service.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/context-lifecycle-surface-matrix.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/context-pressure-tools.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/first-message-worktree.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/answering-runs.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/background-job-tool.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/background-jobs.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/chat-settlement.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/check-backs.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/done-when.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/listening-ports.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/notice-delivery.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/pull-request-follow-github.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/pull-request-follow.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/follow-through/pull-request-follows.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generation-bound-connection-cache.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/git-repo-watcher.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/github-pull-request.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/github/github-api.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/github/github-local-repository.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/github/github-pull-request-reader.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/github/github-replay.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/github/github-request-gate.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/goal/goal-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/goal/goal-loop.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/goal/goal-prompts.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/goal/goal-proposals.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/goal/goal-reviewer.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/goal/goal-round-start.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/goal/goal-round-starter.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/goal/goal-verdict.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/goal/goal-window-rounds.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/hook-blocked-prompt.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/hooks-tool.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/hooks/hook-config.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/hooks/hook-dispatcher.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/hooks/hook-matcher.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/hooks/hook-merge.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/hooks/hook-runner.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/hooks/hook-script-files.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/hooks/hook-service.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/managed-worktree-admission.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/managed-worktree-creation-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/managed-worktree-deletion-recovery.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/managed-worktree-lifecycle.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/managed-worktree-removal-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/managed-worktree-remover.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-admission-queue.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-config-lease.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-connector-client-boundary.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-dependents.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-exposure.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-failure-diagnostics.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-fetch-policy.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-launch-review-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-mac-apps.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/mcp-oauth-client-metadata.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-oauth-flow.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-oauth-loopback.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-oauth-operation.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-oauth-session-cache.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-oauth-session.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-oauth-store-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-presets.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-resources.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-selection.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-server-instructions.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-status-events.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-status.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-stdio-approvals.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-stdio-transport.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-tool-discovery-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-tool-identity.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-tool-inventory.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-tool-result.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/mcp-tool-schema.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/on-demand-tools.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-cache-telemetry.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-cache-warming.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-codemode.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-legacy-session.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-local-classifier.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-session-v4-upgrade.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-tool-discovery.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-upgrade-evaluation.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-vcc/vcc.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-verification-store.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/prompt-cache-lifetimes.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-btw/context.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-btw/integration-contract.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-btw/operation-registry.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-btw/service.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-todo/contract.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-todo/diagnostics.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-todo/extension.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-todo/harness-integration.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-todo/llm-integration.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-todo/reducer.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-todo/replay.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/rpiv-todo/snapshot.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/schedule-execution-tool-policy.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/scratch-workspace.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/skill-invocation-turn.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/skill-tools.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/skills-discovery.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search-auth-reuse.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search-key-pool-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search-rollout.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search-wave1-adapters.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search-wave1-ai.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search-wave2-batch-a.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search-wave2-batch-b.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search-wave4-batch-a.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search-wave4-batch-b.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-search.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-application-service.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-artifacts/argv-runner.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-artifacts/check.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-artifacts/data-shape.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-artifacts/file-policy.linux.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-artifacts/runner.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-artifacts/store.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-artifacts/tool-run.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-artifacts/tool.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-artifacts/transfer.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-chat-hooks.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-environment-application-service.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-files-touched.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-files.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/workspace-folder-presence.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-intake.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-mutation-gate.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-operation-registry.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-record-removal.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-schedule-restoration.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-worktree-application-service.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "renderer/components/attach-workspace-dialog.test.tsx",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/btw-card.test.tsx",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/device-tools-panel.test.tsx",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/git-branch-picker-draft.test.tsx",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/goal-bar.test.tsx",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/scheduled-task-mcp-access.test.tsx",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/workspace-folder-missing-notice.test.tsx",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/chat-prompt-bridge.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/compaction-command-admission.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/draft-git-menu.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/draft-workspace-menu.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/draft-worktree-send.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/expired-cache-return.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/git-query-sync.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/github-pause.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/goal-notification.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-chat-approvals.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-chat-tools.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/mcp-preset-state.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/new-chat-workspaces.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/no-workspace-send.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/terminal-context.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/workspace-artifacts-view.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/workspace-chip.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/workspace-file-open-error.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/workspace-files-sync.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/workspace-menu.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/workspace-path-display.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/advisor.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/btw.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/goal.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/live-chat-tools.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/workspace-artifacts.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/workspace-intake.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/worktree-on-send.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/apple-developer-tools.test.mjs",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "out-of-scope: iOS/Apple release policy and the TS Pi OAuth patch (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/git-hooks.test.mjs",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/patch-pi-oauth-branding.test.mjs",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "out-of-scope: iOS/Apple release policy and the TS Pi OAuth patch (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/publish-github-release.test.mjs",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/worktree-file-io.test.mjs",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "scripts/worktree-remover.test.mjs",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-board-tools.spec.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/follow-through-lifecycle.spec.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/keep-going-goals.spec.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/workspace-folder-missing.spec.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/workspace-panel.spec.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/worktree-folder-deleted.spec.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  }
+]

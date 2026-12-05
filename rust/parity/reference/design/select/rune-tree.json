@@ -1,0 +1,42 @@
+[
+  {
+    "role": "text",
+    "name": "Select: default, small, disabled"
+  },
+  {
+    "role": "combobox",
+    "name": "Thinking"
+  },
+  {
+    "role": "text",
+    "name": "Balanced"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "combobox",
+    "name": "Path format"
+  },
+  {
+    "role": "text",
+    "name": "End"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "combobox",
+    "name": "Disabled select",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "icon"
+  }
+]

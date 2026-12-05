@@ -1,0 +1,28 @@
+{
+  "story": "shell-row-states",
+  "rune": {
+    "story": "shell-row-states",
+    "test": "rust/crates/aiden-shell/tests/golden/main.rs"
+  },
+  "sizes": [
+    "1280x800",
+    "600x800"
+  ],
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "sidebar": {
+      "selector": "[data-sidebar]",
+      "rune": "shell-sidebar"
+    },
+    "top-bar": {
+      "selector": "[data-chat-top-bar]",
+      "rune": "chat-top-bar"
+    }
+  }
+}

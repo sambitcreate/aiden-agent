@@ -1,0 +1,35 @@
+[
+  {
+    "role": "dialog",
+    "name": "Rename chat"
+  },
+  {
+    "role": "heading",
+    "name": "Rename chat"
+  },
+  {
+    "role": "text",
+    "name": "Names show in the sidebar and the palette."
+  },
+  {
+    "role": "textbox",
+    "name": "Chat name",
+    "focused": true
+  },
+  {
+    "role": "button",
+    "name": "Cancel"
+  },
+  {
+    "role": "text",
+    "name": "Cancel"
+  },
+  {
+    "role": "button",
+    "name": "Rename"
+  },
+  {
+    "role": "text",
+    "name": "Rename"
+  }
+]

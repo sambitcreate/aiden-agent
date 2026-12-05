@@ -1,0 +1,21 @@
+[package]
+name = "aiden-json"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Order-preserving tolerant JSON parser and a serializer byte-identical to JavaScript's JSON.stringify, plus JS number helpers, bounded JSON and guards."
+
+[dependencies]
+indexmap.workspace = true
+ryu-js.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

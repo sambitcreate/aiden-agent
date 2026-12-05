@@ -1,0 +1,37 @@
+//! Lucide glyphs generated offline from `lucide-react` 0.542.0, the Aiden mark and provider logos.
+//!
+//! Every glyph is a `rune::Icon` static; `rust/tools/ts-fixtures/design/icons.mjs` regenerates
+//! [`lucide`] and [`marks`] from the installed packages and renderer assets (no network).
+
+#![forbid(unsafe_code)]
+
+#[rustfmt::skip]
+pub mod lucide;
+#[rustfmt::skip]
+pub mod marks;
+
+pub use marks::{AIDEN, IMAGE_MODEL_LOGOS, Logo, MEMORY_CARD, PROVIDER_LOGOS};
+pub use rune::Icon;
+
+/// The glyph a React component name (`Check`, `ChevronDown`, alias `AlertTriangle`) draws.
+pub fn by_component(name: &str) -> Option<&'static Icon> {
+    lucide::BY_COMPONENT
+        .binary_search_by(|(component, _)| (*component).cmp(name))
+        .ok()
+        .map(|i| lucide::BY_COMPONENT[i].1)
+}
+
+/// The glyph with a Lucide file name (`chevron-down`).
+pub fn by_name(name: &str) -> Option<&'static Icon> {
+    lucide::ALL.binary_search_by(|icon| icon.name.cmp(name)).ok().map(|i| lucide::ALL[i])
+}
+
+/// The provider logo for a `ProviderIconSlug`.
+pub fn provider_logo(slug: &str) -> Option<&'static Logo> {
+    PROVIDER_LOGOS.iter().find(|logo| logo.slug == slug)
+}
+
+/// The image-model maker logo for a slug.
+pub fn image_model_logo(slug: &str) -> Option<&'static Logo> {
+    IMAGE_MODEL_LOGOS.iter().find(|logo| logo.slug == slug)
+}

@@ -1,0 +1,40 @@
+[
+  {
+    "role": "text",
+    "name": "Radio: vertical, disabled item"
+  },
+  {
+    "role": "radiogroup",
+    "name": "Busy sends"
+  },
+  {
+    "role": "radio",
+    "name": "Queue",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Queue"
+  },
+  {
+    "role": "radio",
+    "name": "Steer"
+  },
+  {
+    "role": "text",
+    "name": "Steer"
+  },
+  {
+    "role": "radio",
+    "name": "Unavailable",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Unavailable"
+  }
+]

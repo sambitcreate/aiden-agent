@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+// test("a commented-out case") is not a test.
+/* test("neither is this one") */
+const pattern = /["'`]test\(/u;
+
+test("adds numbers", () => {
+  assert.equal(1 + 1, 2);
+  assert.ok(pattern.test("x"));
+});
+
+test(
+  "a title on its own line",
+  () => {
+    const label = `test("inside a template ${"test('nested')"}")`;
+    assert.ok(label);
+  },
+);
+
+for (const mode of ["fast", "slow"]) {
+  test(`runs in ${mode} mode`, () => {});
+}

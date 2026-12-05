@@ -1,0 +1,580 @@
+[
+  {
+    "ts": "main/handlers/attachments.contract.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/chat-ui-visual-state.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/attachment-contract.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/attachments.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-activity-core.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-first-message-commit.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-message-contract.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/display-image-extension.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generative-ui-draft.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generative-ui-extension.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generative-ui-host-libraries.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generative-ui-html.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generative-ui-placements.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generative-ui-preview-store.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generative-ui-protocol.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/transcription-core.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/transcription-routing.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/visual-snapshot-core.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/visual-snapshot-store.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/visual-viewer-document.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/aiden-ui/aiden-ui-block.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/artifacts-panel.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/assistant-image-actions.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/classifier-approval.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/composer-browser-grab.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/composer-context-bar.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/composer-dictation.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/composer-live-button.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/composer-mentions.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/composer-slash-palette.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/computer-use-access-approval.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/context-breakdown.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/follow-through-chips.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/form-fill-approval.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/grabbed-element-chip.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/html-artifact-frame.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/image-generation-placeholder.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/message-list-visuals.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/reasoning-visibility-control.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/subagent-composer-pill.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/subagent-shell-approval.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/web-extract-recap.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/agent-slider-editor.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/chat-activity.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/chat-copy-view.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/cloud-transcription-chunks.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/composer-context-chips.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/composer-mentions.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/html-artifact-transcript.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-activity.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/slash-command-actions.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/slash-command-performance.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/svg-fence-preview.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/ui-visual-transcript.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/aiden-ui/compile.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/aiden-ui/evaluate.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/aiden-ui/parse.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/aiden-ui/validate.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/aiden-ui/visual.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/chat-artifacts.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/chat-copy-contract.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/follow-through.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/generative-ui-bridge.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/generative-ui.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/visual-snapshots.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/web-extract.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/ios-live-activity-process-proof.test.mjs",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "out-of-scope: iOS/Apple release policy and the TS Pi OAuth patch (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/vendor-generative-ui-libs.test.mjs",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/inline-visuals.spec.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/interrupted-question-resume.spec.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/generative-ui/containment.spec.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/generative-ui/visual-viewer.spec.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  }
+]

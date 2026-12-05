@@ -1,0 +1,20 @@
+[package]
+name = "aiden-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Wire types shared by storage, agent, transcript and remote: ChatMessage, Attachment, GenerationTimeline v3, AgentStep and chat metadata. Unknown keys are kept."
+
+[dependencies]
+aiden-json.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

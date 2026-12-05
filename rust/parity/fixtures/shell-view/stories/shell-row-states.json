@@ -1,0 +1,85 @@
+{
+  "about": "shell-view/shell-row-states: row states: Working, Approve, Reply, unread, failed, idle. Answers the reference story's IPC reads; never touches the network.",
+  "channels": {
+    "workspaces:list": [
+      {
+        "id": "w1",
+        "name": "Aiden",
+        "folderPath": "/Users/me/Aiden",
+        "permission": "ask",
+        "createdAt": 1,
+        "updatedAt": 1
+      }
+    ],
+    "chats:list": [
+      {
+        "id": "c1",
+        "workspaceId": "w1",
+        "title": "Fix the build",
+        "createdAt": 9940000,
+        "updatedAt": 9940000,
+        "lastActivityAt": 9940000,
+        "generating": true
+      },
+      {
+        "id": "c2",
+        "workspaceId": "w1",
+        "title": "Run migrations",
+        "createdAt": 9760000,
+        "updatedAt": 9760000,
+        "lastActivityAt": 9760000,
+        "pendingApproval": true
+      },
+      {
+        "id": "c3",
+        "workspaceId": "w1",
+        "title": "Pick a name",
+        "createdAt": 9460000,
+        "updatedAt": 9460000,
+        "lastActivityAt": 9460000,
+        "pendingQuestion": true
+      },
+      {
+        "id": "c4",
+        "workspaceId": "w1",
+        "title": "Release notes",
+        "createdAt": 6400000,
+        "updatedAt": 6400000,
+        "lastActivityAt": 6400000,
+        "unread": true
+      },
+      {
+        "id": "c5",
+        "workspaceId": "w1",
+        "title": "Flaky e2e",
+        "createdAt": 2800000,
+        "updatedAt": 2800000,
+        "lastActivityAt": 2800000,
+        "lastRunFailed": true
+      },
+      {
+        "id": "c6",
+        "workspaceId": "w1",
+        "title": "Icons",
+        "createdAt": -110000000,
+        "updatedAt": -110000000,
+        "lastActivityAt": -110000000
+      }
+    ],
+    "settings:get": {
+      "sidebar": {
+        "view": "projects",
+        "expandedWorkspaceIds": [
+          "w1",
+          "w3"
+        ]
+      }
+    },
+    "git:info": {
+      "isRepo": true,
+      "branch": "main",
+      "detached": false
+    },
+    "app:getPlatform": "darwin"
+  }
+}

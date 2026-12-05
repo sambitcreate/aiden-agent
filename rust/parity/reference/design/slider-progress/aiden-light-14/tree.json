@@ -1,0 +1,77 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Slider, Progress",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Volume",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "40%",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "slider",
+          "name": "Volume",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "Disabled",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "60",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "slider",
+          "name": "Disabled",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "progressbar",
+      "name": "Download",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "progressbar",
+      "name": "Preparing",
+      "states": [],
+      "children": []
+    }
+  ]
+}

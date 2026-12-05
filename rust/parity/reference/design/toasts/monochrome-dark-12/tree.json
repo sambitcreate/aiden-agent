@@ -1,0 +1,65 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Toasts",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Toast",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Toast",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Success",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Success",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Error",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Error",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "With action",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "With action",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

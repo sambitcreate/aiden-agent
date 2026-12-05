@@ -1,0 +1,83 @@
+[
+  {
+    "role": "region",
+    "name": "Run on your Mac?"
+  },
+  {
+    "role": "status",
+    "name": "Approval needed for Run command"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Run on your Mac?"
+  },
+  {
+    "role": "text",
+    "name": "What it will do"
+  },
+  {
+    "role": "text",
+    "name": "Runs the project's tests once."
+  },
+  {
+    "role": "button",
+    "name": "Show the command"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "list",
+    "name": "What Aiden sees in this command"
+  },
+  {
+    "role": "listitem",
+    "name": "Runs scripts"
+  },
+  {
+    "role": "text",
+    "name": "Runs scripts"
+  },
+  {
+    "role": "text",
+    "name": "Aiden is paused until you choose."
+  },
+  {
+    "role": "text",
+    "name": "This action needs workspace permission. To allow future actions of this type, choose Allow in this workspace."
+  },
+  {
+    "role": "button",
+    "name": "Deny"
+  },
+  {
+    "role": "text",
+    "name": "Deny"
+  },
+  {
+    "role": "text",
+    "name": "⌘⌫"
+  },
+  {
+    "role": "button",
+    "name": "Allow once"
+  },
+  {
+    "role": "text",
+    "name": "Allow once"
+  },
+  {
+    "role": "text",
+    "name": "⌘↩"
+  },
+  {
+    "role": "button",
+    "name": "More ways to allow"
+  },
+  {
+    "role": "icon"
+  }
+]

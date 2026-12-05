@@ -1,0 +1,1208 @@
+[
+  {
+    "ts": "main/handlers/chat.parse.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-generation-owner.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-generation-start.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-owed-turns.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-prompt-assembly.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-prompt-sections.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-run-input-admission.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-turn-admission-lifecycle.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-turn-admission.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generation-context.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generation-emergency-outcome.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generation-initialization-terminal.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-agent-runtime-harness-finish-turn.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_finish_turn.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "93ead8881155064e6ae4bffdf724f9d1b1df612118df03cd35639acb174ba6a1"
+    }
+  },
+  {
+    "ts": "main/services/pi-agent-runtime-harness.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "cbc55e4ccbc8a36446e81e63a756f3995be81fa1cccf69b96aa501270a40a33c"
+    },
+    "excludedCases": [
+      {
+        "title": "Pi 1.0 records requested thinking level through the legacy journal boundary",
+        "reason": "legacy Pi journal and identity migrations are v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "extension observer failures are reported without corrupting the Pi turn",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "critical lifecycle failures abort and surface one typed host failure",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "trusted extension snapshots compose Pi tools and prompt resources exactly once",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "passive observers cannot mutate tool results or delay Pi settlement",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "active extension hooks fail closed before provider or tool-result continuation",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "context and tool-result hook values cannot retain mutable runtime aliases",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "extension tool hooks cannot mutate host-approved arguments",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "registry descriptors and critical faults remain operation-scoped snapshots",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "managed run commits an assistant tool plan before executing effects",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "codemode nested calls retain approval, schema validation, sequential execution and durable effect ownership",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "codemode cannot recover from a nested effect whose terminal persistence failed",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "nested result redaction removes stale structured data before the script receives it",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "nested MCP calls hand the script their full result while the parent transcript stays bounded",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "nested call arguments are retained within per-call and per-script budgets that reset for each parent",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "nested termination fences tool calls already queued by a script",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "managed effects record dispatch and terminal evidence outside the Pi journal",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a quit records the running reply as interrupted, while Stop records it as cancelled",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed effects allow provider tool-call IDs to repeat across turns",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed effects fail before dispatch when preparation cannot become durable",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed effects stop continuation when terminal evidence cannot persist",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed run fails closed when a tool plan cannot become durable",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed before-tool policy faults stop before another provider request",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed run starts no second provider step when a tool result cannot persist",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a priced ${stopReason} reply that reaches the chat cap sends no recovery request",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed startup infrastructure failures stay out of the journal and use host taxonomy",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed provider-hook infrastructure faults use policy taxonomy",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed outcomes keep provider failure details behind the private journal",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "critical lifecycle faults outrank a concurrent app cancellation",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "Stop mid-stream reports only a cancellation to the journal and the visible turn recovers intact",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed startup keeps a prior failed assistant durable",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed run preserves a prior failed assistant for a later ordinary prompt",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "preflight without valid usage semantically compacts before provider I/O",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "preflight without valid usage consumes a pending summary host fault before provider I/O",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "cancellation after a large tool result does not wait for forced compaction",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "cancellation exposes no detached forced between-tool checkpoint",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "an irreducible active tool result uses bounded projection without a no-op checkpoint",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "emergency checkpoint with durable history (${engine}, ${overCap ? \"at cap\" : \"under cap\"}${writeFails ? \", write fails\" : \"\"})",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "hidden history removal fails closed without a durable checkpoint (${overCap ? \"spending stop\" : \"normal finish\"})",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "provider hooks receive curated options and compose payload/response hooks in Pi order",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider payload replacements cannot change after extension settlement",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "non-cooperative provider response observers cannot delay run or cancellation",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider extensions cannot observe credentials or replace host auth headers",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider extensions receive an immutable model projection",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "invalid provider patches fail closed before network dispatch",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "runtime resources and registry reloads are immutable operation snapshots",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "volatile memory follows every cache-stable prompt and skill contribution",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "custom entry projectors are snapshotted while Aiden's namespace stays private",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "managed steering is accepted only while active and queued input is durable",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "Stop before Pi emits accepted steering reports it as undelivered",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "admitted steering appears once in the visible chat and journals its committed id",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "two inputs admitted in the same millisecond each reach the model with only their own hook context",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "Stop before Pi reads admitted steering keeps it as history, not undelivered guidance",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "Stop after a queued follow-up is admitted keeps it as history and never runs it",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a committed follow-up a run ends without draining is reported as owed, not silently dropped",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a failed visible projection of queued input is a managed session failure with recovery",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "cancellation does not wait on a stalled queued projection (${lateResult} later)",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a queued projection saved just after cancellation still forces transaction recovery",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "queueAdmissionBlocked mirrors receipt rejection without consuming capacity",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a provider output cap below the configured maximum stays terminal and Continue skips compaction",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "terminal responses skip between-turn pressure and settle through the terminal check",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "context projection observers see the coordinator's projection and cannot fault the run",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "the meter's projection breaks static context down and lists tools deferred behind tool search",
+        "reason": "on-demand tool disclosure (tool search, held-back and deferred schemas) is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "between-tool pressure includes queued steering before the next provider request",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed queues reject agent-end input after the final durable drain",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed queues close before a terminal provider-error turn can accept lost input",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed queues replay already-accepted input after a terminal provider error",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed queues never override a terminal journal failure",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "canonical observers use supplied child identity without owning settlement",
+        "reason": "child runs (subagents) are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "canonical observers never label private synthetic host failures durable",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "managed runtime installs disclosed tools at the next turn and budgets their actual schemas",
+        "reason": "on-demand tool disclosure (tool search, held-back and deferred schemas) is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Stop during host preparation of browser disclosure stays app cancellation without installing tools",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "host preparation failures remain closed, including explicit host faults concurrent with Stop",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "disclosed browser tools remain executable and budgeted after managed provider recovery",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "custom tool disabling removes base and extension tools from a frozen runtime snapshot",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider diagnostics classify before outcome redaction without exporting the raw error",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "AGENTS edits enter only the next logical model request and preserve the tool snapshot",
+        "reason": "AGENTS instructions are not in v0.1",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a design turn's canvas note reaches its first request and the journal, so the next turn's unchanged counts add nothing",
+        "reason": "design mode is v0.6",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "a section patch the host declares durable is journaled where it was added mid-reply, and other patches stay per-run",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "deferred MCP schemas stay outside provider requests while discovery and approved effects remain available",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "a persisted system-only prefix adds no hidden summary before bounded active fallback",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "an MCP server that finished discovery after the turn started is searchable and callable through codemode",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "a loaded held-back tool a script can call runs and the reply finishes",
+        "reason": "codemode, MCP in the loop and the browser are v0.4",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "real command process receipts never promote tool success or model claims to task acceptance",
+        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a receipt that cannot be written never fails the command or the run",
+        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "Aiden's requests to OpenRouter carry no pi attribution headers",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      }
+    ],
+    "reason": "the core managed run (journaling, side-by-side reads, retries with exact waits, cut-off and Stop continuations, queues, early abort) is ported; effect-store wiring, emergency projection, queue-durability failures and between-tool pressure are v0.1 work still to port; extensions, on-demand tools, codemode/MCP, receipts and design cases port with their features"
+  },
+  {
+    "ts": "main/services/pi-compaction-core.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-compaction/tests/parity/pi_compaction_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "303e0f04ac0346a73c5336d2f9a2c4c51276cb89baa42a478043eb2a0c5ced71"
+    },
+    "excludedCases": [
+      {
+        "title": "${trigger === \"automatic\" ? \"an\" : \"a\"} ${trigger} compaction never sends a memory fact in a state update to the summarizer",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a summary does not keep a removed fact the chat also stated, when the turn reads the journal with it projected out",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a local compaction keeps a retained tail whose state update carries a memory fact",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "summary instructions reach the summary request once the compaction starts",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a failing summary-instruction source never fails the compaction",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "repeated split with no new history preserves current upstream fallback behavior",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "overflow retries once per recovery streak and resets after success",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "length-stop with a full input window remains durable but is removed from retry context",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "raising the output limit does not compact a prior output-limited turn on Continue",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "an output-limited turn near the context threshold compacts without an overflow retry",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a usage limit the wait gave up on fails once with its reset time instead of retrying",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "transient hidden summary failure retries once with upstream request isolation",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "transient hidden summary retry exhaustion is bounded and non-destructive",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "cancelling transient summary backoff starts no retry request",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "split summary calls receive separate current-upstream request identities",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "an empty successful summary follows current upstream checkpoint semantics",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "compaction preserves closed isolated host-failure provenance",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "an ordinary nonempty summary follows current upstream checkpoint semantics",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a length-stopped summary follows current upstream checkpoint semantics",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "split-turn output follows current upstream checkpoint semantics",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a complete split-turn summary commits both independently valid halves",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "pre-prompt pressure does not compact without valid usage",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "projected pressure keeps the lifecycle reserve decision authoritative",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "pre-prompt pressure ignores usage from before the latest checkpoint",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "retained system updates after the usage anchor count toward pre-prompt and post-turn pressure",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "oversized summarizer input follows current upstream's single request path",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "cancelling summary generation leaves the journal uncompacted",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "cancellation racing checkpoint append restores the exact prior branch leaf",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "failed checkpoint publication restores durable context: ${failure}",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "failed checkpoint rollback preserves a newer journal leaf",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "checkpoint rollback failure remains a closed session failure",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "chat synchronization is idempotent and markers stay out of context",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "host messages that follow a chat message are journaled right after it, once",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "entries that precede a chat message share its append: before it, once, and never alone",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "chat synchronization keeps historical images model-neutral",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "chat synchronization rolls back a message when its marker append fails",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Pi message batches roll back partial appends before a safe retry",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "visible-turn lease fails closed when its source leaf cannot be read",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "visible assistant synchronization reconciles a committed unmarked Pi tail",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "primary generation reconciles a visible assistant after a journal batch failure",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Stop's terminal never waits on an unresolved queued-guidance save",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "compaction transport awaits exactly one usage record for success, errors and aborts",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a compaction summary sends the same split system blocks as the chat's turn",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "journal synchronization stores the exact enriched skill turn once",
+        "reason": "skills are v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "durable journals are private and delete with their chat",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "deleteChat waits for an in-flight quarantine instead of refusing, even when its recovery failed",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "deleteChat keeps a failed recovery's quarantine until the journal deletion succeeds",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "private history inspection preserves indexed, current, legacy, and quarantined journals without opening sessions",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "private history inspection fails closed on corrupt index, malformed journals, and unreadable paths",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "header-only sessions created by old empty-chat reads are empty, but private body entries preserve them",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "completed migration of an empty legacy journal is disposable with indexed backup and receipt",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Pi 0.84.4 rollback backups count as history only when they hold conversation",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "opening a chat promotes its legacy v3 journal before current repository discovery",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a corrupt legacy duplicate is quarantined when valid v4 history exists",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "reopen rolls back a transaction interrupted by process death",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "reopen rolls back a Pi batch until visible persistence commits the turn",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "repairing a committed failed turn preserves the outer visible transaction",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "failed outer-transaction repair restores the original committed leaf",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "retry exhaustion reconciles a visible partial before persisting its marker",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "journal quarantine blocks reuse until recovery settles",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "newest corrupt duplicate is quarantined and older valid history reopens",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "corrupt indexed headers delete with private chat data",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "deleting one chat never matches another journal's body text",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "reopen repairs a torn final JSONL line and retains the committed prefix",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "startup reconciliation removes indexed orphan journals",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a torn journal index is set aside intact and indexed journals are still deleted",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an unreadable journal index fails closed instead of being replaced",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "disabled skills project visible history without old expanded inputs, results, or compactions",
+        "reason": "skills are v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "with skills off, the design canvas notes a turn journaled are in the next turn's context, so unchanged counts add nothing",
+        "reason": "design mode is v0.6",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "with skills off, the on-demand tools a turn declared are still recorded for the next turn, and a newer record wins",
+        "reason": "skills are v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "skill-free visible context compacts and reopens through the real JSONL repository",
+        "reason": "skills are v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "model ownership: ${entryPoint} ignores stale ${changedIdentity} usage",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "model ownership: ${entryPoint} measures content after switching to a smaller model",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "model ownership: ${entryPoint} rejects foreign fallback usage after a zero-usage response",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "model ownership: ${entryPoint} remeasures a reopened checkpoint for the new model",
+        "reason": "Pi journal files are not written in v0.1 (D11); journal repository, chat synchronization, quarantine, migration and reopen cases port with durable journals",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "foreign response labels preserve transient retry and success resets its allowance",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "${mode} small-model compaction reduces retained content and survives restart",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "${mode} long-history small-model summary recovers through bounded local preparation",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "summary preflight includes output reserve and fails closed when no channel can shrink",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "oversized recovery keeps the journal intact when local reduction fails",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "summary preflight reduces high-density Unicode before the provider call",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "switching a long chat from a million-token model to a 272k model compacts before provider I/O",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "oversized recovery keeps the split-turn prefix in its own Pi summary channel",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "oversized recovery merges the prior checkpoint through Pi's previous-summary update",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "oversized recovery budgets the reduction against the prior checkpoint and final request reserves",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "oversized recovery fails closed as a local-compiler cause when no reduction fits",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "compaction failure diagnostics keep the later cause after budget recovery starts",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "renderer compaction defaults match the pi runtime defaults they describe",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "proactive LLM compaction skips system-only input without changing manual compaction",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "proactive empty-input handling leaves a previous checkpoint and its current tail intact",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "system-only proactive input retains local VCC compaction behavior",
+        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
+        "milestone": "later"
+      },
+      {
+        "title": "proactive LLM compaction still summarizes a genuine active-turn prefix beside system history",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      }
+    ],
+    "reason": "the LLM coordinator (checkpoints, repeated summaries, provider retry state, feasibility and thresholds) is ported; memory-fact, summary-instruction, overflow-streak, model-ownership and cancellation cases are v0.1 work still to port; journal-file cases wait for durable journals (D11) and VCC cases for the VCC engine"
+  },
+  {
+    "ts": "main/services/pi-runtime-effect-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_runtime_effect_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "ae3261dd4371c53f6c9ef2ba70d685ea3a3622c6924911953284e36575b09c19"
+    },
+    "excludedCases": [
+      {
+        "title": "strict parsers enforce exact schemas and replay argument invariants",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "restart recovery installs one durable no-repeat boundary before releasing evidence",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "byte pressure prunes terminal history before it can block a new run",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "startup reconciliation distinguishes prepared, never-replay, and safe effects",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a terminal persistence failure exposes local unknown evidence and restart preserves uncertainty",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "same-process local unknown evidence does not block explicit chat deletion",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "unknown effects are never evicted under pressure but explicit chat deletion removes them",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "chat deletion rejects live work and then explicitly deletes terminal unknown records",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "startup reconciliation removes orphan effect history but retains visible chats",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "corrupt and unsupported stores are rejected without overwriting their bytes",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "concurrent startup callers share recovery and cannot interrupt newly admitted work",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "failed shared startup stays closed and can retry recovery",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "startup quarantine requires a fresh store after repairing ${invalidSnapshot}",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a failed durable recovery write can retry without repeating external effects",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "restart retries lifecycle receipt publication after effect recovery already committed",
+        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "startup chat reconciliation completes with unreadable private evidence files",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "reconciliation fences receipt catch-up items that have not been published yet",
+        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "unreadable verification receipts never block startup or fail a finished run",
+        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "legacy printable runtime identities remain usable with private receipt identities",
+        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a recovery boundary carries what the caller knows a cut-off call already did, once",
+        "reason": "not yet ported to the Rust harness; in v0.1 scope",
+        "milestone": "v0.1"
+      }
+    ],
+    "reason": "replay metadata, argument snapshots, durable transitions and fail-closed identity checks are ported; restart recovery, pressure pruning, quarantine and deletion reconciliation are v0.1 work still to port; receipts and legacy identities port with their features"
+  },
+  {
+    "ts": "main/services/pi-session-port.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_session_port.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "a6704c927aacf28f5c8ac67f00baf12b6cc5aa6fd110c1f89874d1bd340fd5e4"
+    },
+    "excludedCases": [
+      {
+        "title": "entry-projector views do not expose a native Pi session",
+        "reason": "Pi extension hosting (observers, hooks, provider patches, entry projectors, resource snapshots) arrives with the everyday extensions in v0.2; v0.1 registers no extensions",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "migration receipt parser accepts metadata and rejects transcript-shaped fields",
+        "reason": "legacy Pi journal and identity migrations are v0.2",
+        "milestone": "v0.2"
+      }
+    ],
+    "reason": "the session port and checkpoint tails are ported; entry projectors and migration receipts port with extensions and legacy migrations"
+  },
+  {
+    "ts": "main/services/pi-thinking-disclosure.integration.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/pi_thinking_disclosure_integration.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c79a0c9980e6d99cf6cb5be7ff033eb9ee440f650c41d47a3cf0f652e05d865e"
+    }
+  },
+  {
+    "ts": "main/services/prompt-prefix-stability.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "pending"
+  }
+]

@@ -1,0 +1,3 @@
+target/
+/tools/**/node_modules/
+/parity/fixtures/approvals-tools/rules/rust-written/

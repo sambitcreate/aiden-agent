@@ -1,0 +1,38 @@
+[
+  {
+    "role": "text",
+    "name": "Toasts"
+  },
+  {
+    "role": "button",
+    "name": "Toast"
+  },
+  {
+    "role": "text",
+    "name": "Toast"
+  },
+  {
+    "role": "button",
+    "name": "Success"
+  },
+  {
+    "role": "text",
+    "name": "Success"
+  },
+  {
+    "role": "button",
+    "name": "Error"
+  },
+  {
+    "role": "text",
+    "name": "Error"
+  },
+  {
+    "role": "button",
+    "name": "With action"
+  },
+  {
+    "role": "text",
+    "name": "With action"
+  }
+]

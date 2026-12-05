@@ -1,0 +1,22 @@
+//! The pure TypeScript modules that more than one package imports (master plan D21, 9.1).
+//!
+//! Each module ports one `renderer/shared/*` or `main/shared/*` file (or the named functions of
+//! one) whose callers live in several crates, so no feature crate has to depend on another to
+//! reach it. The full scan and the list of deferred functions are in `rust/ARCHITECTURE.md`
+//! ("Shared layer").
+
+#![forbid(unsafe_code)]
+
+pub mod assistant_turn_stats;
+pub mod attachment_contract;
+pub mod bot_routine_thinking;
+pub mod chat_row_state;
+pub mod generation_thinking;
+pub mod google_provider;
+pub mod js;
+pub mod model_visibility;
+pub mod provider_failure;
+pub mod skill_provenance;
+pub mod tool_approval_preview;
+pub mod tool_approval_scope;
+pub mod window_chrome;

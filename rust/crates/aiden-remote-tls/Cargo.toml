@@ -1,0 +1,29 @@
+[package]
+name = "aiden-remote-tls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Load Electron's SEC1 CA/leaf identity, renew the leaf with the same key (same SPKI pin) and build the rustls `ServerConfig`."
+
+[dependencies]
+aiden-net-trust.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+rcgen.workspace = true
+p256.workspace = true
+x509-parser.workspace = true
+time.workspace = true
+sha2.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-core.workspace = true
+aiden-testkit.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

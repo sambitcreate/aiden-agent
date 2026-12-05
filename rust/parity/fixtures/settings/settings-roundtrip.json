@@ -1,0 +1,140 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/settings/settings-roundtrip.mjs",
+    "tsCommit": "bdb4b26c6",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures settings`."
+  },
+  "input": {
+    "settings": {
+      "telegramEnabled": true,
+      "futureRustKey": {
+        "nested": [
+          1,
+          "two",
+          null
+        ]
+      },
+      "lastModel": "gpt-5",
+      "lastProviderId": "openai",
+      "exaEnabled": false,
+      "approvalMode": "ask",
+      "approvalChangesSeen": true,
+      "chatTitleProviderId": "automatic",
+      "appearance": {
+        "version": 1,
+        "mode": "dark",
+        "light": {
+          "preset": "aiden",
+          "accent": "#006AD6",
+          "background": "#F6F7F9",
+          "foreground": "#3D3F41",
+          "uiFont": "system",
+          "codeFont": "sf-mono",
+          "translucentSidebar": true,
+          "contrast": 45
+        },
+        "dark": {
+          "preset": "moss",
+          "accent": "#42B596",
+          "background": "#18201C",
+          "foreground": "#D1D6D3",
+          "uiFont": "system",
+          "codeFont": "sf-mono",
+          "translucentSidebar": true,
+          "contrast": 60
+        },
+        "pointerCursors": false,
+        "autoHideComposerContext": true,
+        "showComposerContextUsage": false,
+        "showWorkspacePaths": false,
+        "workspacePathFormat": "middle",
+        "dockIcon": "aiden",
+        "reduceMotion": "system",
+        "uiFontSize": 14,
+        "codeFontSize": 12,
+        "diffMarkers": "symbols",
+        "fontSmoothing": true,
+        "chatWidth": "default",
+        "inlineVisuals": "automatic",
+        "workDetails": "detailed",
+        "workDetailsCollapseTiming": "completion",
+        "busySendBehavior": "steer",
+        "linuxTitleBar": "auto"
+      },
+      "profileName": "Ada Lovelace",
+      "onboarding": {
+        "version": 2,
+        "outcome": "completed",
+        "lastSatisfiedStep": "tour",
+        "selectedProviderId": "openai"
+      }
+    }
+  },
+  "tsLoaded": {
+    "settings": {
+      "telegramEnabled": true,
+      "futureRustKey": {
+        "nested": [
+          1,
+          "two",
+          null
+        ]
+      },
+      "lastModel": "gpt-5",
+      "lastProviderId": "openai",
+      "exaEnabled": false,
+      "approvalMode": "ask",
+      "approvalChangesSeen": true,
+      "chatTitleProviderId": "automatic",
+      "appearance": {
+        "version": 1,
+        "mode": "dark",
+        "light": {
+          "preset": "aiden",
+          "accent": "#006AD6",
+          "background": "#F6F7F9",
+          "foreground": "#3D3F41",
+          "uiFont": "system",
+          "codeFont": "sf-mono",
+          "translucentSidebar": true,
+          "contrast": 45
+        },
+        "dark": {
+          "preset": "moss",
+          "accent": "#42B596",
+          "background": "#18201C",
+          "foreground": "#D1D6D3",
+          "uiFont": "system",
+          "codeFont": "sf-mono",
+          "translucentSidebar": true,
+          "contrast": 60
+        },
+        "pointerCursors": false,
+        "autoHideComposerContext": true,
+        "showComposerContextUsage": false,
+        "showWorkspacePaths": false,
+        "workspacePathFormat": "middle",
+        "dockIcon": "aiden",
+        "reduceMotion": "system",
+        "uiFontSize": 14,
+        "codeFontSize": 12,
+        "diffMarkers": "symbols",
+        "fontSmoothing": true,
+        "chatWidth": "default",
+        "inlineVisuals": "automatic",
+        "workDetails": "detailed",
+        "workDetailsCollapseTiming": "completion",
+        "busySendBehavior": "steer",
+        "linuxTitleBar": "auto"
+      },
+      "profileName": "Ada Lovelace",
+      "onboarding": {
+        "version": 2,
+        "outcome": "completed",
+        "lastSatisfiedStep": "tour",
+        "selectedProviderId": "openai"
+      }
+    }
+  }
+}

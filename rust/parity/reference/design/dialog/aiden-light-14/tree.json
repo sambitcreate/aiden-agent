@@ -1,0 +1,65 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Dialog: plain, busy, confirm off; destructive alert",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Open dialog",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Open dialog",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Busy dialog",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Busy dialog",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Confirm off",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Confirm off",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Delete…",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Delete…",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

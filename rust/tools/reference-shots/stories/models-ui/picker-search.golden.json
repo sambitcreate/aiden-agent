@@ -1,0 +1,15 @@
+{
+  "story": "picker-search",
+  "rune": {
+    "story": "picker-search"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

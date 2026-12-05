@@ -1,0 +1,60 @@
+[package]
+name = "aiden-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Headless Remote API server over the Aiden profile: `serve`, `pair` and `status`."
+
+[lib]
+name = "aiden_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aiden-server"
+path = "src/main.rs"
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-profile.workspace = true
+aiden-config.workspace = true
+aiden-chats.workspace = true
+aiden-pi-ai.workspace = true
+aiden-providers.workspace = true
+aiden-limits.workspace = true
+aiden-generation-core.workspace = true
+aiden-chat-orchestration.workspace = true
+aiden-remote-proto.workspace = true
+aiden-remote-crypto.workspace = true
+aiden-remote-tls.workspace = true
+aiden-remote-host.workspace = true
+aiden-remote-server.workspace = true
+aiden-agent-core.workspace = true
+aiden-agent-runtime.workspace = true
+aiden-approvals.workspace = true
+aiden-tools.workspace = true
+aiden-provider-prefs.workspace = true
+aiden-shared.workspace = true
+aiden-compaction.workspace = true
+futures-util.workspace = true
+sha2.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal", "process"] }
+tokio-util.workspace = true
+qrcode.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+aiden-fake-provider.workspace = true
+aiden-agent-testkit.workspace = true
+tempfile.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

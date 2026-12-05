@@ -1,0 +1,27 @@
+{
+  "story": "text",
+  "rune": {
+    "story": "text"
+  },
+  "case": {
+    "title": "Text ladder, colors, metadata, keys, separator, icon"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    },
+    "kbd-cmd": {
+      "selector": "kbd",
+      "rune": "kbd-cmd"
+    },
+    "kbd-k": {
+      "selector": "kbd + kbd",
+      "rune": "kbd-k"
+    }
+  }
+}

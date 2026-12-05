@@ -1,0 +1,32 @@
+[
+  {
+    "role": "text",
+    "name": "Switch: off, on, disabled"
+  },
+  {
+    "role": "switch",
+    "name": "Off"
+  },
+  {
+    "role": "switch",
+    "name": "On",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "switch",
+    "name": "Disabled off",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "switch",
+    "name": "Disabled on",
+    "states": [
+      "checked",
+      "disabled"
+    ]
+  }
+]

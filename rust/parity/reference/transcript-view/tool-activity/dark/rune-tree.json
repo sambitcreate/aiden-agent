@@ -1,0 +1,52 @@
+[
+  {
+    "role": "log"
+  },
+  {
+    "role": "text",
+    "name": "Check the config and fix the port."
+  },
+  {
+    "role": "button",
+    "name": "Copy message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "group",
+    "name": "Read config.json"
+  },
+  {
+    "role": "text",
+    "name": "Read config.json"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Checked the config."
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "status",
+    "name": "Editing server.ts"
+  },
+  {
+    "role": "text",
+    "name": "Editing server.ts"
+  },
+  {
+    "role": "icon"
+  }
+]

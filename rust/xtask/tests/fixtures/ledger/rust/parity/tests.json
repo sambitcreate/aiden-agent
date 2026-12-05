@@ -1,0 +1,9 @@
+{
+  "$schema": "./tests.schema.json",
+  "version": 1,
+  "tsBaseline": "fixture",
+  "shards": [
+    "foundation",
+    "later-unassigned"
+  ]
+}

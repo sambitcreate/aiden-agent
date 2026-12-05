@@ -1,0 +1,51 @@
+[
+  {
+    "role": "heading",
+    "name": "Providers"
+  },
+  {
+    "role": "button",
+    "name": "About provider connections"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Choose which AI services Aiden can use for chat."
+  },
+  {
+    "role": "heading",
+    "name": "Give Aiden a way to reply"
+  },
+  {
+    "role": "text",
+    "name": "Connect an account, use an API key or run a model on your Mac."
+  },
+  {
+    "role": "button",
+    "name": "Connect AI"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Connect AI"
+  },
+  {
+    "role": "button",
+    "name": "Advanced Custom endpoints, chat titles, and model catalogs"
+  },
+  {
+    "role": "text",
+    "name": "Advanced"
+  },
+  {
+    "role": "text",
+    "name": "Custom endpoints, chat titles, and model catalogs"
+  },
+  {
+    "role": "icon"
+  }
+]

@@ -1,0 +1,152 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Text ladder, colors, metadata, keys, separator, icon",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "heading1",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "heading2",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "large-strong",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "strong",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "regular",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "small",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "small-strong",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "mini",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "primary",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "secondary",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "tertiary",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "quaternary",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "red",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "status-red",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "accent-text",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "mark",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "match",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "Edited 2 minutes ago",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "separator",
+      "name": "",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "⌘",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "K",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "separator",
+      "name": "",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "image",
+      "name": "",
+      "states": [],
+      "children": []
+    }
+  ]
+}

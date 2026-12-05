@@ -1,0 +1,18 @@
+{
+  "about": "shell-view/shell-empty: first launch: no workspaces, no chats. Answers the reference story's IPC reads; never touches the network.",
+  "channels": {
+    "workspaces:list": [],
+    "chats:list": [],
+    "settings:get": {
+      "sidebar": {
+        "view": "projects",
+        "expandedWorkspaceIds": [
+          "w1",
+          "w3"
+        ]
+      }
+    },
+    "git:info": null,
+    "app:getPlatform": "darwin"
+  }
+}

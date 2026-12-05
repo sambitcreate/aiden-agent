@@ -1,0 +1,268 @@
+[
+  {
+    "ts": "main/handlers/chats.append.contract.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/chats.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-live-thread-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-deletion-gate.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-export.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-image-actions.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-pull-request-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/diagnostic-journal.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "source-contract",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/display-image-artifact-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/durable-jobs/service.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/durable-jobs/store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/durable-jobs/worker.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/empty-chat-migration.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/folder-memory-moves.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generative-ui-artifact-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/memory-context.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/memory-shared.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/memory-store.perf.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/memory-surface-matrix.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-journal-fork.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-session-migration.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "contract",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/schedule-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/sqlite-reclamation.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/staged-artifact-startup-recovery.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/storage-usage-core.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/storage-usage.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/terminal-history.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "source-contract",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/tool-output-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workflow-evidence-store.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/workspace-memory-facts.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "integration",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/chat-deletion-cache.test.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/storage.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/check-ios-app-store-metadata.test.mjs",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "out-of-scope: iOS/Apple release policy and the TS Pi OAuth patch (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "tests/e2e/chats-that-run-chats.spec.ts",
+    "area": "storage",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.3",
+    "status": "pending"
+  }
+]

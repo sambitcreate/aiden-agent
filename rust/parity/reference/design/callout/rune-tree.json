@@ -1,0 +1,49 @@
+[
+  {
+    "role": "text",
+    "name": "Callout: neutral and status fills"
+  },
+  {
+    "role": "text",
+    "name": "neutral"
+  },
+  {
+    "role": "text",
+    "name": "A short explanation of what happened."
+  },
+  {
+    "role": "text",
+    "name": "blue"
+  },
+  {
+    "role": "text",
+    "name": "A short explanation of what happened."
+  },
+  {
+    "role": "text",
+    "name": "green"
+  },
+  {
+    "role": "text",
+    "name": "A short explanation of what happened."
+  },
+  {
+    "role": "text",
+    "name": "warning"
+  },
+  {
+    "role": "text",
+    "name": "A short explanation of what happened."
+  },
+  {
+    "role": "alert"
+  },
+  {
+    "role": "text",
+    "name": "red"
+  },
+  {
+    "role": "text",
+    "name": "A short explanation of what happened."
+  }
+]

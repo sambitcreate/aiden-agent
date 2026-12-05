@@ -1,0 +1,495 @@
+[
+  {
+    "ts": "renderer/components/activity-feed.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/activity_feed.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "activity typography keeps summaries above compact details",
+        "reason": "Asserts Tailwind type classes in markup; the Rust feed's type scale is checked by the tool-activity golden",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "the feed carries no outline of its own",
+        "reason": "Asserts the absence of border and surface classes in markup; the tool-activity golden shows the feed without an outline",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "the ticker preserves rows and only fades new content",
+        "reason": "Greps styles.css keyframes and mask rules",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d8af8ab6edd38e6c6a601c8cffe53046a51e7254635dcb98945f6c60fbabfe6f"
+    }
+  },
+  {
+    "ts": "renderer/components/ask-user-question-recap.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/ask_user_question_recap.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c4db0f92f136e6742b88a49b31acb4b3382862a9e2dc36482aa50564f3d07591"
+    }
+  },
+  {
+    "ts": "renderer/components/code-block.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-markdown/tests/parity/code_block.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "f68e1c1f850bf2a588df0b2ff0027e8ed1435ff36d6af3260330d01a55792159"
+    }
+  },
+  {
+    "ts": "renderer/components/interface-polish.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/interface_polish.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "badge glyphs express caller meaning independently of tone",
+        "reason": "aiden-ui's Badge has no caller icon slot yet; a design-system component contract",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "routine buttons stay static and optional press feedback honors reduced motion",
+        "reason": "The press scale shows only mid-press, which the Rune test harness cannot hold yet; a design-system component contract",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "polish contracts preserve focus, targets, numeric stability, and text scaling",
+        "reason": "Greps composer, settings and styles sources",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "theme preview geometry exists at rest independently of keyboard focus",
+        "reason": "Greps styles.css selectors",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "1258ac7ebe94c14681ed12ef3fd11415562f02c9f465cc0a2f4a520e6f58752f"
+    }
+  },
+  {
+    "ts": "renderer/components/markdown-math.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-markdown/tests/parity/markdown_math.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "math renders as typed until KaTeX loads, then as KaTeX markup",
+        "reason": "Math typesetting (KaTeX) is not in the v0.1 Markdown renderer",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a re-parsed reply typesets only the formulas it has not typeset before",
+        "reason": "Math typesetting (KaTeX) is not in the v0.1 Markdown renderer",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a streaming formula that is still being written does not evict settled formulas",
+        "reason": "Math typesetting (KaTeX) is not in the v0.1 Markdown renderer",
+        "milestone": "v0.2"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "37d865b4d2bdcc9ab66da7b9614bd1505254161afd6929ea5fa2c19a9ce24819"
+    }
+  },
+  {
+    "ts": "renderer/components/message-attachments-snapshots.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/message_attachments_snapshots.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d2206f811a03c5c667efd81c506787df5c909a88aef15b317bdc47a4db0f18d2"
+    }
+  },
+  {
+    "ts": "renderer/components/message-bubble.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/message_bubble.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "assistant links show provider context while keeping their original anchors",
+        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "unsupported assistant links and links in code remain ordinary",
+        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "shared Markdown stays unchanged until a chat message opts into rich links",
+        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "one message renders at most fifty rich preview triggers",
+        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "persisted assistant images render inline with an accessible preview action",
+        "reason": "The attachment full view (preview dialog) lands with the attachment viewer",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "image-only live Pi artifacts render before assistant prose exists",
+        "reason": "Live chat artifacts (streamingArtifacts) land with generated images",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "HTML artifacts render a sandboxed frame chrome before preview loads",
+        "reason": "HTML artifacts land with design mode",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "the handoff window keeps exactly one live HTML artifact card",
+        "reason": "HTML artifacts land with design mode",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "HTML artifact reconciliation keeps one stable transcript key across handoff",
+        "reason": "HTML artifacts land with design mode",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "a same-title replace keeps one card and the persisted copy returns after handoff",
+        "reason": "HTML artifacts land with design mode",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "a placed HTML artifact renders between the prose around its tool call",
+        "reason": "HTML artifacts land with design mode",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "an in-flight render_artifact call stays at its tool row",
+        "reason": "HTML artifacts land with design mode",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "preview focus follows the same attachment across live-to-persisted handoff",
+        "reason": "The attachment full view (preview dialog) lands with the attachment viewer",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "assistant images follow chronological prose and display activity",
+        "reason": "Live chat artifacts (streamingArtifacts) land with generated images",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "read aloud is a response footer action after copy, never a user or code-copy action",
+        "reason": "Read aloud lands with Aiden Live voice",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "only the selected latest response tail has a speaker, with or without a timeline",
+        "reason": "Read aloud lands with Aiden Live voice",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "paused speech keeps both Resume and Stop available",
+        "reason": "Read aloud lands with Aiden Live voice",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a fork's summary card sits after its last copied message",
+        "reason": "Fork with summary lands with chat forking",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "user messages render read-only grabbed element chips and filter linked grab thumbnails from MessageAttachments",
+        "reason": "Grabbed elements land with the browser and design surfaces",
+        "milestone": "v0.3"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "2c132379328f4f59233d503da20186042016396aad9e88acb59ceaea0e983bf1"
+    }
+  },
+  {
+    "ts": "renderer/components/message-list-settle.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/message_list_settle.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a reply settling into its saved message shows its rich preview once",
+        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an earlier reply with the same text keeps its own preview while a new one streams",
+        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "subagent chips show on live and saved replies only while subagents are enabled",
+        "reason": "Subagents land in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "keyboard focus on a subagent group's header follows the group when it moves under its tool row",
+        "reason": "Subagents land in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "the call that started subagents has no row of its own while their card stands for it",
+        "reason": "Subagents land in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a reply steered mid-run stays the same reply through guidance, handoff and settlement",
+        "reason": "Steering a running reply lands with the composer's steer flow",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a generated image shows exactly once through handoff and settlement",
+        "reason": "Live chat artifacts (streamingArtifacts) land with generated images",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "links a reparsed reply replaces keep their previews, as the saved reply shows them",
+        "reason": "Rich link previews in chat replies land with rich links (v0.2)",
+        "milestone": "v0.2"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c12c85ebd2dc87707e0de479ec9ae1afd976b195d6da8fb999d841cd86ee4662"
+    }
+  },
+  {
+    "ts": "renderer/components/provider-failure-callout.test.tsx",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/provider_failure_callout.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b2f6bf643681b535efba75ef1a4b3d43f50f97274340aa5b9f610429276840de"
+    }
+  },
+  {
+    "ts": "renderer/components/reasoning-block.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/reasoning_block.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "793ea6eb456d0fc6041779eda5a9ef1dbc03b60cafa7e458a82b7e9c095941af"
+    }
+  },
+  {
+    "ts": "renderer/components/scroll-area-follow.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/features/transcript/tests/parity/scroll_area_follow.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a body replacement stays reachable while the transcript and footer behind it are hidden",
+        "reason": "Chat-pane body replacements (subagent detail, Quick View) land with the shell's covered-transcript wiring",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "hover cards and tooltips in a covered transcript stay closed, and the replacement's own still open",
+        "reason": "Chat-pane body replacements (subagent detail, Quick View) land with the shell's covered-transcript wiring",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "${name} opened from a covered transcript is a surface of its own, and its tooltips show",
+        "reason": "Chat-pane body replacements (subagent detail, Quick View) land with the shell's covered-transcript wiring",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a side panel floating over the conversation closes its open cards once, and the visible strip shows them again",
+        "reason": "Floating side panels over the conversation land with the shell's covered-transcript wiring",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the transcript reserves room for the overlaid toolbar, composer, and floating chrome",
+        "reason": "narrowed: the Rust test checks the padding arithmetic only; the TS case also checks that the composer and title sit outside the scrollport, and the Rune transcript is not laid out under the top bar and composer yet",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "the jump button is centred on the chat column the composer uses, not on the scrollport box",
+        "reason": "narrowed: the Rust test checks the scrollbar gutter arithmetic only; the TS case also checks the button sits in the chat column wrapper outside the scrollport, shares the footer inset and is focusable",
+        "milestone": "v0.1"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "ff2fac34bf6dca4f943748244c2f1eb631d8e1c130b4fe8b7cd48fb35903a1cb"
+    },
+    "reason": "Some view cases are narrowed to arithmetic or token checks and are excluded until they run against the real Rune views: the transcript reserves room for the overlaid toolbar, composer, and floating chrome; the jump button is centred on the chat column the composer uses, not on the scrollport box"
+  },
+  {
+    "ts": "renderer/components/streaming-markdown-reveal.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/streaming_markdown_reveal.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "aad34fd5d6ae438a0dbf59fd1cf9a244c154ae961567ddb5ef699513d50b9270"
+    }
+  },
+  {
+    "ts": "renderer/components/transcript-image.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/transcript_image.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "49dffd8f8d4719e8d8ca4b4256853f6c5cdb2c536538df2236dfdc4da2efb8f9"
+    }
+  },
+  {
+    "ts": "renderer/lib/sticky-section.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/sticky_section.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "149d0f6ae03887035fe6bb00570bbeed9b74f643fe7797a8d14bfcedfc0db513"
+    }
+  },
+  {
+    "ts": "renderer/lib/streaming-motion-contract.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/streaming_motion_contract.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "rich links keep anchor navigation and dismiss without fetching",
+        "reason": "Greps rich-link.tsx; rich links land in v0.2",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "local deployments receive a presentation-only reasoning switch",
+        "reason": "Greps chat-pane.tsx and the reasoning visibility control (chat pane, not the transcript)",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "a persistence error retains the only rendered partial response",
+        "reason": "Greps chat-pane.tsx's error cleanup (chat store, not the transcript)",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "cf5e2391b99dd00f0452e31061dbb1d3f9550d4bafd9136b832f447034ae3b2b"
+    }
+  },
+  {
+    "ts": "renderer/lib/syntax-highlight.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-markdown/tests/parity/syntax_highlight.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "3cdead3601ca9b02d032b56308a6210255010178ebf6c08068d77698390d7a0e"
+    }
+  }
+]

@@ -1,0 +1,42 @@
+[
+  {
+    "role": "dialog",
+    "name": "Connect Anthropic"
+  },
+  {
+    "role": "heading",
+    "name": "Connect Anthropic"
+  },
+  {
+    "role": "text",
+    "name": "Your provider bills API usage. Aiden checks the key without sending a chat message and stores accepted keys encrypted on this device."
+  },
+  {
+    "role": "text",
+    "name": "API key"
+  },
+  {
+    "role": "textbox",
+    "name": "API key",
+    "focused": true
+  },
+  {
+    "role": "button",
+    "name": "Cancel"
+  },
+  {
+    "role": "text",
+    "name": "Cancel"
+  },
+  {
+    "role": "button",
+    "name": "Validate key",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Validate key"
+  }
+]

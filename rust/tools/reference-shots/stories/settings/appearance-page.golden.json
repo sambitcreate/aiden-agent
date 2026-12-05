@@ -1,0 +1,6 @@
+{
+  "story": "appearance-page",
+  "rune": { "story": "appearance-page" },
+  "case": { "selector": "[data-reference-story]" },
+  "rects": { "case": { "selector": ":scope", "rune": "case" } }
+}

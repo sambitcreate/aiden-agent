@@ -1,0 +1,99 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/approvals-tools/approvals.mjs",
+    "tsCommit": "bdb4b26c6",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures approvals-tools`."
+  },
+  "canonical": [
+    {
+      "input": null,
+      "canonical": "null"
+    },
+    {
+      "input": true,
+      "canonical": "true"
+    },
+    {
+      "input": "a b",
+      "canonical": "\"a b\""
+    },
+    {
+      "input": 0,
+      "canonical": "0"
+    },
+    {
+      "input": 0,
+      "canonical": "0"
+    },
+    {
+      "input": 1.5,
+      "canonical": "1.5"
+    },
+    {
+      "input": 1e+21,
+      "canonical": "1e+21"
+    },
+    {
+      "input": [
+        1,
+        "two",
+        null
+      ],
+      "canonical": "[1,\"two\",null]"
+    },
+    {
+      "input": {
+        "b": 1,
+        "a": {
+          "d": [],
+          "c": {}
+        }
+      },
+      "canonical": "{\"a\":{\"c\":{},\"d\":[]},\"b\":1}"
+    },
+    {
+      "input": {
+        "é": 1,
+        "z": 2,
+        "A": 3,
+        "😀": 4,
+        "！": 5
+      },
+      "canonical": "{\"A\":3,\"z\":2,\"é\":1,\"😀\":4,\"！\":5}"
+    }
+  ],
+  "effects": [
+    {
+      "toolName": "run_command",
+      "args": {
+        "command": "npm test",
+        "cwd": "."
+      },
+      "effect": "c4952f99eacb2c4bcfc1272f44b5bc2da9080ce0ed934e65e088804c21294c65"
+    },
+    {
+      "toolName": "run_command",
+      "args": {
+        "cwd": ".",
+        "command": "npm test"
+      },
+      "effect": "c4952f99eacb2c4bcfc1272f44b5bc2da9080ce0ed934e65e088804c21294c65"
+    },
+    {
+      "toolName": "write_file",
+      "args": {
+        "path": "a.txt",
+        "content": "x"
+      },
+      "target": {
+        "workspaceId": "w1"
+      },
+      "effect": "25b26561bed15ff95d0bc0abb6a69ec474ac16fe6f0530a8e31e19edffedfc39"
+    },
+    {
+      "toolName": "read_file",
+      "effect": "87213c5f7bbf3031d2acaf485e6f8274643b2e6facf873aeecbf29faaade2a86"
+    }
+  ]
+}

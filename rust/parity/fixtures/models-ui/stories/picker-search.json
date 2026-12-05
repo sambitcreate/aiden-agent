@@ -1,0 +1,6 @@
+{
+  "channels": {
+    "settings:get": { "pinnedModels": ["acme/smart-model"], "recentModels": ["acme/fast-model"] },
+    "models:catalog": {}
+  }
+}

@@ -1,0 +1,41 @@
+[
+  {
+    "role": "radiogroup",
+    "name": "Acme Cloud thinking level"
+  },
+  {
+    "role": "radio",
+    "name": "Thinking: off"
+  },
+  {
+    "role": "text",
+    "name": "Off"
+  },
+  {
+    "role": "radio",
+    "name": "Thinking: low effort"
+  },
+  {
+    "role": "text",
+    "name": "Low"
+  },
+  {
+    "role": "radio",
+    "name": "Thinking: medium effort",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Med"
+  },
+  {
+    "role": "radio",
+    "name": "Thinking: high effort"
+  },
+  {
+    "role": "text",
+    "name": "High"
+  }
+]

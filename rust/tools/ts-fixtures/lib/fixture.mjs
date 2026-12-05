@@ -1,0 +1,32 @@
+// Writes a fixture file under rust/parity/fixtures/<shard>/ with a provenance header, so every
+// golden says which script and which TS commit produced it.
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { repoRoot } from "./preflight.mjs";
+
+function tsCommit() {
+  try {
+    return execFileSync("git", ["-C", repoRoot, "rev-parse", "--short=9", "HEAD"], { encoding: "utf8" }).trim();
+  } catch {
+    return "unknown";
+  }
+}
+
+/** `writeFixture("foundation", "json-corpus.json", scriptUrl, body)`; returns the repo-relative path. */
+export function writeFixture(shard, name, scriptPath, body) {
+  const path = join(repoRoot, "rust", "parity", "fixtures", shard, name);
+  mkdirSync(dirname(path), { recursive: true });
+  const document = {
+    generated: {
+      by: relative(repoRoot, scriptPath),
+      tsCommit: tsCommit(),
+      node: process.version,
+      note: "Generated; do not edit. Regenerate with `cargo xtask parity fixtures " + shard + "`.",
+    },
+    ...body,
+  };
+  writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`);
+  return relative(repoRoot, path);
+}

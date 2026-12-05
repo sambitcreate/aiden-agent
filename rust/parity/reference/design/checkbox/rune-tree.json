@@ -1,0 +1,43 @@
+[
+  {
+    "role": "text",
+    "name": "Checkbox: off, on, disabled"
+  },
+  {
+    "role": "checkbox",
+    "name": "Unchecked"
+  },
+  {
+    "role": "text",
+    "name": "Unchecked"
+  },
+  {
+    "role": "checkbox",
+    "name": "Toggle me",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Toggle me"
+  },
+  {
+    "role": "checkbox",
+    "name": "Disabled",
+    "states": [
+      "checked",
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  }
+]

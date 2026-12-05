@@ -1,0 +1,32 @@
+[package]
+name = "aiden-sink"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Component stories for primitive goldens (the Rust twin of `renderer/component-sink`)."
+
+[lib]
+name = "aiden_sink"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aiden-sink"
+path = "src/main.rs"
+
+[dependencies]
+rune.workspace = true
+rune-core.workspace = true
+aiden-core.workspace = true
+aiden-ui.workspace = true
+aiden-icons.workspace = true
+aiden-theme.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+aiden-rune-test.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

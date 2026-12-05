@@ -1,0 +1,25 @@
+[package]
+name = "aiden-profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Runtime profile and paths, host platform capabilities, the flock lease, the Chromium ProcessSingleton probe and `WriteAllowlist`."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+aiden-shared.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rustix = { workspace = true, features = ["system"] }
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

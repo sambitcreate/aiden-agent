@@ -1,0 +1,19 @@
+{
+  "story": "badge-compact",
+  "rune": {
+    "story": "badge-compact"
+  },
+  "case": {
+    "title": "Badge: compact size"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

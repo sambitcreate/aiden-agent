@@ -1,0 +1,52 @@
+[
+  {
+    "role": "text",
+    "name": "Sidebar rows: rest, selected, trailing"
+  },
+  {
+    "role": "text",
+    "name": "Today"
+  },
+  {
+    "role": "button",
+    "name": "Selected chat"
+  },
+  {
+    "role": "text",
+    "name": "Selected chat"
+  },
+  {
+    "role": "button",
+    "name": "Chat with an icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Chat with an icon"
+  },
+  {
+    "role": "button",
+    "name": "Chat with trailing 2"
+  },
+  {
+    "role": "text",
+    "name": "Chat with trailing"
+  },
+  {
+    "role": "text",
+    "name": "2"
+  },
+  {
+    "role": "button",
+    "name": "Disabled chat",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Disabled chat"
+  }
+]

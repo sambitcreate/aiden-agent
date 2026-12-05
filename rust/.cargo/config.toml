@@ -1,0 +1,3 @@
+# `cargo xtask <command>` runs the workspace's own tool (parity ledger, arch-check, test runner, ci).
+[alias]
+xtask = "run --quiet --locked -p aiden-xtask --"

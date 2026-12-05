@@ -1,0 +1,22 @@
+//! Provider registry, custom endpoints, discovery, auth coordinator, runtime resolution, the
+//! pi.dev overlay, the manual models.dev refresh and failure classification.
+//!
+//! Network policy: nothing here fetches on its own except the pinned pi.dev overlay
+//! ([`pi_overlay`]), at launch and hourly with 4-hour freshness. Discovery, the models.dev
+//! refresh and onboarding validation run only when the caller (an explicit user action) asks.
+//! A list price is display-only and never routes models.
+
+#![forbid(unsafe_code)]
+
+pub mod catalog;
+pub mod discovery;
+pub mod http;
+pub mod legacy_migration;
+pub mod model_info;
+pub mod models_dev;
+pub mod onboarding;
+pub mod provider_list;
+pub mod registry;
+
+/// Provider failure classification lives in `aiden-shared`; re-exported, never re-implemented.
+pub use aiden_shared::provider_failure;

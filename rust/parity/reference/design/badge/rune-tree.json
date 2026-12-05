@@ -1,0 +1,61 @@
+[
+  {
+    "role": "text",
+    "name": "Badge: every color, with and without icon"
+  },
+  {
+    "role": "text",
+    "name": "gray"
+  },
+  {
+    "role": "text",
+    "name": "green"
+  },
+  {
+    "role": "text",
+    "name": "red"
+  },
+  {
+    "role": "text",
+    "name": "blue"
+  },
+  {
+    "role": "text",
+    "name": "warning"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "gray"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "green"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "red"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "blue"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "warning"
+  }
+]

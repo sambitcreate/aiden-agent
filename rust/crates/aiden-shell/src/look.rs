@@ -1,0 +1,92 @@
+//! The shell's look: palette, type, motion and the host's chrome rules (D23, D24).
+
+use aiden_theme::Scheme;
+use aiden_ui::platform::{self, Host};
+use aiden_ui::{Motion, Pal, Type};
+use rune::El;
+
+/// The top band every column shares (`h-13`): the window drag region, the sidebar's toggle row
+/// and the chat header.
+pub const HEADER_BAND: f32 = 52.0;
+/// Room for the leading cluster's buttons (toggle, back, forward).
+pub const LEADING_CLUSTER_WIDTH: f32 = 88.0;
+/// The Linux sidebar's backdrop blur (`.glass-surface`), drawn over an opaque fill.
+pub const SIDEBAR_BLUR: f32 = 12.0;
+
+/// TS `leadingClusterOffset`: past the macOS traffic lights, or the window edge elsewhere.
+pub fn leading_cluster_offset(host: Host) -> f32 {
+    if host == Host::MacOs { 90.0 } else { 12.0 }
+}
+
+/// TS `collapsedHeaderInset`: the header's left padding while the sidebar is collapsed, clear of
+/// the traffic lights and the leading cluster. The v0.1 Linux window uses system decorations, so
+/// there is no main-menu button to make room for.
+pub fn collapsed_header_inset(host: Host) -> f32 {
+    leading_cluster_offset(host) + LEADING_CLUSTER_WIDTH + 12.0
+}
+
+/// Everything a shell view needs to draw.
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub p: Pal,
+    pub t: Type,
+    pub m: Motion,
+    pub host: Host,
+    /// The `translucentSidebar` appearance setting (macOS only).
+    pub translucent_sidebar: bool,
+    pub reduced: bool,
+}
+
+impl Look {
+    /// The fallback palette for `dark` at the default 14 pt UI font.
+    pub fn new(dark: bool, host: Host, translucent_sidebar: bool, reduced: bool) -> Self {
+        let scheme = if dark { Scheme::Dark } else { Scheme::Light };
+        Self {
+            p: Pal::fallback(scheme),
+            t: Type::at(14.0, 12.0),
+            m: Motion::new(reduced),
+            host,
+            translucent_sidebar,
+            reduced,
+        }
+    }
+
+    /// The look of the person's applied appearance (theme preset, accent, contrast, UI and code
+    /// font sizes).
+    pub fn applied(
+        applied: &aiden_theme::AppliedAppearance,
+        host: Host,
+        translucent_sidebar: bool,
+        reduced: bool,
+    ) -> Self {
+        Self { p: Pal::new(applied), t: Type::of(applied), m: Motion::new(reduced), host, translucent_sidebar, reduced }
+    }
+
+    /// The applied look when the shell has an appearance, else the fallback for `dark`.
+    pub fn of(
+        appearance: Option<&aiden_theme::AppliedAppearance>,
+        dark: bool,
+        host: Host,
+        translucent_sidebar: bool,
+        reduced: bool,
+    ) -> Self {
+        match appearance {
+            Some(applied) => Self::applied(applied, host, translucent_sidebar, reduced),
+            None => Self::new(dark, host, translucent_sidebar, reduced),
+        }
+    }
+
+    pub fn mac(&self) -> bool {
+        self.host == Host::MacOs
+    }
+}
+
+/// The sidebar's surface: the system sidebar material only on macOS with `translucentSidebar`;
+/// otherwise the opaque sidebar fill, with the glass blur on Linux.
+pub fn sidebar_surface(e: El, look: &Look) -> El {
+    match platform::sidebar_material(look.host, look.translucent_sidebar) {
+        Some(material) => e.system_material(material),
+        None if look.host == Host::Linux => e.fill(look.p.sidebar).backdrop_blur(SIDEBAR_BLUR),
+        None => e.fill(look.p.sidebar),
+    }
+}

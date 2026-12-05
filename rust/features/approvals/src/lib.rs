@@ -1,0 +1,213 @@
+//! Approval card, answered line and approval shortcuts; `ApprovalsHost`.
+//!
+//! Tier 2 Rune feature crate (docs/plans/rust-rune-port-plan.md, section 2.2; transcript.md
+//! "Approval card dock"). The card's strings and previews come from `aiden-approvals`
+//! (`card_model`) and `aiden-shared` (`tool_approval_preview`, `tool_approval_scope`); the keys
+//! from `aiden-composer-core::keys` (D21: taken as input, never re-derived here). Saving an
+//! "Allow in this workspace" rule is the host's job (D22).
+//!
+//! The reply is an explicit state machine ([`ReplyMachine`]): a decision is sent once, the card
+//! stays disabled ("Sending…") until the host settles it, and a new approval starts fresh.
+
+#![forbid(unsafe_code)]
+
+mod card;
+pub mod fake;
+mod reply;
+
+use aiden_approvals::card_model::{ApprovalCardSource, CardPreview, CommandReading};
+use aiden_composer_core::keys::ShortcutTarget;
+use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
+use aiden_shared::tool_approval_preview::ToolApprovalPreview;
+use aiden_shared::tool_approval_scope::{ToolApprovalScope, rememberable_approval_scopes};
+
+pub use aiden_approvals::card_model::ApprovalStatus;
+pub use card::{
+    APPROVAL_ARRIVAL_MS, CARD_KEY, approval_keys, approval_meta, approval_status_text, remember_scope_hint, reveal,
+    status_line, view, view_with,
+};
+pub use reply::{ApprovalReply, Decision, ReplyMachine, ReplyState};
+
+/// One pending approval as the card shows it (`ApprovalPrompt`, the fields v0.1 reads).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingApproval {
+    /// `approvalId`.
+    pub approval_id: String,
+    /// The tool asking.
+    pub tool_name: String,
+    /// The tool's one-line summary.
+    pub summary: String,
+    /// The exact command or file change, when the tool has one.
+    pub preview: Option<ToolApprovalPreview>,
+    /// Scopes the gate offers (`once`, `chat`, `always`, `workspace`).
+    pub scopes: Vec<ToolApprovalScope>,
+    /// `canAllow`: false when this view may only deny.
+    pub can_allow: bool,
+    /// The model's plain-words reading of a command and Aiden's own tags.
+    pub reading: Option<CommandReading>,
+    /// Another device that may allow it ("Allow it on {device}.").
+    pub allow_elsewhere: Option<String>,
+    /// Quiet notes under the meta line.
+    pub notes: Vec<String>,
+}
+
+impl PendingApproval {
+    /// A plain approval with no preview, scopes or notes.
+    pub fn new(approval_id: &str, tool_name: &str, summary: &str) -> Self {
+        Self {
+            approval_id: approval_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            summary: summary.to_owned(),
+            preview: None,
+            scopes: Vec::new(),
+            can_allow: true,
+            reading: None,
+            allow_elsewhere: None,
+            notes: Vec::new(),
+        }
+    }
+
+    /// The card-model view of this approval (`ApprovalCardSource`).
+    pub fn source(&self) -> ApprovalCardSource {
+        ApprovalCardSource {
+            tool_name: self.tool_name.clone(),
+            summary: self.summary.clone(),
+            preview: self.preview.as_ref().map(|preview| match preview {
+                ToolApprovalPreview::Command { command } => {
+                    CardPreview::Command { command: command.as_str().to_owned() }
+                }
+                ToolApprovalPreview::File { path, .. } => CardPreview::File { path: path.as_str().to_owned() },
+            }),
+        }
+    }
+
+    /// The broader-than-once scopes the Allow menu offers, in canonical order.
+    pub fn remember_scopes(&self) -> Vec<ToolApprovalScope> {
+        let offered: Vec<aiden_json::Value> = self.scopes.iter().map(|s| aiden_json::Value::from(s.as_str())).collect();
+        rememberable_approval_scopes(Some(offered.as_slice()), self.can_allow)
+    }
+}
+
+/// Per-card choices that a new approval resets ("starts with fresh choices").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardUi {
+    /// The approval these choices belong to.
+    pub approval_id: String,
+    /// The command well shows the exact command instead of the plain words.
+    pub show_command: bool,
+    /// The well was flipped by the person (only then does it animate).
+    pub flipped: bool,
+    /// The "More ways to allow" menu is open.
+    pub menu_open: bool,
+    /// The menu row under the pointer or keys.
+    pub menu_highlight: Option<usize>,
+    /// "Go to approval" tint, until this host time (ms).
+    pub arrival_until_ms: Option<i64>,
+    /// The actions row is at least `@md` (448 px) wide, so the shortcut hints fit.
+    pub actions_wide: bool,
+}
+
+/// Everything the approvals feature keeps for one chat footer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalsState {
+    /// The approval on the card.
+    pub pending: Option<PendingApproval>,
+    /// How many approvals wait (the card shows "1 of N").
+    pub pending_count: usize,
+    /// Who is waiting ("Aiden", or a Bot's name).
+    pub requester: String,
+    /// The card takes ⌘↩ / ⌘⌫ (only the card in the focused chat does).
+    pub keyboard_shortcuts: bool,
+    /// The reply machine.
+    pub reply: ReplyMachine,
+    /// The answered line left where the card was.
+    pub answered: Option<ApprovalStatus>,
+    /// Per-card choices.
+    pub ui: CardUi,
+}
+
+impl Default for ApprovalsState {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            pending_count: 0,
+            requester: "Aiden".to_owned(),
+            keyboard_shortcuts: true,
+            reply: ReplyMachine::default(),
+            answered: None,
+            ui: CardUi::default(),
+        }
+    }
+}
+
+impl ApprovalsState {
+    /// Shows `pending` (the head of `count` waiting approvals). Another approval than the one on
+    /// the card starts with fresh choices and a fresh reply.
+    pub fn present(&mut self, pending: PendingApproval, count: usize) {
+        if self.ui.approval_id != pending.approval_id {
+            self.ui = CardUi { approval_id: pending.approval_id.clone(), ..CardUi::default() };
+            self.reply.present(&pending.approval_id);
+        }
+        self.answered = None;
+        self.pending_count = count.max(1);
+        self.pending = Some(pending);
+    }
+
+    /// The host settled the reply: success collapses the card to its answered line; failure
+    /// keeps the card with the error and lets the person try again.
+    pub fn settle(&mut self, approval_id: &str, result: Result<(), String>) {
+        if let Some(status) = self.reply.settle(approval_id, result) {
+            self.pending = None;
+            self.pending_count = 0;
+            self.ui.menu_open = false;
+            self.answered = Some(status);
+        }
+    }
+
+    /// The approval went away unanswered (withdrawn, or the run ended).
+    pub fn withdraw(&mut self, approval_id: &str) {
+        if self.pending.as_ref().is_some_and(|p| p.approval_id == approval_id) {
+            self.pending = None;
+            self.pending_count = 0;
+            self.reply.present("");
+            self.answered = Some(ApprovalStatus::Stale);
+        }
+    }
+
+    /// Clears an expired arrival tint; returns the ms left when one is still showing, for the
+    /// shell's poll to wake again.
+    pub fn tick(&mut self, now_ms: i64) -> Option<i64> {
+        match self.ui.arrival_until_ms {
+            Some(until) if until > now_ms => Some(until - now_ms),
+            Some(_) => {
+                self.ui.arrival_until_ms = None;
+                None
+            }
+            None => None,
+        }
+    }
+}
+
+/// What the approvals feature needs from the app.
+pub trait ApprovalsHost: AppEnv + AppFeedback + AppOverlays {
+    /// The applied appearance (theme, accent, contrast, font sizes). `None` draws the built-in
+    /// fallback palette at 14 pt (tests and goldens).
+    fn appearance(&self) -> Option<&aiden_theme::AppliedAppearance> {
+        None
+    }
+    /// The feature's state.
+    fn approvals(&self) -> &ApprovalsState;
+    /// The feature's state, mutably.
+    fn approvals_mut(&mut self) -> &mut ApprovalsState;
+    /// Sends a reply to the gate. The host answers later through [`ApprovalsState::settle`]; an
+    /// "Allow in this workspace" rule is saved by the host (D22).
+    fn send_decision(&mut self, reply: &ApprovalReply);
+    /// Copies text to the clipboard.
+    fn copy_text(&mut self, text: &str, tx: &mut rune::Tx) {
+        tx.copy(text.to_owned());
+    }
+    /// What the focused element is (`focused` is the key of the element that had focus).
+    fn shortcut_target(&self, focused: Option<&str>) -> ShortcutTarget;
+    /// The message boxes' current contents (text, or a marker for a staged attachment).
+    fn message_drafts(&self) -> Vec<String>;
+}

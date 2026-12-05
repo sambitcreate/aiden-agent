@@ -1,0 +1,22 @@
+[
+  {
+    "role": "text",
+    "name": "ErrorBoundaryView (full-window crash screen, clipped)"
+  },
+  {
+    "role": "text",
+    "name": "Something went wrong"
+  },
+  {
+    "role": "text",
+    "name": "Aiden Agent could not render this screen. Try again or open Diagnostics in Settings."
+  },
+  {
+    "role": "button",
+    "name": "Try again"
+  },
+  {
+    "role": "text",
+    "name": "Try again"
+  }
+]

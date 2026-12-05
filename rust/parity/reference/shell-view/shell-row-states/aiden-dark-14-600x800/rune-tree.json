@@ -1,0 +1,244 @@
+[
+  {
+    "role": "button",
+    "name": "Close sidebar"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search chats…",
+    "focused": true
+  },
+  {
+    "role": "group",
+    "name": "Chats"
+  },
+  {
+    "role": "navigation",
+    "name": "Primary"
+  },
+  {
+    "role": "button",
+    "name": "New Agent"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "New Agent"
+  },
+  {
+    "role": "button",
+    "name": "New chat in…"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Workspaces"
+  },
+  {
+    "role": "button",
+    "name": "Organize sidebar"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Add workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Collapse Aiden",
+    "states": [
+      "expanded"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Aiden"
+  },
+  {
+    "role": "button",
+    "name": "New chat in Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Actions for Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Fix the build Working"
+  },
+  {
+    "role": "text",
+    "name": "Fix the build"
+  },
+  {
+    "role": "img",
+    "name": "Working"
+  },
+  {
+    "role": "button",
+    "name": "More for Fix the build"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Run migrations Needs approval"
+  },
+  {
+    "role": "text",
+    "name": "Run migrations"
+  },
+  {
+    "role": "img",
+    "name": "Needs approval"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Approve"
+  },
+  {
+    "role": "button",
+    "name": "More for Run migrations"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Pick a name Needs input"
+  },
+  {
+    "role": "text",
+    "name": "Pick a name"
+  },
+  {
+    "role": "img",
+    "name": "Needs input"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Reply"
+  },
+  {
+    "role": "button",
+    "name": "More for Pick a name"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Release notes Unread"
+  },
+  {
+    "role": "text",
+    "name": "Release notes"
+  },
+  {
+    "role": "img",
+    "name": "Unread"
+  },
+  {
+    "role": "button",
+    "name": "More for Release notes"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Flaky e2e"
+  },
+  {
+    "role": "text",
+    "name": "Flaky e2e"
+  },
+  {
+    "role": "button",
+    "name": "More for Flaky e2e"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Icons"
+  },
+  {
+    "role": "text",
+    "name": "Icons"
+  },
+  {
+    "role": "button",
+    "name": "More for Icons"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Settings"
+  },
+  {
+    "role": "button",
+    "name": "Hide sidebar",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go back"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go forward"
+  },
+  {
+    "role": "icon"
+  }
+]

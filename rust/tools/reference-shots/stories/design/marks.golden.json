@@ -1,0 +1,19 @@
+{
+  "story": "marks",
+  "rune": {
+    "story": "marks"
+  },
+  "case": {
+    "title": "AidenActivityMark, ProviderIcon, MemoryCardIcon & broken-image fallback"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

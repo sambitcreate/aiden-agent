@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "about": "Golden render contract (master plan 5.4): both rust/tools/reference-shots and aiden-rune-test render under these parameters and assert them.",
+  "deviceScaleFactor": 2,
+  "base": {
+    "aiden-light": "#f6f7f9",
+    "aiden-dark": "#181b21",
+    "monochrome-dark": "#181b21"
+  },
+  "baseSource": "main/windows/main-window-options.ts backgroundColor (Electron Linux window colours)",
+  "translucentSidebar": false,
+  "reducedMotion": true,
+  "settled": true,
+  "viewport": { "width": 1280, "height": 900 },
+  "caseWidth": 560,
+  "storageKey": "aiden-agent.appearance-v1",
+  "themes": [
+    { "name": "aiden-light", "mode": "light", "preset": "aiden" },
+    { "name": "aiden-dark", "mode": "dark", "preset": "aiden" },
+    { "name": "monochrome-dark", "mode": "dark", "preset": "monochrome" }
+  ],
+  "uiFontSizes": [12, 14, 18],
+  "files": {
+    "png": "reference.png",
+    "rects": "rects.json",
+    "tree": "tree.json"
+  }
+}

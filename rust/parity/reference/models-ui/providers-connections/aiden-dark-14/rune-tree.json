@@ -1,0 +1,100 @@
+[
+  {
+    "role": "heading",
+    "name": "Providers"
+  },
+  {
+    "role": "button",
+    "name": "About provider connections"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Choose which AI services Aiden can use for chat."
+  },
+  {
+    "role": "heading",
+    "name": "Your connections"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "OpenAI"
+  },
+  {
+    "role": "text",
+    "name": "Configured"
+  },
+  {
+    "role": "text",
+    "name": "gpt-fixture"
+  },
+  {
+    "role": "button",
+    "name": "Manage"
+  },
+  {
+    "role": "text",
+    "name": "Manage"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "LM Studio (local)"
+  },
+  {
+    "role": "text",
+    "name": "No key needed"
+  },
+  {
+    "role": "text",
+    "name": "qwen-coder"
+  },
+  {
+    "role": "button",
+    "name": "Manage"
+  },
+  {
+    "role": "text",
+    "name": "Manage"
+  },
+  {
+    "role": "button",
+    "name": "Remove LM Studio (local)"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Connect another AI"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Connect another AI"
+  },
+  {
+    "role": "button",
+    "name": "Advanced Custom endpoints, chat titles, and model catalogs"
+  },
+  {
+    "role": "text",
+    "name": "Advanced"
+  },
+  {
+    "role": "text",
+    "name": "Custom endpoints, chat titles, and model catalogs"
+  },
+  {
+    "role": "icon"
+  }
+]

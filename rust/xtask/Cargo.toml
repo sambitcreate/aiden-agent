@@ -1,0 +1,28 @@
+[package]
+name = "aiden-xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Workspace tooling: parity ledger, arch-check, test runner and ci."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "aiden-xtask"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

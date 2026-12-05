@@ -1,0 +1,80 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "EmptyState, Stat",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "No chats yet",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Start one from the message box.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "New chat",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "New chat",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "StaticText",
+      "name": "Tokens",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "12.4k",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "+12%",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "this week",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Cost",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "$3.10",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "-40%",
+      "states": [],
+      "children": []
+    }
+  ]
+}

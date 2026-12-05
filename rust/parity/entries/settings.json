@@ -1,0 +1,399 @@
+[
+  {
+    "ts": "main/handlers/settings-patch.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-core/tests/parity/settings_patch.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9b9b83e4ea8b7c60b62be7670236ddd9142a8b686e1b58463409e9af8867330f"
+    }
+  },
+  {
+    "ts": "main/services/appearance-preview-core.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-service/tests/parity/appearance_preview_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "a32924bc086b1d191847f71cffc7fdc7d2c542014462db4c9ccb6fb79c560ae8"
+    }
+  },
+  {
+    "ts": "main/services/onboarding-state-core.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-core/tests/parity/onboarding_state_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "8352be377d5bf767d0eeded41fba3017d8a930b58f3c07843ec3098b81613cd2"
+    }
+  },
+  {
+    "ts": "main/services/settings-application-effects-core.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-core/tests/parity/settings_application_effects_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "12f6c1e5c459b495124e15e7da5fba3cd455e4d1bccbf3fafcdf3b2fb7d222de"
+    }
+  },
+  {
+    "ts": "renderer/components/onboarding-flow.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/onboarding/tests/parity/onboarding_flow.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "e4e0bfe09bac29dfb117597d790aeaeb49fb40d9debebf8c20ddfb7a459a4311"
+    },
+    "excludedCases": [
+      {
+        "title": "Connectors onboarding discloses service-supplied tool guidance",
+        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Connectors tour explains connected-service resource reads",
+        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "blocked form filling is not advertised as a shipped tour feature",
+        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "every tour tile draws its own themed illustration without raster assets",
+        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "feature tour introduces native folder browsing and source previews",
+        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the Bot computers tile shows only where a Bot can have its own macOS computer",
+        "reason": "Bot computers and their tour tile arrive with the Bots milestone",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "the command palette tile draws the shortcuts of the platform it runs on",
+        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list; the command palette itself is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the final step is a complete grouped bento gallery with hover descriptions",
+        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "workspace tour discloses AGENTS instruction loading and refresh",
+        "reason": "the onboarding feature-tour gallery (final step's grouped tiles, illustrations and hover descriptions) is v0.2; v0.1's last step is the plain tour list",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/components/settings/about-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/about_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "1a7dbeea2ba05a53fa12df2e06e574683bbe64645215ce9214593e74ce50eeff"
+    }
+  },
+  {
+    "ts": "renderer/components/settings/appearance-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/appearance_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "229a0a3ccf95e38aa91144345d19322bfab62e3685cff2677e43bb9be037de9a"
+    }
+  },
+  {
+    "ts": "renderer/components/settings/approval-mode-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/approval_mode_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "a7aed114fd70e8c11cc20d9e4c79e5f4b83bfadf28ad2211b5e47b6cd40e60b3"
+    },
+    "excludedCases": [
+      {
+        "title": "Bot messaging is one switch under Advanced: on unless turned off, and it saves botMessaging",
+        "reason": "Approvals → Advanced (Bot messaging) is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Chats can start other chats is on by default under Advanced, saves childChats, and is absent where the desktop can't run it",
+        "reason": "Approvals → Advanced (child chats) is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a Full workspace reads as Never ask with commands and file changes allowed, each removable",
+        "reason": "the workspace approval rules list is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a failed Bot messaging save puts the switch back",
+        "reason": "Approvals → Advanced (Bot messaging) is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a jump to Bot messaging waits for the rules list above it to load before scrolling",
+        "reason": "the `bots` anchor content and the rules list are v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a workspace follows the global mode until customized",
+        "reason": "the workspace approval rules list is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "on Linux a workspace on Never ask names the computer it runs commands on",
+        "reason": "the workspace approval rules list is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "opening Settings at Bot messaging scrolls its switch into view",
+        "reason": "the `bots` anchor content is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the Approval model setting says the actions it reviews are sent to that model",
+        "reason": "the Approval model (Auto judge) setting is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the routines switch appears only for someone who had it on, and only turns off",
+        "reason": "the legacy routines switch under Advanced is v0.2",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/components/settings/settings-design.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/settings_design.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d1853229894ce27e56f4f69e82ad1f496b6a2b1bbc5918ba33fee34f107b06f6"
+    },
+    "excludedCases": [
+      {
+        "title": "Connectors, Providers, and Skills settings render their title inside the shared settings page heading",
+        "reason": "renders the Connectors and Skills pages, which are v0.2; the shared heading itself is ported in settings_page.rs",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Live device pickers keep chevrons on one line and truncate long device names",
+        "reason": "greps styles.css and live-audio-settings.tsx source text; the Live device picker's truncation is a view assertion of that page when Live ports",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/components/settings/settings-page.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/settings_page.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "593f6bc97acc1697eb26bb5120352d43b1a6119017c72d695a3e90bdb67f3553"
+    }
+  },
+  {
+    "ts": "renderer/components/settings/shortcut-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/shortcut_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "3a67b57bcef69190ec6e9ba0e67118072d0fd5115c124929894f7df659111e47"
+    },
+    "excludedCases": [
+      {
+        "title": "4c: with designLive, Find a frame is rebindable and Tidy up and Copy as image are read-only built-in keys",
+        "reason": "needs the Built-in keys group (BUILT_IN_KEYS) and rebinding, both v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a failed save leaves the switch as it was and says why",
+        "reason": "enabling and disabling bindings is v0.2 (keybinding editor); v0.1's page is read-only",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a switch stays enabled and focused while its save runs; a second press then is ignored",
+        "reason": "enabling and disabling bindings is v0.2 (keybinding editor); v0.1's page is read-only",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "recording a shortcut keeps the recorder enabled and focused while it saves",
+        "reason": "recording shortcuts is v0.2 (keybinding editor)",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/components/usage-data.test.tsx",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/onboarding/tests/parity/usage_data.rs",
+      "rust/features/settings/tests/parity/usage_data.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "56cd5924f062491909a364d5f82ac19cb49f8581aad7b44ebecbeb97017e066b"
+    },
+    "excludedCases": [
+      {
+        "title": "What's sent lists the real events and their allowed values",
+        "reason": "the What's sent sheet is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a new install sees onboarding instead of the notice, and reopening onboarding hides it",
+        "reason": "the one-time usage-data notice is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an install that already ${outcome === \"completed\" ? \"finished\" : \"deferred\"} onboarding gets the one-time notice on launch",
+        "reason": "the one-time usage-data notice is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "changing the Settings switch while the notice is open closes it without answering it",
+        "reason": "the one-time usage-data notice is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the notice stays hidden when main has nothing pending",
+        "reason": "the one-time usage-data notice is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the one-time notice records ${button} as \"${choice}\" and goes away",
+        "reason": "the one-time usage-data notice is v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "waitForOnboardingActiveCheck waits for the initial main-process check before unblocking navigation",
+        "reason": "gates the notice on the onboarding check; the notice is v0.2",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/lib/onboarding-state.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-core/tests/parity/onboarding_state.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "60eee3f43b3cbc224b0d4e7ca64f171834874672ecb3a1f7b48dca3b4b25c708"
+    }
+  },
+  {
+    "ts": "renderer/lib/settings-section.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-core/tests/parity/settings_section.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "47f478da5bbbe41edc55f87408e7eb89077a034001dc634b33a76108281f21e0"
+    }
+  },
+  {
+    "ts": "renderer/shared/onboarding.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-core/tests/parity/onboarding.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "20e09e4870e6541458dfa9b813b7b7f0a586726c22bf17b23497eec9585cb5a4"
+    }
+  }
+]

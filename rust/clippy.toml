@@ -1,0 +1,17 @@
+# Determinism seams (master plan 7.4, tests.md 3.2). Allowed call sites carry
+# `#[allow(clippy::disallowed_methods, reason = "...")]` and are listed in arch-check's allowlist
+# (`aiden-core` clock and env, apps, and the verbatim net-trust copy).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+disallowed-methods = [
+  { path = "std::env::var", reason = "read the environment once in an app and pass aiden_core::EnvSnapshot" },
+  { path = "std::env::var_os", reason = "read the environment once in an app and pass aiden_core::EnvSnapshot" },
+  { path = "std::env::vars", reason = "read the environment once in an app and pass aiden_core::EnvSnapshot" },
+  { path = "std::env::set_var", reason = "unsafe in edition 2024 and racy in parallel tests; inject aiden_core::EnvSnapshot" },
+  { path = "std::env::remove_var", reason = "unsafe in edition 2024 and racy in parallel tests; inject aiden_core::EnvSnapshot" },
+  { path = "std::time::SystemTime::now", reason = "use the injected aiden_core::Clock (aiden_core::FakeClock in tests)" },
+  { path = "std::time::Instant::now", reason = "use the injected aiden_core::Clock (monotonic); Rune frames use the runtime's clock" },
+  { path = "std::thread::sleep", reason = "wait through aiden_core::Clock; tests advance aiden_core::FakeClock" },
+  { path = "rune::Tx::open_url", reason = "open links through the aiden_core::Opener seam so tests record instead of opening", allow-invalid = true },
+]

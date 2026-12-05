@@ -1,0 +1,28 @@
+//! Transcript rows, steps and activity copy, reveal parser and gate, follow reducer, fold,
+//! reasoning, work details, claim check, rich links, the live reply fold and the stored
+//! attachments model.
+//!
+//! Tier 3 headless crate (docs/plans/rust-rune-port/transcript.md, section 3.3). Plain data,
+//! explicit state machines and effect enums only: the Rune view crate executes
+//! [`effects::TranscriptEffect`]s through its `TranscriptActions` host trait (master plan 6.1).
+//! Time is always a parameter; nothing here reads a clock.
+
+#![forbid(unsafe_code)]
+
+pub mod activity;
+pub mod claim_check;
+pub mod effects;
+pub mod fold;
+pub mod follow;
+pub mod js;
+pub mod live_reply;
+pub mod model_call_retry;
+pub mod presentation;
+pub mod reasoning;
+pub mod reveal;
+pub mod rich_link;
+pub mod steps;
+pub mod stored_attachments;
+pub mod strings;
+pub mod timeline;
+pub mod work_details;

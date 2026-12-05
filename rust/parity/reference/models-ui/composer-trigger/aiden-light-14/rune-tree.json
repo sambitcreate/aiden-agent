@@ -1,0 +1,14 @@
+[
+  {
+    "role": "button",
+    "name": "Selected model: Mid Model, Balanced on the Agent Slider. Choose a model."
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "text",
+    "name": "Balanced"
+  }
+]

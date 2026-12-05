@@ -1,0 +1,14 @@
+[
+  {
+    "role": "text",
+    "name": "Dropdown menu: items, disabled, destructive, check, radio, submenu"
+  },
+  {
+    "role": "button",
+    "name": "Open menu"
+  },
+  {
+    "role": "text",
+    "name": "Open menu"
+  }
+]

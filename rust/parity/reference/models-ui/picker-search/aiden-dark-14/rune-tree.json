@@ -1,0 +1,163 @@
+[
+  {
+    "role": "dialog"
+  },
+  {
+    "role": "region",
+    "name": "Models"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "combobox",
+    "name": "Filter chat models",
+    "focused": true
+  },
+  {
+    "role": "listbox",
+    "name": "Chat model"
+  },
+  {
+    "role": "option",
+    "name": "Fast Model",
+    "states": [
+      "selected"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "text",
+    "name": "Fast Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "option",
+    "name": "Mid Model"
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "text",
+    "name": "Mid Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "option",
+    "name": "Smart Model"
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "text",
+    "name": "Smart Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "option",
+    "name": "Other Model"
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "text",
+    "name": "Other Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "complementary",
+    "name": "Fast Model"
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "heading",
+    "name": "Fast Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "text",
+    "name": "No additional model details."
+  },
+  {
+    "role": "text",
+    "name": "fast-model"
+  },
+  {
+    "role": "mark",
+    "name": "Model"
+  },
+  {
+    "role": "mark",
+    "name": "Model"
+  },
+  {
+    "role": "mark",
+    "name": "Model"
+  },
+  {
+    "role": "mark",
+    "name": "Model"
+  }
+]

@@ -1,0 +1,206 @@
+[
+  {
+    "role": "button",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "All settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search settings"
+  },
+  {
+    "role": "navigation",
+    "name": "Settings"
+  },
+  {
+    "role": "text",
+    "name": "Models & Context"
+  },
+  {
+    "role": "button",
+    "name": "Providers"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Providers"
+  },
+  {
+    "role": "text",
+    "name": "Autonomy & Devices"
+  },
+  {
+    "role": "button",
+    "name": "Approvals"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Approvals"
+  },
+  {
+    "role": "text",
+    "name": "App"
+  },
+  {
+    "role": "button",
+    "name": "Appearance"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Appearance"
+  },
+  {
+    "role": "button",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "button",
+    "name": "About"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "About"
+  },
+  {
+    "role": "separator",
+    "name": "Resize sidebar"
+  },
+  {
+    "role": "group",
+    "name": "Settings"
+  },
+  {
+    "role": "heading",
+    "name": "About"
+  },
+  {
+    "role": "text",
+    "name": "App information, updates, and diagnostics."
+  },
+  {
+    "role": "heading",
+    "name": "Application"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Aiden Agent"
+  },
+  {
+    "role": "text",
+    "name": "Version 0.67.0 · Beta · Production build"
+  },
+  {
+    "role": "link",
+    "name": "Open the Aiden Agent repository on GitHub"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "GitHub"
+  },
+  {
+    "role": "group",
+    "name": "Onboarding"
+  },
+  {
+    "role": "text",
+    "name": "Onboarding"
+  },
+  {
+    "role": "text",
+    "name": "Reopen setup without deleting providers, credentials, preferences, or other app data."
+  },
+  {
+    "role": "button",
+    "name": "Show onboarding"
+  },
+  {
+    "role": "text",
+    "name": "Show onboarding"
+  },
+  {
+    "role": "group",
+    "name": "Software update"
+  },
+  {
+    "role": "text",
+    "name": "Software update"
+  },
+  {
+    "role": "text",
+    "name": "Aiden checks automatically and downloads signed updates without interrupting your work."
+  },
+  {
+    "role": "button",
+    "name": "Check for updates"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Check for updates"
+  },
+  {
+    "role": "heading",
+    "name": "Usage data"
+  },
+  {
+    "role": "group",
+    "name": "Share anonymous usage and crash data"
+  },
+  {
+    "role": "text",
+    "name": "Share anonymous usage and crash data"
+  },
+  {
+    "role": "text",
+    "name": "App launches, daily use, setup, updates, which big features you use and crash reports, with a random install ID. Never your chats, files, keys or paths."
+  },
+  {
+    "role": "switch",
+    "name": "Share anonymous usage and crash data",
+    "states": [
+      "checked"
+    ]
+  }
+]

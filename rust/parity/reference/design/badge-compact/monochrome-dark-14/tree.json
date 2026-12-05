@@ -1,0 +1,49 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Badge: compact size",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "gray",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "green",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "red",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Beta",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Needs you",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "12",
+      "states": [],
+      "children": []
+    }
+  ]
+}

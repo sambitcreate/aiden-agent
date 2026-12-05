@@ -1,0 +1,216 @@
+[
+  {
+    "role": "button",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "All settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search settings"
+  },
+  {
+    "role": "navigation",
+    "name": "Settings"
+  },
+  {
+    "role": "text",
+    "name": "Models & Context"
+  },
+  {
+    "role": "button",
+    "name": "Providers"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Providers"
+  },
+  {
+    "role": "text",
+    "name": "Autonomy & Devices"
+  },
+  {
+    "role": "button",
+    "name": "Approvals"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Approvals"
+  },
+  {
+    "role": "text",
+    "name": "App"
+  },
+  {
+    "role": "button",
+    "name": "Appearance"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Appearance"
+  },
+  {
+    "role": "button",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "button",
+    "name": "About"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "About"
+  },
+  {
+    "role": "separator",
+    "name": "Resize sidebar"
+  },
+  {
+    "role": "group",
+    "name": "Settings"
+  },
+  {
+    "role": "heading",
+    "name": "Approvals"
+  },
+  {
+    "role": "text",
+    "name": "Choose when Aiden asks before acting, and review what it may repeat without asking."
+  },
+  {
+    "role": "note",
+    "name": "What changed"
+  },
+  {
+    "role": "text",
+    "name": "What changed"
+  },
+  {
+    "role": "text",
+    "name": "•"
+  },
+  {
+    "role": "text",
+    "name": "Approvals now follow one mode for this Mac. You're on Ask, so Aiden asks as before."
+  },
+  {
+    "role": "text",
+    "name": "•"
+  },
+  {
+    "role": "text",
+    "name": "Auto lets a model approve routine actions and ask you about the rest. It's your choice and never turns on by itself."
+  },
+  {
+    "role": "text",
+    "name": "•"
+  },
+  {
+    "role": "text",
+    "name": "Workspaces with Full access now use Never ask, with commands and file changes still allowed there."
+  },
+  {
+    "role": "text",
+    "name": "•"
+  },
+  {
+    "role": "text",
+    "name": "A routine no longer waits for your OK. A step that needs it is skipped and the Bot tells you."
+  },
+  {
+    "role": "button",
+    "name": "Got it"
+  },
+  {
+    "role": "text",
+    "name": "Got it"
+  },
+  {
+    "role": "heading",
+    "name": "When Aiden asks"
+  },
+  {
+    "role": "button",
+    "name": "About approval modes"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "radiogroup",
+    "name": "Approval mode"
+  },
+  {
+    "role": "radio",
+    "name": "Auto"
+  },
+  {
+    "role": "text",
+    "name": "Auto"
+  },
+  {
+    "role": "text",
+    "name": "A model approves routine actions and asks you about the rest."
+  },
+  {
+    "role": "radio",
+    "name": "Ask",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Ask"
+  },
+  {
+    "role": "text",
+    "name": "Asks before sending, spending or changing anything."
+  },
+  {
+    "role": "radio",
+    "name": "Never ask"
+  },
+  {
+    "role": "text",
+    "name": "Never ask"
+  },
+  {
+    "role": "text",
+    "name": "Runs commands on your Mac, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply."
+  }
+]

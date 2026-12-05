@@ -1,0 +1,29 @@
+[package]
+name = "aiden-limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Usage store, spending ledger reads and writes, and spending and usage-limit enforcement on turn admission."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-fs.workspace = true
+aiden-generation-core.workspace = true
+aiden-shared.workspace = true
+aiden-pi-ai.workspace = true
+aiden-provider-prefs.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

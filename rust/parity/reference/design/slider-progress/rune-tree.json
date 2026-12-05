@@ -1,0 +1,41 @@
+[
+  {
+    "role": "text",
+    "name": "Slider, Progress"
+  },
+  {
+    "role": "text",
+    "name": "Volume"
+  },
+  {
+    "role": "text",
+    "name": "40%"
+  },
+  {
+    "role": "slider",
+    "name": "Volume"
+  },
+  {
+    "role": "text",
+    "name": "Disabled"
+  },
+  {
+    "role": "text",
+    "name": "60"
+  },
+  {
+    "role": "slider",
+    "name": "Disabled",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "progressbar",
+    "name": "Download"
+  },
+  {
+    "role": "progressbar",
+    "name": "Preparing"
+  }
+]

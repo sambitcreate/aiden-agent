@@ -1,0 +1,31 @@
+{
+  "story": "segmented-tabs",
+  "rune": {
+    "story": "segmented-tabs"
+  },
+  "case": {
+    "title": "Segmented, Tabs"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    },
+    "filter": {
+      "selector": "[role=radiogroup][aria-label=Filter]",
+      "rune": "filter"
+    },
+    "filter-active": {
+      "selector": "[role=radiogroup][aria-label=Filter] > [role=radio]:nth-child(2)",
+      "rune": "filter-active"
+    },
+    "sections-general": {
+      "selector": "[role=tablist] > [role=tab]:nth-child(1)",
+      "rune": "sections-general"
+    }
+  }
+}

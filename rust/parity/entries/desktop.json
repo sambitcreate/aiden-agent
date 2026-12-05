@@ -1,0 +1,513 @@
+[
+  {
+    "ts": "main/desktop-cli-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/desktop_cli_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b07020dd63dc354214005dc813a12f2b961b4db447bd23a1b8f7aece6ae01ed6"
+    }
+  },
+  {
+    "ts": "main/handlers/transcript-images.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/transcript_images.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d5a68478b303a3997f75d237032a7c40abb02e39c206894d4919e4e95bd5c205"
+    },
+    "reason": "The pure core (rust/apps/aiden-desktop/src/core/transcript_images.rs) is ported and its cases pass, but the v0.1 app does not reach it yet: the transcript image path does not call it. Wiring it lands with tests/e2e/transcript-image-consent.spec.ts (pending), which tracks the user-visible consent flow."
+  },
+  {
+    "ts": "main/native-ipc-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/native_ipc_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c94b53d29ac007745e65c463559cd74ef1e135d96e6e074b95486db747ef2d96"
+    },
+    "reason": "The pure core (rust/apps/aiden-desktop/src/core/native_ipc.rs) is ported and its cases pass, but the v0.1 app does not reach it yet: UI broadcasts do not route through BroadcastReceivers. Status returns to ported once the app wires it."
+  },
+  {
+    "ts": "main/services/shortcut-registration-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/shortcut_registration_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "dd259c74849a8f841cd0e5786a75f75318bb2218ba54f3e82ff9eb804f54501b"
+    },
+    "reason": "The pure core (rust/apps/aiden-desktop/src/core/shortcut_registration.rs) is ported and its cases pass, but the v0.1 app does not reach it yet: there is no OS global-shortcut registration, so reconcile_global_shortcuts never runs on settings changes. Status returns to ported once the app wires it."
+  },
+  {
+    "ts": "main/services/shortcut-transaction-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/shortcut_transaction_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "7b19b989ee251b9326da44799b0d2d2949027b40c7fe5cf8def62f18a0990550"
+    },
+    "reason": "The pure core (rust/apps/aiden-desktop/src/core/shortcut_transaction.rs) is ported and its cases pass, but the v0.1 app does not reach it yet: settings changes do not run the shortcut transaction queue. Status returns to ported once the app wires global shortcuts."
+  },
+  {
+    "ts": "main/windows/main-window-options.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/main_window_options.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "60c79ff291986bb6a0d2a842ab2d86b073da4248b2ec76838e447425f8b84175"
+    }
+  },
+  {
+    "ts": "renderer/main/chat-transition.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/chat_transition.rs"
+    ],
+    "reason": "The visible chat-switching cases are ported against the real app; React internals, Remote, Agent Slider, side questions, compaction and race-guard cases are excluded with milestones.",
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "31e6af13a8238e137cf245b43c0b77b8824d5d3b19f03df6afdf26213475c73e"
+    },
+    "excludedCases": [
+      {
+        "title": "ChatPane buffered chat:done during claimHandoff does not leave a stale handle on route departure",
+        "milestone": "v0.3",
+        "reason": "Desktop handoff from Aiden Remote; Remote is v0.3."
+      },
+      {
+        "title": "ChatPane claims a pending desktop handoff, replays gap deltas, renders approval, and settles on done",
+        "milestone": "v0.3",
+        "reason": "Desktop handoff from Aiden Remote; Remote is v0.3."
+      },
+      {
+        "title": "a chat skips Remote reads until Remote Access is loaded, then shows a pushed phone question",
+        "milestone": "v0.3",
+        "reason": "Remote Access phone questions; Remote is v0.3."
+      },
+      {
+        "title": "a dismissed recovered question stays gone when the chat opens again",
+        "milestone": "v0.3",
+        "reason": "Recovered phone questions come from Remote; v0.3."
+      },
+      {
+        "title": "a recovered answer still sending in one chat leaves another chat's question usable",
+        "milestone": "v0.3",
+        "reason": "Recovered phone questions come from Remote; v0.3."
+      },
+      {
+        "title": "question countdown stays singular across chat updates and is removed after answering",
+        "milestone": "v0.3",
+        "reason": "Question cards with countdowns arrive with Remote and Bots; v0.3."
+      },
+      {
+        "title": "a late refusal from the previous chat cannot restore its side question into the next chat",
+        "milestone": "v0.2",
+        "reason": "Side questions are not in v0.1."
+      },
+      {
+        "title": "a refused follow-up side question keeps the card and the typed text",
+        "milestone": "v0.2",
+        "reason": "Side questions are not in v0.1."
+      },
+      {
+        "title": "an Agent Slider stop moves this chat to its model and effort, and a stop without one clears it",
+        "milestone": "v0.2",
+        "reason": "The Agent Slider is not in v0.1."
+      },
+      {
+        "title": "a failure-card compaction that settles (${compacted ? \"compacted\" : \"not compacted\"}) after leaving the chat leaves the next chat alone",
+        "milestone": "v0.2",
+        "reason": "Compaction from the failure card is not in v0.1 (the card's Compact action explains that)."
+      },
+      {
+        "title": "a pending failure-card compaction keeps its chat busy while another chat starts one",
+        "milestone": "v0.2",
+        "reason": "Compaction from the failure card is not in v0.1."
+      },
+      {
+        "title": "an unpersisted image response blocks sends, copies, and the composer until deletion",
+        "milestone": "v0.2",
+        "reason": "Image generation responses are not in v0.1."
+      },
+      {
+        "title": "leaving a chat releases its Environment subagent owner before paint",
+        "milestone": "v0.2",
+        "reason": "Subagent Environment owners are not in v0.1."
+      },
+      {
+        "title": "revisited generations expose Stop and queue/steer without admitting a second turn early",
+        "milestone": "v0.2",
+        "reason": "Queue and Steer are not in v0.1."
+      },
+      {
+        "title": "a pending Resume in one chat leaves another interrupted chat's Resume usable",
+        "milestone": "v0.2",
+        "reason": "Interrupted-turn Resume is not in v0.1."
+      },
+      {
+        "title": "picking a model in one chat leaves other chats and the new-chat model alone",
+        "milestone": "v0.2",
+        "reason": "Per-chat model selection lands with the composer model menu port."
+      },
+      {
+        "title": "a persisted provider failure replaces the transient stream error",
+        "milestone": "v0.2",
+        "reason": "The app persists providerFailure, but aiden-agent-runtime does not classify the terminal outcome before closing the provider message yet, so the harness cannot produce a classified failure."
+      },
+      {
+        "title": "a committed append is not presented as unsent when generation start later fails",
+        "milestone": "v0.2",
+        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "a completed chat copy cannot override newer navigation",
+        "milestone": "v0.2",
+        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "a pre-append assistant read cannot hide controls for the newer user turn",
+        "milestone": "v0.2",
+        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "a send waiting on its folder check sends nothing once the person moves to another chat",
+        "milestone": "v0.2",
+        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "a stale send cannot clear the next chat's starting-generation guard",
+        "milestone": "v0.2",
+        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "an indeterminate append blocks retries until an application reload reconciles storage",
+        "milestone": "v0.2",
+        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "append reconciliation is surfaced across route remounts and chat creation paths",
+        "milestone": "v0.2",
+        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "ordinary sends retain their generation-intent guard while draft promotion also checks its view owner",
+        "milestone": "v0.2",
+        "reason": "Needs harness hooks to hold a chat-store append or generation start mid-flight; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "root recovery reconciles missed detached terminals against authoritative activity",
+        "milestone": "v0.2",
+        "reason": "Detached-stream recovery after a renderer reload; the Rune app has no separate renderer process to reload."
+      },
+      {
+        "title": "a revisited detached stream restores the responding window from its last text delta",
+        "milestone": "v0.2",
+        "reason": "Detached-stream recovery across chat revisits; lands with the chat-orchestration detach port."
+      },
+      {
+        "title": "a recently promoted draft skips its immediate mount chats:get while leaving and revisiting still re-reads",
+        "milestone": "later",
+        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      },
+      {
+        "title": "chat pane owns its own per-chat reset instead of relying on a remount",
+        "milestone": "later",
+        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      },
+      {
+        "title": "chat-scoped transcript UI remounts so previews cannot cross navigation",
+        "milestone": "later",
+        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      },
+      {
+        "title": "first-message promotion seeds the real cache before releasing draft state without navigation",
+        "milestone": "later",
+        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      },
+      {
+        "title": "per-chat reset runs before paint so no frame carries the outgoing chat",
+        "milestone": "later",
+        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      },
+      {
+        "title": "session navigation seeds caches, respects route intent, and restores destination focus",
+        "milestone": "later",
+        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      },
+      {
+        "title": "sidebar prefetches a chat before the click so the pane does not blank",
+        "milestone": "later",
+        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      },
+      {
+        "title": "terminal chat snapshots reach cache before visual stream handoff awaits",
+        "milestone": "later",
+        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      },
+      {
+        "title": "upsertCreatedWorkspaceInCache patches hydrated idle lists and falls back to invalidation when unhydrated or fetching",
+        "milestone": "later",
+        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+      }
+    ]
+  },
+  {
+    "ts": "tests/e2e/accessibility.spec.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "partial",
+    "reason": "The one TS test is ported step by step against the real app: the chat window (main, the \"Conversation\" region, the composer controls), Settings Providers and Appearance, and the confirm dialog (reached through the kernel's chat.delete command, since the command palette is not in v0.1), each with its golden tree. Step-level gaps: the model picker popover (Agent Slider, Other models) and command palette steps are v0.2 surfaces; the browser grab chip step needs the v0.3 browser; an empty draft shows \"Send message\" where TS shows \"Set up Aiden Live\" (Live is v0.5); the composer's \"Composer workspace bar\" group and the chip's \"<name>. Choose a workspace.\" label are not yet emitted by features/composer, so the chat-window step asserts the controls without them.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/accessibility.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "1d23189f59ff83d4908db4abd7dd894004e5ac4af9de6d2b6c8a8b41648c7e16"
+    }
+  },
+  {
+    "ts": "tests/e2e/chat-follow-bottom.spec.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/chat-message-queue.spec.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/chat-shell-interactions.spec.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/cut-off-reply.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/cut_off_reply.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9c626bb91b3f65be9c8892e652b5df8587319bab8baa49c8fd204cff7231fb44"
+    }
+  },
+  {
+    "ts": "tests/e2e/draft-agent-chats.spec.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/draft_agent_chats.rs"
+    ],
+    "reason": "Draft persistence and Back-from-Settings are ported; legacy migration, unreadable history, late receipts and the New chat in… flows are excluded with milestones.",
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "fba65bca206be98fbe82bc5f0cd2f87d31ff915c13bade2eeef2879021fce951"
+    },
+    "excludedCases": [
+      {
+        "title": "startup migration removes legacy empty chats once and keeps sent conversations",
+        "milestone": "v0.2",
+        "reason": "Legacy empty-chat migration sweep is not wired in the Rust chat store yet."
+      },
+      {
+        "title": "unreadable private history preserves candidates without leaving a future migration sweep",
+        "milestone": "v0.2",
+        "reason": "Legacy empty-chat migration sweep is not wired in the Rust chat store yet."
+      },
+      {
+        "title": "failed first send retains its draft and retry commits once",
+        "milestone": "v0.2",
+        "reason": "Needs the harness to fail a chat-store append; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "late first-send receipt cannot navigate back or start a response in a different draft",
+        "milestone": "v0.2",
+        "reason": "Needs the harness to hold a first-send receipt; lands with the chat-orchestration race fixtures."
+      },
+      {
+        "title": "the sidebar + starts a draft in its workspace and reuses only an empty draft",
+        "milestone": "v0.2",
+        "reason": "The per-workspace sidebar + button is not in the v0.1 sidebar."
+      },
+      {
+        "title": "New chat in… opens a draft in the chosen workspace from the chevron, the shortcut and the menu",
+        "milestone": "v0.2",
+        "reason": "The New chat in… workspace picker flows are not in v0.1."
+      },
+      {
+        "title": "New chat in… opens a typed path as a workspace and offers Clone",
+        "milestone": "v0.2",
+        "reason": "The New chat in… workspace picker flows are not in v0.1."
+      },
+      {
+        "title": "New chat in… Open folder… lets the picker make a new folder and starts the chat there",
+        "milestone": "v0.2",
+        "reason": "The New chat in… workspace picker flows are not in v0.1."
+      }
+    ]
+  },
+  {
+    "ts": "tests/e2e/model-call-retry.spec.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/model_call_retry.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "e831c53b52ef8d5f0e9acefd5cd987ca4474c4a5328ab0f58b88cb0b37d64fea"
+    }
+  },
+  {
+    "ts": "tests/e2e/no-workspace-chat.spec.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/onboarding-lmstudio.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/onboarding_lmstudio.rs"
+    ],
+    "reason": "The LM Studio onboarding and relaunch cases are ported; the Calendar tour step and keyed-provider setup are excluded with milestones.",
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "a7fb985b39bc8a521e00272a4d70030fdee2483223b17b4d3b1451b0bb69e7ef"
+    },
+    "excludedCases": [
+      {
+        "title": "the feature tour explains Calendar watches on supported desktop hosts",
+        "milestone": "v0.3",
+        "reason": "Calendar watches are an integration outside v0.1."
+      },
+      {
+        "title": "onboarding opens API-key setup for an additional provider",
+        "milestone": "v0.2",
+        "reason": "Keyed providers (API-key setup) are not in v0.1."
+      }
+    ]
+  },
+  {
+    "ts": "tests/e2e/provider-failure-actions.spec.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/provider_failure_actions.rs"
+    ],
+    "reason": "Try again is ported; the Open Providers card needs a classified terminal outcome.",
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "0cea9367271a47fa4b881b43ac2b2043c892068f0c8fddbbe8d6cce31f979bfb"
+    },
+    "excludedCases": [
+      {
+        "title": "a rejected sign-in's card opens Providers",
+        "milestone": "v0.2",
+        "reason": "aiden-agent-runtime's harness does not classify providerFailure before closing the provider message (TS pi-agent-runtime-harness.ts does), so a 401 always reads as Unknown/Try again."
+      }
+    ]
+  },
+  {
+    "ts": "tests/e2e/providers-settings.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/settings-unification.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/transcript-image-consent.spec.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/usage-data.spec.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "e2e",
+    "milestone": "v0.1",
+    "status": "pending"
+  }
+]

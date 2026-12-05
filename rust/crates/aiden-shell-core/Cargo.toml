@@ -1,0 +1,25 @@
+[package]
+name = "aiden-shell-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Route, guarded history, window state, lifecycle close flow, startup gate, focus regions model, split state, sidebar model, drafts, title reveal and capabilities."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-keymap.workspace = true
+aiden-protocol.workspace = true
+aiden-shared.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

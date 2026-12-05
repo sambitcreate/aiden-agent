@@ -1,0 +1,5 @@
+[toolchain]
+# Same pin as opencode-rune: Cargo 1.99 is the first that lets a member set
+# `default-features = false` on a workspace dependency.
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

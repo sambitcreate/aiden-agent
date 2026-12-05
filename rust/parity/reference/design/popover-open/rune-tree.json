@@ -1,0 +1,14 @@
+[
+  {
+    "role": "dialog"
+  },
+  {
+    "role": "text",
+    "name": "Popover content with a control."
+  },
+  {
+    "role": "textbox",
+    "name": "Popover field",
+    "focused": true
+  }
+]

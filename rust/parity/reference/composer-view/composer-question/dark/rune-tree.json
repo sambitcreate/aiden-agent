@@ -1,0 +1,162 @@
+[
+  {
+    "role": "region",
+    "name": "Approval needed"
+  },
+  {
+    "role": "text",
+    "name": "Approval card"
+  },
+  {
+    "role": "region",
+    "name": "Which database should the service use?"
+  },
+  {
+    "role": "tablist",
+    "name": "Questions"
+  },
+  {
+    "role": "tab",
+    "name": "1. Database",
+    "states": [
+      "selected"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "1. Database"
+  },
+  {
+    "role": "tab",
+    "name": "2. Regions"
+  },
+  {
+    "role": "text",
+    "name": "2. Regions"
+  },
+  {
+    "role": "button",
+    "name": "Close questionnaire"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "tabpanel",
+    "name": "1. Database"
+  },
+  {
+    "role": "heading",
+    "name": "Which database should the service use?"
+  },
+  {
+    "role": "text",
+    "name": "1 of 2 · Choose an option or write an answer"
+  },
+  {
+    "role": "group",
+    "name": "Database"
+  },
+  {
+    "role": "button",
+    "name": "Postgres",
+    "states": [
+      "checked"
+    ],
+    "focused": true
+  },
+  {
+    "role": "text",
+    "name": "1"
+  },
+  {
+    "role": "text",
+    "name": "Postgres"
+  },
+  {
+    "role": "text",
+    "name": "Recommended"
+  },
+  {
+    "role": "text",
+    "name": "Matches the rest of the stack"
+  },
+  {
+    "role": "button",
+    "name": "SQLite"
+  },
+  {
+    "role": "text",
+    "name": "2"
+  },
+  {
+    "role": "text",
+    "name": "SQLite"
+  },
+  {
+    "role": "text",
+    "name": "Simplest to run locally"
+  },
+  {
+    "role": "button",
+    "name": "Type your own answer"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Type your own answer"
+  },
+  {
+    "role": "text",
+    "name": "1–2"
+  },
+  {
+    "role": "text",
+    "name": "choose"
+  },
+  {
+    "role": "text",
+    "name": "↵"
+  },
+  {
+    "role": "text",
+    "name": "next"
+  },
+  {
+    "role": "text",
+    "name": "esc"
+  },
+  {
+    "role": "text",
+    "name": "skip"
+  },
+  {
+    "role": "button",
+    "name": "Skip"
+  },
+  {
+    "role": "text",
+    "name": "Skip"
+  },
+  {
+    "role": "button",
+    "name": "Next"
+  },
+  {
+    "role": "text",
+    "name": "Next"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Aiden continues on its own in 1:24"
+  },
+  {
+    "role": "status",
+    "name": ""
+  }
+]

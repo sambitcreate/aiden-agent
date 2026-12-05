@@ -1,0 +1,45 @@
+# Test selection is by binary, never by name (master plan 7.1): ported Playwright specs live in
+# `tests/e2e/main.rs` (binary `e2e`), goldens in `tests/golden/main.rs` (binary `golden`), opt-in suites in
+# `tests/manual/main.rs` (binary `manual`, never in CI).
+# `cargo xtask test --profile <p>` uses these profiles when cargo-nextest is installed and the
+# same selection through `cargo test` otherwise.
+
+[test-groups]
+serial = { max-threads = 1 }
+
+[profile.default]
+default-filter = "not (binary(e2e) | binary(golden) | binary(manual))"
+fail-fast = false
+
+[profile.ci]
+default-filter = "not (binary(e2e) | binary(golden) | binary(manual))"
+fail-fast = false
+retries = 0
+
+[profile.ci.junit]
+path = "junit.xml"
+
+[profile.e2e]
+default-filter = "binary(e2e)"
+fail-fast = false
+retries = 0
+slow-timeout = { period = "30s", terminate-after = 3 }
+
+[profile.e2e.junit]
+path = "junit.xml"
+
+[profile.golden]
+default-filter = "binary(golden)"
+fail-fast = false
+retries = 0
+
+[profile.golden.junit]
+path = "junit.xml"
+
+[[profile.golden.overrides]]
+filter = "binary(golden)"
+test-group = "serial"
+
+[profile.manual]
+default-filter = "binary(manual)"
+fail-fast = false

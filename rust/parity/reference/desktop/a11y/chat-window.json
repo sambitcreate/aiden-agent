@@ -1,0 +1,212 @@
+[
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search chats…"
+  },
+  {
+    "role": "group",
+    "name": "Chats"
+  },
+  {
+    "role": "navigation",
+    "name": "Primary"
+  },
+  {
+    "role": "button",
+    "name": "New Agent"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "New Agent"
+  },
+  {
+    "role": "button",
+    "name": "New chat in…"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Workspaces"
+  },
+  {
+    "role": "button",
+    "name": "Organize sidebar"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Add workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Collapse Aiden E2E workspace",
+    "states": [
+      "expanded"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Aiden E2E workspace"
+  },
+  {
+    "role": "button",
+    "name": "New chat in Aiden E2E workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Actions for Aiden E2E workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "New chat"
+  },
+  {
+    "role": "text",
+    "name": "New chat"
+  },
+  {
+    "role": "button",
+    "name": "Settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Settings"
+  },
+  {
+    "role": "separator",
+    "name": "Resize sidebar"
+  },
+  {
+    "role": "banner"
+  },
+  {
+    "role": "heading",
+    "name": ""
+  },
+  {
+    "role": "text",
+    "name": ""
+  },
+  {
+    "role": "main"
+  },
+  {
+    "role": "region",
+    "name": "Conversation"
+  },
+  {
+    "role": "group",
+    "name": "What should we build in Aiden E2E workspace?"
+  },
+  {
+    "role": "text",
+    "name": "What should we build in "
+  },
+  {
+    "role": "button",
+    "name": "Aiden E2E workspace"
+  },
+  {
+    "role": "text",
+    "name": "?"
+  },
+  {
+    "role": "group",
+    "name": "Composer workspace bar"
+  },
+  {
+    "role": "button",
+    "name": "Choose a workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Aiden E2E workspace"
+  },
+  {
+    "role": "textbox",
+    "name": "Message"
+  },
+  {
+    "role": "button",
+    "name": "Attach files or images"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Selected model: Aiden E2E Vision. Choose a model."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Aiden E2E Vision"
+  },
+  {
+    "role": "button",
+    "name": "Send message",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Hide sidebar",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go back"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go forward"
+  },
+  {
+    "role": "icon"
+  }
+]

@@ -1,0 +1,101 @@
+[
+  {
+    "role": "dialog",
+    "name": "Set up Aiden",
+    "focused": true
+  },
+  {
+    "role": "region",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "text",
+    "name": "Add your profile and one model connection. You can change either later in Settings."
+  },
+  {
+    "role": "list",
+    "name": "Setup progress"
+  },
+  {
+    "role": "listitem",
+    "name": "Your name"
+  },
+  {
+    "role": "text",
+    "name": "1"
+  },
+  {
+    "role": "text",
+    "name": "Your name"
+  },
+  {
+    "role": "listitem",
+    "name": "Connect AI"
+  },
+  {
+    "role": "text",
+    "name": "2"
+  },
+  {
+    "role": "text",
+    "name": "Connect AI"
+  },
+  {
+    "role": "listitem",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "3"
+  },
+  {
+    "role": "text",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "Step 1 of 3"
+  },
+  {
+    "role": "status"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Checking setup…"
+  },
+  {
+    "role": "button",
+    "name": "Back",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back"
+  },
+  {
+    "role": "button",
+    "name": "Next",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Next"
+  }
+]

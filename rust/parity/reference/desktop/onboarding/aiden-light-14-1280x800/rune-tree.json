@@ -1,0 +1,155 @@
+[
+  {
+    "role": "dialog",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "region",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "text",
+    "name": "Add your profile and one model connection. You can change either later in Settings."
+  },
+  {
+    "role": "list",
+    "name": "Setup progress"
+  },
+  {
+    "role": "listitem",
+    "name": "Your name"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Your name"
+  },
+  {
+    "role": "listitem",
+    "name": "Connect AI"
+  },
+  {
+    "role": "text",
+    "name": "2"
+  },
+  {
+    "role": "text",
+    "name": "Connect AI"
+  },
+  {
+    "role": "listitem",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "3"
+  },
+  {
+    "role": "text",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "Step 2 of 3"
+  },
+  {
+    "role": "button",
+    "name": "Set up later",
+    "focused": true
+  },
+  {
+    "role": "text",
+    "name": "Set up later"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Connect your AI"
+  },
+  {
+    "role": "text",
+    "name": "Choose something you already use."
+  },
+  {
+    "role": "button",
+    "name": "I have an account Sign in with ChatGPT or another service."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "I have an account"
+  },
+  {
+    "role": "text",
+    "name": "Sign in with ChatGPT or another service."
+  },
+  {
+    "role": "button",
+    "name": "I have an API key Use a key from your AI provider."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "I have an API key"
+  },
+  {
+    "role": "text",
+    "name": "Use a key from your AI provider."
+  },
+  {
+    "role": "button",
+    "name": "I run a local model Connect LM Studio or Ollama."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "I run a local model"
+  },
+  {
+    "role": "text",
+    "name": "Connect LM Studio or Ollama."
+  },
+  {
+    "role": "button",
+    "name": "Advanced connection Custom endpoints, Tailscale servers, and other setup methods"
+  },
+  {
+    "role": "text",
+    "name": "Advanced connection"
+  },
+  {
+    "role": "text",
+    "name": "Custom endpoints, Tailscale servers, and other setup methods"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Back"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back"
+  }
+]

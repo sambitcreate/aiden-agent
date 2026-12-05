@@ -1,0 +1,480 @@
+[
+  {
+    "ts": "main/handlers/quick-chat.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/linux-wayland-vulkan-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "replaced by aiden-desktop::gpu backend selection test (docs/plans/rust-rune-port/shell.md)."
+  },
+  {
+    "ts": "main/services/app-controls-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dock-icon.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/inbox-dock-badge.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/windows/bot-bubbles-overlay-access.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/windows/bot-bubbles-window-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/windows/bot-bubbles-window-security.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "no webview; type-level (docs/plans/rust-rune-port/shell.md)."
+  },
+  {
+    "ts": "main/windows/design-window-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/windows/main-window-console.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "no Chromium console (docs/plans/rust-rune-port/shell.md)."
+  },
+  {
+    "ts": "main/windows/pill-window-platform.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/windows/pill-window-security.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "no preload (docs/plans/rust-rune-port/shell.md)."
+  },
+  {
+    "ts": "main/windows/quick-chat-window-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/bot-bubbles-preload-channels.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "no preload (docs/plans/rust-rune-port/shell.md)."
+  },
+  {
+    "ts": "renderer/bot-bubbles/bot-bubble-heads.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/bot-bubbles/head-layout.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/bot-bubbles/overlay-transition.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/app-controls-panel.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/chat-sidebar-scope.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/chat-top-bar-design.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/command-palette.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/environment-panel-focus.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/files-panel.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/keyboard-shortcuts-dialog.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/sidebar/inbox-view.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/workbench-panel.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/assistant-dock.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/bot-routes.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/bot-sidebar-preferences.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/command-palette-contract.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/command-palette-recent.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/command-palette-results.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-mini-player-layout.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-tabs.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/environment-panel-layout.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/environment-panel-state.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/inbox-triage.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/lifecycle-guard.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/quick-view-layout.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/search-fold.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/shortcut-sheet.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/sidebar-inbox-view.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/sidebar-inbox.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/use-inbox-triage.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/pill-preload-channels.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "no preload (docs/plans/rust-rune-port/shell.md)."
+  },
+  {
+    "ts": "renderer/pill/pill-app.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/pill/pill-copied-notice.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/pill/pill-error-notice.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/quick-chat-preload-channels.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "no preload (docs/plans/rust-rune-port/shell.md)."
+  },
+  {
+    "ts": "renderer/quick-chat/floating-chat-app.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/command-reading.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/global-shortcuts-portal.test.mjs",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/app-controls.spec.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/chat-top-bar.spec.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/environment-focus.spec.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/floating-chat.spec.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/inbox-sidebar.spec.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/linux-window-controls.spec.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  }
+]

@@ -1,0 +1,931 @@
+[
+  {
+    "ts": "main/services/acp/activity.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/client-files.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/generation-host.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/infrastructure.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/installer.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/launcher.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/permissions.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/prompt.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/provider.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/runtime.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/acp/scratch-directory.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/agent-compatibility.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/approval-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/authority-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/background-lifecycle-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/background-subagent-coordinator-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/background-subagent-notices-and-actions.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/background-subagent-runtime.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/capability-profile.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/eligibility-harness.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/forked-context-cached.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/forked-context-pruned.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/forked-context-supervisor.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/forked-context.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/management-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/network-budget-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/outbound-approval-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/request-capabilities-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-acceptance.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-child-runtime.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-control-ipc-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-control-main.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-control-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-custom-agents.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-effect-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-escalation-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-event-projector.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-file-mutation-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-file-mutation-transaction.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-file-mutator-io.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/subagents/subagent-foreground-persistence-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-health-metrics-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-history-read-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-identifier-privacy.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-inference-process-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-mcp-bounded-fetch.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-mcp-client-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-mcp-credential-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-mcp-inventory-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-mcp-mutation-approval.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-mcp-mutation.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-mcp-read.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-memory-refinements.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-model-selection.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-model-verification.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-nesting-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-notifications.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-packaged-soak-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-packaged-soak-main.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-phase3-contract.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-run-store-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-run-store-dispatcher.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-run-store-io.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-run-store-production.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-run-store-v2-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-run-store-v2-migration.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-runtime-diagnostics.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-semantic-preservation.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-shell-runner-io.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/subagents/subagent-shell.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-structured-output.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-supervisor.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-tool-schema.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-transcript-recorder.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-transcript-store.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-web-proxy.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/subagent-workspace-write.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/subagents/subagent-worktree-and-hybrid-approvals.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/watchdog/lsp-prepass-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/watchdog/lsp-prepass-io.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/watchdog/subagent-watchdog.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/workflow-lanes-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/workflow-lanes-executor.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/workflow-resources.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/workflow-resume-service.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/workflow-reuse-core.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/workflow-script-ast.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/workflow-script-orchestrator.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/subagents/workflow-script-sandbox.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/chat-top-bar-subagents.test.tsx",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/environment-subagents-contract.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/subagent-chips.test.tsx",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/subagent-helper-chat.test.tsx",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/subagent-status-groups.test.tsx",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/subagents-panel.test.tsx",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/subagent-context-usage-store.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/subagent-group-visibility.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/subagent-helper-chat-state.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/subagent-helper-chat-store.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/subagent-transcript-reader.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/subagent-tree.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/subagent-view-state.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/acp-harness.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/subagent-management-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/subagent-runs-v2.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/subagent-transcript.test.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/subagent-file-mutator.test.mjs",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/subagent-inference-worker-smoke.test.mjs",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/subagent-packaged-soak.test.mjs",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/subagent-run-store-packaged-acceptance.test.mjs",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/subagent-run-store.test.mjs",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/subagent-background.spec.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/subagent-helper-chat.spec.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/subagent-pill.spec.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.3",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/subagent-workflows.spec.ts",
+    "area": "subagents",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.3",
+    "status": "pending"
+  }
+]

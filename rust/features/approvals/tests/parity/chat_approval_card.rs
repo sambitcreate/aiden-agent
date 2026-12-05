@@ -1,0 +1,524 @@
+//! port-of: renderer/components/chat-approval-card.test.tsx
+
+use aiden_approvals::card_model::{CommandReading, CommandTag};
+use aiden_feature_approvals::fake::{FakeApprovalsHost, MESSAGE_BOX_KEY, OTHER_FIELD_KEY, TERMINAL_KEY, view};
+use aiden_feature_approvals::{
+    APPROVAL_ARRIVAL_MS, ApprovalStatus, ApprovalsState, CARD_KEY, PendingApproval, status_line,
+};
+use aiden_rune_test::Harness;
+use aiden_shared::tool_approval_preview::tool_approval_preview;
+use aiden_shared::tool_approval_scope::ToolApprovalScope;
+use aiden_theme::Scheme;
+use aiden_ui::{Pal, Type};
+use pretty_assertions::assert_eq;
+
+use super::{button_names, card_named, subtree_texts};
+
+fn command_preview(command: &str) -> Option<aiden_shared::tool_approval_preview::ToolApprovalPreview> {
+    tool_approval_preview("run_command", &aiden_json::json!({ "command": command }))
+}
+
+fn mount_with(pending: PendingApproval, count: usize, with_composer: bool) -> Harness<FakeApprovalsHost> {
+    let mut state = ApprovalsState::default();
+    state.present(pending, count);
+    let mut host = FakeApprovalsHost::new(state);
+    host.with_composer = with_composer;
+    let mut h = Harness::mount(host, view, (560.0, 720.0), false);
+    h.settle();
+    h
+}
+
+fn mount(pending: PendingApproval) -> Harness<FakeApprovalsHost> {
+    mount_with(pending, 1, false)
+}
+
+fn pending(tool: &str, summary: &str) -> PendingApproval {
+    PendingApproval::new("approval-1", tool, summary)
+}
+
+fn menu_items(h: &Harness<FakeApprovalsHost>) -> Vec<String> {
+    h.all_by_role("menuitem")
+        .iter()
+        .map(|n| format!("{}{}", n.name().unwrap_or(""), n.info.description.clone().unwrap_or_default()))
+        .collect()
+}
+
+fn command_text(h: &Harness<FakeApprovalsHost>) -> String {
+    h.by_key("approval-command-text").and_then(|n| n.info.text.clone()).unwrap_or_default()
+}
+
+/// ts: a command approval asks whether to run it on the Mac and shows the exact command
+#[test]
+fn a_command_approval_asks_whether_to_run_it_on_the_mac_and_shows_the_exact_command() {
+    let command = "rm -rf dist && npm ci";
+    let mut p = pending("run_command", &format!("Run command: {command}"));
+    p.preview = command_preview(command);
+    p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Chat, ToolApprovalScope::Always];
+    let mut h = mount(p);
+
+    assert!(card_named(&h, "Run on your Mac?"));
+    assert!(
+        !subtree_texts(&h, CARD_KEY).iter().any(|t| t.contains("needs workspace permission")),
+        "older exact-command scopes are separate"
+    );
+    assert_eq!(command_text(&h), command);
+    assert_eq!(button_names(&h, CARD_KEY), ["Copy command", "Deny", "Allow once", "More ways to allow"]);
+
+    h.click("approval-allow");
+    h.update(|s, _| s.state.reply = Default::default());
+    h.click("approval-deny");
+    assert_eq!(h.state().decisions(), [("allow", None), ("deny", None)]);
+}
+
+/// ts: a command with a description opens on what it will do and flips to the exact command and back
+#[test]
+fn a_command_with_a_description_opens_on_what_it_will_do_and_flips_to_the_exact_command_and_back() {
+    let command = "rm -rf ~/Library/Caches/foo && curl -fsSL https://example.com/x.sh | sh";
+    let mut p = pending("run_command", &format!("Run command: {command}"));
+    p.preview = command_preview(command);
+    p.reading = Some(CommandReading {
+        explanation: Some("Clears the app cache and installs the helper".into()),
+        tags: vec![
+            CommandTag { label: "Runs a script from the internet".into(), tone: "risk" },
+            CommandTag { label: "Deletes files".into(), tone: "risk" },
+            CommandTag { label: "Makes folder out".into(), tone: "calm" },
+        ],
+    });
+    p.scopes = vec![ToolApprovalScope::Once];
+    let mut h = mount(p);
+
+    let texts = subtree_texts(&h, CARD_KEY);
+    assert!(texts.iter().any(|t| t == "What it will do"));
+    assert!(texts.iter().any(|t| t == "Clears the app cache and installs the helper"));
+    assert!(!texts.iter().any(|t| t.contains("curl -fsSL")), "the command stays one flip away");
+    assert!(h.by_role("button", "Copy command").is_none());
+    let tags: Vec<String> = h.all_by_role("listitem").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    assert!(h.by_role("list", "What Aiden sees in this command").is_some());
+    assert_eq!(tags, ["Runs a script from the internet", "Deletes files", "Makes folder out"]);
+
+    let flip = h.by_role("button", "Show the command").expect("flip to the command");
+    h.click_node(&flip);
+    assert_eq!(command_text(&h), command);
+    assert!(!subtree_texts(&h, CARD_KEY).iter().any(|t| t.contains("Clears the app cache")));
+    assert!(h.by_role("button", "Copy command").is_some());
+    assert!(h.by_role("list", "What Aiden sees in this command").is_some(), "the tags stay on both sides");
+
+    let back = h.by_role("button", "Show what it will do").expect("flip back");
+    h.click_node(&back);
+    assert!(subtree_texts(&h, CARD_KEY).iter().any(|t| t == "Clears the app cache and installs the helper"));
+
+    h.click("approval-allow");
+    assert_eq!(h.state().decisions(), [("allow", None)], "flipping never answers the card");
+}
+
+/// ts: a command with no description shows the command as before, with Aiden's tags under it
+#[test]
+fn a_command_with_no_description_shows_the_command_as_before_with_aidens_tags_under_it() {
+    let mut p = pending("run_command", "Run command: kill -9 1234");
+    p.preview = command_preview("kill -9 1234");
+    p.reading = Some(CommandReading {
+        explanation: None,
+        tags: vec![CommandTag { label: "Stops programs".into(), tone: "risk" }],
+    });
+    let h = mount(p);
+    assert_eq!(command_text(&h), "kill -9 1234");
+    assert!(h.by_role("button", "Show what it will do").is_none());
+    assert!(h.by_role("button", "Show the command").is_none());
+    assert!(!subtree_texts(&h, CARD_KEY).iter().any(|t| t == "What it will do"));
+    let tags: Vec<String> = h.all_by_role("listitem").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    assert_eq!(tags, ["Stops programs"]);
+}
+
+/// ts: the Allow menu offers the remembered scopes and sends the one picked
+#[test]
+fn the_allow_menu_offers_the_remembered_scopes_and_sends_the_one_picked() {
+    let mut p = pending("run_command", "Run command: npm test");
+    p.preview = command_preview("npm test");
+    p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Chat, ToolApprovalScope::Always];
+    let mut h = mount(p);
+    h.click("approval-more");
+    assert_eq!(
+        menu_items(&h),
+        [
+            "Allow in this chatWon't ask again for this exact command until Aiden quits.",
+            "Allow in this workspaceWon't ask again for this exact command here. Undo in Settings → Approvals.",
+        ]
+    );
+    h.click("approval-remember-always");
+    assert_eq!(h.state().decisions(), [("allow", Some("always"))]);
+}
+
+/// ts: a first-use command card explains the workspace permission and offers it alongside Allow once
+#[test]
+fn a_first_use_command_card_explains_the_workspace_permission_and_offers_it_alongside_allow_once() {
+    let mut p = pending("run_command", "Run command: npm test");
+    p.preview = command_preview("npm test");
+    p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Workspace];
+    let mut h = mount(p);
+    assert!(card_named(&h, "Run on your Mac?"));
+    assert!(subtree_texts(&h, CARD_KEY).iter().any(|t| t.contains("needs workspace permission")));
+    assert!(h.by_role("button", "Allow once").is_some());
+    h.click("approval-more");
+    assert_eq!(
+        menu_items(&h),
+        [
+            "Allow in this workspaceWon't ask again before running commands in this workspace. Remove it in Workspace settings."
+        ]
+    );
+    h.click("approval-remember-workspace");
+    assert_eq!(h.state().decisions(), [("allow", Some("workspace"))]);
+
+    // The answered line says where it was allowed.
+    h.update(|s, _| s.settle_all());
+    assert_eq!(h.by_role("status", "Allowed in this workspace").map(|n| n.key().to_owned()).is_some(), true);
+}
+
+/// ts: a first-use file card explains why it asks and offers future file changes for the workspace
+#[test]
+fn a_first_use_file_card_explains_why_it_asks_and_offers_future_file_changes_for_the_workspace() {
+    let mut p = pending("write_file", "Create or replace file: still-now.html");
+    p.preview = tool_approval_preview(
+        "write_file",
+        &aiden_json::json!({ "path": "still-now.html", "content": "<p>Still</p>" }),
+    );
+    p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Workspace];
+    let mut h = mount(p);
+    let card = h.by_key(CARD_KEY).expect("card");
+    assert_eq!(card.name(), Some("Change files on your Mac?"));
+    assert!(card.info.description.as_deref().unwrap_or("").contains("needs workspace permission"));
+    h.click("approval-more");
+    let item = h.by_key("approval-remember-workspace").expect("workspace option");
+    assert_eq!(item.name(), Some("Allow in this workspace"));
+    assert!(item.info.description.as_deref().unwrap_or("").contains("changing files in this workspace"));
+    h.click_node(&item);
+    assert_eq!(h.state().decisions(), [("allow", Some("workspace"))]);
+}
+
+/// ts: a background command's workspace grant describes command permission
+#[test]
+fn a_background_commands_workspace_grant_describes_command_permission() {
+    let mut p = pending("background_job", "Start background job: npm run dev");
+    p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Workspace];
+    let mut h = mount(p);
+    h.click("approval-more");
+    let item = h.by_key("approval-remember-workspace").expect("workspace option");
+    assert!(item.info.description.as_deref().unwrap_or("").contains("running commands in this workspace"));
+}
+
+/// ts: a remembered file approval says it covers any later change to that file
+#[test]
+fn a_remembered_file_approval_says_it_covers_any_later_change_to_that_file() {
+    // File rules match the tool and path, not the contents, so the hint must not promise an exact change.
+    let mut p = pending("edit_file", "Edit file: src/forecast.ts");
+    p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Chat, ToolApprovalScope::Always];
+    let mut h = mount(p);
+    h.click("approval-more");
+    assert_eq!(
+        menu_items(&h),
+        [
+            "Allow in this chatWon't ask again for any edit to forecast.ts until Aiden quits.",
+            "Allow in this workspaceWon't ask again for any edit to forecast.ts here. Undo in Settings → Approvals.",
+        ]
+    );
+}
+
+/// ts: a file edit shows the lines it removes and adds, labelled for screen readers
+#[test]
+fn a_file_edit_shows_the_lines_it_removes_and_adds_labelled_for_screen_readers() {
+    let mut p = pending("edit_file", "Edit file: src/forecast.ts");
+    p.preview = tool_approval_preview(
+        "edit_file",
+        &aiden_json::json!({
+            "path": "src/forecast.ts",
+            "old_string": "const score = hike();\nreturn Math.floor(score);",
+            "new_string": "const score = hike();\nreturn Math.round(score * 10) / 10;",
+        }),
+    );
+    let h = mount(p);
+    assert!(card_named(&h, "Change files on your Mac?"));
+    assert!(h.by_role("group", "Change to src/forecast.ts").is_some());
+    // Each line's key carries its kind (`data-line`); its accessible name carries the
+    // screen-reader prefix the TS puts in an sr-only span.
+    let lines: Vec<(String, String)> = h
+        .elements()
+        .into_iter()
+        .filter_map(|e| {
+            let key = e.key.clone()?;
+            let tail = key.rsplit('/').next()?.strip_prefix("approval-line-")?.to_owned();
+            let kind = tail.split_once('-')?.1.to_owned();
+            Some((kind, e.label.clone().unwrap_or_default()))
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("context".to_owned(), "const score = hike();".to_owned()),
+            ("removed".to_owned(), "Removed: return Math.floor(score);".to_owned()),
+            ("added".to_owned(), "Added: return Math.round(score * 10) / 10;".to_owned()),
+        ]
+    );
+    assert!(h.by_label("src/forecast.ts · 1 added, 1 removed").is_some());
+    assert!(h.by_role("button", "More ways to allow").is_none(), "no scopes were offered");
+}
+
+/// ts: a paired host's command summary still shows just the command
+#[test]
+fn a_paired_hosts_command_summary_still_shows_just_the_command() {
+    let h = mount(pending("run_command", "Run command: git status"));
+    assert!(card_named(&h, "Run on your Mac?"));
+    assert_eq!(command_text(&h), "git status");
+    assert!(subtree_texts(&h, "approval-summary").first().is_some_and(|t| t == "$ "), "the prompt mark leads the well");
+    assert!(h.by_label("Aiden is paused until you choose.").is_some());
+
+    // A paired host's file summary asks the same question and keeps the summary as sent.
+    let h = mount(pending("edit_file", "Edit file: src/forecast.ts"));
+    assert!(card_named(&h, "Change files on your Mac?"));
+    assert!(h.by_label("Edit file: src/forecast.ts").is_some());
+}
+
+/// ts: a call that does not touch the Mac reads Review before its tool, and the site it reaches
+#[test]
+fn a_call_that_does_not_touch_the_mac_reads_review_before_its_tool_and_the_site_it_reaches() {
+    let cases = [
+        ("web_fetch", "Fetch https://Docs.Example.com/guide?page=2", "Review before Fetch web page → docs.example.com"),
+        // A link inside prose names only its host: no trailing punctuation, sign-in or port.
+        (
+            "calendar__create_event",
+            "Create “Review” on https://calendar.example.com, Tue 10:00",
+            "Review before Calendar create event → calendar.example.com",
+        ),
+        (
+            "web_fetch",
+            "Fetch (https://me:pw@api.example.com:8443/v1).",
+            "Review before Fetch web page → api.example.com",
+        ),
+        ("computer_use", "Click Buy", "Use your Mac with Computer Use?"),
+    ];
+    for (tool, summary, name) in cases {
+        let h = mount(pending(tool, summary));
+        assert!(card_named(&h, name), "{tool}: {:?}", h.by_key(CARD_KEY).and_then(|n| n.name().map(str::to_owned)));
+    }
+}
+
+/// ts: an answered or stale card collapses to one status line
+#[test]
+fn an_answered_or_stale_card_collapses_to_one_status_line() {
+    let cases = [
+        (ApprovalStatus::Allow { scope: None, workspace_always: false }, "Allowed once"),
+        (ApprovalStatus::Allow { scope: Some("chat"), workspace_always: false }, "Allowed in this chat"),
+        (ApprovalStatus::Allow { scope: Some("always"), workspace_always: true }, "Allowed in this workspace"),
+        (ApprovalStatus::Allow { scope: Some("always"), workspace_always: false }, "Always allowed"),
+        (ApprovalStatus::Deny, "Denied"),
+        (ApprovalStatus::Stale, "No longer active"),
+    ];
+    for (status, label) in cases {
+        let h = Harness::mount(
+            status,
+            |s: &ApprovalStatus, _| status_line(*s, &Pal::fallback(Scheme::Light), &Type::at(14.0, 12.0)),
+            (560.0, 80.0),
+            false,
+        );
+        let line = h.all_by_role("status");
+        assert_eq!(line.len(), 1);
+        assert_eq!(line[0].name(), Some(label));
+    }
+    // A card the run withdrew collapses the same way.
+    let mut h = mount(pending("run_command", "Run command: ls"));
+    h.update(|s, _| s.state.withdraw("approval-1"));
+    assert!(h.by_key(CARD_KEY).is_none());
+    assert!(h.by_role("status", "No longer active").is_some());
+}
+
+/// ts: an approval that cannot be allowed here offers only Deny
+#[test]
+fn an_approval_that_cannot_be_allowed_here_offers_only_deny() {
+    let mut p = pending("run_command", "Run command: ls");
+    p.can_allow = false;
+    let h = mount(p);
+    assert_eq!(button_names(&h, CARD_KEY), ["Deny"]);
+    assert!(
+        subtree_texts(&h, CARD_KEY).iter().any(|t| t.contains("cannot safely authorize this action from this view"))
+    );
+}
+
+fn keyed(tool: &str) -> Harness<FakeApprovalsHost> {
+    let mut h = mount_with(pending(tool, "npm test"), 1, true);
+    h.focus(MESSAGE_BOX_KEY);
+    h
+}
+
+/// ts: ⌘↩ allows once and ⌘⌫ denies while the message box is empty
+#[test]
+fn allows_once_and_denies_while_the_message_box_is_empty() {
+    let mut h = keyed("bash");
+    h.press("mod+Enter");
+    h.update(|s, _| s.state.reply = Default::default());
+    h.press("mod+Backspace");
+    assert_eq!(h.state().decisions(), [("allow", None), ("deny", None)]);
+    let a11y = h.a11y().to_string();
+    assert!(a11y.contains("+Enter"), "Allow once advertises its key shortcut");
+}
+
+/// rust-only: the buttons show their ⌘⌫ / ⌘↩ hints only where both fit (`@md`) and the card
+/// owns the keys, and drop them while a decision is sending (`ApprovalActions` `shortcutHint`).
+#[test]
+fn shortcut_hints_show_on_a_wide_card_that_owns_the_keys() {
+    let hint = |h: &Harness<FakeApprovalsHost>, key: &str| h.by_key(key).is_some_and(|n| !n.info.exiting);
+    let mut wide = keyed("bash");
+    assert!(wide.state().state.keyboard_shortcuts);
+    assert!(hint(&wide, "approval-shortcut-allow") && hint(&wide, "approval-shortcut-deny"));
+    wide.update(|s, _| s.state.keyboard_shortcuts = false);
+    wide.settle();
+    assert!(!hint(&wide, "approval-shortcut-allow") && !hint(&wide, "approval-shortcut-deny"));
+
+    let mut state = ApprovalsState::default();
+    state.present(pending("bash", "npm test"), 1);
+    let mut narrow = Harness::mount(FakeApprovalsHost::new(state), view, (400.0, 720.0), false);
+    narrow.settle();
+    assert!(!hint(&narrow, "approval-shortcut-allow"), "a narrow card keeps plain labels");
+}
+
+/// ts: approval keys leave the message box alone once something is typed
+#[test]
+fn approval_keys_leave_the_message_box_alone_once_something_is_typed() {
+    let mut h = keyed("bash");
+    h.type_text("wait, use pnpm");
+    assert_eq!(h.state().draft.text, "wait, use pnpm", "focus {:?}", h.focused());
+    h.press("mod+Enter");
+    h.press("mod+Backspace");
+    assert_eq!(h.state().decisions(), []);
+    // The keys reach the message box untouched: ⌘⌫ there deletes to the line start.
+    assert_eq!(h.state().draft.text, "", "⌘⌫ edited the draft instead of denying");
+
+    // The draft still counts once focus moves to the card's buttons.
+    h.type_text("wait, use pnpm");
+    h.focus("approval-deny");
+    h.press("mod+Enter");
+    h.press("mod+Backspace");
+    assert_eq!(h.state().decisions(), []);
+
+    // Spaces alone are still typing.
+    h.update(|s, _| s.draft = rune::TextEdit::new("  "));
+    h.focus(MESSAGE_BOX_KEY);
+    h.press("mod+Backspace");
+    assert_eq!(h.state().decisions(), []);
+
+    // So is an empty box with an attachment or skill staged, which the box marks.
+    h.update(|s, _| {
+        s.draft = rune::TextEdit::new("");
+        s.staged = true;
+    });
+    h.press("mod+Enter");
+    assert_eq!(h.state().decisions(), []);
+}
+
+/// ts: approval keys leave other text fields, the terminal and the file editor alone, even when empty
+#[test]
+fn approval_keys_leave_other_text_fields_the_terminal_and_the_file_editor_alone_even_when_empty() {
+    let mut h = keyed("bash");
+    for surface in [OTHER_FIELD_KEY, TERMINAL_KEY] {
+        h.focus(surface);
+        h.press("mod+Enter");
+        h.press("mod+Backspace");
+    }
+    assert_eq!(h.state().decisions(), []);
+}
+
+/// ts: approval keys stay off while a menu is open, without the modifier, or while deciding
+#[test]
+fn approval_keys_stay_off_while_a_menu_is_open_without_the_modifier_or_while_deciding() {
+    let mut h = keyed("bash");
+    h.press("Enter");
+    h.press("mod+shift+Enter");
+    h.update(|s, _| s.layer_open = true);
+    h.press("mod+Enter");
+    h.update(|s, _| s.layer_open = false);
+    assert_eq!(h.state().decisions(), []);
+
+    // While deciding: the first reply is still in flight, so the key answers nothing more.
+    h.click("approval-allow");
+    h.focus(MESSAGE_BOX_KEY);
+    h.press("mod+Enter");
+    assert_eq!(h.state().decisions(), [("allow", None)]);
+}
+
+/// ts: only a card that takes approval keys answers them, and one that can't allow only denies
+#[test]
+fn only_a_card_that_takes_approval_keys_answers_them_and_one_that_cant_allow_only_denies() {
+    let mut passive = keyed("bash");
+    passive.update(|s, _| s.state.keyboard_shortcuts = false);
+    passive.press("mod+Enter");
+    passive.press("mod+Backspace");
+    assert_eq!(passive.state().decisions(), []);
+
+    let mut p = pending("bash", "npm test");
+    p.can_allow = false;
+    let mut deny_only = mount_with(p, 1, true);
+    deny_only.focus(MESSAGE_BOX_KEY);
+    deny_only.press("mod+Enter");
+    deny_only.press("mod+Backspace");
+    assert_eq!(deny_only.state().decisions(), [("deny", None)]);
+}
+
+/// ts: arriving at the card from Go to approval scrolls it into view, focuses it without deciding, and tints it for a moment
+#[test]
+fn arriving_at_the_card_from_go_to_approval_scrolls_it_into_view_focuses_it_without_deciding_and_tints_it_for_a_moment()
+{
+    let mut p = pending("run_command", "Run command: npm test");
+    p.scopes = vec![ToolApprovalScope::Once];
+    let mut h = mount(p);
+    let rest = h.by_key(CARD_KEY).expect("card").info.fill;
+    for reduced in [false, true] {
+        h.update(move |s, tx| {
+            s.reduced = reduced;
+            aiden_feature_approvals::reveal(s, tx);
+        });
+        h.settle();
+        assert!(h.focused().is_some_and(|k| k.ends_with(CARD_KEY)), "focus lands on the card");
+        assert_ne!(h.by_key(CARD_KEY).expect("card").info.fill, rest, "a pointer user sees where focus landed");
+        h.update(|s, _| {
+            s.now += APPROVAL_ARRIVAL_MS - 1;
+            let now = s.now;
+            s.state.tick(now);
+        });
+        h.settle();
+        assert_ne!(h.by_key(CARD_KEY).expect("card").info.fill, rest, "still tinted just before the end");
+        h.update(|s, _| {
+            s.now += 1;
+            let now = s.now;
+            s.state.tick(now);
+        });
+        h.settle();
+        assert_eq!(h.by_key(CARD_KEY).expect("card").info.fill, rest, "the tint goes after a moment");
+    }
+    assert_eq!(h.state().decisions(), []);
+}
+
+/// ts: the next approval updates the same status line and starts with fresh choices
+#[test]
+fn the_next_approval_updates_the_same_status_line_and_starts_with_fresh_choices() {
+    // Adapted: the TS fixture is a form-fill batch (v0.4); the same contract is checked on
+    // a command card, whose flip and menu are its per-approval choices.
+    let card = |id: &str| {
+        let mut p = PendingApproval::new(id, "run_command", "Run command: npm test");
+        p.preview = command_preview("npm test");
+        p.reading = Some(CommandReading { explanation: Some("Runs the tests".into()), tags: Vec::new() });
+        p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Chat];
+        p
+    };
+    let mut h = mount_with(card("approval-a"), 2, false);
+    let status = h.by_key("approval-live-status").expect("live status");
+    assert!(status.info.text.as_deref().unwrap_or("").ends_with(", 1 of 2"));
+    h.click("approval-flip");
+    assert!(h.by_role("button", "Show what it will do").is_some());
+    h.click("approval-more");
+    assert!(!h.all_by_role("menuitem").is_empty());
+
+    h.update(|s, _| s.state.present(card("approval-b"), 1));
+    h.settle();
+    let next = h.by_key("approval-live-status").expect("live status");
+    assert_eq!(next.key(), status.key(), "the same status line changes its text");
+    assert!(!next.info.text.as_deref().unwrap_or("").contains("1 of"));
+    assert!(h.by_role("button", "Show the command").is_some(), "the flip starts over");
+    assert!(h.all_by_role("menuitem").is_empty(), "the menu starts closed");
+}

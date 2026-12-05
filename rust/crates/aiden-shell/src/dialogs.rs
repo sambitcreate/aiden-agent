@@ -1,0 +1,181 @@
+//! The shell's dialogs: Rename chat (from a row's menu or the title menu) and the delete
+//! confirmations (Delete this chat? / Delete n chats?). A bulk delete runs one chat at a time
+//! and stops at the first failure, keeping the rest selected.
+
+use aiden_ui::components::field::{Focus, input};
+use aiden_ui::components::overlay::{
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, alert_dialog, dialog, dialog_footer,
+};
+use rune::{El, Key, Tx, col, text};
+
+use crate::host::{ShellDialog, ShellHost, ShellUiAccess};
+use crate::look::Look;
+use crate::selection::{bulk_failure_message, run_in_order};
+use crate::sidebar::{chat_key, sync_rows};
+
+/// The dialogs' keys.
+pub const RENAME_KEY: &str = "rename-chat";
+pub const RENAME_INPUT: &str = "rename-chat-input";
+pub const DELETE_KEY: &str = "delete-chat";
+
+/// Opens Rename chat for `chat` with its title, focusing the field.
+pub fn open_rename<H: ShellUiAccess>(
+    s: &mut H,
+    chat: &str,
+    title: &str,
+    from_title: bool,
+    opener: Option<&str>,
+    tx: &mut Tx,
+) {
+    s.ui_mut().rename_edit = rune::TextEdit::new(title);
+    s.ui_mut().open_dialog(ShellDialog::Rename { chat: chat.to_owned(), from_title }, opener);
+    tx.focus_when_shown(RENAME_INPUT, false);
+}
+
+fn close<H: ShellUiAccess>(s: &mut H, tx: &mut Tx) {
+    let opener = s.ui().dialog_state.opener.clone();
+    s.ui_mut().close_dialog();
+    if let Some(o) = opener {
+        tx.return_focus(o, tx.focus_visible());
+    }
+}
+
+/// Save: the trimmed name, to the row's chat or the open chat. A failure stays open and says so.
+pub fn commit_rename<H: ShellHost>(s: &mut H, tx: &mut Tx) {
+    let Some(ShellDialog::Rename { chat, from_title }) = s.ui().dialog.clone() else { return };
+    let next = s.ui().rename_edit.text.trim().to_owned();
+    if next.is_empty() || s.ui().dialog_state.busy {
+        return;
+    }
+    let result = if from_title { s.rename_open_chat(&next) } else { s.rename_chat(&chat, &next) };
+    match result {
+        Ok(()) => close(s, tx),
+        Err(e) => s.ui_mut().notice = Some(if e.is_empty() { "Couldn't rename this chat.".to_owned() } else { e }),
+    }
+}
+
+/// Delete: one chat at a time, stopping at the first failure. Deleted chats leave the selection;
+/// focus goes where the deleted row's neighbour is.
+pub fn commit_delete<H: ShellHost>(s: &mut H, tx: &mut Tx) {
+    let Some(ShellDialog::Delete { chats, return_to }) = s.ui().dialog.clone() else { return };
+    let ids: Vec<String> = chats.iter().map(|(id, _)| id.clone()).collect();
+    let result = run_in_order(&ids, |id| s.delete_chat(id));
+    if let Some(err) = &result.error {
+        s.ui_mut().notice = Some(bulk_failure_message("Deleted", &result, ids.len(), err));
+    }
+    s.ui_mut().close_dialog();
+    sync_rows(s, tx);
+    let target = return_to.filter(|k| !result.done.iter().any(|d| chat_key(d) == *k));
+    if let Some(k) = target {
+        tx.focus(k, tx.focus_visible());
+    }
+}
+
+/// The open dialog, if any.
+pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
+    let ui = h.ui();
+    let state = &ui.dialog_state;
+    let viewport = ui.viewport;
+    match ui.dialog.as_ref()? {
+        ShellDialog::Rename { .. } => {
+            let edit = &ui.rename_edit;
+            let field = input::<H>(
+                RENAME_INPUT,
+                "Chat name",
+                edit,
+                |s: &mut H| &mut s.ui_mut().rename_edit,
+                "Chat name",
+                (false, false),
+                Focus { focused: ui.dialog_input_focused, set: |s: &mut H, on| s.ui_mut().dialog_input_focused = on },
+                &look.p,
+                &look.t,
+            )
+            .on_key(|s: &mut H, ev, tx| {
+                if ev.key == Key::Enter && !ev.mods.shift {
+                    commit_rename(s, tx);
+                    return true;
+                }
+                false
+            });
+            let footer = dialog_footer(
+                DialogActions::<H> {
+                    key: RENAME_KEY,
+                    cancel_label: None,
+                    confirm_label: Some("Save"),
+                    confirm_hidden: false,
+                    confirm_disabled: edit.text.trim().is_empty(),
+                    confirm_destructive: false,
+                    on_cancel: Box::new(|s: &mut H, tx: &mut Tx| close(s, tx)),
+                    on_confirm: Box::new(|s: &mut H, tx: &mut Tx| commit_rename(s, tx)),
+                },
+                state,
+                &look.p,
+                &look.t,
+            );
+            Some(dialog(
+                DialogFrame {
+                    key: RENAME_KEY,
+                    title: "Rename chat",
+                    description: Some("Choose the name shown for this conversation in the sidebar."),
+                    size: DialogSize::Default,
+                    layer: DialogLayer::Modal,
+                    viewport,
+                },
+                state,
+                field,
+                Some(footer),
+                |s: &mut H, tx: &mut Tx| close(s, tx),
+                &look.m,
+                &look.p,
+                &look.t,
+            ))
+        }
+        ShellDialog::Delete { chats, .. } => {
+            let single = chats.len() == 1;
+            let title = if single { "Delete this chat?".to_owned() } else { format!("Delete {} chats?", chats.len()) };
+            let description = match chats.first() {
+                Some((_, t)) if single => format!("“{t}” and its messages will be permanently removed."),
+                _ => "These chats and their messages will be permanently removed.".to_owned(),
+            };
+            let body = (!single).then(|| {
+                let mut list = col().key(format!("{DELETE_KEY}-list")).role("list").gap(4.0);
+                for (_, t) in chats {
+                    list =
+                        list.child(text(t.clone()).role("listitem").font(look.t.small).color(look.p.text).truncate());
+                }
+                list
+            });
+            let footer = dialog_footer(
+                DialogActions::<H> {
+                    key: DELETE_KEY,
+                    cancel_label: None,
+                    confirm_label: Some(if state.busy { "Deleting…" } else { "Delete" }),
+                    confirm_hidden: false,
+                    confirm_disabled: false,
+                    confirm_destructive: true,
+                    on_cancel: Box::new(|s: &mut H, tx: &mut Tx| close(s, tx)),
+                    on_confirm: Box::new(|s: &mut H, tx: &mut Tx| commit_delete(s, tx)),
+                },
+                state,
+                &look.p,
+                &look.t,
+            );
+            Some(alert_dialog(
+                AlertFrame {
+                    key: DELETE_KEY,
+                    title: &title,
+                    description: Some(&description),
+                    layer: DialogLayer::Modal,
+                    viewport,
+                },
+                state,
+                body,
+                footer,
+                |s: &mut H, tx: &mut Tx| close(s, tx),
+                &look.m,
+                &look.p,
+                &look.t,
+            ))
+        }
+    }
+}

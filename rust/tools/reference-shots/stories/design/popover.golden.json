@@ -1,0 +1,19 @@
+{
+  "story": "popover",
+  "rune": {
+    "story": "popover"
+  },
+  "case": {
+    "title": "Popover"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

@@ -1,0 +1,67 @@
+[
+  {
+    "role": "dialog",
+    "name": "Choose agent"
+  },
+  {
+    "role": "text",
+    "name": "Balanced"
+  },
+  {
+    "role": "text",
+    "name": "Mid Model"
+  },
+  {
+    "role": "button",
+    "name": "Reset to Balanced",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "slider",
+    "name": "Agent Slider",
+    "focused": true
+  },
+  {
+    "role": "separator"
+  },
+  {
+    "role": "button",
+    "name": "Other models…"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Other models…"
+  },
+  {
+    "role": "text",
+    "name": "⌘L"
+  },
+  {
+    "role": "button",
+    "name": "Customize slider…"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Customize slider…"
+  }
+]

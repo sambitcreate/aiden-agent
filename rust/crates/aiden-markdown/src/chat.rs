@@ -1,0 +1,354 @@
+//! `Markdown` / `MarkdownInline` (`renderer/components/markdown.tsx`): chat Markdown on
+//! `rune_kit::Markdown`, with Aiden's code frame, highlighter, link routing and image consent.
+//!
+//! Math (v0.1, master plan 8.3): no TeX layout ships yet, so `$…$` and `$$…$$` show as typed,
+//! which is what the TS renderer shows until KaTeX loads.
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use aiden_ui::components::button::{Button, Size, Variant};
+use rune::{El, Tx, col, el, row, text};
+use rune_kit::Markdown;
+use rune_kit::syntax::{Highlighter, Paint};
+
+use crate::code_block::{self, CodeAction, CodeBlockModel, SvgDrawing};
+use crate::highlight::highlight_fence;
+use crate::images::{ImageRef, Inline, Segment, segment};
+use crate::strings::{EXTERNAL_IMAGE, LOAD_IMAGE, LOADING_IMAGE};
+use crate::theme::MarkdownTheme;
+
+/// What a reader did inside the Markdown; the transcript turns these into host effects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarkdownEvent {
+    /// A link was activated (the host opens it through its router).
+    OpenLink(String),
+    /// A code block's Copy (block index counted over the whole document).
+    Copy { block: usize, text: String },
+    /// A code block's Preview toggle.
+    TogglePreview(usize),
+    /// The reader asked to load an external image (exact source as written).
+    LoadImage(String),
+}
+
+/// What the host has for one external image source in this document's scope.
+#[derive(Clone)]
+pub enum ImageView {
+    /// Not loaded: the consent placeholder.
+    Placeholder { loading: bool, error: Option<String> },
+    /// Loaded.
+    Loaded(rune::Image),
+}
+
+impl Default for ImageView {
+    fn default() -> Self {
+        ImageView::Placeholder { loading: false, error: None }
+    }
+}
+
+/// The streaming word fade, `STREAMING_REVEAL_FADE_MS` (450 ms).
+pub const REVEAL_WORD_FADE: f32 = 0.45;
+
+type EventFn<S> = Rc<dyn Fn(&mut S, MarkdownEvent, &mut Tx)>;
+
+/// A chat Markdown document.
+pub struct ChatMarkdown<S> {
+    source: String,
+    key: String,
+    restricted: bool,
+    inline: bool,
+    streaming: bool,
+    previews: Rc<BTreeSet<usize>>,
+    copied: Option<usize>,
+    images: Rc<dyn Fn(&str) -> ImageView>,
+    svg: Rc<dyn Fn(&str) -> SvgDrawing>,
+    on_event: EventFn<S>,
+}
+
+/// The fences a Markdown run opens.
+fn count_fences(src: &str) -> usize {
+    let mut open: Option<(char, usize)> = None;
+    let mut n = 0;
+    for line in src.lines() {
+        let t = line.trim_start();
+        let Some(ch) = t.chars().next().filter(|c| *c == '`' || *c == '~') else { continue };
+        let run = t.chars().take_while(|c| *c == ch).count();
+        if run < 3 {
+            continue;
+        }
+        match open {
+            Some((c, len)) if c == ch && run >= len && t[run..].trim().is_empty() => open = None,
+            Some(_) => {}
+            None => {
+                open = Some((ch, run));
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// The Highlighter every Aiden code card paints with (hljs classes onto the six tokens).
+pub fn aiden_highlighter() -> Highlighter {
+    Highlighter::new(|lang, code| {
+        highlight_fence(lang, code).into_iter().map(|(range, token)| (range, Paint::Kind(token.kind()))).collect()
+    })
+    .key("aiden-hljs-v1")
+}
+
+impl<S: 'static> ChatMarkdown<S> {
+    /// Chat Markdown for `source`, keyed `key`.
+    pub fn new(key: impl Into<String>, source: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+            key: key.into(),
+            restricted: false,
+            inline: false,
+            streaming: false,
+            previews: Rc::new(BTreeSet::new()),
+            copied: None,
+            images: Rc::new(|_| ImageView::default()),
+            svg: Rc::new(|_| SvgDrawing::Pending),
+            on_event: Rc::new(|_, _, _| {}),
+        }
+    }
+
+    /// `render_ui`'s restricted Markdown: no SVG Preview, no image loading.
+    pub fn restricted(mut self, on: bool) -> Self {
+        self.restricted = on;
+        self
+    }
+
+    /// `MarkdownInline`: no block margins.
+    pub fn inline(mut self, on: bool) -> Self {
+        self.inline = on;
+        self
+    }
+
+    /// The source is a streamed prefix: an open fence stays plain.
+    pub fn streaming(mut self, on: bool) -> Self {
+        self.streaming = on;
+        self
+    }
+
+    /// The code blocks currently showing their drawing.
+    pub fn previews(mut self, previews: BTreeSet<usize>) -> Self {
+        self.previews = Rc::new(previews);
+        self
+    }
+
+    /// The code block whose Copy just succeeded.
+    pub fn copied(mut self, block: Option<usize>) -> Self {
+        self.copied = block;
+        self
+    }
+
+    /// The host's state for each external image source.
+    pub fn images(mut self, f: impl Fn(&str) -> ImageView + 'static) -> Self {
+        self.images = Rc::new(f);
+        self
+    }
+
+    /// The host's SVG rasterizer for previews.
+    pub fn svg(mut self, f: impl Fn(&str) -> SvgDrawing + 'static) -> Self {
+        self.svg = Rc::new(f);
+        self
+    }
+
+    /// Where reader actions go.
+    pub fn on_event(mut self, f: impl Fn(&mut S, MarkdownEvent, &mut Tx) + 'static) -> Self {
+        self.on_event = Rc::new(f);
+        self
+    }
+
+    fn markdown(&self, src: String, fence_offset: usize, theme: &MarkdownTheme, part: &str) -> El {
+        let mut style = theme.style().code_block_radius(0.0);
+        if self.inline {
+            style = style.paragraph_margin(0.0, 0.0);
+        }
+        let on_link = self.on_event.clone();
+        let mut md = Markdown::new(src)
+            .style(style.clone())
+            .streaming(self.streaming)
+            .highlighter(aiden_highlighter())
+            .selectable(true)
+            .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| {
+                on_link(s, MarkdownEvent::OpenLink(url.to_owned()), tx)
+            });
+        if self.streaming && !theme.reduced_motion {
+            md = md.reveal(REVEAL_WORD_FADE);
+        }
+        let key = format!("{}{part}", self.key);
+        let previewable = !self.restricted;
+        let previews = self.previews.clone();
+        let copied = self.copied;
+        let svg = self.svg.clone();
+        let on_event = self.on_event.clone();
+        let theme_copy = *theme;
+        md = md.code_frame(move |card, frame| {
+            let index = fence_offset + frame.index;
+            let model = CodeBlockModel::new(frame.source, frame.language, frame.open, previewable);
+            let previewing = previews.contains(&index);
+            let drawing = if previewing { model.preview.as_deref().map(|s| svg(s)) } else { None };
+            let on_event = on_event.clone();
+            code_block::frame::<S>(
+                &format!("{key}-code-{index}"),
+                &model,
+                frame.source,
+                card,
+                previewing,
+                drawing,
+                copied == Some(index),
+                move |s, action, tx| match action {
+                    CodeAction::TogglePreview => on_event(s, MarkdownEvent::TogglePreview(index), tx),
+                    CodeAction::Copy(text) => on_event(s, MarkdownEvent::Copy { block: index, text }, tx),
+                },
+                &theme_copy,
+            )
+        });
+        md.render(&style)
+    }
+
+    fn image(&self, key: &str, image: &ImageRef, theme: &MarkdownTheme) -> El {
+        let p = &theme.pal;
+        let t = &theme.ty;
+        if self.restricted || !image.is_external() {
+            return if image.alt.is_empty() {
+                el()
+            } else {
+                text(image.alt.clone()).font(theme.prose_font()).color(p.text2)
+            };
+        }
+        match (self.images)(&image.src) {
+            ImageView::Loaded(picture) => {
+                let mut e = el()
+                    .key(key.to_owned())
+                    .role("image")
+                    .label(image.alt.clone())
+                    .w_full()
+                    .max_h(512.0)
+                    .radius(aiden_theme::generated::RADII.card)
+                    .pixels(picture.pixels());
+                if let Some([w, h]) = picture.size() {
+                    e = e.max_w(w as f32).aspect_ratio(w as f32 / h.max(1) as f32);
+                }
+                if let Some(title) = &image.title {
+                    e = e.help(title.clone());
+                }
+                e
+            }
+            ImageView::Placeholder { loading, error } => {
+                let host = aiden_transcript_core_placeholder(&image.src, &image.alt);
+                let description = format!("{key}-description");
+                let src = image.src.clone();
+                let on_event = self.on_event.clone();
+                let mut chip = row()
+                    .key(key.to_owned())
+                    .flex_wrap()
+                    .items_center()
+                    .gap(8.0)
+                    .radius(aiden_theme::generated::RADII.card)
+                    .fill(p.control)
+                    .px(12.0)
+                    .py(8.0)
+                    .child(
+                        rune::rich(
+                            format!("{} ({})", host.0, host.1),
+                            vec![rune::Span::new(host.0.len() + 1, host.0.len() + host.1.len() + 3).color(p.text3)],
+                        )
+                        .key(description.clone())
+                        .font(t.small)
+                        .color(p.text2),
+                    )
+                    .child(
+                        Button::<S>::new(format!("{key}-load"), if loading { LOADING_IMAGE } else { LOAD_IMAGE })
+                            .variant(Variant::Muted)
+                            .size(Size::Small)
+                            .disabled(loading)
+                            .reduced(theme.reduced_motion)
+                            .on_press(move |s, tx| on_event(s, MarkdownEvent::LoadImage(src.clone()), tx))
+                            .build(p, t)
+                            .described_by(description),
+                    );
+                if let Some(title) = &image.title {
+                    chip = chip.help(title.clone());
+                }
+                if let Some(error) = error {
+                    chip = chip.child(text(error).role("status").font(t.small).color(p.text2).w_full());
+                }
+                chip
+            }
+        }
+    }
+
+    /// Builds the document.
+    pub fn build(&self, theme: &MarkdownTheme) -> El {
+        let mut doc = col().key(self.key.clone()).w_full();
+        let mut fences = 0;
+        let mut image_index = 0;
+        for (i, seg) in segment(&self.source).into_iter().enumerate() {
+            match seg {
+                Segment::Markdown(src) => {
+                    let n = count_fences(&src);
+                    let part = if i == 0 { String::new() } else { format!("-part-{i}") };
+                    doc = doc.child(self.markdown(src, fences, theme, &part));
+                    fences += n;
+                }
+                Segment::Paragraph(parts) => {
+                    let mut flow =
+                        row().key(format!("{}-para-{i}", self.key)).flex_wrap().items_center().gap(4.0).w_full();
+                    if !self.inline {
+                        flow = flow.my(12.0);
+                    }
+                    for (j, part) in parts.into_iter().enumerate() {
+                        flow = flow.child(match part {
+                            Inline::Text(t) => {
+                                let mut inline_self = ChatMarkdown::<S> { inline: true, ..self.clone_handlers() };
+                                inline_self.source = t.clone();
+                                inline_self.markdown(t, fences, theme, &format!("-para-{i}-{j}"))
+                            }
+                            Inline::Image(image) => {
+                                let key = format!("{}-image-{image_index}", self.key);
+                                image_index += 1;
+                                self.image(&key, &image, theme)
+                            }
+                        });
+                    }
+                    doc = doc.child(flow);
+                }
+            }
+        }
+        doc
+    }
+
+    fn clone_handlers(&self) -> ChatMarkdown<S> {
+        ChatMarkdown {
+            source: String::new(),
+            key: self.key.clone(),
+            restricted: self.restricted,
+            inline: self.inline,
+            streaming: self.streaming,
+            previews: self.previews.clone(),
+            copied: self.copied,
+            images: self.images.clone(),
+            svg: self.svg.clone(),
+            on_event: self.on_event.clone(),
+        }
+    }
+}
+
+/// The placeholder label and host for an external image (`alt (host)`).
+fn aiden_transcript_core_placeholder(src: &str, alt: &str) -> (String, String) {
+    let label = if alt.is_empty() { EXTERNAL_IMAGE.to_owned() } else { alt.to_owned() };
+    let absolute = if src.starts_with("//") { format!("https:{src}") } else { src.to_owned() };
+    let host = url_host(&absolute).unwrap_or_else(|| EXTERNAL_IMAGE.to_owned());
+    (label, host)
+}
+
+/// `new URL(src).host`: host plus a non-default port.
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    (!authority.is_empty()).then(|| authority.to_lowercase())
+}

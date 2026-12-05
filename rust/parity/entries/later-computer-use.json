@@ -1,0 +1,1303 @@
+[
+  {
+    "ts": "main/handlers/create-images/handlers.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/create-images/parse.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/dictation-history.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/image-generation-parse.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/voice-codec.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser-discovery.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser-tools.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/annotation-preview.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/approval.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/asset-discovery.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/background-throttling.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/chat-presentation.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/credential-boundary.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/credential-fields.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/credential-mask.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/external-document.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/files-browser.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/files.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/grab-sanitize.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/grab-source-map.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/grab-thumbnail.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/grab-world.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/import.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/navigation-load.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/permission-policy.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/pip-feed.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/preferences.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/private-session.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/recordings.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/sign-in-origin.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/browser/snapshot-budget.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/computer-use/access-gate.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/computer-use/computer-use-foundation.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/computer-use/computer-use-tool.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/computer-use/controller-form-fill.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/computer-use/generation-gate.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/computer-use/platform.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/computer-use/safety.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/computer-use/settings-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/computer-use/status-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/consent-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/gallery-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/image-export.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/image-port.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/port-wiring-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/quit-confirm-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/run-coordinator.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/run-executor.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/run-ledger.perf.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/run-ledger.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/runtime.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/scheduler-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/workflow-schema.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/create-images/workflow-store.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-cleanup-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-coordinator.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-history-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-hold-settings.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-hotkey.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-key-state.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-keycode.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-paste-linux-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-paste.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/dictation-platform.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dictation-voice-check.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/form-fill/artifacts-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/form-fill/batch-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/form-fill/eval-fixtures.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/form-fill/extract-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/form-fill/helper-client.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/form-fill/planner-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/form-fill/service.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/image-generation/catalog-fetch.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/image-generation/credential-view.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/image-generation/fal-images.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/image-generation/replicate-images.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/image-generation/runtime.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/image-generation/settings-store.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/linux-dictation-portal.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-catalog.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-downloads.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-engine.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-idle-unload.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-lane.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-model-state.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-opus.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-process-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-protocol.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-transcribe-cpp.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-vad.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-worker-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-speech-worker-host.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/local-voice-preload.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/tts/audio-store.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/tts/authority-contract.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/tts/gemini-provider.loopback.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/tts/gemini-wire.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/tts/service.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/tts/source.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/tts/speech-text.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/voice-provider-resolution.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/browser-panel.test.tsx",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/browser-recording-card.test.tsx",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/editor-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/flow-adapter-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/gallery-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/images-components.test.tsx",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/images-gallery.test.tsx",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/images-library.test.tsx",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/library-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/run-view-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/viewer/viewer-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/images/workflow-session-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/browser-annotation-capture.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/browser-annotation-context.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/browser-annotation-editing.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/browser-annotation-preview-queue.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/browser-floating-layout.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/browser-link-routing.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/browser-ui-state.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/dictation-insertion.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/dictation-operation-gate.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/dictation-sounds.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/dictation-vad.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/ghostty-terminal/core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/ghostty-terminal/keyCodes.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/ghostty-terminal/renderer.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/ghostty-terminal/runtime.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/ghostty-terminal/surface.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/tts-client.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/tts-player.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/use-voice-recorder.test.tsx",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/voice-recorder-core.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/browser-element-grab.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/dictation-dictionary.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/dictation-history.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/dictation-preferences.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/dictation-vocabulary.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/image-generation/catalog.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/image-generation/placeholder-spec.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/images/ports.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/tts.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/voice-language.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/voice-models.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/voice-preferences.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/voice-provider.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/computer-use-packaged-acceptance.test.mjs",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/cua-space-e2e.test.mjs",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/linux-computer-use-host-preflight.test.mjs",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/stt-smoke.test.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/vendor-cua-driver.test.mjs",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/browser-agent.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/browser-cancellation.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/browser-grab.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/browser-initial-crash.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/browser-lifecycle.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/browser-throttling.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/browser-trust.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/browser.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/create-images.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/keep-going-goals-computer-use.spec.ts",
+    "area": "computer-use",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  }
+]

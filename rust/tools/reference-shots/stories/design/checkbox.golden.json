@@ -1,0 +1,35 @@
+{
+  "story": "checkbox",
+  "rune": {
+    "story": "checkbox"
+  },
+  "case": {
+    "title": "Checkbox: off, on, disabled"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    },
+    "check-off": {
+      "selector": ":scope > :nth-child(2) > :nth-child(1)",
+      "rune": "check-off"
+    },
+    "check-off-box": {
+      "selector": ":scope > :nth-child(2) > :nth-child(1) > [role=checkbox]",
+      "rune": "check-off-box"
+    },
+    "check-disabled": {
+      "selector": ":scope > :nth-child(2) > :nth-child(3)",
+      "rune": "check-disabled"
+    },
+    "check-disabled-box": {
+      "selector": ":scope > :nth-child(2) > :nth-child(3) > [role=checkbox]",
+      "rune": "check-disabled-box"
+    }
+  }
+}

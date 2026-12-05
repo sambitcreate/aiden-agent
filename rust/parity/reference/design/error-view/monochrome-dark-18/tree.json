@@ -1,0 +1,38 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "ErrorBoundaryView (full-window crash screen, clipped)",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Something went wrong",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Aiden Agent could not render this screen. Try again or open Diagnostics in Settings.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Try again",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Try again",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

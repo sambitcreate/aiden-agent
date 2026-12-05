@@ -1,0 +1,19 @@
+{
+  "story": "dropdown-menu",
+  "rune": {
+    "story": "dropdown-menu"
+  },
+  "case": {
+    "title": "Dropdown menu: items, disabled, destructive, check, radio, submenu"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

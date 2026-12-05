@@ -1,0 +1,19 @@
+{
+  "story": "callout",
+  "rune": {
+    "story": "callout"
+  },
+  "case": {
+    "title": "Callout: neutral and status fills"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

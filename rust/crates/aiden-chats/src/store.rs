@@ -1,0 +1,1841 @@
+//! Chat history persistence (`main/services/chat-store-core.ts`): an `index.json` of metadata
+//! plus one file per chat, written with the same on-disk protocol as the Electron build so
+//! either app can open a profile the other wrote (storage.md 3.4).
+//!
+//! # Differences from TS, on purpose
+//!
+//! - **Unknown keys survive on disk.** TS rebuilds every message from a known-field list on read,
+//!   so an older build drops fields a newer one wrote. This store keeps unknown keys of messages
+//!   already on disk when it rewrites them. Known fields are still validated: non-assistant
+//!   messages lose assistant-only protocol fields, blank `reasoning` is dropped, and
+//!   `providerFailure` is re-parsed. A *new* message (append, first message) is rebuilt from the
+//!   TS allow-list in [`crate::message_fields`], so a caller can never add a key.
+//! - **Grabbed elements and other v0.2 message fields** (`subagents`, `appPanels`, artifacts,
+//!   placements, visuals, snapshots) are dropped from new messages until their parsers are
+//!   ported, so a first message made only of grabbed elements is refused as empty.
+//! - **One lock.** TS serializes per chat plus an index lock, with an admission queue. The v0.1
+//!   port takes one store-wide lock per call, which keeps call order and the transaction
+//!   protocol but lets no two chats write at once. Listeners run after the lock is released.
+//! - **No pixel sizes.** Stored image references carry `sha256` but not `width`/`height`
+//!   (`imagePixelSize` arrives with the transcript port); both are optional in every reader.
+//!
+//! Not in v0.1: remove, clear, fork, copy, export, the image sweep, Computer Use access, design
+//! mode, hook-blocked prompts, visual snapshots and workspace moves.
+
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use aiden_core::{Clock, IdSource, RandomIds, SystemClock};
+use aiden_fs::DurableIo;
+use aiden_fs::store::is_lower_uuid_v4;
+use aiden_json::{Object, Value};
+use aiden_shared::chat_row_state::is_failed_assistant_turn;
+use aiden_shared::generation_thinking::is_generation_thinking_level;
+use aiden_shared::google_provider::migrate_legacy_pi_provider_id;
+use aiden_shared::js::{is_safe_integer, trim};
+use aiden_shared::provider_failure::{parse_provider_failure_v1, provider_failure_from_legacy_pi_message};
+use aiden_shared::skill_provenance::parse_skill_provenance_v1;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+
+use crate::contracts::{
+    DEFAULT_CHAT_TITLE, FORK_SUMMARY_HOLD_MESSAGE, can_replace_generated_chat_title, chat_surface,
+    derive_chat_title_seed, fork_summary_holds_send, is_default_chat_title, parse_chat_fork_lineage_v1,
+    parse_chat_owner_v1, parse_chat_started_by_v1,
+};
+use crate::images::{ChatImageStore, ImageStoreError};
+use crate::message_fields::{insert_stored_message_fields, node_base64_decode, safe_stored_attachments};
+use crate::summary_revision::{chat_summary_revision, is_chat_summary_revision, new_chat_summary_revision};
+
+const INDEX: &str = "index.json";
+/// `DEFAULT_WORKSPACE_ID`.
+pub const DEFAULT_WORKSPACE_ID: &str = "default";
+const MAX_CHAT_META_PREVIEW_CHARS: usize = 500;
+const MAX_CHAT_META_PREVIEW_BYTES: usize = 2_000;
+const MAX_SUMMARY_INDEX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SUMMARY_INDEX_ENTRIES: usize = 10_000;
+const SUMMARY_UNAVAILABLE: &str = "The chat summary index is unavailable.";
+
+/// `isSafeChatId`: `^[A-Za-z0-9._:-]+$`, at most 160 characters (ASCII, so NFKC-stable).
+pub fn is_safe_chat_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 160 && value.bytes().all(is_safe_id_byte)
+}
+
+fn is_safe_id_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b".:_-".contains(&b)
+}
+
+/// `<prefix><uuid v4><suffix>` with an arbitrary middle checked by `middle`.
+fn staged_name(name: &str, suffix: &str, middle: impl Fn(&str) -> bool) -> bool {
+    let Some(rest) = name.strip_suffix(suffix) else { return false };
+    if rest.len() < 38 || !rest.is_char_boundary(rest.len() - 37) {
+        return false;
+    }
+    let (head, uuid) = rest.split_at(rest.len() - 37);
+    uuid.strip_prefix('.').is_some_and(is_lower_uuid_v4) && middle(head)
+}
+
+/// `.<safe id>.json`.
+fn is_hidden_payload_name(head: &str) -> bool {
+    head.strip_prefix('.')
+        .and_then(|h| h.strip_suffix(".json"))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(is_safe_id_byte))
+}
+
+fn is_crash_left_stage(name: &str) -> bool {
+    staged_name(name, ".chat-delete.tmp", |h| h == ".index.json")
+        || staged_name(name, ".index-write.tmp", |h| h == ".index.json")
+        || staged_name(name, ".chat-write.tmp", is_hidden_payload_name)
+}
+
+/// `QUARANTINED_PAYLOAD`.
+fn is_quarantined_payload(name: &str) -> bool {
+    staged_name(name, ".corrupt", is_hidden_payload_name)
+}
+
+/// `CHAT_TRANSACTION`: the chat id of `.chat-transaction.<id>.pending`.
+fn transaction_id(name: &str) -> Option<&str> {
+    name.strip_prefix(".chat-transaction.")?
+        .strip_suffix(".pending")
+        .filter(|id| !id.is_empty() && id.bytes().all(is_safe_id_byte))
+}
+
+/// Errors a chat store call can raise. Messages match the TS errors.
+#[derive(Debug, thiserror::Error)]
+pub enum ChatStoreError {
+    /// A filesystem failure (never turned into an empty listing).
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// An image store failure.
+    #[error(transparent)]
+    Image(#[from] ImageStoreError),
+    /// A refusal with the TS message, safe to show.
+    #[error("{0}")]
+    Refused(String),
+    /// `ChatCreateReconciliationRequiredError`.
+    #[error("Chat creation could not be reconciled safely.")]
+    ReconciliationRequired {
+        /// The chat being created.
+        chat_id: String,
+    },
+}
+
+impl ChatStoreError {
+    fn refused(message: impl Into<String>) -> Self {
+        Self::Refused(message.into())
+    }
+
+    fn not_found(id: &str) -> Self {
+        Self::Refused(format!("Chat {id} not found"))
+    }
+
+    fn code(&self) -> Option<io::ErrorKind> {
+        match self {
+            Self::Io(e) => Some(e.kind()),
+            _ => None,
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, ChatStoreError>;
+
+/// An authority check against the chat as currently stored (`assertCurrent(chat)`).
+pub type ChatFence<'a> = &'a dyn Fn(&Object) -> Result<()>;
+
+/// `ChatStoreDurability`: filesystem seams for fault-injection tests.
+pub trait ChatStoreIo: Send + Sync {
+    /// `readFile(target)` as UTF-8 (lossy, as Node decodes).
+    fn read_file(&self, target: &Path) -> io::Result<String> {
+        fs::read(target).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    }
+    /// `syncFile(target)`.
+    fn sync_file(&self, target: &Path) -> io::Result<()> {
+        aiden_fs::sync_file(target)
+    }
+    /// `syncDirectory(target)`.
+    fn sync_directory(&self, target: &Path) -> io::Result<()> {
+        aiden_fs::sync_directory(target)
+    }
+}
+
+/// The real filesystem.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RealChatIo;
+impl ChatStoreIo for RealChatIo {}
+
+/// Hands the store's flush seams to the image store, as TS does.
+struct ImageIo(Arc<dyn ChatStoreIo>);
+impl DurableIo for ImageIo {
+    fn sync_file(&self, target: &Path) -> io::Result<()> {
+        self.0.sync_file(target)
+    }
+    fn sync_directory(&self, directory: &Path) -> io::Result<()> {
+        self.0.sync_directory(directory)
+    }
+}
+
+/// Resolves a stored provider id (alias resolution plus `migrateLegacyPiProviderId`).
+pub type ProviderResolver = Arc<dyn Fn(Option<&str>) -> Option<String> + Send + Sync>;
+type Signal = Arc<dyn Fn() + Send + Sync>;
+
+/// `createChatStore` options.
+#[derive(Default)]
+pub struct ChatStoreOptions {
+    /// `resolveProviderId`; `migrateLegacyPiProviderId` when absent.
+    pub resolve_provider_id: Option<ProviderResolver>,
+    /// Filesystem seams.
+    pub io: Option<Arc<dyn ChatStoreIo>>,
+    /// Told once per unreadable payload moved aside with its bytes intact.
+    pub on_quarantine: Option<Signal>,
+    /// Told once per image hash whose file is missing or damaged on a read with bytes.
+    pub on_image_unavailable: Option<Signal>,
+    /// The image store; `<chats>/images` when absent.
+    pub images: Option<Arc<ChatImageStore>>,
+    /// Clock for `createdAt`/`updatedAt`.
+    pub clock: Option<Arc<dyn Clock>>,
+    /// Ids for new chats, messages, staging and quarantine names.
+    pub ids: Option<Arc<dyn IdSource>>,
+}
+
+/// How a payload read may react to what it finds (`ReadPolicy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    /// The caller owns the chat: migrations are written back, corrupt payloads quarantined and
+    /// dropped from the index.
+    Owner,
+    /// Maintenance: as owner, except the caller rebuilds the index itself.
+    Exclusive,
+    /// Never writes anything.
+    Pure,
+}
+
+#[derive(Default)]
+struct Inner {
+    memo: Option<Vec<Object>>,
+    memo_stamp: Option<String>,
+    initialized: bool,
+    reconcile_needed: bool,
+    exclusive: bool,
+    pending_directory_sync: Option<PathBuf>,
+    reported_missing_images: HashSet<String>,
+    /// Committed index writes since the last listener flush.
+    index_writes: usize,
+}
+
+type Listeners<F> = Mutex<Vec<(u64, Arc<F>)>>;
+
+/// The chat store.
+pub struct ChatStore {
+    dir: PathBuf,
+    resolve_provider: ProviderResolver,
+    io: Arc<dyn ChatStoreIo>,
+    on_quarantine: Option<Signal>,
+    on_image_unavailable: Option<Signal>,
+    images: Arc<ChatImageStore>,
+    clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdSource>,
+    inner: Mutex<Inner>,
+    index_listeners: Listeners<dyn Fn() + Send + Sync>,
+    title_listeners: Listeners<dyn Fn(&str) + Send + Sync>,
+    next_listener: AtomicU64,
+}
+
+/// Removes a listener when dropped or [`Subscription::unsubscribe`]d.
+#[must_use = "dropping a subscription unsubscribes it"]
+pub struct Subscription {
+    remove: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Subscription {
+    /// Stop listening.
+    pub fn unsubscribe(mut self) {
+        if let Some(remove) = self.remove.take() {
+            remove();
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(remove) = self.remove.take() {
+            remove();
+        }
+    }
+}
+
+/// `create(input)`.
+#[derive(Default)]
+pub struct NewChat<'a> {
+    /// A caller-chosen id; a new UUID when absent.
+    pub id: Option<String>,
+    /// Title; [`DEFAULT_CHAT_TITLE`] when blank.
+    pub title: Option<String>,
+    /// Workspace; `default` when absent.
+    pub workspace_id: Option<String>,
+    /// Bot owner.
+    pub bot_id: Option<String>,
+    /// Feature owner (`ChatOwnerV1`).
+    pub owner: Option<Value>,
+    /// The lead chat that started this one (`ChatStartedByV1`).
+    pub started_by: Option<Value>,
+    /// A throwaway chat.
+    pub ephemeral: bool,
+    /// Provider id, resolved through the store's resolver.
+    pub provider_id: Option<String>,
+    /// Model id.
+    pub model: Option<String>,
+    /// Authority fence checked at admission and right before the payload rename.
+    pub assert_current: Option<&'a (dyn Fn() -> Result<()> + Sync)>,
+}
+
+/// `createWithFirstMessage(input)`.
+pub struct FirstMessageChat<'a> {
+    /// The draft's chat id.
+    pub id: String,
+    /// Title; seeded from the message when blank.
+    pub title: Option<String>,
+    /// Workspace.
+    pub workspace_id: String,
+    /// A throwaway chat.
+    pub ephemeral: bool,
+    /// Provider id.
+    pub provider_id: Option<String>,
+    /// Model id.
+    pub model: Option<String>,
+    /// The chat's own effort, saved only with a model.
+    pub thinking_level: Option<String>,
+    /// The turn this first message belongs to.
+    pub turn_id: String,
+    /// Fingerprint of the message, so a replay is recognized.
+    pub fingerprint: String,
+    /// `id`, `content`, `attachments`, `grabbedElements`, `skill`, `model`, `inputSource`.
+    pub message: Value,
+    /// Authority fence.
+    pub assert_current: &'a (dyn Fn() -> Result<()> + Sync),
+}
+
+/// `appendMessage(id, message, meta)` options.
+#[derive(Default)]
+pub struct AppendMeta<'a> {
+    /// Provider id to record on the chat.
+    pub provider_id: Option<String>,
+    /// Model id to record on the chat.
+    pub model: Option<String>,
+    /// Seed the title from the first user message.
+    pub auto_title: bool,
+    /// Refuse when the chat moved to another workspace.
+    pub expected_workspace_id: Option<String>,
+    /// The renderer document is still the one that asked (checked again at commit).
+    pub is_current: Option<&'a (dyn Fn() -> bool + Sync)>,
+    /// Renderer-authored appends refuse feature-owned conversations.
+    pub reject_feature_owned: bool,
+    /// `Some(Some(level))` saves the chat's own level, `Some(None)` clears it.
+    pub thinking_level: Option<Option<String>>,
+}
+
+fn as_str<'a>(o: &'a Object, key: &str) -> Option<&'a str> {
+    o.get(key).and_then(Value::as_str)
+}
+
+fn finite(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_f64).is_some_and(f64::is_finite)
+}
+
+fn safe_timestamp(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_f64).is_some_and(|n| is_safe_integer(n) && n >= 0.0)
+}
+
+/// `isValidMeta`.
+pub fn is_valid_meta(value: &Value) -> bool {
+    let Some(meta) = value.as_object() else { return false };
+    let optional = |key: &str, check: &dyn Fn(&Value) -> bool| meta.get(key).is_none_or(check);
+    let is_string = |v: &Value| v.as_str().is_some();
+    meta.get("id").and_then(Value::as_str).is_some_and(is_safe_chat_id)
+        && meta.get("title").is_some_and(is_string)
+        && finite(meta.get("createdAt"))
+        && finite(meta.get("updatedAt"))
+        && optional("workspaceId", &is_string)
+        && optional("botId", &|v| v.as_str().is_some_and(is_safe_chat_id))
+        && optional("owner", &|v| parse_chat_owner_v1(v).is_some() && !meta.contains_key("botId"))
+        && optional("providerId", &is_string)
+        && optional("model", &is_string)
+        && optional("thinkingLevel", &|v| v.as_str().is_some_and(is_generation_thinking_level))
+        && optional("preview", &|v| {
+            v.as_str().is_some_and(|p| {
+                p.chars().count() <= MAX_CHAT_META_PREVIEW_CHARS && p.len() <= MAX_CHAT_META_PREVIEW_BYTES
+            })
+        })
+        && optional("summaryRevision", &|v| v.as_str().is_some_and(is_chat_summary_revision))
+        && optional("lastAssistantMessageId", &is_string)
+        && optional("lastAssistantSequence", &|v| safe_timestamp(Some(v)))
+        && optional("lastAssistantAt", &|v| safe_timestamp(Some(v)))
+        && optional("lastAssistantFailed", &|v| *v == Value::Bool(true))
+        && optional("forkedFrom", &|v| parse_chat_fork_lineage_v1(v).is_some())
+        && optional("startedBy", &|v| parse_chat_started_by_v1(v).is_some())
+        && optional("ephemeral", &|v| *v == Value::Bool(true))
+        && optional("designMode", &|v| *v == Value::Bool(true))
+}
+
+fn messages_of(chat: &Object) -> &[Value] {
+    chat.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
+}
+
+fn has_items(message: &Value, key: &str) -> bool {
+    message.get(key).and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
+fn failed_turn(message: &Value) -> bool {
+    let role = message.get("role").and_then(Value::as_str).unwrap_or_default();
+    let status = message.get("timeline").and_then(|t| t.get("status")).and_then(Value::as_str);
+    is_failed_assistant_turn(role, message.get("providerFailure"), status)
+}
+
+fn content_of(message: &Value) -> &str {
+    message.get("content").and_then(Value::as_str).unwrap_or_default()
+}
+
+/// `metaOf(chat)`: the index row a payload implies.
+pub fn meta_of(chat: &Object) -> Object {
+    let messages = messages_of(chat);
+    let preview = messages.iter().rev().find(|m| {
+        matches!(m.get("role").and_then(Value::as_str), Some("user" | "assistant")) && !trim(content_of(m)).is_empty()
+    });
+    let last_assistant = messages.iter().rposition(|m| {
+        m.get("role").and_then(Value::as_str) == Some("assistant")
+            && (!trim(content_of(m)).is_empty()
+                || ["attachments", "htmlArtifacts", "uiVisuals", "appPanels"].iter().any(|k| has_items(m, k))
+                || failed_turn(m))
+            && safe_timestamp(m.get("createdAt"))
+    });
+    let mut meta = Object::new();
+    let copy = |meta: &mut Object, key: &str| {
+        if let Some(v) = chat.get(key) {
+            meta.insert(key, v.clone());
+        }
+    };
+    copy(&mut meta, "id");
+    copy(&mut meta, "title");
+    meta.insert(
+        "workspaceId",
+        chat.get("workspaceId")
+            .filter(|v| !matches!(v, Value::Null))
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_WORKSPACE_ID.into()),
+    );
+    if chat.get("botId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+        copy(&mut meta, "botId");
+    }
+    if chat.get("owner").is_some_and(|v| !matches!(v, Value::Null)) {
+        copy(&mut meta, "owner");
+    }
+    copy(&mut meta, "providerId");
+    copy(&mut meta, "model");
+    if chat.get("thinkingLevel").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+        copy(&mut meta, "thinkingLevel");
+    }
+    if let Some(preview) = preview {
+        let bounded: String = content_of(preview).chars().take(MAX_CHAT_META_PREVIEW_CHARS).collect();
+        if !bounded.is_empty() {
+            meta.insert("preview", bounded.into());
+        }
+    }
+    meta.insert("summaryRevision", chat_summary_revision(chat).into());
+    if let Some(index) = last_assistant
+        && let Some(message) = messages.get(index)
+    {
+        if let Some(at) = message.get("createdAt") {
+            meta.insert("lastAssistantAt", at.clone());
+        }
+        meta.insert("lastAssistantSequence", (index as f64).into());
+        if let Some(id) = message.get("id") {
+            meta.insert("lastAssistantMessageId", id.clone());
+        }
+        if failed_turn(message) {
+            meta.insert("lastAssistantFailed", true.into());
+        }
+    }
+    if let Some(lineage) = chat.get("forkedFrom").and_then(Value::as_object) {
+        // The index keeps a summary's state, not its text.
+        let mut indexed = lineage.clone();
+        if let Some(summary) = lineage.get("summary") {
+            let mut kept = Object::new();
+            for key in ["state", "afterMessageId"] {
+                if let Some(v) = summary.get(key) {
+                    kept.insert(key, v.clone());
+                }
+            }
+            indexed.insert("summary", Value::Object(kept));
+        }
+        meta.insert("forkedFrom", Value::Object(indexed));
+    }
+    if chat.get("startedBy").is_some_and(Value::is_object) {
+        copy(&mut meta, "startedBy");
+    }
+    for key in ["ephemeral", "designMode"] {
+        if chat.get(key) == Some(&Value::Bool(true)) {
+            meta.insert(key, true.into());
+        }
+    }
+    copy(&mut meta, "createdAt");
+    copy(&mut meta, "updatedAt");
+    meta
+}
+
+fn updated_at(meta: &Object) -> f64 {
+    meta.get("updatedAt").and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn sorted_newest_first(mut rows: Vec<Object>) -> Vec<Object> {
+    // Array.prototype.sort is stable.
+    rows.sort_by(|a, b| updated_at(b).total_cmp(&updated_at(a)));
+    rows
+}
+
+fn rows_json(rows: &[Object]) -> String {
+    aiden_json::to_string(&Value::Array(rows.iter().cloned().map(Value::Object).collect()))
+}
+
+fn is_not_found(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+}
+
+/// The assistant-only fields of a stored message.
+const ASSISTANT_PROTOCOL: [&str; 5] = ["reasoning", "pi", "timeline", "turnStats", "subagents"];
+
+/// Known-field read normalization and the privacy migration for one stored message. Returns
+/// whether the privacy migration must be written back.
+fn normalize_stored_message(message: &mut Object) -> bool {
+    let assistant = as_str(message, "role") == Some("assistant");
+    if !assistant {
+        for key in ASSISTANT_PROTOCOL.iter().chain(["providerFailure"].iter()) {
+            message.remove(key);
+        }
+        return false;
+    }
+    let mut migrate = false;
+    if message.get("reasoning").is_some_and(|r| r.as_str().is_none_or(|s| trim(s).is_empty())) {
+        message.remove("reasoning");
+    }
+    let failure = parse_provider_failure_v1(message.get("providerFailure"))
+        .or_else(|| message.get("pi").and_then(provider_failure_from_legacy_pi_message))
+        .map(|f| f.to_value());
+    if let Some(pi) = message.get_mut("pi").and_then(Value::as_object_mut)
+        && (pi.contains_key("diagnostics") || pi.contains_key("errorMessage"))
+    {
+        pi.remove("diagnostics");
+        pi.remove("errorMessage");
+        migrate = true;
+    }
+    let before = message.get("providerFailure").map(aiden_json::to_string);
+    if before != failure.as_ref().map(aiden_json::to_string) {
+        migrate = true;
+    }
+    match failure {
+        Some(failure) => {
+            message.insert("providerFailure", failure);
+        }
+        None => {
+            message.remove("providerFailure");
+        }
+    }
+    migrate
+}
+
+impl ChatStore {
+    /// `createChatStore(() => dir, resolveProviderId, durability)`.
+    pub fn new(dir: impl Into<PathBuf>, options: ChatStoreOptions) -> Self {
+        let dir = dir.into();
+        let io = options.io.unwrap_or_else(|| Arc::new(RealChatIo));
+        let clock = options.clock.unwrap_or_else(|| Arc::new(SystemClock::new()));
+        let images = options.images.unwrap_or_else(|| {
+            Arc::new(ChatImageStore::new(dir.clone(), Some(Arc::new(ImageIo(io.clone()))), Some(clock.clone())))
+        });
+        Self {
+            dir,
+            resolve_provider: options
+                .resolve_provider_id
+                .unwrap_or_else(|| Arc::new(|id| migrate_legacy_pi_provider_id(id).map(str::to_owned))),
+            io,
+            on_quarantine: options.on_quarantine,
+            on_image_unavailable: options.on_image_unavailable,
+            images,
+            clock,
+            ids: options.ids.unwrap_or_else(|| Arc::new(RandomIds)),
+            inner: Mutex::default(),
+            index_listeners: Mutex::default(),
+            title_listeners: Mutex::default(),
+            next_listener: AtomicU64::new(0),
+        }
+    }
+
+    /// The image store beside the chats.
+    pub fn images(&self) -> &ChatImageStore {
+        &self.images
+    }
+
+    fn now(&self) -> f64 {
+        self.clock.now_ms() as f64
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.dir.join(INDEX)
+    }
+
+    fn chat_path(&self, id: &str) -> Result<PathBuf> {
+        if !is_safe_chat_id(id) {
+            return Err(ChatStoreError::refused("Invalid chat id."));
+        }
+        Ok(self.dir.join(format!("{id}.json")))
+    }
+
+    fn transaction_path(&self, id: &str) -> Result<PathBuf> {
+        self.chat_path(id)?;
+        Ok(self.dir.join(format!(".chat-transaction.{id}.pending")))
+    }
+
+    fn resolve(&self, id: Option<&str>) -> Option<String> {
+        (self.resolve_provider)(id)
+    }
+
+    // --- Durability ---------------------------------------------------------------------------
+
+    fn sync_directory_durably(&self, inner: &mut Inner, directory: &Path) -> Result<()> {
+        inner.pending_directory_sync = Some(directory.to_path_buf());
+        self.io.sync_directory(directory)?;
+        inner.pending_directory_sync = None;
+        Ok(())
+    }
+
+    fn retry_pending_directory_sync(&self, inner: &mut Inner) -> Result<()> {
+        if let Some(directory) = inner.pending_directory_sync.clone() {
+            self.io.sync_directory(&directory)?;
+            inner.pending_directory_sync = None;
+        }
+        Ok(())
+    }
+
+    fn remove_staged_file_durably(&self, inner: &mut Inner, staged: &Path) -> Result<()> {
+        match fs::remove_file(staged) {
+            Ok(()) => self.sync_directory_durably(inner, &self.dir),
+            Err(e) if is_not_found(&e) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// `wx`, 0600, then `syncFile`.
+    fn write_new_file(&self, target: &Path, text: &str) -> Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(target)?;
+        file.write_all(text.as_bytes())?;
+        drop(file);
+        self.io.sync_file(target)?;
+        Ok(())
+    }
+
+    fn current_index_stamp(&self) -> Result<Option<String>> {
+        match fs::metadata(self.index_path()) {
+            Ok(m) => Ok(Some(format!(
+                "{}:{}:{}:{}",
+                m.ino(),
+                m.size(),
+                i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()),
+                i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec())
+            ))),
+            Err(e) if is_not_found(&e) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    // --- Index --------------------------------------------------------------------------------
+
+    fn write_index_durably(&self, inner: &mut Inner, index: Vec<Object>, purpose: &str) -> Result<()> {
+        let sorted = sorted_newest_first(index);
+        let staged = self.dir.join(format!(".{INDEX}.{}.{purpose}.tmp", self.ids.uuid()));
+        inner.memo = None;
+        inner.memo_stamp = None;
+        let published = (|| -> Result<()> {
+            self.write_new_file(&staged, &rows_json(&sorted))?;
+            fs::rename(&staged, self.index_path())?;
+            self.sync_directory_durably(inner, &self.dir)
+        })();
+        let cleaned = self.remove_staged_file_durably(inner, &staged);
+        published?;
+        cleaned?;
+        inner.memo = Some(sorted);
+        inner.memo_stamp = self.current_index_stamp()?;
+        inner.index_writes += 1;
+        Ok(())
+    }
+
+    fn write_index(&self, inner: &mut Inner, index: Vec<Object>) -> Result<()> {
+        self.write_index_durably(inner, index, "index-write")
+    }
+
+    fn recover_index(
+        &self,
+        inner: &mut Inner,
+        policy: Policy,
+        quarantine_existing: bool,
+        seed: &[Object],
+    ) -> Result<Vec<Object>> {
+        let mut recovered = Object::new();
+        for meta in seed {
+            let Some(id) = as_str(meta, "id") else { continue };
+            if let Some(chat) = self.read_chat(inner, id, policy)? {
+                let meta = meta_of(&chat);
+                if is_valid_meta(&Value::Object(meta.clone())) {
+                    recovered.insert(id, Value::Object(meta));
+                }
+            }
+        }
+        let mut names: Vec<String> = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !kind.is_file() || name == INDEX || name.starts_with('.') || !name.ends_with(".json") {
+                continue;
+            }
+            names.push(name);
+        }
+        for name in names {
+            let id = &name[..name.len() - ".json".len()];
+            if !is_safe_chat_id(id) {
+                continue;
+            }
+            if let Some(chat) = self.read_chat(inner, id, policy)? {
+                let meta = meta_of(&chat);
+                if is_valid_meta(&Value::Object(meta.clone())) {
+                    recovered.insert(id, Value::Object(meta));
+                }
+            }
+        }
+        let resolved: Vec<Object> = recovered
+            .into_iter()
+            .filter_map(|(_, v)| match v {
+                Value::Object(o) => Some(o),
+                _ => None,
+            })
+            .map(|mut meta| {
+                let current = as_str(&meta, "providerId").map(str::to_owned);
+                let provider = self.resolve(current.as_deref());
+                if provider != current {
+                    match provider {
+                        Some(p) => {
+                            meta.insert("providerId", p.into());
+                        }
+                        None => {
+                            meta.remove("providerId");
+                        }
+                    }
+                }
+                meta
+            })
+            .collect();
+        if quarantine_existing {
+            let quarantine = self.dir.join(format!(".{INDEX}.{}.corrupt", self.ids.uuid()));
+            match fs::rename(self.index_path(), &quarantine) {
+                Ok(()) => self.sync_directory_durably(inner, &self.dir)?,
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if !quarantine_existing && resolved.is_empty() {
+            // A fresh store: nothing to persist until the first chat lands.
+            inner.memo = Some(Vec::new());
+            inner.memo_stamp = self.current_index_stamp()?;
+            return Ok(Vec::new());
+        }
+        self.write_index(inner, resolved.clone())?;
+        Ok(resolved)
+    }
+
+    /// `readIndex(policy)`: bind every index entry to its exact same-id payload.
+    fn read_index(&self, inner: &mut Inner, policy: Policy) -> Result<Vec<Object>> {
+        let text = match self.io.read_file(&self.index_path()) {
+            Ok(text) => text,
+            Err(e) if is_not_found(&e) => return self.recover_index(inner, policy, false, &[]),
+            Err(e) => return Err(e.into()),
+        };
+        let Ok(parsed) = aiden_json::parse(&text) else { return self.recover_index(inner, policy, true, &[]) };
+        let Some(rows) = parsed.as_array() else { return self.recover_index(inner, policy, true, &[]) };
+        let valid: Vec<Object> =
+            rows.iter().filter(|r| is_valid_meta(r)).filter_map(|r| r.as_object().cloned()).collect();
+        if valid.len() != rows.len() {
+            return self.recover_index(inner, policy, true, &valid);
+        }
+        let mut canonical = Object::new();
+        for indexed in &valid {
+            let Some(id) = as_str(indexed, "id") else { continue };
+            if let Some(chat) = self.read_chat(inner, id, policy)? {
+                let meta = meta_of(&chat);
+                if is_valid_meta(&Value::Object(meta.clone())) {
+                    canonical.insert(id, Value::Object(meta));
+                }
+            }
+        }
+        let resolved: Vec<Object> = canonical.into_iter().filter_map(|(_, v)| v.as_object().cloned()).collect();
+        if rows_json(&resolved) != rows_json(&valid) {
+            self.write_index(inner, resolved.clone())?;
+        } else {
+            inner.memo = Some(resolved.clone());
+            inner.memo_stamp = self.current_index_stamp()?;
+        }
+        Ok(resolved)
+    }
+
+    fn load_index(&self, inner: &mut Inner) -> Result<Vec<Object>> {
+        if let Some(memo) = &inner.memo {
+            return Ok(memo.clone());
+        }
+        let policy = if inner.exclusive { Policy::Exclusive } else { Policy::Pure };
+        self.read_index(inner, policy)
+    }
+
+    /// `readSummaryIndex`: metadata only, failing closed.
+    fn read_summary_index(&self, inner: &mut Inner) -> Result<Vec<Object>> {
+        let source = match self.io.read_file(&self.index_path()) {
+            Ok(source) => source,
+            Err(e) if is_not_found(&e) => {
+                let entries = match fs::read_dir(&self.dir) {
+                    Ok(entries) => entries,
+                    Err(e) if is_not_found(&e) => return Ok(Vec::new()),
+                    Err(e) => return Err(e.into()),
+                };
+                for entry in entries {
+                    let entry = entry?;
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let state = transaction_id(&name).is_some()
+                        || (name != INDEX && !name.starts_with('.') && name.ends_with(".json"));
+                    if entry.file_type()?.is_file() && state {
+                        return Err(ChatStoreError::refused(SUMMARY_UNAVAILABLE));
+                    }
+                }
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if source.len() > MAX_SUMMARY_INDEX_BYTES {
+            return Err(ChatStoreError::refused("The chat summary index is too large."));
+        }
+        let parsed = aiden_json::parse(&source).map_err(|_| ChatStoreError::refused(SUMMARY_UNAVAILABLE))?;
+        let rows = parsed.as_array().ok_or_else(|| ChatStoreError::refused(SUMMARY_UNAVAILABLE))?;
+        if rows.len() > MAX_SUMMARY_INDEX_ENTRIES || !rows.iter().all(is_valid_meta) {
+            return Err(ChatStoreError::refused(SUMMARY_UNAVAILABLE));
+        }
+        let mut ids = HashSet::new();
+        let mut migrated = Vec::with_capacity(rows.len());
+        let mut originals = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(row) = row.as_object() else { return Err(ChatStoreError::refused(SUMMARY_UNAVAILABLE)) };
+            if !ids.insert(as_str(row, "id").unwrap_or_default().to_owned()) {
+                return Err(ChatStoreError::refused(SUMMARY_UNAVAILABLE));
+            }
+            let mut next = row.clone();
+            if !next.contains_key("workspaceId") {
+                next.insert("workspaceId", DEFAULT_WORKSPACE_ID.into());
+            }
+            next.insert("summaryRevision", chat_summary_revision(row).into());
+            originals.push(row.clone());
+            migrated.push(next);
+        }
+        if rows_json(&migrated) != rows_json(&originals) {
+            self.write_index(inner, migrated.clone())?;
+            // These rows were not bound to payloads; verify before trusting them.
+            inner.memo = None;
+            inner.memo_stamp = None;
+        }
+        Ok(migrated)
+    }
+
+    // --- Payloads -----------------------------------------------------------------------------
+
+    fn quarantine_payload(&self, inner: &mut Inner, id: &str, policy: Policy) -> Result<()> {
+        let payload = self.chat_path(id)?;
+        let quarantine = self.dir.join(format!(".{id}.json.{}.corrupt", self.ids.uuid()));
+        match fs::rename(&payload, &quarantine) {
+            Ok(()) => {}
+            Err(e) if is_not_found(&e) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        self.sync_directory_durably(inner, &self.dir)?;
+        if let Some(signal) = &self.on_quarantine {
+            signal();
+        }
+        if policy == Policy::Owner {
+            let index = self.load_index(inner)?;
+            let next: Vec<Object> = index.iter().filter(|e| as_str(e, "id") != Some(id)).cloned().collect();
+            if next.len() != index.len() {
+                self.write_index(inner, next)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn has_quarantined_payload(&self, id: &str) -> Result<bool> {
+        let prefix = format!(".{id}.json.");
+        Ok(self.dir_names()?.iter().any(|n| n.starts_with(&prefix) && is_quarantined_payload(n)))
+    }
+
+    fn dir_names(&self) -> Result<Vec<String>> {
+        match fs::read_dir(&self.dir) {
+            Ok(entries) => entries.map(|e| Ok(e?.file_name().to_string_lossy().into_owned())).collect(),
+            Err(e) if is_not_found(&e) => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// `readChat(id, policy)`: `None` for a missing, unreadable-shaped or foreign payload.
+    fn read_chat(&self, inner: &mut Inner, id: &str, policy: Policy) -> Result<Option<Object>> {
+        let path = self.chat_path(id)?;
+        let data = match self.io.read_file(&path) {
+            Ok(data) => data,
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => {
+                if policy == Policy::Owner {
+                    inner.memo = None;
+                    inner.memo_stamp = None;
+                }
+                return Err(e.into());
+            }
+        };
+        let Ok(mut parsed) = aiden_json::parse(&data) else {
+            // Torn or garbled bytes: move them aside intact.
+            if policy != Policy::Pure {
+                self.quarantine_payload(inner, id, policy)?;
+            }
+            return Ok(None);
+        };
+        if let Some(record) = parsed.as_object_mut() {
+            for (key, parse) in [
+                ("forkedFrom", parse_chat_fork_lineage_v1 as fn(&Value) -> Option<Value>),
+                ("startedBy", parse_chat_started_by_v1),
+            ] {
+                if let Some(value) = record.get(key) {
+                    match parse(value) {
+                        Some(clean) => {
+                            record.insert(key, clean);
+                        }
+                        None => {
+                            record.remove(key);
+                        }
+                    }
+                }
+            }
+            for key in ["ephemeral", "designMode"] {
+                if record.get(key).is_some_and(|v| *v != Value::Bool(true)) {
+                    record.remove(key);
+                }
+            }
+            if record.get("thinkingLevel").is_some_and(|v| v.as_str().is_none_or(|s| !is_generation_thinking_level(s)))
+            {
+                record.remove("thinkingLevel");
+            }
+        }
+        let messages_ok = parsed.get("messages").is_some_and(|m| m.as_array().is_some());
+        if policy != Policy::Pure && (!parsed.is_object() || !messages_ok) {
+            self.quarantine_payload(inner, id, policy)?;
+            return Ok(None);
+        }
+        if !is_valid_meta(&parsed)
+            || parsed.get("id").and_then(Value::as_str) != Some(id)
+            || !parsed.get("messages").and_then(Value::as_array).is_some_and(|m| m.iter().all(Value::is_object))
+        {
+            return Ok(None);
+        }
+        let Value::Object(mut chat) = parsed else { return Ok(None) };
+        let current = as_str(&chat, "providerId").map(str::to_owned);
+        let provider = self.resolve(current.as_deref());
+        let migrated_provider = provider != current;
+        if migrated_provider {
+            match provider {
+                Some(p) => {
+                    chat.insert("providerId", p.into());
+                }
+                None => {
+                    chat.remove("providerId");
+                }
+            }
+        }
+        let mut privacy = false;
+        if let Some(messages) = chat.get_mut("messages").and_then(Value::as_array_mut) {
+            for message in messages.iter_mut() {
+                if let Some(message) = message.as_object_mut() {
+                    privacy |= normalize_stored_message(message);
+                }
+            }
+        }
+        if policy != Policy::Pure {
+            if privacy {
+                self.write_chat(inner, &mut chat, &|| Ok(()))?;
+            } else if migrated_provider {
+                self.write_chat(inner, &mut chat, &|| Ok(())).ok();
+            }
+        }
+        Ok(Some(chat))
+    }
+
+    /// `withStoredImages`: image bytes go to the image store before the chat that names them.
+    fn with_stored_images(&self, chat: &Object) -> Result<Option<Vec<Value>>> {
+        let messages = messages_of(chat);
+        let has_image = |m: &Value| {
+            m.get("attachments")
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().any(|x| x.get("kind").and_then(Value::as_str) == Some("image")))
+        };
+        if !messages.iter().any(has_image) {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(messages.len());
+        for message in messages {
+            if !has_image(message) {
+                out.push(message.clone());
+                continue;
+            }
+            let mut next = message.clone();
+            if let Some(attachments) =
+                next.as_object_mut().and_then(|m| m.get_mut("attachments")).and_then(Value::as_array_mut)
+            {
+                for attachment in attachments.iter_mut() {
+                    let Some(a) = attachment.as_object_mut() else { continue };
+                    if as_str(a, "kind") != Some("image") {
+                        continue;
+                    }
+                    if let Some(data) = as_str(a, "data") {
+                        // A new message's data is canonical (checked by `safe_stored_attachments`);
+                        // a legacy inline image on disk decodes as Node's `Buffer.from` does.
+                        let bytes = match STANDARD.decode(data) {
+                            Ok(bytes) => bytes,
+                            Err(_) => node_base64_decode(data),
+                        };
+                        let sha256 = self.images.put(&bytes)?;
+                        a.remove("data");
+                        a.remove("url");
+                        a.insert("sha256", sha256.into());
+                    } else {
+                        a.remove("url");
+                    }
+                }
+            }
+            out.push(next);
+        }
+        Ok(Some(out))
+    }
+
+    /// Fill the bytes of every stored image back in, in place (`withImageData`).
+    fn with_image_data(&self, inner: &mut Inner, messages: &mut [Value]) {
+        for message in messages.iter_mut() {
+            let Some(attachments) =
+                message.as_object_mut().and_then(|m| m.get_mut("attachments")).and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            for attachment in attachments.iter_mut() {
+                let Some(a) = attachment.as_object_mut() else { continue };
+                if as_str(a, "kind") != Some("image") || a.contains_key("data") {
+                    continue;
+                }
+                let Some(sha256) = as_str(a, "sha256").map(str::to_owned) else { continue };
+                let size = a.get("size").and_then(Value::as_f64).filter(|n| *n >= 0.0).map(|n| n as u64);
+                let bytes = size.and_then(|size| self.images.read(&sha256, size).ok().flatten());
+                let Some(bytes) = bytes else {
+                    if inner.reported_missing_images.insert(sha256)
+                        && let Some(signal) = &self.on_image_unavailable
+                    {
+                        signal();
+                    }
+                    continue;
+                };
+                a.insert("data", STANDARD.encode(bytes).into());
+                for key in ["sha256", "width", "height"] {
+                    a.remove(key);
+                }
+            }
+        }
+    }
+
+    fn write_chat(&self, inner: &mut Inner, chat: &mut Object, before_rename: &dyn Fn() -> Result<()>) -> Result<()> {
+        let target = self.chat_path(as_str(chat, "id").unwrap_or_default())?;
+        let id = as_str(chat, "id").unwrap_or_default().to_owned();
+        let staged = self.dir.join(format!(".{id}.json.{}.chat-write.tmp", self.ids.uuid()));
+        let published = (|| -> Result<Option<Vec<Value>>> {
+            let stored = self.with_stored_images(chat)?;
+            let text = match &stored {
+                Some(messages) => {
+                    let mut copy = chat.clone();
+                    copy.insert("messages", Value::Array(messages.clone()));
+                    aiden_json::to_string(&Value::Object(copy))
+                }
+                None => aiden_json::to_string(&Value::Object(chat.clone())),
+            };
+            self.write_new_file(&staged, &text)?;
+            before_rename()?;
+            fs::rename(&staged, &target)?;
+            self.sync_directory_durably(inner, &self.dir)?;
+            Ok(stored)
+        })();
+        let cleaned = self.remove_staged_file_durably(inner, &staged);
+        let stored = published?;
+        cleaned?;
+        if let Some(messages) = stored {
+            chat.insert("messages", Value::Array(messages));
+        }
+        Ok(())
+    }
+
+    // --- Transactions -------------------------------------------------------------------------
+
+    fn begin_chat_transaction(&self, inner: &mut Inner, id: &str) -> Result<()> {
+        let target = self.transaction_path(id)?;
+        if let Err(error) = self.write_new_file(&target, "1\n") {
+            if error.code() == Some(io::ErrorKind::AlreadyExists) && inner.initialized {
+                // An orphan from an earlier failed begin: reconcile before the next operation.
+                inner.reconcile_needed = true;
+            }
+            return Err(error);
+        }
+        self.sync_directory_durably(inner, &self.dir)
+    }
+
+    fn clear_chat_transaction(&self, inner: &mut Inner, id: &str) -> Result<()> {
+        match fs::remove_file(self.transaction_path(id)?) {
+            Ok(()) => self.sync_directory_durably(inner, &self.dir),
+            Err(e) if is_not_found(&e) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn update_meta(&self, inner: &mut Inner, chat: &Object) -> Result<()> {
+        let mut index = self.load_index(inner)?;
+        let meta = meta_of(chat);
+        match index.iter().position(|e| as_str(e, "id") == as_str(chat, "id")) {
+            Some(i) => index[i] = meta,
+            None => index.push(meta),
+        }
+        self.write_index(inner, index)
+    }
+
+    fn write_chat_and_meta(
+        &self,
+        inner: &mut Inner,
+        chat: &mut Object,
+        before_rename: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        chat.insert("summaryRevision", new_chat_summary_revision(&*self.ids).into());
+        let id = as_str(chat, "id").unwrap_or_default().to_owned();
+        let result = (|| {
+            self.begin_chat_transaction(inner, &id)?;
+            self.write_chat(inner, chat, before_rename)?;
+            self.update_meta(inner, chat)?;
+            self.clear_chat_transaction(inner, &id)
+        })();
+        if result.is_err() {
+            // A marker may remain; reconcile it before the next operation.
+            inner.reconcile_needed = true;
+        }
+        result
+    }
+
+    fn reconcile_chat_transactions(&self, inner: &mut Inner) -> Result<()> {
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = transaction_id(&name) else { continue };
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            self.chat_path(id)?;
+            ids.push(id.to_owned());
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut index = self.load_index(inner)?;
+        let mut changed = false;
+        for id in &ids {
+            let chat = self.read_chat(inner, id, Policy::Exclusive)?;
+            let position = index.iter().position(|e| as_str(e, "id") == Some(id));
+            let Some(chat) = chat else {
+                if let Some(i) = position {
+                    index.remove(i);
+                    changed = true;
+                }
+                continue;
+            };
+            let next = meta_of(&chat);
+            match position {
+                None => {
+                    index.push(next);
+                    changed = true;
+                }
+                Some(i) if rows_json(&index[i..=i]) != rows_json(std::slice::from_ref(&next)) => {
+                    index[i] = next;
+                    changed = true;
+                }
+                Some(_) => {}
+            }
+        }
+        if changed {
+            self.write_index(inner, index)?;
+        }
+        for id in &ids {
+            self.clear_chat_transaction(inner, id)?;
+        }
+        Ok(())
+    }
+
+    fn remove_crash_left_stages(&self, inner: &mut Inner) -> Result<()> {
+        let mut removed = false;
+        for name in self.dir_names()? {
+            if !is_crash_left_stage(&name) {
+                continue;
+            }
+            let candidate = self.dir.join(&name);
+            match fs::symlink_metadata(&candidate) {
+                Ok(m) if m.is_file() => {
+                    fs::remove_file(&candidate)?;
+                    removed = true;
+                }
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if removed {
+            self.sync_directory_durably(inner, &self.dir)?;
+        }
+        Ok(())
+    }
+
+    /// `enterShared`: maintenance (startup cleanup, reconciliation, verification) before an
+    /// operation, plus detection of an `index.json` changed behind this process's back.
+    fn enter(&self, inner: &mut Inner, needs_index: bool) -> Result<()> {
+        if inner.memo.is_some() && needs_index && inner.initialized && !inner.reconcile_needed {
+            let stamp = self.current_index_stamp().unwrap_or_else(|_| Some("unreadable".into()));
+            if stamp != inner.memo_stamp {
+                inner.memo = None;
+                inner.memo_stamp = None;
+            }
+        }
+        let needed = !inner.initialized
+            || inner.reconcile_needed
+            || inner.pending_directory_sync.is_some()
+            || (needs_index && inner.memo.is_none());
+        if !needed {
+            return Ok(());
+        }
+        inner.exclusive = true;
+        let result = (|| {
+            self.retry_pending_directory_sync(inner)?;
+            if !inner.initialized {
+                self.remove_crash_left_stages(inner)?;
+            }
+            if !inner.initialized || inner.reconcile_needed {
+                self.reconcile_chat_transactions(inner)?;
+            }
+            inner.initialized = true;
+            inner.reconcile_needed = false;
+            if needs_index && inner.memo.is_none() {
+                self.read_index(inner, Policy::Exclusive)?;
+            }
+            Ok(())
+        })();
+        inner.exclusive = false;
+        result
+    }
+
+    /// Runs `operation` under the store lock, then tells index listeners about every committed
+    /// index write, outside the lock.
+    fn shared<T>(&self, needs_index: bool, operation: impl FnOnce(&mut Inner) -> Result<T>) -> Result<T> {
+        let (result, writes) = {
+            let mut inner = self.lock();
+            let result = self.enter(&mut inner, needs_index).and_then(|()| operation(&mut inner));
+            (result, std::mem::take(&mut inner.index_writes))
+        };
+        for _ in 0..writes {
+            self.notify_index();
+        }
+        result
+    }
+
+    fn notify_index(&self) {
+        let listeners: Vec<_> = self
+            .index_listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(_, f)| f.clone())
+            .collect();
+        for listener in listeners {
+            // Observers are best-effort signals; the durable write already succeeded.
+            catch_unwind(AssertUnwindSafe(|| listener())).ok();
+        }
+    }
+
+    fn notify_title(&self, chat_id: &str) {
+        let listeners: Vec<_> = self
+            .title_listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(_, f)| f.clone())
+            .collect();
+        for listener in listeners {
+            catch_unwind(AssertUnwindSafe(|| listener(chat_id))).ok();
+        }
+    }
+
+    /// Runs a title write and tells title listeners when the returned title differs.
+    fn with_title_notice(
+        &self,
+        id: &str,
+        write: impl FnOnce(&mut Option<String>) -> Result<Option<Object>>,
+    ) -> Result<Option<Object>> {
+        let mut before = None;
+        let chat = write(&mut before)?;
+        if let (Some(chat), Some(before)) = (&chat, &before)
+            && as_str(chat, "title") != Some(before.as_str())
+        {
+            self.notify_title(id);
+        }
+        Ok(chat)
+    }
+
+    // --- Public API ---------------------------------------------------------------------------
+
+    /// `onIndexChanged(listener)`.
+    pub fn on_index_changed(self: &Arc<Self>, listener: impl Fn() + Send + Sync + 'static) -> Subscription {
+        let key = self.next_listener.fetch_add(1, Ordering::SeqCst);
+        self.index_listeners.lock().unwrap_or_else(PoisonError::into_inner).push((key, Arc::new(listener)));
+        let store = Arc::downgrade(self);
+        Subscription {
+            remove: Some(Box::new(move || {
+                if let Some(store) = store.upgrade() {
+                    store.index_listeners.lock().unwrap_or_else(PoisonError::into_inner).retain(|(k, _)| *k != key);
+                }
+            })),
+        }
+    }
+
+    /// `onTitleChanged(listener)`.
+    pub fn on_title_changed(self: &Arc<Self>, listener: impl Fn(&str) + Send + Sync + 'static) -> Subscription {
+        let key = self.next_listener.fetch_add(1, Ordering::SeqCst);
+        self.title_listeners.lock().unwrap_or_else(PoisonError::into_inner).push((key, Arc::new(listener)));
+        let store = Arc::downgrade(self);
+        Subscription {
+            remove: Some(Box::new(move || {
+                if let Some(store) = store.upgrade() {
+                    store.title_listeners.lock().unwrap_or_else(PoisonError::into_inner).retain(|(k, _)| *k != key);
+                }
+            })),
+        }
+    }
+
+    /// `list(workspaceId?)`: the verified index, newest first.
+    pub fn list(&self, workspace_id: Option<&str>) -> Result<Vec<Object>> {
+        self.shared(true, |inner| {
+            let rows = self.load_index(inner)?.into_iter().map(|mut meta| {
+                if !meta.contains_key("workspaceId") {
+                    meta.insert("workspaceId", DEFAULT_WORKSPACE_ID.into());
+                }
+                meta
+            });
+            let filtered: Vec<Object> = match workspace_id.filter(|w| !w.is_empty()) {
+                Some(w) => rows.filter(|m| as_str(m, "workspaceId") == Some(w)).collect(),
+                None => rows.collect(),
+            };
+            Ok(sorted_newest_first(filtered))
+        })
+    }
+
+    /// `listRegular(workspaceId?)`: ordinary and Assistant chats only.
+    pub fn list_regular(&self, workspace_id: Option<&str>) -> Result<Vec<Object>> {
+        Ok(self
+            .list(workspace_id)?
+            .into_iter()
+            .filter(|c| matches!(chat_surface(c), "regular" | "assistant"))
+            .collect())
+    }
+
+    /// `listSummaryMetadata()`: transcript-free, skips reconciliation and payload binding.
+    pub fn list_summary_metadata(&self) -> Result<Vec<Object>> {
+        let (result, writes) = {
+            let mut inner = self.lock();
+            let result =
+                self.retry_pending_directory_sync(&mut inner).and_then(|()| self.read_summary_index(&mut inner));
+            (result, std::mem::take(&mut inner.index_writes))
+        };
+        for _ in 0..writes {
+            self.notify_index();
+        }
+        result
+    }
+
+    /// `quarantinedPayloadCount()`.
+    pub fn quarantined_payload_count(&self) -> Result<usize> {
+        Ok(self.dir_names()?.iter().filter(|n| is_quarantined_payload(n)).count())
+    }
+
+    /// `get(id)`: the chat with every stored image's bytes read back.
+    pub fn get(&self, id: &str) -> Result<Option<Object>> {
+        self.shared(false, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?;
+            if let Some(messages) = chat.as_mut().and_then(|c| c.get_mut("messages")).and_then(Value::as_array_mut) {
+                self.with_image_data(inner, messages);
+            }
+            Ok(chat)
+        })
+    }
+
+    /// `getWithImageReferences(id)`: the chat as stored.
+    pub fn get_with_image_references(&self, id: &str) -> Result<Option<Object>> {
+        self.shared(false, |inner| self.read_chat(inner, id, Policy::Owner))
+    }
+
+    /// `getMeta(id)`: one chat's index row, without reading its transcript.
+    pub fn get_meta(&self, id: &str) -> Result<Option<Object>> {
+        self.shared(true, |inner| {
+            Ok(self.load_index(inner)?.into_iter().find(|m| as_str(m, "id") == Some(id)).map(|mut meta| {
+                if !meta.contains_key("workspaceId") {
+                    meta.insert("workspaceId", DEFAULT_WORKSPACE_ID.into());
+                }
+                meta
+            }))
+        })
+    }
+
+    /// `readImage(sha256, size)`.
+    pub fn read_image(&self, sha256: &str, size: u64) -> Result<Option<Vec<u8>>> {
+        Ok(self.images.read(sha256, size)?)
+    }
+
+    fn install_new_chat(
+        &self,
+        inner: &mut Inner,
+        mut chat: Object,
+        assert_current: &dyn Fn() -> Result<()>,
+    ) -> Result<Object> {
+        let id = as_str(&chat, "id").unwrap_or_default().to_owned();
+        let Err(create_error) = self.write_chat_and_meta(inner, &mut chat, assert_current) else { return Ok(chat) };
+        let reconcile = || ChatStoreError::ReconciliationRequired { chat_id: id.clone() };
+        let installed = self.read_chat(inner, &id, Policy::Owner).map_err(|_| reconcile())?;
+        let Some(installed) = installed else {
+            self.clear_chat_transaction(inner, &id).map_err(|_| reconcile())?;
+            return Err(create_error);
+        };
+        self.update_meta(inner, &installed).map_err(|_| reconcile())?;
+        self.clear_chat_transaction(inner, &id).map_err(|_| reconcile())?;
+        Ok(installed)
+    }
+
+    /// `create(input)`.
+    pub fn create(&self, input: NewChat<'_>) -> Result<Object> {
+        let id = input.id.clone().unwrap_or_else(|| self.ids.uuid());
+        let no_fence = || Ok(());
+        let assert_current: &dyn Fn() -> Result<()> = match input.assert_current {
+            Some(f) => f,
+            None => &no_fence,
+        };
+        self.shared(true, |inner| {
+            assert_current()?;
+            let owner = match &input.owner {
+                None => None,
+                Some(raw) => match parse_chat_owner_v1(raw) {
+                    Some(owner) if input.bot_id.is_none() => Some(owner),
+                    _ => return Err(ChatStoreError::refused("Invalid chat owner.")),
+                },
+            };
+            let started_by = match &input.started_by {
+                None => None,
+                Some(raw) => match parse_chat_started_by_v1(raw) {
+                    Some(s) if input.bot_id.is_none() && owner.is_none() => Some(s),
+                    _ => return Err(ChatStoreError::refused("Invalid chat lineage.")),
+                },
+            };
+            let now = self.now();
+            let mut chat = Object::new();
+            chat.insert("id", id.clone().into());
+            let title = input.title.as_deref().map(trim).filter(|t| !t.is_empty()).unwrap_or(DEFAULT_CHAT_TITLE);
+            chat.insert("title", title.into());
+            chat.insert(
+                "workspaceId",
+                input.workspace_id.clone().unwrap_or_else(|| DEFAULT_WORKSPACE_ID.into()).into(),
+            );
+            if let Some(bot) = input.bot_id.clone().filter(|b| !b.is_empty()) {
+                chat.insert("botId", bot.into());
+            }
+            if let Some(owner) = owner {
+                chat.insert("owner", owner);
+            }
+            if let Some(started_by) = started_by {
+                chat.insert("startedBy", started_by);
+            }
+            if input.ephemeral {
+                chat.insert("ephemeral", true.into());
+            }
+            if let Some(provider) = self.resolve(input.provider_id.as_deref()) {
+                chat.insert("providerId", provider.into());
+            }
+            if let Some(model) = input.model.clone() {
+                chat.insert("model", model.into());
+            }
+            chat.insert("createdAt", now.into());
+            chat.insert("updatedAt", now.into());
+            chat.insert("messages", Value::Array(Vec::new()));
+            self.install_new_chat(inner, chat, assert_current)
+        })
+    }
+
+    /// `createWithFirstMessage(input)`: the first user message and its sidebar row as one
+    /// recoverable transaction; a replay of the same turn returns the existing chat.
+    pub fn create_with_first_message(&self, input: FirstMessageChat<'_>) -> Result<Object> {
+        self.shared(true, |inner| {
+            (input.assert_current)()?;
+            if let Some(existing) = self.read_chat(inner, &input.id, Policy::Pure)? {
+                let commit = existing.get("firstMessageCommit");
+                let same = commit.and_then(|c| c.get("turnId")).and_then(Value::as_str) == Some(input.turn_id.as_str())
+                    && commit.and_then(|c| c.get("fingerprint")).and_then(Value::as_str)
+                        == Some(input.fingerprint.as_str());
+                if !same {
+                    return Err(ChatStoreError::refused(
+                        "This draft identifier has already been used for a different message.",
+                    ));
+                }
+                return Ok(existing);
+            }
+            match fs::symlink_metadata(self.chat_path(&input.id)?) {
+                Ok(_) => {
+                    return Err(ChatStoreError::refused(
+                        "This draft identifier belongs to an unreadable existing chat.",
+                    ));
+                }
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+            if self.has_quarantined_payload(&input.id)? {
+                return Err(ChatStoreError::refused("This draft identifier belongs to an unreadable existing chat."));
+            }
+            let source = input.message.as_object().cloned().unwrap_or_default();
+            let has_attachments = source.get("attachments").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+            let attachments = safe_stored_attachments(source.get("attachments"));
+            let content = as_str(&source, "content").unwrap_or_default().to_owned();
+            if trim(&content).is_empty() && !has_attachments {
+                return Err(ChatStoreError::refused("Add a message or attachment before sending."));
+            }
+            let now = self.now();
+            let mut message = Object::new();
+            if let Some(id) = source.get("id") {
+                message.insert("id", id.clone());
+            }
+            message.insert("role", "user".into());
+            message.insert("content", content.into());
+            if let Some(model) = source.get("model").filter(|m| m.as_str().is_some()) {
+                message.insert("model", model.clone());
+            }
+            if let Some(attachments) = attachments {
+                message.insert("attachments", Value::Array(attachments));
+            }
+            if let Some(skill) = source.get("skill").and_then(parse_skill_provenance_v1) {
+                message
+                    .insert("skill", aiden_json::json!({ "version": 1, "name": skill.name, "source": skill.source }));
+            }
+            if as_str(&source, "inputSource") == Some("voice") {
+                message.insert("inputSource", "voice".into());
+            }
+            message.insert("createdAt", now.into());
+            let message = Value::Object(message);
+            let mut chat = Object::new();
+            chat.insert("id", input.id.clone().into());
+            chat.insert("workspaceId", input.workspace_id.clone().into());
+            if input.ephemeral {
+                chat.insert("ephemeral", true.into());
+            }
+            if let Some(provider) = self.resolve(input.provider_id.as_deref()) {
+                chat.insert("providerId", provider.into());
+            }
+            if let Some(model) = input.model.clone() {
+                chat.insert("model", model.into());
+            }
+            if let Some(level) = input
+                .thinking_level
+                .clone()
+                .filter(|l| input.model.as_deref().is_some_and(|m| !m.is_empty()) && is_generation_thinking_level(l))
+            {
+                chat.insert("thinkingLevel", level.into());
+            }
+            let title = input
+                .title
+                .as_deref()
+                .map(trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| derive_chat_title_seed(&message));
+            chat.insert("title", title.into());
+            chat.insert("createdAt", now.into());
+            chat.insert("updatedAt", now.into());
+            chat.insert("messages", Value::Array(vec![message]));
+            chat.insert(
+                "firstMessageCommit",
+                aiden_json::json!({ "turnId": input.turn_id.clone(), "fingerprint": input.fingerprint.clone() }),
+            );
+            self.install_new_chat(inner, chat, input.assert_current)
+        })
+    }
+
+    /// `appendMessage(id, message, meta)`.
+    pub fn append_message(&self, id: &str, message: &Value, meta: AppendMeta<'_>) -> Result<Object> {
+        if let Some(Some(level)) = &meta.thinking_level
+            && !is_generation_thinking_level(level)
+        {
+            return Err(ChatStoreError::refused("Invalid thinking level."));
+        }
+        let chat = self.with_title_notice(id, |before| {
+            self.shared(true, |inner| {
+                let mut chat =
+                    self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+                *before = as_str(&chat, "title").map(str::to_owned);
+                if meta.reject_feature_owned && chat.contains_key("owner") {
+                    return Err(ChatStoreError::refused(
+                        "This conversation belongs to another Aiden feature and cannot be written from chat.",
+                    ));
+                }
+                if meta.is_current.is_some_and(|f| !f()) {
+                    return Err(ChatStoreError::refused("The renderer document is no longer active."));
+                }
+                if let Some(expected) = &meta.expected_workspace_id
+                    && as_str(&chat, "workspaceId").unwrap_or(DEFAULT_WORKSPACE_ID) != expected
+                {
+                    return Err(ChatStoreError::refused(
+                        "The chat workspace changed before the message could be saved.",
+                    ));
+                }
+                let source = message.as_object().cloned().unwrap_or_default();
+                let role = as_str(&source, "role").unwrap_or_default().to_owned();
+                if role == "user" && fork_summary_holds_send(chat.get("forkedFrom")) {
+                    return Err(ChatStoreError::refused(FORK_SUMMARY_HOLD_MESSAGE));
+                }
+                let full = self.full_message(&source);
+                let first_user = role == "user"
+                    && !messages_of(&chat).iter().any(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+                if let Some(messages) = chat.get_mut("messages").and_then(Value::as_array_mut) {
+                    messages.push(full.clone());
+                }
+                chat.insert("updatedAt", self.now().into());
+                let provider_changes = meta
+                    .provider_id
+                    .as_deref()
+                    .is_some_and(|p| !p.is_empty() && Some(p) != as_str(&chat, "providerId"));
+                let model_changes =
+                    meta.model.as_deref().is_some_and(|m| !m.is_empty() && Some(m) != as_str(&chat, "model"));
+                if provider_changes || model_changes {
+                    // A chat's own effort belongs to the model it was chosen for.
+                    chat.remove("thinkingLevel");
+                }
+                if let Some(p) = meta.provider_id.clone().filter(|p| !p.is_empty()) {
+                    chat.insert("providerId", p.into());
+                }
+                if let Some(m) = meta.model.clone().filter(|m| !m.is_empty()) {
+                    chat.insert("model", m.into());
+                }
+                if let Some(level) = &meta.thinking_level
+                    && !chat.contains_key("botId")
+                    && as_str(&chat, "providerId").is_some_and(|p| !p.is_empty())
+                    && as_str(&chat, "model").is_some_and(|m| !m.is_empty())
+                {
+                    match level {
+                        Some(level) => {
+                            chat.insert("thinkingLevel", level.clone().into());
+                        }
+                        None => {
+                            chat.remove("thinkingLevel");
+                        }
+                    }
+                }
+                if meta.auto_title && first_user && is_default_chat_title(as_str(&chat, "title").unwrap_or_default()) {
+                    chat.insert("title", derive_chat_title_seed(&full).into());
+                }
+                let fence = || {
+                    if meta.is_current.is_some_and(|f| !f()) {
+                        return Err(ChatStoreError::refused("The renderer document is no longer active."));
+                    }
+                    Ok(())
+                };
+                self.write_chat_and_meta(inner, &mut chat, &fence)?;
+                Ok(Some(chat))
+            })
+        })?;
+        chat.ok_or_else(|| ChatStoreError::not_found(id))
+    }
+
+    /// The stored shape of an appended message: TS `appendMessage`'s `full`, rebuilt from the
+    /// known fields only (see [`crate::message_fields`]).
+    fn full_message(&self, source: &Object) -> Value {
+        let mut full = Object::new();
+        let id = source.get("id").filter(|v| v.as_str().is_some()).cloned().unwrap_or_else(|| self.ids.uuid().into());
+        full.insert("id", id);
+        for key in ["role", "content"] {
+            if let Some(v) = source.get(key) {
+                full.insert(key, v.clone());
+            }
+        }
+        if let Some(model) = source.get("model").filter(|m| m.as_str().is_some()) {
+            full.insert("model", model.clone());
+        }
+        insert_stored_message_fields(&mut full, source);
+        let created_at = source.get("createdAt").filter(|v| v.as_f64().is_some()).cloned();
+        full.insert("createdAt", created_at.unwrap_or_else(|| self.now().into()));
+        Value::Object(full)
+    }
+
+    fn update_stored_chat(
+        &self,
+        id: &str,
+        assert_current: &dyn Fn(&Object) -> Result<()>,
+        mutate: impl FnOnce(&mut Object) -> bool,
+    ) -> Result<Object> {
+        self.shared(true, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+            assert_current(&chat)?;
+            if !mutate(&mut chat) {
+                return Ok(chat);
+            }
+            chat.insert("updatedAt", self.now().into());
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(chat)
+        })
+    }
+
+    /// `rename(id, title, assertCurrent?)`: a blank title keeps the current one.
+    pub fn rename(&self, id: &str, title: &str, assert_current: Option<ChatFence<'_>>) -> Result<Object> {
+        let fence = assert_current.unwrap_or(&|_| Ok(()));
+        let chat = self.with_title_notice(id, |before| {
+            self.update_stored_chat(id, fence, |chat| {
+                let current = as_str(chat, "title").unwrap_or_default().to_owned();
+                *before = Some(current.clone());
+                let next = trim(title);
+                chat.insert("title", if next.is_empty() { current } else { next.to_owned() }.into());
+                true
+            })
+            .map(Some)
+        })?;
+        chat.ok_or_else(|| ChatStoreError::not_found(id))
+    }
+
+    fn replace_title_if(
+        &self,
+        id: &str,
+        title: &str,
+        can_replace: impl FnOnce(&Object) -> bool,
+    ) -> Result<Option<Object>> {
+        self.with_title_notice(id, |before| {
+            self.shared(true, |inner| {
+                let Some(mut chat) = self.read_chat(inner, id, Policy::Owner)? else { return Ok(None) };
+                if !can_replace(&chat) {
+                    return Ok(None);
+                }
+                let next = trim(title);
+                let current = as_str(&chat, "title").unwrap_or_default().to_owned();
+                if next.is_empty() || next == current {
+                    return Ok(None);
+                }
+                *before = Some(current);
+                chat.insert("title", next.into());
+                chat.insert("updatedAt", self.now().into());
+                self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+                Ok(Some(chat))
+            })
+        })
+    }
+
+    /// `replaceTitleIfUnchanged(id, expectedTitle, title)`.
+    pub fn replace_title_if_unchanged(&self, id: &str, expected: &str, title: &str) -> Result<Option<Object>> {
+        self.replace_title_if(id, title, |chat| as_str(chat, "title") == Some(expected))
+    }
+
+    /// `replaceAutoTitle(id, expectedSeed, title)`: replace only the untouched seed.
+    pub fn replace_auto_title(&self, id: &str, expected_seed: &str, title: &str) -> Result<Option<Object>> {
+        self.replace_title_if(id, title, |chat| {
+            can_replace_generated_chat_title(as_str(chat, "title").unwrap_or_default(), expected_seed)
+        })
+    }
+
+    /// `setChatModelSelection(id, providerId, model, assertCurrent?, thinkingLevel?)`.
+    /// `thinking_level`: `None` keeps the level while the model stays, `Some(None)` clears it.
+    pub fn set_chat_model_selection(
+        &self,
+        id: &str,
+        provider_id: &str,
+        model: &str,
+        assert_current: Option<ChatFence<'_>>,
+        thinking_level: Option<Option<&str>>,
+    ) -> Result<Object> {
+        self.shared(true, |inner| {
+            let mut chat = self.read_chat(inner, id, Policy::Owner)?.ok_or_else(|| ChatStoreError::not_found(id))?;
+            if let Some(fence) = assert_current {
+                fence(&chat)?;
+            }
+            if chat.contains_key("botId") {
+                return Err(ChatStoreError::refused("A Bot chat's model changes in the Bot's settings."));
+            }
+            let provider = self.resolve(Some(provider_id)).filter(|p| !p.is_empty());
+            let Some(provider) = provider.filter(|_| !trim(model).is_empty()) else {
+                return Err(ChatStoreError::refused("A chat model selection requires a provider and model."));
+            };
+            if let Some(Some(level)) = thinking_level
+                && !is_generation_thinking_level(level)
+            {
+                return Err(ChatStoreError::refused("Invalid thinking level."));
+            }
+            let same_model =
+                as_str(&chat, "providerId") == Some(provider.as_str()) && as_str(&chat, "model") == Some(model);
+            let next_level = match thinking_level {
+                None if same_model => as_str(&chat, "thinkingLevel").map(str::to_owned),
+                None => None,
+                Some(level) => level.map(str::to_owned),
+            };
+            if same_model && as_str(&chat, "thinkingLevel").map(str::to_owned) == next_level {
+                return Ok(chat);
+            }
+            chat.insert("providerId", provider.into());
+            chat.insert("model", model.into());
+            match next_level.filter(|l| !l.is_empty()) {
+                Some(level) => {
+                    chat.insert("thinkingLevel", level.into());
+                }
+                None => {
+                    chat.remove("thinkingLevel");
+                }
+            }
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(chat)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_names_match_only_the_ts_patterns() {
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        assert!(is_crash_left_stage(&format!(".index.json.{uuid}.index-write.tmp")));
+        assert!(is_crash_left_stage(&format!(".index.json.{uuid}.chat-delete.tmp")));
+        assert!(is_crash_left_stage(&format!(".chat-1.json.{uuid}.chat-write.tmp")));
+        assert!(!is_crash_left_stage(&format!(".chat-1.json.{uuid}.corrupt")));
+        assert!(is_quarantined_payload(&format!(".chat-1.json.{uuid}.corrupt")));
+        assert!(!is_crash_left_stage(".index.json.not-a-uuid.index-write.tmp"));
+        assert_eq!(transaction_id(".chat-transaction.abc.pending"), Some("abc"));
+        assert_eq!(transaction_id(".chat-transaction..pending"), None);
+    }
+}

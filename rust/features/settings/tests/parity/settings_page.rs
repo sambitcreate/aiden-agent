@@ -1,0 +1,108 @@
+//! port-of: renderer/components/settings/settings-page.test.tsx
+
+use std::rc::Rc;
+
+use aiden_feature_settings::Look;
+use aiden_feature_settings::SelectSection;
+use aiden_feature_settings::shell::{PANEL_KEY, page_tabs};
+use aiden_rune_test::Harness;
+use aiden_settings_core::section::{available_settings_pages, page_for};
+use aiden_settings_core::{SettingsCapabilities, SettingsPage, SettingsSection};
+use rune::{Cx, El, Tx, col, text};
+
+use crate::{a11y_node, states, texts};
+
+struct State {
+    page: Option<SettingsPage>,
+    section: SettingsSection,
+    selected: Vec<SettingsSection>,
+}
+
+fn view(s: &State, _: &mut Cx<State>) -> El {
+    let look = Look::fallback(false);
+    let page = s.page.clone().unwrap_or_else(|| SettingsPage::from(page_for(s.section)));
+    let select: SelectSection<State> = Rc::new(|s: &mut State, next, _tx: &mut Tx| {
+        s.selected.push(next);
+        s.section = next;
+    });
+    let body = text(format!("Content for {}", s.section.id())).key("content");
+    col().w_full().padding(24.0).child(page_tabs(&page, s.section, body, select, &look))
+}
+
+fn mount(initial: SettingsSection) -> Harness<State> {
+    Harness::mount(State { page: None, section: initial, selected: Vec::new() }, view, (900.0, 400.0), false)
+}
+
+/// The keys a node's `aria-controls` names.
+fn controls(h: &Harness<State>, key: &str) -> Vec<String> {
+    a11y_node(h, key)
+        .and_then(|n| n.get("controls").and_then(serde_json::Value::as_array).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.rsplit('/').next().unwrap_or(s).to_owned()))
+        .collect()
+}
+
+fn tab_names(h: &Harness<State>) -> Vec<String> {
+    h.all_by_role("tab").iter().map(|n| n.name().unwrap_or_default().to_owned()).collect()
+}
+
+/// ts: a merged page names its tablist and links the selected tab to the panel
+#[test]
+fn a_merged_page_names_its_tablist_and_links_the_selected_tab_to_the_panel() {
+    let h = mount(SettingsSection::PeerHosts);
+    assert!(h.by_role("tablist", "Connections").is_some());
+    assert_eq!(tab_names(&h), ["Control this device", "Control other devices", "Apps using Aiden", "Telegram"]);
+    let tabs = h.all_by_role("tab");
+    let selected: Vec<_> = tabs.iter().filter(|t| states(&h, t.key()).iter().any(|s| s == "selected")).collect();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].name(), Some("Control other devices"));
+    let panel = h.by_role("tabpanel", "Control other devices").expect("panel named by its tab");
+    assert!(panel.key().ends_with(PANEL_KEY));
+    assert_eq!(controls(&h, selected[0].key()), [panel.key().rsplit('/').next().unwrap_or_default()]);
+    // Only the selected panel exists, so no other tab may point at one.
+    for tab in tabs.iter().filter(|t| t.key() != selected[0].key()) {
+        assert!(controls(&h, tab.key()).is_empty());
+    }
+    assert!(texts(&h).iter().any(|t| t == "Content for peerHosts"));
+}
+
+/// ts: clicking a tab selects its section and shows only that panel
+#[test]
+fn clicking_a_tab_selects_its_section_and_shows_only_that_panel() {
+    let mut h = mount(SettingsSection::Voice);
+    let tab = h.by_role("tab", "Text to Speech").expect("tts tab");
+    h.click_node(&tab);
+    h.settle();
+    assert_eq!(h.state().selected, [SettingsSection::Tts]);
+    assert_eq!(h.all_by_role("tabpanel").len(), 1);
+    assert!(texts(&h).iter().any(|t| t == "Content for tts"));
+}
+
+/// ts: a merged page left with one tab on this host drops the strip and takes the tab's name
+#[test]
+fn a_merged_page_left_with_one_tab_on_this_host_drops_the_strip_and_takes_the_tabs_name() {
+    let caps = SettingsCapabilities::electron(true, true, false, true, true);
+    let page = available_settings_pages(&caps)
+        .into_iter()
+        .find(|p| p.id == page_for(SettingsSection::ComputerUse).id)
+        .expect("Computer Use page");
+    assert_eq!(page.title, "Computer Use");
+    let h = Harness::mount(
+        State { page: Some(page), section: SettingsSection::ComputerUse, selected: Vec::new() },
+        view,
+        (900.0, 400.0),
+        false,
+    );
+    assert!(h.all_by_role("tablist").is_empty());
+    assert!(texts(&h).iter().any(|t| t == "Content for computerUse"));
+}
+
+/// ts: a page with one tab shows its content with no tab strip
+#[test]
+fn a_page_with_one_tab_shows_its_content_with_no_tab_strip() {
+    let h = mount(SettingsSection::Memory);
+    assert!(h.all_by_role("tablist").is_empty());
+    assert!(h.all_by_role("tabpanel").is_empty());
+    assert!(texts(&h).iter().any(|t| t == "Content for memory"));
+}

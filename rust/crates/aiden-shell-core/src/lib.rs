@@ -1,0 +1,28 @@
+//! Shell state machines: routes, guarded history, window state, lifecycle and close flow,
+//! startup gate, focus regions, split view, the sidebar model, drafts and the external-link
+//! policy.
+//!
+//! Tier 3 headless crate (docs/plans/rust-rune-port-plan.md, section 2.2; area spec
+//! docs/plans/rust-rune-port/shell.md). Every machine is explicit data plus a `step` (or
+//! methods) with an injected clock; nothing here opens a window, reads the environment or
+//! touches the network.
+
+#![forbid(unsafe_code)]
+
+pub mod app_navigation;
+pub mod capabilities;
+pub mod chrome;
+pub mod drafts;
+pub mod focus;
+pub mod history;
+pub mod lifecycle;
+pub mod links;
+pub mod readiness;
+pub mod route;
+pub mod sidebar;
+pub mod split;
+pub mod startup_gate;
+pub mod storage;
+pub mod title_reveal;
+pub mod window_controls;
+pub mod window_state;

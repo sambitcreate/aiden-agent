@@ -1,0 +1,111 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/remote-foundation/crypto-vectors.mjs",
+    "tsCommit": "bdb4b26c6",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures remote-foundation`."
+  },
+  "manual": [
+    {
+      "seed": 1,
+      "randomCalls": [
+        "01282f16dd840b72b9e0e7ce953cc32a71989f864df47be22950573e05ac339a",
+        "e1080ff6bd64eb5299c0c7ae75",
+        "1ca30a51787f662dd45bc20930371ee58c137ac1e8efd69d",
+        "44cb3279a0a78e55fc83ea31585f460d",
+        "b43ba2e91017fec56cf35aa1"
+      ],
+      "manualCode": "W440-ZXNX-CKNN-56E0-RYQ7",
+      "sessionId": "pairing_HKMKUXh_Zi3UW8IJMDce5YwTesHo79ad",
+      "payload": "{\"kind\":\"aiden-pairing-v1\",\"bootstrap\":{\"protocolVersion\":1,\"instanceId\":\"instance_fixture_01\",\"endpoint\":\"https://aiden-fixture.example.test/api/aiden/v1\",\"serverSpkiSha256\":\"sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\",\"secret\":\"ASgvFt2EC3K54OfOlTzDKnGYn4ZN9HviKVBXPgWsM5o\",\"expiresAt\":\"2026-08-21T17:05:00.000Z\"},\"trust\":{\"mode\":\"system\"}}",
+      "bootstrap": {
+        "kind": "aiden-manual-pairing-v1",
+        "protocolVersion": 1,
+        "sessionId": "pairing_HKMKUXh_Zi3UW8IJMDce5YwTesHo79ad",
+        "expiresAt": "2026-08-21T17:05:00.000Z",
+        "salt": "RMsyeaCnjlX8g-oxWF9GDQ",
+        "nonce": "tDui6RAX_sVs81qh",
+        "ciphertext": "bQlhoxUW_oDDVNMn5DfMeuZF1F3xi_ho0WqGkGqMefMIwA_H0RdihPGUoFT3zzlxQlH7th3Hb17E3FtiSjCAmDwW8plfNvfAuQZZMGx1gMbdkMssps30j9xWTu9VJR6Sgs6EEUz02kW7GHrmZQMiP0X5_p-QqxD2CSRyDit0vWNK1ntiYhpJBAHPlrd--9qUK3EeiMt5jDt4J5H2E0l7jmoc-itMuQWtP0gU00vsdH5MT55MkH7vzgoxda-cWMn34MTh9V9mIjeCbbYw62tym_lQDTBl2SGQyR3NHbRa3j2h1lkS1slINPVKK9u-JMDXPw7qwSfRsiHvY-odDjUXnf8obzb6ecA1lWNC8bbByz51LBPAepGuEY0skKTvHr-NzlD3prCrOOGNWOZamQvjWYjI4kRZiOoVPvMhxsw3m03ZEDio3nSDfeqrMxFbWdKld4NuImXfT992fXy2uAg",
+        "tag": "SIKZHJvNR3Bwe4u5Oio83g"
+      }
+    },
+    {
+      "seed": 4242,
+      "randomCalls": [
+        "92d90007eeb55ce34a91b8bfa66d149b024970775e25cc53ba01282f16dd840b",
+        "72b9e0e7ce953cc32a71989f86",
+        "4df47be22950573e05ac339ae1080ff6bd64eb5299c0c7ae",
+        "751ca30a51787f662dd45bc20930371e",
+        "e58c137ac1e8efd69d44cb32"
+      ],
+      "manualCode": "EAWY-1SYE-JMYC-6AKH-K2FR",
+      "sessionId": "pairing_TfR74ilQVz4FrDOa4QgP9r1k61KZwMeu",
+      "payload": "{\"kind\":\"aiden-pairing-v1\",\"bootstrap\":{\"protocolVersion\":1,\"instanceId\":\"instance_fixture_01\",\"endpoint\":\"https://aiden-fixture.example.test/api/aiden/v1\",\"serverSpkiSha256\":\"sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\",\"secret\":\"ktkAB-61XONKkbi_pm0UmwJJcHdeJcxTugEoLxbdhAs\",\"expiresAt\":\"2026-08-21T17:05:00.000Z\"},\"trust\":{\"mode\":\"system\"}}",
+      "bootstrap": {
+        "kind": "aiden-manual-pairing-v1",
+        "protocolVersion": 1,
+        "sessionId": "pairing_TfR74ilQVz4FrDOa4QgP9r1k61KZwMeu",
+        "expiresAt": "2026-08-21T17:05:00.000Z",
+        "salt": "dRyjClF4f2Yt1FvCCTA3Hg",
+        "nonce": "5YwTesHo79adRMsy",
+        "ciphertext": "28Z7Po6ph-ZofUpEPNCO4-B-BMGEmgxxxANhBCDdRuZveR9CjNBGtXpjtKwfjmNCx50WqwqP0QQQbt2IzIaXaMcX33nG-dIe-WTW_XLOPETSne3nehh-rDEGgui7B6OMH3PX-kyBOpbgzxuSFsN2gwMeA4-75wq0zVpQuV1eTE1ndRRBuyJItC3BBy56zvCXY0pa8-Br0srdUgpz2aceS6RC2NV5NsxyWFIKjTEkB11Qo8WjSTlLhR_m4_5DGNc8hVHnUPlq6b_K6UcrYujCsKZ3a7SQ8anc861R3EC-rusmOH7bjQn_HMReSpIB7d1G7KMTQpamNIHiYPkuVVWBZTdvdjNcTQlFjI2mzQ8_Mr0oCXj_pAXDjMmJUoLSRGUjmj8UZFKeAz1hUDLESKo9SZfjyrBJXHQSdhdDoSBSnPVAWP13WA52GtgG-jfhwEoPyyK3zg81d488Fx4GakA",
+        "tag": "nbphbocVcQDrtbmdW6NShg"
+      }
+    },
+    {
+      "seed": 65535,
+      "randomCalls": [
+        "ffe6ad54db4289b0b79e650c93fa41686f561dc44bb2f920270ed57c036ab1d8",
+        "dfc68d34bb226990977e45ec73",
+        "da21484f36fda42b92d90007eeb55ce34a91b8bfa66d149b",
+        "024970775e25cc53ba01282f16dd840b",
+        "72b9e0e7ce953cc32a71989f"
+      ],
+      "manualCode": "VZ38-TD5V-49MS-15VY-8QP7",
+      "sessionId": "pairing_2iFITzb9pCuS2QAH7rVc40qRuL-mbRSb",
+      "payload": "{\"kind\":\"aiden-pairing-v1\",\"bootstrap\":{\"protocolVersion\":1,\"instanceId\":\"instance_fixture_01\",\"endpoint\":\"https://aiden-fixture.example.test/api/aiden/v1\",\"serverSpkiSha256\":\"sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\",\"secret\":\"_-atVNtCibC3nmUMk_pBaG9WHcRLsvkgJw7VfANqsdg\",\"expiresAt\":\"2026-08-21T17:05:00.000Z\"},\"trust\":{\"mode\":\"system\"}}",
+      "bootstrap": {
+        "kind": "aiden-manual-pairing-v1",
+        "protocolVersion": 1,
+        "sessionId": "pairing_2iFITzb9pCuS2QAH7rVc40qRuL-mbRSb",
+        "expiresAt": "2026-08-21T17:05:00.000Z",
+        "salt": "Aklwd14lzFO6ASgvFt2ECw",
+        "nonce": "crng586VPMMqcZif",
+        "ciphertext": "mqrOWJeorME-n7SI8Vu-RDtOfYRMQwh46wiqCM7UqQ97yDPTREbQ7zG4J0HQllLrrcQw1TgWc4CXjB91jc_KraisAWqiWqENxAkwopVNNay1r5BBnZquU_m29O172OM8o5Ra28BvhODiTSWLm9aFm7NR8VXk9pGsaTQOUnpFws2-GYvbIPgGzHT_x8NNXRMsWDPEOjF2GLJDt9k9CmQ6aUYGu4YFvD78R2Ngt42K2abNjIOxecV7-FLfCkYAkHxzp8sDWHct6-mmGZGEwPM0aevrE2KErsAlxunw54ZpxSnKSIQADeL8_a4dXZTFdFfOwBH9H9QDWRx98t4kI-4UzRgitvspq8HjQcc-ZCY4jrXh5aWVsCZoolCuWgmDxtOa9IYWIMwXa1IMVgspkPB-dX7uE21kQWQh1lLV-YD2A9Uluy_khHhqcD8whs8kep0SyEhHb1afzT9q2tfnR-A",
+        "tag": "YdFIp6bUpXgM4uUbMVLePA"
+      }
+    }
+  ],
+  "credentials": [
+    {
+      "credential": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "saltBase64Url": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+      "lookupDigest": "QS3EbMnjyybyn3wUFcVWNJr2KQTF0VsKLYz9xc-iKzQ",
+      "credentialDigest": "kGBPjy5RapYaJQHYCdY6uIBQtk-uTMQnyQ4zHg_4Ur8"
+    },
+    {
+      "credential": "credential-with-unicode-é",
+      "saltBase64Url": "ABEiM0RVZneImaq7zN3u_wARIjNEVWZ3iJmqu8zd7v8",
+      "lookupDigest": "J-i-9jV1nZDfOjHUqAoFxPocs6O0C1KzeK1sZeY-QvU",
+      "credentialDigest": "aEB7GwD8fSy9kdZGCzfnlvcWoXtqEAxGqV2yPjavX30"
+    }
+  ],
+  "formatted": [
+    [
+      "0123456789ABCDEFGHJK",
+      "0123-4567-89AB-CDEF-GHJK"
+    ],
+    [
+      "ABCD",
+      "ABCD"
+    ],
+    [
+      "ABCDE",
+      "ABCD-E"
+    ],
+    [
+      "",
+      ""
+    ]
+  ]
+}

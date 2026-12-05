@@ -1,0 +1,28 @@
+[package]
+name = "aiden-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Public-only resolver, fetch transport, page text and the web search core with the default Exa route."
+
+[dependencies]
+aiden-json.workspace = true
+aiden-net-trust.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+ureq.workspace = true
+url.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+flate2.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

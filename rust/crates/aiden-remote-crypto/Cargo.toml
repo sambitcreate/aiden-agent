@@ -1,0 +1,28 @@
+[package]
+name = "aiden-remote-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "HKDF, AES-256-GCM, X25519, the manual pairing envelope, setup code, SPKI digest, scrypt credential digests and constant-time compare."
+
+[dependencies]
+hkdf.workspace = true
+sha2.workspace = true
+aes-gcm.workspace = true
+x25519-dalek.workspace = true
+scrypt.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

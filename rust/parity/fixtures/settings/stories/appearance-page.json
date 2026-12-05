@@ -1,0 +1,7 @@
+{
+  "channels": {
+    "settings:get": {},
+    "bots:list": [],
+    "browser:link-preference": "ask"
+  }
+}

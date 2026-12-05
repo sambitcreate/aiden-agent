@@ -1,0 +1,75 @@
+[
+  {
+    "role": "text",
+    "name": "DataTable, Disclosure"
+  },
+  {
+    "role": "table",
+    "name": "Models"
+  },
+  {
+    "role": "row"
+  },
+  {
+    "role": "columnheader",
+    "name": "Model"
+  },
+  {
+    "role": "text",
+    "name": "Model"
+  },
+  {
+    "role": "columnheader",
+    "name": "Tokens"
+  },
+  {
+    "role": "text",
+    "name": "Tokens"
+  },
+  {
+    "role": "row"
+  },
+  {
+    "role": "cell",
+    "name": "Fast"
+  },
+  {
+    "role": "text",
+    "name": "Fast"
+  },
+  {
+    "role": "cell",
+    "name": "1,204"
+  },
+  {
+    "role": "text",
+    "name": "1,204"
+  },
+  {
+    "role": "row"
+  },
+  {
+    "role": "cell",
+    "name": "Deep"
+  },
+  {
+    "role": "text",
+    "name": "Deep"
+  },
+  {
+    "role": "cell",
+    "name": "88,310"
+  },
+  {
+    "role": "text",
+    "name": "88,310"
+  },
+  {
+    "role": "button",
+    "name": "Show details"
+  },
+  {
+    "role": "text",
+    "name": "Show details"
+  }
+]

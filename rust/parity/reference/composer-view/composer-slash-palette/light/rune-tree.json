@@ -1,0 +1,172 @@
+[
+  {
+    "role": "region",
+    "name": "Approval needed"
+  },
+  {
+    "role": "text",
+    "name": "Approval card"
+  },
+  {
+    "role": "textbox",
+    "name": "Message",
+    "focused": true
+  },
+  {
+    "role": "button",
+    "name": "Attach files or images"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Thinking"
+  },
+  {
+    "role": "text",
+    "name": "Medium"
+  },
+  {
+    "role": "button",
+    "name": "Choose model"
+  },
+  {
+    "role": "text",
+    "name": "GPT-5"
+  },
+  {
+    "role": "button",
+    "name": "Send message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "listbox",
+    "name": "Slash commands"
+  },
+  {
+    "role": "option",
+    "name": "/compact Compact chat",
+    "states": [
+      "selected"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Compact chat"
+  },
+  {
+    "role": "text",
+    "name": "Compact this chat using the engine selected in Settings."
+  },
+  {
+    "role": "option",
+    "name": "/copy Copy latest response"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Copy latest response"
+  },
+  {
+    "role": "text",
+    "name": "Copy the latest assistant response."
+  },
+  {
+    "role": "option",
+    "name": "/delete Delete chat"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Delete chat"
+  },
+  {
+    "role": "text",
+    "name": "Delete this chat after you confirm."
+  },
+  {
+    "role": "option",
+    "name": "/hotkeys Keyboard shortcuts"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "text",
+    "name": "Review and customize keyboard shortcuts."
+  },
+  {
+    "role": "option",
+    "name": "/model Choose model"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Choose model"
+  },
+  {
+    "role": "text",
+    "name": "Open the current model selector."
+  },
+  {
+    "role": "option",
+    "name": "/name Rename chat"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Rename chat"
+  },
+  {
+    "role": "text",
+    "name": "Rename the current chat."
+  },
+  {
+    "role": "option",
+    "name": "/new New chat"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "New chat"
+  },
+  {
+    "role": "text",
+    "name": "Start a new chat in this workspace."
+  },
+  {
+    "role": "option",
+    "name": "/settings Open Settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Open Settings"
+  },
+  {
+    "role": "text",
+    "name": "Open Aiden settings."
+  }
+]

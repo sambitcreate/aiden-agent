@@ -1,0 +1,638 @@
+[
+  {
+    "ts": "renderer/components/agent-approval-card.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/approvals/tests/parity/agent_approval_card.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "each kind of agent approval names its action the way Aiden's own cards do",
+        "reason": "ACP agent approvals (generation host agent cards) are not ported; the shared heading rule is",
+        "milestone": "later"
+      },
+      {
+        "title": "a delete approval says it deletes, in the summary too",
+        "reason": "ACP agent approvals (generation host agent cards) are not ported; the shared heading rule is",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "039f3809c5c93e2f327a61ffe22157343af0e172d20e4a158dafa24fc26a4a39"
+    }
+  },
+  {
+    "ts": "renderer/components/ask-user-question-composer-keys.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/ask_user_question_composer_keys.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "Enter that confirms an IME composition leaves the custom answer unsent",
+        "reason": "the Rune harness cannot script an IME composition yet; the ask-user-question composer lands fully in v0.2",
+        "milestone": "v0.2"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "5482718c0953a2cdb8e568ee56552f3463e9636ef6601fa92eed1f1c1ba52977"
+    }
+  },
+  {
+    "ts": "renderer/components/ask-user-question-composer.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/ask_user_question_composer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c14bfefd99e1b5016c3a72d7c6068684825cc0007f5f12508ba50f37e2877fa3"
+    }
+  },
+  {
+    "ts": "renderer/components/ask-user-question-expiry-notice.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/ask_user_question_expiry_notice.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "be3c78b33beba705c4dacfcad449464f27c59d14e6c622812ab6bafec5a88eed"
+    }
+  },
+  {
+    "ts": "renderer/components/chat-approval-card.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/approvals/tests/parity/chat_approval_card.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a subagent's web search reaches the owner as a plain card with its whole request",
+        "reason": "subagent and helper approvals arrive with subagents (v0.4)",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "a Bot's card names the Bot, keeps its own Always, and notes how often it was allowed",
+        "reason": "Bot approvals arrive with Bots (v0.5)",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "a helper's card is named for the helper and takes focus itself, so moving to it answers nothing",
+        "reason": "subagent and helper approvals arrive with subagents (v0.4)",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "a card that may only be allowed on another device shows its request and only Deny",
+        "reason": "allowing on another device needs paired peers (v0.4)",
+        "milestone": "v0.4"
+      },
+      {
+        "title": "a scheduled task reads as the task itself: its question, cadence, next run, where it runs and what it is told",
+        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "where a task runs follows its scope: connectors by name and id, the whole computer, or no project",
+        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a next run is named only while the task will run on its own, and scheduling off or paused says why",
+        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "pausing and resuming describe the task as it will be once approved",
+        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a tall schedule review scrolls as one labelled region with the notes outside it",
+        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a script task shows the exact script it will run and no model",
+        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "an automation change keeps its own question and the same review",
+        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "while Aiden Live is on an approval, the card says whether to speak or tap",
+        "reason": "Aiden Live arrives in v0.5",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "a proposed hook shows where and when it runs and its whole command, and is a held change: Apply once or Dismiss",
+        "reason": "hook proposals arrive with hooks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a proposed hook shows a matcher only for events that filter on it",
+        "reason": "hook proposals arrive with hooks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a hook change shows the current command beside the new one",
+        "reason": "hook proposals arrive with hooks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a background hook says so, and a change to a long-running background hook still shows its card",
+        "reason": "hook proposals arrive with hooks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a proposed repo hook names the script files its approval covers, and warns when it can't follow them all",
+        "reason": "hook proposals arrive with hooks (v0.3)",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a malformed hook proposal is blocked instead of shown",
+        "reason": "hook proposals arrive with hooks (v0.3)",
+        "milestone": "v0.3"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "12a738e80675e3e20767cb24e142c8de86d82c1536b4e2256cae40d2ce76b633"
+    }
+  },
+  {
+    "ts": "renderer/components/composer-attachments-mounted.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/features/composer/tests/parity/composer_attachments_mounted.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "mounted established Composer blocks attachment intake until failed send restores its payload",
+        "reason": "owed to v0.1 and not built yet: the attachment intake fence (no new intake until a failed send restores its payload) guards the v0.1 composer's attachments",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "mounted Composer for a remote chat offers no local attachment or workspace surface and sends plain text",
+        "reason": "remote chats (Aiden Remote hosts) are not in the v0.1 composer",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "mounted Composer reads this Mac's skills only for a local chat, and a remote chat's from its host",
+        "reason": "remote chats (Aiden Remote hosts) are not in the v0.1 composer",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "a reopened remote chat's composer gets a message back only when the host refused it",
+        "reason": "remote chats (Aiden Remote hosts) are not in the v0.1 composer",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "with Let Live use the open chat off, the composer and Send are the user's alone",
+        "reason": "Aiden Live arrives in v0.5",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "mounted Composer fills in an argument command when picked and runs it from Send",
+        "reason": "argument commands run from Send arrive with the full slash catalog (v0.2); v0.1 picks fill in the token only",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "mounted Composer sets a /until goal only for a chat with folder access, and clears the command once it is set",
+        "reason": "goals arrive in v0.3",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "queued design comments go with the next send as a text block and their pictures, then leave the tray",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "a failed send leaves design comments in the tray",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "design comments that could not be saved hold the message back and keep the draft",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "a send carries Design elements.txt with the block and each chip's picture, then clears the chips",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "a failed send puts the chips back and leaves no Design elements.txt or crop in the attachment row",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "a failed send with design comments leaves no Design comments.txt in the attachment row, and the person's own file comes back once",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "with only chips and no text, Send is offered, Return sends the singular sentence, and ↑ doesn't open prompt history",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "Steer leaves the chips for the next send, and an empty-text Steer with chips sends nothing",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "a queued send carries the chips' Design elements.txt and clears them; a queue that fails puts them back",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "comments and chips together: comments first, and when the elements don't fit the send blocks with the elements sentence",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "a chip added while markSent is pending stays after the send and isn't in that send's Design elements.txt",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "a send blocked by a failed markSent leaves every chip in place",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "switching to another chat and back keeps the chips; a chat seen in another workspace loses them",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "with the flag off or design mode off: no row, and a send carries no elements attachment",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "chips of only errors with no text send Please fix this error.",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      },
+      {
+        "title": "a send carries the error entry with its log lines in Design elements.txt",
+        "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
+        "milestone": "v0.6"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "fae13444c40a9a3219356799838862931fce05d51ab0fa33af4530deb51d8e1d"
+    },
+    "reason": "the v0.1 attachment intake fence is not built; later-milestone cases (remote chats, design chips, Live) wait for their milestones"
+  },
+  {
+    "ts": "renderer/components/composer-edit-last.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "pending",
+    "reason": "owed to v0.1 and not built yet: prompt history (↑ recall, live-fill, Edit in fork) is part of the v0.1 composer but the Rune composer does not have it"
+  },
+  {
+    "ts": "renderer/components/composer-restore-unsent.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/composer_restore_unsent.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d9b4e4a07aece504778125171bcd15bd578149e98aa4f46fe78555fb5fd4dfa5"
+    }
+  },
+  {
+    "ts": "renderer/components/composer.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/features/composer/tests/parity/composer.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "custom provider artwork keeps its original pixels instead of becoming a mask",
+        "reason": "ProviderIcon custom artwork belongs to the provider marks work (v0.2)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "composer focus tints the whole shell, not only the textarea",
+        "reason": "reads composer.tsx source text; the Rune composer has no JSX to grep. The focus-within tint it guards is checked by a Harness test.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "coveredBy": [
+          "aiden_feature_composer::parity::composer::focus_anywhere_in_the_composer_tints_the_whole_shell"
+        ]
+      },
+      {
+        "title": "composer context controls stay compact without exposing provider copy",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "composer routes Finder drops and raster paste through the fixed preload bridge",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "chat surfaces share the responsive centered chat-column contract",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "composer slash palette is an overlaid textarea-owned accessible listbox",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "selected session slash commands dispatch through explicit Aiden-owned workflows",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "visualize preserves the slash draft when validation rejects the send",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "workspace picker closes and exposes a persistent reason when workspace changes are blocked",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "first-send draft freeze blocks edits and browser annotation delivery until commit",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "reopening a draft uses its shared pending state instead of fresh composer state",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "voice recovery preserves the draft and offers a direct settings action",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "all asynchronous attachment entry points fence completion and current draft limits",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "compaction keeps draft attachment and skill removal aligned with input locking",
+        "reason": "reads composer.tsx (and sibling) source text; the Rune composer has no JSX to grep, and the behaviour it guards is covered by the composer's Harness tests where v0.1 builds it",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "a workspace that follows Settings → Approvals shows no approvals chip",
+        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a customized workspace shows its mode, and Use Settings hands it back to the global mode",
+        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "choosing an approvals option from the keyboard keeps the menu open for the next choice",
+        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a workspace stored as Full access reads as Never ask, and Auto needs a usable model",
+        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a Chat only workspace keeps its chip and points to Workspace settings instead of changing it here",
+        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "a No workspace chat always shows the chip and can switch to Chat only and back",
+        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "arrow keys move between approval choices without changing them; Enter chooses",
+        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
+        "milestone": "v0.1"
+      },
+      {
+        "title": "approvals menu ignores stationary post-mount pointer events and opens only on real hover movement",
+        "reason": "owed to v0.1 and not built yet: the footer approvals chip (workspace approval mode menu) belongs to the v0.1 composer (plan D9) but the Rune composer does not draw it",
+        "milestone": "v0.1"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "ea8a84a7a6b0fc6388dc2159ce826971ba6bd2fe5ac8d570fbcd50103e12c6e6"
+    },
+    "reason": "the v0.1 footer approvals chip is not built; its cases are excluded to v0.1"
+  },
+  {
+    "ts": "renderer/components/context-meter.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/context_meter.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "context details aggregate durable turn totals once without inventing unavailable usage",
+        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "cumulative usage past a billion tokens reads in billions",
+        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a chat that read nothing from its cache shows 0% and names the last miss, but a provider with no cache shows no figure",
+        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a chat whose provider never reported usage says so once instead of a column of Unavailable",
+        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the Session panel's provider chip wears the provider's mark and its model chip the model's own",
+        "reason": "the chat context (Session) panel with cumulative usage, cache figures and provider chips arrives in v0.2",
+        "milestone": "v0.2"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "031fdcd70b2044f07b6801d07d800cba892100d647f7660753d8fe06647611f3"
+    }
+  },
+  {
+    "ts": "renderer/components/spending/spending-limit-notice.test.tsx",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/spending_limit_notice.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b053271d7885d40bce39a90826062709cb5dfde1ca03ade0d251586c9b9095f4"
+    }
+  },
+  {
+    "ts": "renderer/components/todo-panel.test.tsx",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/todo_panel.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "e134fc7e48079985e1a81d10138a13320daee381f5c14e156130fad0676483f7"
+    }
+  },
+  {
+    "ts": "renderer/components/workspace-picker.test.tsx",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/workspace_picker.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a typed path offers Open for a folder and moves the draft to the registered workspace",
+        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a missing folder offers Create folder and open, which asks main to create it",
+        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a path that is already a workspace selects it without registering anything",
+        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an invalid path shows main's reason as a message, not a choice",
+        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a slow answer for an older path never replaces the newer one",
+        "reason": "typed paths in the workspace search are hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Clone shows progress for its own clone only, then a failure inline with the URL kept",
+        "reason": "Clone repository… is hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "an edited destination is sent, and a finished clone moves the draft there",
+        "reason": "Clone repository… is hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "Esc during a clone cancels it, then steps back to the list",
+        "reason": "Clone repository… is hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "the invalid-URL reason describes the URL field",
+        "reason": "Clone repository… is hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a finished clone stays busy until the draft has moved, so it can't start twice",
+        "reason": "Clone repository… is hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a clone that finishes after Cancel is added to the list but does not move the draft",
+        "reason": "Clone repository… is hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "closing the menu mid-clone cancels the clone",
+        "reason": "Clone repository… is hidden in v0.1 (D10)",
+        "milestone": "v0.2"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "5eb1fcaf5ee9486abaea700d2a5f7932ea0d167e5d4179c3bb2a26636f465352"
+    }
+  }
+]

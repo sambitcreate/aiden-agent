@@ -1,0 +1,44 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Switch: off, on, disabled",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "switch",
+      "name": "Off",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "switch",
+      "name": "On",
+      "states": [
+        "checked"
+      ],
+      "children": []
+    },
+    {
+      "role": "switch",
+      "name": "Disabled off",
+      "states": [
+        "disabled"
+      ],
+      "children": []
+    },
+    {
+      "role": "switch",
+      "name": "Disabled on",
+      "states": [
+        "checked",
+        "disabled"
+      ],
+      "children": []
+    }
+  ]
+}

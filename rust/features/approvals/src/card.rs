@@ -1,0 +1,707 @@
+//! The approval card (`chat-approval-card.tsx`, `approval-card-parts.tsx`): icon tile,
+//! headline + "1 of N", the command well (words ⇄ command flip, Copy command, tags), the file
+//! diff, the summary well, meta copy, notes, Deny / Allow once / ▾ remember scopes, the
+//! answered line, the live status, ⌘↩ / ⌘⌫ and "Go to approval".
+
+use std::rc::Rc;
+
+use aiden_approvals::card_model::{
+    ApprovalStatus, MacPart, approval_command, approval_file_path, approval_headline, approval_mac_part,
+    approval_status_label, tool_label,
+};
+use aiden_composer_core::keys::{
+    ApprovalShortcut, approval_aria_key_shortcut, approval_shortcut_for_key, approval_shortcut_label,
+    approval_shortcut_target_is_free,
+};
+use aiden_icons::lucide;
+use aiden_shared::tool_approval_preview::{FileOperation, PreviewLineType, ToolApprovalPreview};
+use aiden_shared::tool_approval_scope::ToolApprovalScope;
+use aiden_theme::generated::RADII;
+use aiden_ui::components::button::{Button, Size, Variant, control_shadows, look};
+use aiden_ui::components::text::{BadgeColor, badge};
+use aiden_ui::pal::{Tone, to_shadow};
+use aiden_ui::{FocusExt, Motion, Pal, ShapeExt, Type};
+use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, Tx, col, el, icon, row, text};
+
+use crate::{ApprovalsHost, Decision, PendingApproval};
+
+/// The card's element key ("Go to approval" focuses it).
+pub const CARD_KEY: &str = "approval-card";
+/// How long the "Go to approval" tint shows (`APPROVAL_ARRIVAL_MS`).
+pub const APPROVAL_ARRIVAL_MS: i64 = 1_200;
+/// `.approval-well`: `calc(var(--radius-composer) - 16px)`.
+const WELL_RADIUS: f32 = RADII.composer - 16.0;
+/// `.approval-icon-tile`: `border-radius: 14px`.
+const ICON_TILE_RADIUS: f32 = 14.0;
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(path)
+}
+
+/// `approvalMeta`: the file and its size of change, or who is waiting.
+pub fn approval_meta(preview: Option<&ToolApprovalPreview>, requester: &str) -> String {
+    match preview {
+        Some(ToolApprovalPreview::File { operation: FileOperation::Write, path, added, .. }) => {
+            format!("{} · {added} {}", path.as_str(), if *added == 1 { "line" } else { "lines" })
+        }
+        Some(ToolApprovalPreview::File { path, added, removed, .. }) => {
+            format!("{} · {added} added, {removed} removed", path.as_str())
+        }
+        _ => format!("{requester} is paused until you choose."),
+    }
+}
+
+/// `rememberScopeHint`: what a remembered approval covers.
+pub fn remember_scope_hint(scope: ToolApprovalScope, pending: &PendingApproval) -> String {
+    let source = pending.source();
+    let path = approval_file_path(&source);
+    let file = path.as_deref().map_or("this file", file_name);
+    let target = match pending.tool_name.as_str() {
+        "run_command" => "this exact command".to_owned(),
+        "edit_file" => format!("any edit to {file}"),
+        "write_file" => format!("any write to {file}"),
+        _ => "this exact action".to_owned(),
+    };
+    match scope {
+        ToolApprovalScope::Workspace => {
+            let reach = if pending.tool_name == "computer_use" {
+                "using your Mac with Computer Use"
+            } else if approval_mac_part(&source) == Some(MacPart::Shell) {
+                "running commands"
+            } else {
+                "changing files"
+            };
+            format!("Won't ask again before {reach} in this workspace. Remove it in Workspace settings.")
+        }
+        ToolApprovalScope::Always => format!("Won't ask again for {target} here. Undo in Settings → Approvals."),
+        _ => format!("Won't ask again for {target} until Aiden quits."),
+    }
+}
+
+/// `approvalStatusText`: the live line that announces the card.
+pub fn approval_status_text(pending: &PendingApproval, pending_count: usize, requester: &str) -> String {
+    let position = if pending_count > 1 { format!(", 1 of {pending_count}") } else { String::new() };
+    let who = if requester == "Aiden" { "Approval needed".to_owned() } else { format!("{requester} needs approval") };
+    format!("{who} for {}{position}", tool_label(&pending.tool_name))
+}
+
+fn decide<H: ApprovalsHost>(h: &mut H, decision: Decision, scope: Option<ToolApprovalScope>) {
+    let Some(id) = h.approvals().pending.as_ref().map(|p| p.approval_id.clone()) else { return };
+    let reply = h.approvals_mut().reply.decide(&id, decision, scope);
+    h.approvals_mut().ui.menu_open = false;
+    if let Some(reply) = reply {
+        h.send_decision(&reply);
+    }
+}
+
+/// "Go to approval": focuses the card without deciding, scrolls it into view and tints it for
+/// [`APPROVAL_ARRIVAL_MS`] (held still under Reduce Motion). The shell's poll clears the tint
+/// through [`crate::ApprovalsState::tick`].
+pub fn reveal<H: ApprovalsHost>(h: &mut H, tx: &mut Tx) {
+    if h.approvals().pending.is_none() {
+        return;
+    }
+    tx.focus(CARD_KEY, false);
+    tx.scroll_into_view(CARD_KEY);
+    let until = h.now_ms() + APPROVAL_ARRIVAL_MS;
+    h.approvals_mut().ui.arrival_until_ms = Some(until);
+    tx.wake_after(std::time::Duration::from_millis(APPROVAL_ARRIVAL_MS.unsigned_abs()));
+}
+
+/// Wraps the chat footer (card and message box) so ⌘↩ allows once and ⌘⌫ denies, only while
+/// the card takes the keys, nothing is being decided, and the focused element is free
+/// (`approvalShortcutTargetIsFree`).
+pub fn approval_keys<H: ApprovalsHost + 'static>(content: El) -> El {
+    content.on_key_preview(|h: &mut H, ev: &KeyEvent, tx: &mut Tx| handle_key(h, ev, tx))
+}
+
+fn handle_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !matches!(ev.key, Key::Enter | Key::Backspace) {
+        return false;
+    }
+    let state = h.approvals();
+    let Some(pending) = &state.pending else { return false };
+    if !state.keyboard_shortcuts || state.reply.is_deciding() {
+        return false;
+    }
+    let can_allow = pending.can_allow;
+    let platform = h.platform();
+    let dom = aiden_kernel::rune_input::from_tx(ev, tx, platform);
+    let Some(shortcut) = approval_shortcut_for_key(&dom.shortcut(), platform) else { return false };
+    let mut target = h.shortcut_target(tx.focused());
+    target.overlay_open |= state.ui.menu_open;
+    let drafts = h.message_drafts();
+    if !approval_shortcut_target_is_free(target, drafts.iter().map(String::as_str)) {
+        return false;
+    }
+    match shortcut {
+        ApprovalShortcut::Allow if can_allow => decide(h, Decision::Allow, None),
+        ApprovalShortcut::Allow => return false,
+        ApprovalShortcut::Deny => decide(h, Decision::Deny, None),
+    }
+    true
+}
+
+/// `ApprovalStatusLine`: an answered card, collapsed to one quiet line.
+pub fn status_line(status: ApprovalStatus, p: &Pal, t: &Type) -> El {
+    let (glyph, ink) = match status {
+        ApprovalStatus::Allow { .. } => (&lucide::CHECK, p.status(Tone::Green).ink),
+        ApprovalStatus::Deny => (&lucide::X, p.text3),
+        ApprovalStatus::Stale => (&lucide::CLOCK, p.text3),
+    };
+    let mut line = row()
+        .key("approval-status")
+        .role("status")
+        .label(approval_status_label(status))
+        .live_region(LiveRegion::Polite)
+        .items_center()
+        .justify_center()
+        .gap(8.0)
+        .px(16.0)
+        .py(10.0)
+        .w_full()
+        .squircle(RADII.composer)
+        .fill(p.popover)
+        .child(icon(glyph, 16.0).color(ink))
+        .child(text(approval_status_label(status)).font(t.small).color(p.text2));
+    for s in p.elevation.composer {
+        line = line.box_shadow(to_shadow(s));
+    }
+    line
+}
+
+/// The card, its answered line, or nothing. Mount it above the composer.
+pub fn view<H: ApprovalsHost + 'static>(host: &H, cx: &Cx<H>) -> El {
+    let (p, t) = match host.appearance() {
+        Some(applied) => (Pal::new(applied), Type::of(applied)),
+        None => (
+            Pal::fallback(if cx.system_dark() { aiden_theme::Scheme::Dark } else { aiden_theme::Scheme::Light }),
+            Type::at(14.0, 12.0),
+        ),
+    };
+    view_with(host, &p, &t)
+}
+
+/// [`view`] with the applied palette and type.
+pub fn view_with<H: ApprovalsHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
+    let state = host.approvals();
+    match (&state.pending, state.answered) {
+        (Some(pending), _) => card(host, pending, p, t),
+        (None, Some(status)) => status_line(status, p, t),
+        (None, None) => el(),
+    }
+}
+
+/// `aria-describedby`: the summary well, then the workspace-permission note.
+fn described_by(
+    pending: &PendingApproval,
+    preview: Option<&ToolApprovalPreview>,
+    command: Option<&str>,
+    reviewable: bool,
+    workspace_note: bool,
+) -> String {
+    let summary = match (reviewable, preview, command) {
+        (false, ..) => UNREVIEWABLE.to_owned(),
+        (true, Some(ToolApprovalPreview::File { operation: FileOperation::Edit, path, .. }), _) => {
+            format!("Change to {}", path.as_str())
+        }
+        (true, Some(ToolApprovalPreview::File { path, .. }), _) => format!("New contents of {}", path.as_str()),
+        (true, _, Some(command)) => {
+            pending.reading.as_ref().and_then(|r| r.explanation.clone()).unwrap_or_else(|| command.to_owned())
+        }
+        (true, ..) => pending.summary.clone(),
+    };
+    if workspace_note { format!("{summary} {WORKSPACE_NOTE}") } else { summary }
+}
+
+const UNREVIEWABLE: &str = "Aiden cannot safely authorize this action from this view. Deny it here or review the exact action on the device that owns this chat.";
+const WORKSPACE_NOTE: &str =
+    "This action needs workspace permission. To allow future actions of this type, choose Allow in this workspace.";
+
+fn sr_only(e: El) -> El {
+    e.absolute(0.0, 0.0).w(1.0).h(1.0).clip_rounded(0.0)
+}
+
+fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal, t: &Type) -> El {
+    let state = host.approvals();
+    let m = Motion::new(host.reduced_motion());
+    let deciding = state.reply.is_deciding();
+    let source = pending.source();
+    let reviewable = pending.can_allow || pending.allow_elsewhere.is_some();
+    let preview = if reviewable { pending.preview.as_ref() } else { None };
+    let command = if reviewable { approval_command(&source) } else { None };
+    let headline = approval_headline(&source);
+    let scopes = if pending.can_allow { pending.remember_scopes() } else { Vec::new() };
+    let workspace_note = scopes.contains(&ToolApprovalScope::Workspace);
+    let tinted = state.ui.arrival_until_ms.is_some_and(|until| until > host.now_ms());
+    let fill = if tinted { p.popover.mix(p.status(Tone::Accent).ink, 0.12) } else { p.popover };
+
+    let tile_icon = if command.is_some() {
+        &lucide::SQUARE_TERMINAL
+    } else {
+        match preview {
+            Some(ToolApprovalPreview::File { operation: FileOperation::Edit, .. }) => &lucide::FILE_PEN,
+            Some(ToolApprovalPreview::File { .. }) => &lucide::FILE_PLUS,
+            _ => &lucide::SHIELD_QUESTION_MARK,
+        }
+    };
+    let mut title = row()
+        .key("approval-title")
+        .items_center()
+        .justify_center()
+        .gap(6.0)
+        .mt(10.0)
+        .child(text(headline.clone()).font(t.strong).color(p.text).align(Align::Center).wrap());
+    if state.pending_count > 1 {
+        title = title.child(text(format!("1 of {}", state.pending_count)).font(t.regular).color(p.text3).nowrap());
+    }
+    let head = col()
+        .items_center()
+        .child(
+            row()
+                .w(44.0)
+                .h(44.0)
+                .items_center()
+                .justify_center()
+                .squircle(ICON_TILE_RADIUS)
+                .fill(p.fill_accent.rest)
+                .child(icon(tile_icon, 20.0).color(p.fill_accent.foreground)),
+        )
+        .child(title);
+
+    let body = if !reviewable {
+        text(UNREVIEWABLE)
+            .key("approval-summary")
+            .font(t.small)
+            .color(p.text)
+            .wrap()
+            .mt(12.0)
+            .px(16.0)
+            .py(12.0)
+            .squircle(WELL_RADIUS)
+            .fill(p.well)
+    } else if let Some(ToolApprovalPreview::File { operation, path, lines, omitted_lines, .. }) = preview {
+        file_change(*operation, path.as_str(), lines, *omitted_lines, p, t)
+    } else if let Some(command) = &command {
+        command_well::<H>(command, pending, state.ui.show_command, p, t)
+    } else {
+        text(pending.summary.clone())
+            .key("approval-summary")
+            .focusable(true)
+            .focus_default(p)
+            .font(t.code)
+            .color(p.text)
+            .wrap()
+            .mt(12.0)
+            .max_h(128.0)
+            .px(16.0)
+            .py(12.0)
+            .squircle(WELL_RADIUS)
+            .fill(p.well)
+    };
+
+    let mut card = col()
+        .key(CARD_KEY)
+        .role("region")
+        .label(headline)
+        .description(described_by(pending, preview, command.as_deref(), reviewable, workspace_note))
+        .focusable(true)
+        .focus_default(p)
+        .w_full()
+        .padding(16.0)
+        .squircle(RADII.composer)
+        .fill(fill)
+        .child(
+            sr_only(text(approval_status_text(pending, state.pending_count, &state.requester)))
+                .key("approval-live-status")
+                .role("status")
+                .live_region(LiveRegion::Polite),
+        )
+        .child(head)
+        .child(body)
+        .child(
+            text(approval_meta(preview, &state.requester))
+                .key("approval-meta")
+                .font(t.small)
+                .color(p.text2)
+                .align(Align::Center)
+                .wrap()
+                .mt(10.0),
+        );
+    if workspace_note {
+        card = card.child(
+            text(WORKSPACE_NOTE)
+                .key("approval-workspace-grant")
+                .font(t.small)
+                .color(p.text2)
+                .align(Align::Center)
+                .wrap()
+                .mt(4.0),
+        );
+    }
+    for note in &pending.notes {
+        card = card.child(text(note.clone()).font(t.small).color(p.text3).align(Align::Center).wrap().mt(4.0));
+    }
+    if let Some(device) = &pending.allow_elsewhere {
+        card = card.child(
+            text(format!("Allow it on {device}."))
+                .role("note")
+                .font(t.small)
+                .color(p.text2)
+                .align(Align::Center)
+                .mt(6.0),
+        );
+    }
+    if let Some(error) = state.reply.error_for(&pending.approval_id) {
+        card = card.child(
+            text(error.to_owned())
+                .role("alert")
+                .font(t.small)
+                .color(p.status(Tone::Red).ink)
+                .align(Align::Center)
+                .mt(6.0),
+        );
+    }
+    card = card.child(actions(host, pending, &scopes, deciding, p, t));
+    for s in p.elevation.composer {
+        card = card.box_shadow(to_shadow(s));
+    }
+    let mut out = col().key("approval-dock").w_full().child(card);
+    if state.ui.menu_open && !scopes.is_empty() {
+        out = out.child(remember_menu::<H>(pending, &scopes, state.ui.menu_highlight, &m, p, t));
+    }
+    out
+}
+
+fn command_well<H: ApprovalsHost + 'static>(
+    command: &str,
+    pending: &PendingApproval,
+    show_command: bool,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let explanation = pending.reading.as_ref().and_then(|r| r.explanation.clone());
+    let tags = pending.reading.as_ref().map(|r| r.tags.clone()).unwrap_or_default();
+    let show_words = explanation.is_some() && !show_command;
+    let flip_label = if show_words { "Show the command" } else { "Show what it will do" };
+    let face = if let (true, Some(words)) = (show_words, explanation.clone()) {
+        col()
+            .key("approval-summary")
+            .focusable(true)
+            .focus_default(p)
+            .grow(1.0)
+            .min_w(0.0)
+            .child(text("What it will do").font(t.small).color(p.text3))
+            .child(text(words).font(t.regular).color(p.text).wrap())
+    } else {
+        let mut face = col().key("approval-summary").focusable(true).focus_default(p).grow(1.0).min_w(0.0);
+        if explanation.is_some() {
+            face = face.child(text("Command").font(t.small).color(p.text3));
+        }
+        face.child(
+            row()
+                .items_start()
+                .child(text("$ ").a11y_hidden().font(t.code).color(p.text3).nowrap())
+                .child(text(command.to_owned()).key("approval-command-text").font(t.code).color(p.text).wrap()),
+        )
+    };
+    let mut tools = row().items_center().gap(2.0);
+    if explanation.is_some() {
+        tools = tools.child(
+            Button::<H>::new("approval-flip", flip_label)
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::ARROW_LEFT_RIGHT)
+                .icon_only()
+                .on_press(|h: &mut H, _| {
+                    let ui = &mut h.approvals_mut().ui;
+                    ui.show_command = !ui.show_command;
+                    ui.flipped = true;
+                })
+                .build(p, t),
+        );
+    }
+    if !show_words {
+        let command = command.to_owned();
+        tools = tools.child(
+            Button::<H>::new("approval-copy", "Copy command")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::COPY)
+                .icon_only()
+                .on_press(move |h: &mut H, tx| h.copy_text(&command, tx))
+                .build(p, t),
+        );
+    }
+    let mut well = col().w_full().child(
+        row()
+            .mt(12.0)
+            .w_full()
+            .items_start()
+            .gap(8.0)
+            .max_h(160.0)
+            .pl(16.0)
+            .pr(8.0)
+            .py(12.0)
+            .squircle(WELL_RADIUS)
+            .fill(p.well)
+            .child(face)
+            .child(tools),
+    );
+    if !tags.is_empty() {
+        let mut list = row()
+            .key("approval-tags")
+            .role("list")
+            .label("What Aiden sees in this command")
+            .mt(8.0)
+            .w_full()
+            .justify_center()
+            .flex_wrap()
+            .gap(6.0);
+        for tag in tags {
+            let color = if tag.tone == "risk" { BadgeColor::Red } else { BadgeColor::Gray };
+            list =
+                list.child(el().role("listitem").label(tag.label.clone()).child(badge(tag.label, color, false, p, t)));
+        }
+        well = well.child(list);
+    }
+    well
+}
+
+fn file_change(
+    operation: FileOperation,
+    path: &str,
+    lines: &[aiden_shared::tool_approval_preview::ToolApprovalPreviewLine],
+    omitted: usize,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let label =
+        if operation == FileOperation::Edit { format!("Change to {path}") } else { format!("New contents of {path}") };
+    let mut group = col()
+        .key("approval-summary")
+        .role("group")
+        .label(label)
+        .focusable(true)
+        .focus_default(p)
+        .mt(12.0)
+        .w_full()
+        .max_h(224.0)
+        .py(10.0)
+        .squircle(WELL_RADIUS)
+        .fill(p.well);
+    if lines.is_empty() {
+        let empty = if operation == FileOperation::Write { "Empty file" } else { "No visible change" };
+        group = group.child(text(empty).font(t.small).color(p.text3).px(16.0));
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let shown = if line.text.as_str().is_empty() { " ".to_owned() } else { line.text.as_str().to_owned() };
+        if operation == FileOperation::Write {
+            group = group.child(text(shown).font(t.code).color(p.text).nowrap().px(16.0));
+            continue;
+        }
+        let (mark, sr, fill, ink) = match line.line_type {
+            PreviewLineType::Removed => ("- ", "Removed: ", p.status(Tone::Red).surface, p.status(Tone::Red).ink),
+            PreviewLineType::Added => ("+ ", "Added: ", p.status(Tone::Green).surface, p.status(Tone::Green).ink),
+            PreviewLineType::Context => ("  ", "", aiden_ui::pal::CLEAR, p.text3),
+        };
+        group = group.child(
+            row()
+                .key(format!("approval-line-{i}-{}", line.line_type.as_str()))
+                .label(format!("{sr}{shown}"))
+                .w_full()
+                .px(16.0)
+                .fill(fill)
+                .child(text(format!("{mark}{shown}")).a11y_hidden().font(t.code).color(ink).nowrap()),
+        );
+    }
+    if omitted > 0 {
+        group = group.child(
+            text(format!("{omitted} more {} not shown", if omitted == 1 { "line" } else { "lines" }))
+                .font(t.small)
+                .color(p.text3)
+                .px(16.0)
+                .pt(4.0),
+        );
+    }
+    group
+}
+
+/// Tailwind's `@md` container width: the shortcut hints show only where both buttons fit them.
+pub const HINT_MIN_WIDTH: f32 = 448.0;
+
+/// The visible `⌘⌫` / `⌘↩` hint after a button's label (`ml-1.5 font-normal opacity-65`).
+fn shortcut_hint(shortcut: ApprovalShortcut, platform: aiden_core::Platform, ink: rune::Color, t: &Type) -> El {
+    let key = match shortcut {
+        ApprovalShortcut::Allow => "approval-shortcut-allow",
+        ApprovalShortcut::Deny => "approval-shortcut-deny",
+    };
+    text(approval_shortcut_label(shortcut, platform))
+        .key(key)
+        .font(rune::TextStyle { weight: 400.0, ..t.button })
+        .color(ink.alpha(ink.a * 0.65))
+        .ml(6.0)
+        .nowrap()
+        .a11y_hidden()
+}
+
+fn actions<H: ApprovalsHost + 'static>(
+    host: &H,
+    pending: &PendingApproval,
+    scopes: &[ToolApprovalScope],
+    deciding: bool,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let state = host.approvals();
+    let platform = host.platform();
+    let keys = state.keyboard_shortcuts;
+    let hints = keys && !deciding && state.ui.actions_wide;
+    let mut deny = Button::<H>::new("approval-deny", "Deny")
+        .variant(Variant::Filled)
+        .size(Size::Large)
+        .disabled(deciding)
+        .on_press(|h: &mut H, _| decide(h, Decision::Deny, None))
+        .build(p, t)
+        .grow(1.0)
+        .label("Deny");
+    if keys {
+        deny = deny.shortcut_hint(approval_aria_key_shortcut(ApprovalShortcut::Deny, platform));
+    }
+    if hints {
+        deny = deny.child(shortcut_hint(ApprovalShortcut::Deny, platform, look(p, Variant::Filled, false).ink, t));
+    }
+    let mut out = row()
+        .key("approval-actions")
+        .mt(14.0)
+        .gap(8.0)
+        .w_full()
+        .on_layout(|h: &mut H, rect: [f32; 4]| {
+            let wide = rect[2] >= HINT_MIN_WIDTH;
+            if h.approvals().ui.actions_wide != wide {
+                h.approvals_mut().ui.actions_wide = wide;
+            }
+        })
+        .child(deny);
+    if pending.can_allow {
+        let allow_label = if deciding { "Sending…" } else { "Allow once" };
+        let joined = !scopes.is_empty();
+        let mut allow = Button::<H>::new("approval-allow", allow_label)
+            .variant(Variant::Accent)
+            .size(Size::Large)
+            .disabled(deciding)
+            .on_press(|h: &mut H, _| decide(h, Decision::Allow, None))
+            .build(p, t)
+            .grow(1.0)
+            .min_w(0.0)
+            .label(allow_label);
+        if keys {
+            allow = allow.shortcut_hint(approval_aria_key_shortcut(ApprovalShortcut::Allow, platform));
+        }
+        if hints {
+            allow =
+                allow.child(shortcut_hint(ApprovalShortcut::Allow, platform, look(p, Variant::Accent, false).ink, t));
+        }
+        let mut group = row().key("approval-allow-group").grow(1.0).min_w(0.0);
+        if !joined {
+            out = out.child(group.child(allow));
+            return out;
+        }
+        // `squircle-action-group squircle-control shadow-control`: one squircle with the
+        // control elevation; the buttons inside are square-cornered and carry no shadow of their
+        // own (their negative-spread shadows stay under the group's clip), and the chevron is
+        // split off by `border-l border-fill-accent-foreground/25`.
+        group = group
+            .squircle(RADII.button)
+            .clip_rounded(aiden_ui::shape::squircle_radius(RADII.button))
+            .child(allow.flush());
+        for s in control_shadows(p) {
+            group = group.box_shadow(s);
+        }
+        let open = state.ui.menu_open;
+        let divider = p.fill_accent.foreground;
+        group = group.child(
+            Button::<H>::new("approval-more", "More ways to allow")
+                .variant(Variant::Accent)
+                .size(Size::Large)
+                .icon(&lucide::CHEVRON_DOWN)
+                .icon_only()
+                .disabled(deciding)
+                .expanded(open)
+                .on_press(|h: &mut H, _| {
+                    let ui = &mut h.approvals_mut().ui;
+                    ui.menu_open = !ui.menu_open;
+                    ui.menu_highlight = None;
+                })
+                .build(p, t)
+                .has_popup(rune::HasPopup::Menu)
+                .flush()
+                .w(40.0)
+                .border_sides([0.0, 0.0, 0.0, 1.0], divider.alpha(divider.a * 0.25)),
+        );
+        out = out.child(group);
+    }
+    out
+}
+
+fn remember_menu<H: ApprovalsHost + 'static>(
+    pending: &PendingApproval,
+    scopes: &[ToolApprovalScope],
+    highlight: Option<usize>,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let mut menu = col()
+        .key("approval-remember-menu")
+        .role("menu")
+        .label("More ways to allow")
+        .w(320.0)
+        .radius(RADII.popover)
+        .fill(p.popover)
+        .padding(4.0)
+        .anchored("approval-more", Side::Top, Align::End, 6.0)
+        .modal_tx(true, |h: &mut H, _tx: &mut Tx| h.approvals_mut().ui.menu_open = false)
+        .on_key(|h: &mut H, ev: &KeyEvent, _tx: &mut Tx| {
+            if ev.key == Key::Escape {
+                h.approvals_mut().ui.menu_open = false;
+                return true;
+            }
+            false
+        });
+    for s in p.elevation.popover {
+        menu = menu.box_shadow(to_shadow(s));
+    }
+    let rows = Rc::new(scopes.to_vec());
+    for (i, scope) in rows.iter().enumerate() {
+        let lit = highlight == Some(i);
+        let (fill, ink, sub) = if lit {
+            (p.fill_accent.rest, p.fill_accent.foreground, p.fill_accent.foreground)
+        } else {
+            (aiden_ui::pal::CLEAR, p.text, p.text3)
+        };
+        let hint = remember_scope_hint(*scope, pending);
+        let scope = *scope;
+        menu = menu.child(
+            col()
+                .key(format!("approval-remember-{}", scope.as_str()))
+                .role("menuitem")
+                .label(scope.label())
+                .description(hint.clone())
+                .focusable(true)
+                .no_focus_ring()
+                .min_h(28.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(RADII.menu)
+                .fill(fill)
+                .child(text(scope.label()).font(t.regular).color(ink))
+                .child(text(hint).font(t.small).color(sub).wrap())
+                .on_press_tx(move |h: &mut H, _| decide(h, Decision::Allow, Some(scope)))
+                .on_hover_change(move |h: &mut H, inside: bool, _tx: &mut Tx| {
+                    h.approvals_mut().ui.menu_highlight = if inside { Some(i) } else { None };
+                }),
+        );
+    }
+    aiden_ui::components::overlay::popup_motion(menu, aiden_ui::components::overlay::PopupMotion::Popover(Side::Top), m)
+}

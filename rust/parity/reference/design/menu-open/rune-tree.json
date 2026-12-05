@@ -1,0 +1,97 @@
+[
+  {
+    "role": "menu"
+  },
+  {
+    "role": "label",
+    "name": "Chat"
+  },
+  {
+    "role": "menuitem",
+    "name": "Rename",
+    "focused": true
+  },
+  {
+    "role": "text",
+    "name": "Rename"
+  },
+  {
+    "role": "menuitem",
+    "name": "Share (unavailable)",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Share (unavailable)"
+  },
+  {
+    "role": "menuitemcheckbox",
+    "name": "Pinned",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Pinned"
+  },
+  {
+    "role": "text",
+    "name": "Keeps it at the top"
+  },
+  {
+    "role": "separator"
+  },
+  {
+    "role": "menuitemradio",
+    "name": "Recent first",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Recent first"
+  },
+  {
+    "role": "menuitemradio",
+    "name": "By name"
+  },
+  {
+    "role": "text",
+    "name": "By name"
+  },
+  {
+    "role": "menuitem",
+    "name": "Move to"
+  },
+  {
+    "role": "text",
+    "name": "Move to"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "separator"
+  },
+  {
+    "role": "menuitem",
+    "name": "Delete"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Delete"
+  }
+]

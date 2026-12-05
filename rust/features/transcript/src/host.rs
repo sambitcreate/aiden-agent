@@ -1,0 +1,132 @@
+//! The transcript's host traits (master plan 6.1): what it reads, what it asks for, and its
+//! clock. The app's state implements them; tests use [`crate::fakes`].
+
+use std::rc::Rc;
+
+use aiden_markdown::{MarkdownTheme, SvgDrawing};
+use aiden_protocol::{Attachment, ChatMessage, GenerationTimeline};
+use aiden_shared::provider_failure::ProviderFailureAction;
+use aiden_transcript_core::activity::AgentActivity;
+use aiden_transcript_core::effects::TranscriptEffect;
+use aiden_transcript_core::work_details::WorkDetailsMode;
+use rune::Tx;
+
+use crate::ui::TranscriptUi;
+
+/// Actions the latest failed reply's card offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FailureActions {
+    /// The reply the card's actions apply to (older cards show none).
+    pub message_id: String,
+    /// An action is running: the buttons wait.
+    pub busy: bool,
+    /// The host offers Switch model.
+    pub switch_model: bool,
+}
+
+/// The interrupted reply's Resume (`InterruptedReplyActions`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InterruptedReply {
+    /// Resume is sending.
+    pub busy: bool,
+    /// What the reply was waiting for approval to do.
+    pub approval_summaries: Vec<String>,
+}
+
+/// What an image attachment shows (the host decodes bytes; the transcript never reads files).
+#[derive(Clone, Default)]
+pub enum AttachmentImage {
+    /// Still decoding: an image-sized placeholder.
+    #[default]
+    Pending,
+    Ready(rune::Image),
+    /// It failed to decode: the safe file card instead.
+    Failed,
+}
+
+/// Everything the transcript shows, as the chat store has it.
+#[derive(Clone, Debug, Default)]
+pub struct TranscriptSnapshot {
+    pub chat_id: String,
+    /// Saved messages, oldest first.
+    pub messages: Vec<ChatMessage>,
+    /// The live reply's text; `None` when no reply streams.
+    pub streaming_text: Option<String>,
+    /// The live reply's reasoning.
+    pub streaming_reasoning: Option<String>,
+    /// `chat:done` arrived: the reveal shows everything now.
+    pub stream_complete: bool,
+    /// The saved message the live reply is handing over to.
+    pub persisted_handoff_message_id: Option<String>,
+    /// The live generation's timeline.
+    pub timeline: Option<GenerationTimeline>,
+    /// The agent activity slot (transcript.md 2.6).
+    pub agent_activity: Option<AgentActivity>,
+    /// A live generation error.
+    pub error: Option<String>,
+    /// The latest failed reply's actions.
+    pub failure_actions: Option<FailureActions>,
+    /// Settled replies offer Fork from here.
+    pub can_fork: bool,
+    /// Why forking waits (a turn runs); `None` when it can run.
+    pub fork_busy_reason: Option<String>,
+    /// Work details mode (Settings → Chat).
+    pub work_details: WorkDetailsMode,
+    /// `From “<lead>”` for messages the chat that started this one sent.
+    pub lead_chat_label: Option<String>,
+    /// Aiden quit mid-reply: the Resume callout.
+    pub interrupted: Option<InterruptedReply>,
+    /// The latest exchange keeps its work details open until the next prompt
+    /// (`workDetailsCollapseTiming: "next-input"`).
+    pub retain_latest_work_details: bool,
+}
+
+/// What the transcript reads.
+pub trait TranscriptSource {
+    fn transcript(&self) -> &TranscriptSnapshot;
+}
+
+/// What the transcript asks its host to do.
+pub trait TranscriptActions {
+    /// Runs a transcript effect (open a link, copy, load an image, fork, resume).
+    fn transcript_effect(&mut self, effect: TranscriptEffect, tx: &mut Tx);
+    /// The latest failed reply's action.
+    fn provider_failure_action(&mut self, message_id: &str, action: ProviderFailureAction, tx: &mut Tx);
+    /// Switch model from a failure card.
+    fn switch_model(&mut self, tx: &mut Tx);
+    /// Retry now, from a usage-limit wait.
+    fn retry_usage_limit(&mut self, _tx: &mut Tx) {}
+}
+
+/// The transcript's clock (ms); tests drive a fake one.
+pub trait TranscriptClock {
+    fn now_ms(&self) -> f64;
+}
+
+/// The whole host: source, actions, clock and the transcript's own view state.
+pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock {
+    fn transcript_ui(&self) -> &TranscriptUi;
+    fn transcript_ui_mut(&mut self) -> &mut TranscriptUi;
+    /// Aiden's folded Reduce Motion.
+    fn reduced_motion(&self) -> bool {
+        false
+    }
+    /// The approval card slot under the live reply (features/approvals).
+    fn approval_slot(&self) -> Option<rune::El> {
+        None
+    }
+    /// Prose, code and chrome colours for the applied appearance.
+    fn markdown_theme(&self) -> MarkdownTheme;
+    /// Draws an SVG fence's source for Preview (Rune's rasterizer in the app).
+    fn svg_drawer(&self) -> Rc<dyn Fn(&str) -> SvgDrawing> {
+        Rc::new(|_| SvgDrawing::Failed)
+    }
+    /// A decoded image attachment.
+    fn attachment_image(&self, _attachment: &Attachment) -> AttachmentImage {
+        AttachmentImage::Pending
+    }
+    /// The window is hidden or minimized: live shimmers pause.
+    fn window_hidden(&self) -> bool {
+        false
+    }
+}

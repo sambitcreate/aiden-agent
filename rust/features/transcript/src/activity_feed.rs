@@ -1,0 +1,368 @@
+//! `ActivityFeed` (`renderer/components/activity-feed.tsx`): a three-row ticker while a turn
+//! runs, one deterministic summary once it settles, expandable to the flat trail.
+
+use aiden_markdown::MarkdownTheme;
+use aiden_protocol::{AgentStep, AgentStepStatus, GenerationTimeline, GenerationTimelineStatus};
+use aiden_transcript_core::steps::{
+    ActivityLine, ActivityTone, activity_issue_count, activity_line, activity_line_text, is_compact_context_only,
+    is_stopped_by_user, summarize_activity,
+};
+use aiden_transcript_core::work_details::{WorkDetailsMode, work_details_open};
+use aiden_ui::pal::Tone;
+use rune::{El, LiveRegion, col, icon, row, text};
+
+use crate::host::TranscriptHost;
+use crate::shimmer::{estimate_width, shimmer_label, shimmer_over, shimmer_running};
+
+/// Rows kept in the collapsed ticker; the topmost sits under the fade mask.
+pub const TICKER_ROWS: usize = 3;
+/// The claim-check note.
+pub const SUCCESS_NOT_VERIFIED: &str = "Success not verified";
+pub const SUCCESS_NOT_VERIFIED_BODY: &str =
+    "A required action or check did not complete. Review the issues above before relying on this response.";
+
+/// `compactLineCount`: 1240 → `1.2k`, 17 → `17`.
+pub fn compact_line_count(value: f64) -> String {
+    let short = |v: f64| {
+        if v < 10.0 {
+            let s = format!("{v:.1}");
+            s.strip_suffix(".0").map_or(s.clone(), str::to_owned)
+        } else {
+            format!("{}", v.round())
+        }
+    };
+    if value < 1_000.0 {
+        format!("{value}")
+    } else if value < 1_000_000.0 {
+        format!("{}k", short(value / 1_000.0))
+    } else {
+        format!("{}m", short(value / 1_000_000.0))
+    }
+}
+
+/// One rendered line of the feed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineModel {
+    pub id: String,
+    pub line: ActivityLine,
+    /// `(additions, deletions)` when either is non-zero.
+    pub changes: Option<(f64, f64)>,
+    /// `File {op} · {basename}` and its full path.
+    pub produced: Option<(String, String)>,
+    /// The row shimmers (a running call, or one still writing its arguments).
+    pub active: bool,
+}
+
+impl LineModel {
+    fn new(timeline: &GenerationTimeline, step: &AgentStep) -> Self {
+        let stopped = is_stopped_by_user(timeline, step);
+        let line = activity_line(step, stopped);
+        let (changes, produced, active) = match step {
+            AgentStep::Tool(tool) => {
+                let changes = tool
+                    .line_changes
+                    .as_ref()
+                    .filter(|c| c.additions != 0.0 || c.deletions != 0.0)
+                    .map(|c| (c.additions, c.deletions));
+                let produced = tool.extra.get("producedFile").and_then(|f| {
+                    let path = f.get("relativePath")?.as_str()?;
+                    let op = f.get("operation")?.as_str()?;
+                    let base = path.rsplit('/').next().unwrap_or(path);
+                    Some((format!("File {op} · {base}"), path.to_owned()))
+                });
+                let active = matches!(tool.status, AgentStepStatus::Pending | AgentStepStatus::Running);
+                (changes, produced, active)
+            }
+            AgentStep::Thinking(thinking) => (None, None, thinking.finished_at.is_none()),
+        };
+        Self { id: step.id().to_owned(), line, changes, produced, active }
+    }
+
+    /// `activityLineText`.
+    pub fn text(&self) -> String {
+        match &self.line.object {
+            Some(o) => format!("{} {o}", self.line.verb),
+            None => self.line.verb.clone(),
+        }
+    }
+}
+
+/// The header: the ticker or the summary.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeedHeader {
+    /// The last [`TICKER_ROWS`] lines, newest last.
+    Ticker { rows: Vec<LineModel>, masked: bool, announce: String, live: bool },
+    /// One line: the summary, or a lone compaction's own line.
+    Summary { text: Option<String>, line: Option<LineModel>, shimmer: bool },
+}
+
+/// The feed's whole presentation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeedModel {
+    pub header: FeedHeader,
+    pub issues: usize,
+    /// It expands into a trail (false: one quiet line).
+    pub disclosure: bool,
+    pub open: bool,
+    /// The trail rows (empty when the header already tells the lone step).
+    pub trail: Vec<LineModel>,
+    pub claim_check: bool,
+}
+
+/// `1 issue` / `N issues`.
+pub fn issues_label(n: usize) -> String {
+    if n == 1 { "1 issue".to_owned() } else { format!("{n} issues") }
+}
+
+impl FeedModel {
+    /// `None` when there is nothing to show (no timeline, or no steps).
+    pub fn new(
+        timeline: Option<&GenerationTimeline>,
+        mode: WorkDetailsMode,
+        retain_details: bool,
+        choice: Option<bool>,
+    ) -> Option<Self> {
+        let visible = timeline.filter(|t| !t.steps.is_empty())?;
+        let running = visible.status == GenerationTimelineStatus::Running;
+        let issues = activity_issue_count(visible);
+        let claim_check = visible.claim_check.is_some();
+        let attention = claim_check || issues > 0;
+        let eligible = running || retain_details;
+        let open = choice.unwrap_or(attention || work_details_open(mode, eligible));
+        let compact_only = is_compact_context_only(&visible.steps);
+        let step_in_header = compact_only && issues == 0;
+        let disclosure = !step_in_header || claim_check;
+        let show_ticker = mode == WorkDetailsMode::Standard && (running || retain_details) && (!open || !disclosure);
+        let lines: Vec<LineModel> = visible.steps.iter().map(|s| LineModel::new(visible, s)).collect();
+        let newest = lines.last().cloned();
+        let header = match newest {
+            Some(newest) if show_ticker => {
+                let start = lines.len().saturating_sub(TICKER_ROWS);
+                let rows = lines[start..].to_vec();
+                let step = visible.steps.last();
+                let announce = step.map_or_else(String::new, |s| activity_line_text(s, is_stopped_by_user(visible, s)));
+                let _ = newest;
+                FeedHeader::Ticker { masked: rows.len() == TICKER_ROWS, rows, announce, live: running }
+            }
+            newest if step_in_header => FeedHeader::Summary { text: None, line: newest, shimmer: running },
+            _ => FeedHeader::Summary { text: Some(summarize_activity(visible)), line: None, shimmer: running },
+        };
+        Some(Self {
+            header,
+            issues,
+            disclosure,
+            open: open && disclosure,
+            trail: if step_in_header { Vec::new() } else { lines },
+            claim_check,
+        })
+    }
+}
+
+/// The ticker window's height: three 24 px rows (`TICKER_ROWS`, `h-6`).
+const TICKER_WINDOW_H: f32 = 72.0;
+/// `.activity-feed-window[data-masked]`: transparent at the top edge to opaque at 45%.
+pub const TICKER_MASK_FADE: f32 = 0.45 * TICKER_WINDOW_H;
+/// `aiden-activity-row-in 120ms ease-out`: a new ticker row fades in.
+pub const ROW_IN_S: f32 = 0.12;
+
+/// A ticker row's entrance: `aiden-activity-row-in`, an opacity-only fade over 120 ms. Rows
+/// leave without motion (the CSS has no exit), and under Reduce Motion they land at once.
+fn row_in(cell: El, reduced: bool) -> El {
+    let at_once = || rune::Anim::new(rune::Curve::tween(0.001, rune::Easing::cubic(0.0, 0.0, 1.0, 1.0)));
+    let enter = if reduced { at_once() } else { rune::Anim::new(rune::Curve::tween(ROW_IN_S, rune::Easing::EASE_OUT)) };
+    cell.transition(rune::Transition::opacity()).transition_motion(enter, at_once())
+}
+
+fn tone_ink(tone: ActivityTone, theme: &MarkdownTheme) -> rune::Color {
+    match tone {
+        ActivityTone::Error => theme.pal.status(Tone::Red).ink,
+        ActivityTone::Warning => theme.pal.support[2].fill,
+        ActivityTone::Normal => theme.pal.text2,
+    }
+}
+
+/// `StepLine`'s text: the verb in its tone and the object in tertiary ink. `ink` paints every
+/// span one colour instead, as `.agent-thinking-shimmer` does (its gradient fills the whole line,
+/// tones included, through `-webkit-text-fill-color`).
+fn step_text(m: &LineModel, theme: &MarkdownTheme, ink: Option<rune::Color>) -> El {
+    let p = &theme.pal;
+    let verb_font = rune::TextStyle { weight: 500.0, ..theme.ty.mini };
+    let mut content = m.line.verb.clone();
+    let mut spans = vec![
+        rune::Span::new(0, content.len()).color(ink.unwrap_or_else(|| tone_ink(m.line.tone, theme))).weight(500.0),
+    ];
+    if let Some(object) = &m.line.object {
+        let start = content.len();
+        content.push(' ');
+        content.push_str(object);
+        spans.push(rune::Span::new(start, content.len()).color(ink.unwrap_or(p.text3)).weight(400.0));
+    }
+    rune::rich(content, spans).font(verb_font).color(ink.unwrap_or(p.text2))
+}
+
+/// `StepLine`: verb, object, line totals and produced-file provenance.
+fn step_line(key: &str, m: &LineModel, theme: &MarkdownTheme, wrap: bool) -> El {
+    let line = step_text(m, theme, None).key(format!("{key}-text"));
+    step_row(key, m, theme, if wrap { line.wrap() } else { line.truncate() })
+}
+
+/// A ticker row's line while it shimmers: the whole line in secondary ink with the primary band
+/// sweeping across it (`TickerRow`'s `agent-thinking-shimmer` span).
+fn shimmering_step_line(key: &str, m: &LineModel, theme: &MarkdownTheme) -> El {
+    let p = &theme.pal;
+    let font = rune::TextStyle { weight: 500.0, ..theme.ty.mini };
+    let base = step_text(m, theme, Some(p.text2)).key(format!("{key}-text")).truncate();
+    let lit = step_text(m, theme, Some(p.text)).nowrap();
+    let sweep = shimmer_over(key, base, lit, estimate_width(&m.text(), &font)).min_w(0.0).clip_rounded(0.0);
+    step_row(key, m, theme, sweep)
+}
+
+fn step_row(key: &str, m: &LineModel, theme: &MarkdownTheme, line: El) -> El {
+    let p = &theme.pal;
+    let t = &theme.ty;
+    let mut out = row().key(key.to_owned()).items_center().min_w(0.0).child(line);
+    if let Some((additions, deletions)) = m.changes {
+        let code = rune::TextStyle { size: t.mini.size * 0.9, weight: 500.0, ..t.code };
+        out = out.child(
+            row()
+                .role("group")
+                .label(format!("{additions} additions, {deletions} deletions"))
+                .ml(4.0)
+                .gap(4.0)
+                .child(text(format!("+{}", compact_line_count(additions))).font(code).color(p.support[1].fill).nowrap())
+                .child(
+                    text(format!("−{}", compact_line_count(deletions))).font(code).color(p.support[0].fill).nowrap(),
+                ),
+        );
+    }
+    if let Some((label, path)) = &m.produced {
+        out = out.child(
+            text(label.clone())
+                .font(t.mini)
+                .color(p.text2)
+                .ml(8.0)
+                .px(8.0)
+                .py(2.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .fill(p.list_hover)
+                .help(path.clone()),
+        );
+    }
+    out
+}
+
+/// The feed for `timeline`, keyed `key`; the disclosure choice lives in the host's UI state.
+pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: bool, theme: &MarkdownTheme) -> El {
+    let p = &theme.pal;
+    let t = &theme.ty;
+    let header_content: El = match &model.header {
+        FeedHeader::Ticker { rows, masked, announce, live } => {
+            let mut stack = col().key(format!("{key}-stack"));
+            for m in rows {
+                let line_key = format!("{key}-row-{}", m.id);
+                let line = if shimmer_running(m.active, paused, theme.reduced_motion) {
+                    shimmering_step_line(&line_key, m, theme)
+                } else {
+                    step_line(&line_key, m, theme, false)
+                };
+                let cell = row().key(format!("{key}-tick-{}", m.id)).h(24.0).items_center().min_w(0.0).child(line);
+                stack = stack.child(row_in(cell, theme.reduced_motion));
+            }
+            let mut window = col()
+                .key(format!("{key}-window"))
+                .grow(1.0)
+                .min_w(0.0)
+                .clip_rounded(0.0)
+                .label(announce.clone())
+                .child(stack);
+            if *masked {
+                // `mask-image: linear-gradient(transparent 0%, black 45%)` over the 72 px window.
+                window = window.clip_fade_linear(0.0, TICKER_MASK_FADE, 0.0, 0.0);
+            }
+            if *live {
+                window = window.role("status").live_region(LiveRegion::Polite);
+            }
+            window
+        }
+        FeedHeader::Summary { text: Some(summary), shimmer, .. } => shimmer_label(
+            &format!("{key}-summary"),
+            summary,
+            *shimmer,
+            paused || theme.reduced_motion,
+            t.small_strong,
+            p,
+        ),
+        FeedHeader::Summary { line: Some(line), .. } => step_line(&format!("{key}-summary"), line, theme, false),
+        FeedHeader::Summary { .. } => row(),
+    };
+    // `-mx-1.5 … px-1.5`: the label lines up with the reply text while the hover and focus fill
+    // reaches 6 px past the column on each side (stretch plus negative margins widens it 12 px).
+    let mut header = row()
+        .key(format!("{key}-header"))
+        .self_stretch()
+        .mx(-6.0)
+        .gap(8.0)
+        .px(6.0)
+        .py(2.0)
+        .items_center()
+        .child(header_content);
+    if model.issues > 0 {
+        header = header.child(text(issues_label(model.issues)).font(t.small_strong).color(p.support[2].fill).nowrap());
+    }
+    if !model.disclosure {
+        return col().key(key.to_owned()).w_full().child(header);
+    }
+    let toggle = key.to_owned();
+    let open = model.open;
+    header = header
+        .role("button")
+        .focusable(true)
+        .expanded(open)
+        .radius(aiden_theme::generated::RADII.control)
+        .child(icon(&aiden_icons::lucide::CHEVRON_RIGHT, 14.0).color(p.text3).a11y_hidden().rotate(if open {
+            90.0
+        } else {
+            0.0
+        }))
+        .on_press_tx(move |h: &mut H, _| {
+            h.transcript_ui_mut().activity_choice.insert(toggle.clone(), !open);
+        });
+    let mut section = col().key(key.to_owned()).w_full().child(header);
+    if open {
+        let mut body = col().key(format!("{key}-trail")).mt(2.0);
+        if !model.trail.is_empty() {
+            let mut list = col().role("list");
+            for m in &model.trail {
+                list = list.child(row().role("listitem").min_h(20.0).py(1.0).child(step_line(
+                    &format!("{key}-trail-{}", m.id),
+                    m,
+                    theme,
+                    true,
+                )));
+            }
+            body = body.child(list);
+        }
+        if model.claim_check {
+            let warn = p.status(Tone::Warning);
+            body = body.child(
+                row()
+                    .role("note")
+                    .mt(6.0)
+                    .gap(8.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .radius(aiden_theme::generated::RADII.control)
+                    .fill(warn.surface)
+                    .child(icon(&aiden_icons::lucide::CIRCLE_ALERT, 14.0).color(warn.ink).a11y_hidden())
+                    .child(
+                        col()
+                            .min_w(0.0)
+                            .child(text(SUCCESS_NOT_VERIFIED).font(t.small_strong).color(warn.ink))
+                            .child(text(SUCCESS_NOT_VERIFIED_BODY).font(t.small).color(p.text2).wrap().mt(2.0)),
+                    ),
+            );
+        }
+        section = section.child(body);
+    }
+    section
+}

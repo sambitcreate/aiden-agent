@@ -1,0 +1,99 @@
+[
+  {
+    "role": "region",
+    "name": "Approval needed"
+  },
+  {
+    "role": "text",
+    "name": "Approval card"
+  },
+  {
+    "role": "list",
+    "name": "Queued messages"
+  },
+  {
+    "role": "listitem",
+    "name": "Then run the tests"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Then run the tests"
+  },
+  {
+    "role": "button",
+    "name": "Remove queued message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "listitem",
+    "name": "And open a draft PR"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "And open a draft PR"
+  },
+  {
+    "role": "button",
+    "name": "Remove queued message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "textbox",
+    "name": "Message"
+  },
+  {
+    "role": "button",
+    "name": "Attach files or images"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Thinking"
+  },
+  {
+    "role": "text",
+    "name": "Medium"
+  },
+  {
+    "role": "button",
+    "name": "Choose model"
+  },
+  {
+    "role": "text",
+    "name": "GPT-5"
+  },
+  {
+    "role": "button",
+    "name": "Queue message",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Queue"
+  },
+  {
+    "role": "button",
+    "name": "Choose message action"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Stop generating"
+  }
+]

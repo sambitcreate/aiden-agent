@@ -1,0 +1,25 @@
+[package]
+name = "aiden-composer-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Composer draft store, history, placeholder, submission gating, busy mode (queue and steer), type-to-focus, attachments, queue, slider, thinking, context pressure, questions and todo."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-protocol.workspace = true
+aiden-shared.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

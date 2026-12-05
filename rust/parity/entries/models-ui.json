@@ -1,0 +1,86 @@
+[
+  {
+    "ts": "renderer/components/agent-model-popover.test.tsx",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/models/tests/parity/agent_model_popover.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "262b85b99212d7ce43df343eb0f7896b6b0ae8169348213e2f2338fdc052fa63"
+    },
+    "excludedCases": [
+      {
+        "title": "a drag snaps the thumb from stop to stop and moves the chat once, where it is let go",
+        "reason": "Agent Slider pointer drag on the track ports with the slider drag gesture; keyboard, stop clicks and reassign are ported.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "AgentSlider syncs its thumb element with both object and callback thumbRef props and focuses on track press",
+        "reason": "React ref plumbing has no Rune counterpart; the track-press focus half ports with the slider drag gesture.",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/components/model-picker.test.tsx",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/models/tests/parity/model_picker.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "267e0b3dfb6e5c05142f784b54a49effb81b294e25f0e5287aa39cbb5849f174"
+    }
+  },
+  {
+    "ts": "renderer/components/settings/providers-settings.test.tsx",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/providers/tests/parity/providers_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "0058bf7b4014d3f32b2f5fd0b606a0c6c5c78a0e4f458a1a26d5f989b93a1002"
+    },
+    "excludedCases": [
+      {
+        "title": "an imported on-device title preference stays explicit on an unsupported host",
+        "reason": "Chat title generation and Apple Foundation Models are hidden from Providers Advanced in v0.1 (master plan D27).",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "chat title generation is one row whose hint says what stays on the device",
+        "reason": "Chat title generation and Apple Foundation Models are hidden from Providers Advanced in v0.1 (master plan D27).",
+        "milestone": "v0.3"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/components/thinking-control.test.tsx",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/models/tests/parity/thinking_control.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "ef9f8bd00bcb9eb04a404b35bbd2507a974a8665eeca166d05bcbdeb4a954a72"
+    }
+  }
+]

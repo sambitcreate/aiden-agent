@@ -1,0 +1,905 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "heading",
+      "name": "Appearance",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Appearance",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "paragraph",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "region",
+      "name": "Theme",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Theme",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Theme",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "radiogroup",
+          "name": "Theme mode",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "System",
+              "states": [
+                "checked"
+              ],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "System",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Light",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Light",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Dark",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Dark",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "radiogroup",
+          "name": "Themes",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "Aiden",
+              "states": [
+                "checked"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Aiden",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Slate",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Slate",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Berry",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Berry",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Moss",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Moss",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Paper",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Paper",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Calm",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Calm",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Graphite",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Graphite",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Dusk",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Dusk",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Midnight",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Midnight",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Monochrome",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Monochrome",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Current theme: ",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Aiden",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Chat",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Chat",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Work details",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Work details",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Choose how much tool activity to show. Verbose keeps it open in history. Thinking always stays one line until you open it.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "combobox",
+              "name": "Work details",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Standard",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "When to collapse work details",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "When to collapse work details",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Choose when to automatically collapse work previews. Verbose keeps them open; manual choices always take priority.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "combobox",
+              "name": "When to collapse work details",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "On completion",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Show tool activity",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Show tool activity",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "In Bot chats on this computer, show the steps a Bot takes while it works. They fold to one line when it finishes.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "switch",
+              "name": "Show tool activity",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Open chat links in",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open chat links in",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Local dev servers always open in Aiden. ⌘-click a link to open it in the other browser.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "combobox",
+              "name": "Open chat links in",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Ask each time",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Send behavior while busy",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Send behavior while busy",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Enter and the Send button use this default while a response runs. Cmd/Ctrl+Enter uses the other action. Steer accepts text only.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "combobox",
+              "name": "Send behavior while busy",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Queue",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Show context usage in composer",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Show context usage in composer",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Show the token meter beside your message. Context details remain available in the workspace panel.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "switch",
+              "name": "Show context usage in composer",
+              "states": [
+                "checked"
+              ],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Inline visuals",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Inline visuals",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Let Aiden draw charts, diagrams, and interactive explainers in the chat.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "combobox",
+              "name": "Inline visuals",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Automatic",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Quick Chat",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Quick Chat",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Default chat mode",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Default chat mode",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Where new floating Quick Chats start. Temporary chats stay out of your sidebar until you save or attach them.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "combobox",
+              "name": "Default Quick Chat mode",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Temporary",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Keep mini-modal open when clicking outside",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Keep mini-modal open when clicking outside",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Once you send a message in Quick Chat, keep the floating conversation pinned on screen while you switch to other apps. Press Escape or the close button to hide it.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "switch",
+              "name": "Keep mini-modal open when clicking outside",
+              "states": [
+                "checked"
+              ],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "region",
+      "name": "Chat width",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Chat width",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Chat width",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Sets how wide messages and the composer can grow in the conversation.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "radiogroup",
+          "name": "Chat width",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "Narrow",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Narrow",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Default",
+              "states": [
+                "checked"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Default",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Wide",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Wide",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Full",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Full",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "region",
+      "name": "Sidebar",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Sidebar",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Sidebar",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Chooses how the sidebar lists chats. The sidebar’s Organize menu switches the same setting.",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "radiogroup",
+          "name": "Sidebar",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "By workspace",
+              "states": [
+                "checked"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "By workspace",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Recent only",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Recent only",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "radio",
+              "name": "Inbox (Beta)",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Inbox",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Beta",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,232 @@
+//! The wake-then-read SSE pump (`openCursorSse`, `main/services/aiden-remote-sse.ts`).
+//!
+//! The stream journal is the only queue: the pump pulls one bounded batch at a time into a
+//! small channel and stops pulling while the channel (the socket's write buffer) is full. A
+//! client that stays blocked past the drain timeout is disconnected; a 15 s heartbeat comment
+//! keeps an idle stream open; `onClose(finished)` runs exactly once, with `finished` only after
+//! a clean end was handed to the connection.
+
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use aiden_remote_host::streams::service::{EventCursor, Pull};
+use hyper::body::{Body, Bytes, Frame};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use crate::http::{Reply, ReplyBody};
+
+/// `AIDEN_REMOTE_SSE_HEARTBEAT_MS`.
+pub const HEARTBEAT: Duration = Duration::from_millis(15_000);
+/// `AIDEN_REMOTE_SSE_DRAIN_TIMEOUT_MS`.
+pub const DRAIN_TIMEOUT: Duration = Duration::from_millis(30_000);
+/// Frames buffered between the pump and the connection.
+const CHANNEL_FRAMES: usize = 8;
+
+/// One message from the pump to the body.
+enum Chunk {
+    Frame(Bytes),
+}
+
+/// The response body of an event stream.
+pub struct SseBody {
+    receiver: mpsc::Receiver<Chunk>,
+    finished: Option<oneshot::Sender<()>>,
+    abort: Arc<AtomicBool>,
+    aborted: bool,
+}
+
+/// Why the body failed: the pump dropped the connection.
+#[derive(Debug, thiserror::Error)]
+#[error("the event stream was closed")]
+pub struct SseAborted;
+
+impl SseBody {
+    /// The next frame (tests read the stream without a socket). `None` at a clean end; an
+    /// abort also reads as `None` and [`SseBody::was_aborted`] says which.
+    pub async fn next_frame(&mut self) -> Option<Bytes> {
+        match self.receiver.recv().await {
+            Some(Chunk::Frame(bytes)) => Some(bytes),
+            None => {
+                if self.abort.load(Ordering::SeqCst) {
+                    self.aborted = true;
+                } else if let Some(done) = self.finished.take() {
+                    done.send(()).ok();
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether the pump aborted the stream.
+    pub fn was_aborted(&self) -> bool {
+        self.aborted
+    }
+}
+
+impl Body for SseBody {
+    type Data = Bytes;
+    type Error = SseAborted;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, SseAborted>>> {
+        match self.receiver.poll_recv(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Chunk::Frame(bytes))) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+            Poll::Ready(None) => {
+                if self.abort.load(Ordering::SeqCst) {
+                    self.aborted = true;
+                    return Poll::Ready(Some(Err(SseAborted)));
+                }
+                if let Some(done) = self.finished.take() {
+                    done.send(()).ok();
+                }
+                Poll::Ready(None)
+            }
+        }
+    }
+}
+
+/// The pump's timing (tests shorten them).
+#[derive(Debug, Clone, Copy)]
+pub struct SseTiming {
+    /// Heartbeat interval.
+    pub heartbeat: Duration,
+    /// How long a blocked client may stay blocked.
+    pub drain_timeout: Duration,
+}
+
+impl Default for SseTiming {
+    fn default() -> Self {
+        Self { heartbeat: HEARTBEAT, drain_timeout: DRAIN_TIMEOUT }
+    }
+}
+
+/// The event-stream response headers.
+pub fn sse_headers() -> Vec<(String, String)> {
+    vec![
+        ("aiden-protocol-version".into(), aiden_remote_proto::PROTOCOL_VERSION.to_string()),
+        ("cache-control".into(), "no-store".into()),
+        ("connection".into(), "keep-alive".into()),
+        ("content-type".into(), "text/event-stream; charset=utf-8".into()),
+        ("x-accel-buffering".into(), "no".into()),
+        ("x-content-type-options".into(), "nosniff".into()),
+    ]
+}
+
+/// Opens a cursor stream: the reply to send now, with a pump spawned on the current runtime.
+/// `shutdown` drops the connection (revocation, server stop). `on_close(finished)` runs once.
+pub fn open_cursor_sse(
+    cursor: EventCursor,
+    timing: SseTiming,
+    shutdown: CancellationToken,
+    on_close: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+) -> Reply {
+    let (sender, receiver) = mpsc::channel(CHANNEL_FRAMES);
+    let (finished_tx, finished_rx) = oneshot::channel();
+    let abort = Arc::new(AtomicBool::new(false));
+    tokio::spawn(pump(cursor, sender, finished_rx, Arc::clone(&abort), timing, shutdown, on_close));
+    Reply {
+        status: 200,
+        headers: sse_headers(),
+        body: ReplyBody::Sse(SseBody { receiver, finished: Some(finished_tx), abort, aborted: false }),
+    }
+}
+
+enum Step {
+    Continue,
+    Wait,
+    Ended,
+    Abort,
+}
+
+async fn pump(
+    mut cursor: EventCursor,
+    sender: mpsc::Sender<Chunk>,
+    finished: oneshot::Receiver<()>,
+    abort: Arc<AtomicBool>,
+    timing: SseTiming,
+    shutdown: CancellationToken,
+    on_close: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+) {
+    let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + timing.heartbeat, timing.heartbeat);
+    let outcome = loop {
+        // Stop pulling while the client is blocked; past the drain timeout it is dropped.
+        let permit = tokio::select! {
+            () = shutdown.cancelled() => break Step::Abort,
+            reserved = tokio::time::timeout(timing.drain_timeout, sender.reserve()) => match reserved {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) => break Step::Abort,
+                Err(_) => break Step::Abort,
+            },
+        };
+        let step = match cursor.pull() {
+            Pull::Frames(frames) => {
+                let mut frames = frames.into_iter();
+                if let Some(first) = frames.next() {
+                    permit.send(Chunk::Frame(Bytes::from(first)));
+                }
+                let mut step = Step::Continue;
+                for frame in frames {
+                    match tokio::time::timeout(timing.drain_timeout, sender.send(Chunk::Frame(Bytes::from(frame))))
+                        .await
+                    {
+                        Ok(Ok(())) => {}
+                        _ => {
+                            step = Step::Abort;
+                            break;
+                        }
+                    }
+                }
+                step
+            }
+            Pull::Wait => {
+                drop(permit);
+                Step::Wait
+            }
+            Pull::End => {
+                drop(permit);
+                Step::Ended
+            }
+            Pull::Abort => {
+                drop(permit);
+                Step::Abort
+            }
+        };
+        match step {
+            Step::Continue => {}
+            Step::Ended | Step::Abort => break step,
+            Step::Wait => {
+                tokio::select! {
+                    () = shutdown.cancelled() => break Step::Abort,
+                    () = sender.closed() => break Step::Abort,
+                    changed = cursor.changed() => if !changed { break Step::Abort },
+                    _ = heartbeat.tick() => {
+                        match sender.try_send(Chunk::Frame(Bytes::from_static(b": heartbeat\n\n"))) {
+                            Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                            Err(mpsc::error::TrySendError::Closed(_)) => break Step::Abort,
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let delivered = match outcome {
+        Step::Ended => {
+            drop(sender);
+            // The connection reads to the end of the channel; that confirms delivery.
+            matches!(tokio::time::timeout(timing.drain_timeout, finished).await, Ok(Ok(())))
+        }
+        _ => {
+            abort.store(true, Ordering::SeqCst);
+            drop(sender);
+            false
+        }
+    };
+    cursor.close(delivered);
+    if let Some(on_close) = on_close {
+        on_close(delivered);
+    }
+}

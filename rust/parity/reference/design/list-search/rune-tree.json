@@ -1,0 +1,20 @@
+[
+  {
+    "role": "text",
+    "name": "ListSearchField: compact & fullWidth clearable"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search models"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search settings"
+  }
+]

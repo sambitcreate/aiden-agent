@@ -1,0 +1,19 @@
+{
+  "story": "slider-progress",
+  "rune": {
+    "story": "slider-progress"
+  },
+  "case": {
+    "title": "Slider, Progress"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+[
+  {
+    "role": "menu",
+    "focused": true
+  },
+  {
+    "role": "menuitem",
+    "name": "Open folder as workspace…"
+  },
+  {
+    "role": "text",
+    "name": "Open folder as workspace…"
+  },
+  {
+    "role": "menuitem",
+    "name": "New empty workspace"
+  },
+  {
+    "role": "text",
+    "name": "New empty workspace"
+  }
+]

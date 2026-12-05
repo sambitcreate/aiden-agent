@@ -1,0 +1,40 @@
+//! The `aiden-desktop` binary: `--version`, then the profile (or `--profile-dir` for tests and
+//! offscreen renders), the lease, and the Rune app.
+
+fn main() {
+    let argv: Vec<String> = std::env::args().collect();
+    let args = aiden_desktop::launch::parse_args(&argv);
+    if args.version {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    let env = aiden_core::EnvSnapshot::capture(aiden_desktop::launch::ENV_NAMES);
+    let platform = aiden_core::Platform::current();
+    let paths = match &args.profile_dir {
+        Some(dir) => aiden_desktop::launch::test_profile(dir),
+        None => match aiden_desktop::launch::resolve_paths(&env, platform) {
+            Ok(paths) => paths,
+            Err(message) => {
+                eprintln!("aiden: {message}");
+                std::process::exit(1);
+            }
+        },
+    };
+    if let Err(message) = aiden_desktop::launch::bootstrap(&paths) {
+        eprintln!("aiden: {message}");
+        std::process::exit(1);
+    }
+    let lease = match aiden_desktop::launch::take_lease(&paths) {
+        Ok(lease) => lease,
+        Err(message) => {
+            eprintln!("aiden: {message}");
+            std::process::exit(1);
+        }
+    };
+    // The saved window state is read, never written: Rune exposes no window position at the
+    // pinned revision, and the profile's bounds belong to whichever app last saved them.
+    let window = aiden_desktop::ui_state::load_window_state(&paths.user_data);
+    let launch = aiden_desktop::launch::launch_env(&env, platform, aiden_desktop::initial_window_size(&window));
+    aiden_desktop::rune_app(move || aiden_desktop::App::new(paths, launch), &window).run();
+    drop(lease);
+}

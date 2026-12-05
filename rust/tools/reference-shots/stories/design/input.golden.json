@@ -1,0 +1,19 @@
+{
+  "story": "input",
+  "rune": {
+    "story": "input"
+  },
+  "case": {
+    "title": "Input: empty, filled, disabled, invalid"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "aiden-updater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Update snapshot types, copy and the `unavailable` outcome (zero update traffic in v0.1)."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

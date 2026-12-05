@@ -1,0 +1,53 @@
+[
+  {
+    "role": "text",
+    "name": "EmptyState, Stat"
+  },
+  {
+    "role": "status"
+  },
+  {
+    "role": "text",
+    "name": "No chats yet"
+  },
+  {
+    "role": "text",
+    "name": "Start one from the message box."
+  },
+  {
+    "role": "button",
+    "name": "New chat"
+  },
+  {
+    "role": "text",
+    "name": "New chat"
+  },
+  {
+    "role": "text",
+    "name": "Tokens"
+  },
+  {
+    "role": "text",
+    "name": "12.4k"
+  },
+  {
+    "role": "text",
+    "name": "+12%"
+  },
+  {
+    "role": "text",
+    "name": "this week"
+  },
+  {
+    "role": "text",
+    "name": "Cost"
+  },
+  {
+    "role": "text",
+    "name": "$3.10"
+  },
+  {
+    "role": "text",
+    "name": "-40%"
+  }
+]

@@ -1,0 +1,65 @@
+[
+  {
+    "role": "region",
+    "name": "Change files on your Mac?"
+  },
+  {
+    "role": "status",
+    "name": "Approval needed for Edit file"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Change files on your Mac?"
+  },
+  {
+    "role": "group",
+    "name": "Change to src/app.ts"
+  },
+  {
+    "role": "group",
+    "name": "Removed: const port = 3000;"
+  },
+  {
+    "role": "text",
+    "name": "- const port = 3000;"
+  },
+  {
+    "role": "group",
+    "name": "Added: const port = 8080;"
+  },
+  {
+    "role": "text",
+    "name": "+ const port = 8080;"
+  },
+  {
+    "role": "text",
+    "name": "src/app.ts · 1 added, 1 removed"
+  },
+  {
+    "role": "button",
+    "name": "Deny"
+  },
+  {
+    "role": "text",
+    "name": "Deny"
+  },
+  {
+    "role": "text",
+    "name": "⌘⌫"
+  },
+  {
+    "role": "button",
+    "name": "Allow once"
+  },
+  {
+    "role": "text",
+    "name": "Allow once"
+  },
+  {
+    "role": "text",
+    "name": "⌘↩"
+  }
+]

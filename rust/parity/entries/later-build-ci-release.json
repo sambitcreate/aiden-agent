@@ -1,0 +1,372 @@
+[
+  {
+    "ts": "scripts/build-electron.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/check-ci-policy.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/check-ios-shipping-target.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "out-of-scope: iOS/Apple release policy and the TS Pi OAuth patch (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/check-ios-testflight-policy.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "out-of-scope: iOS/Apple release policy and the TS Pi OAuth patch (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/check-macos-release.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/check-release-consumers.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/check-renderer-bundle-budget.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/ci-changes.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/ci-e2e-shards.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/ci-e2e-timings.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/ci-related-tests.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/ci-required.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/ci-test-registry.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/ci-timings.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/diagnostic-policy.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/hide-dmg-support-files.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/install.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/ios-asc-monitor.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "out-of-scope: iOS/Apple release policy and the TS Pi OAuth patch (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/linux-electron-role-probe/cleanup.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/linux-electron-role-probe/verify.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/linux-managed-payload.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/linux-payload-inventory.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/linux-protected-ipc-probe/cleanup.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/linux-protected-ipc-probe/verify.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/linux-selinux-boundary-probe/cleanup.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/linux-selinux-boundary-probe/verify.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/main-runtime-dependencies.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/native-c-build-core.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/native-helpers.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/prepare-ci-release.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/prepare-linux-update-feed.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/prepare-macos-dev-runtime.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "scripts/prepare-macos-package-output.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/pullfrog-locked-runtime.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/renderer-csp.test.ts",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/run-ci-tests.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/run-macos-distribution.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "scripts/safe-test-reporter.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "build-tooling: the TS CI stays TS; extended (not ported) when section 3.8 lands (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "scripts/sign-macos.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/vendor-lume.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/verify-linux-package.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/verify-macos-package.test.mjs",
+    "area": "build-ci-release",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "policy",
+    "milestone": "later",
+    "status": "pending"
+  }
+]

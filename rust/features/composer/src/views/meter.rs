@@ -1,0 +1,144 @@
+//! `ContextMeter` (`context-meter.tsx`): the footer's pips and percent, and its details.
+
+use aiden_composer_core::context_pressure::{
+    ChatContextPressure, ContextPressureSource, context_pressure_percent, format_context_token_count,
+};
+use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::overlay::{PopupMotion, popup_motion};
+use aiden_ui::pal::Tone;
+use aiden_ui::{Motion, Pal, ShapeExt, Type};
+use rune::{Align, El, Side, Tx, col, el, row, text};
+
+use super::shadows;
+
+use crate::ComposerHost;
+use crate::format::{ContextMeterPhase, context_meter_phase, context_percent_label, context_state_text};
+
+/// The trigger's key.
+pub const METER_KEY: &str = "context-meter";
+
+fn token_label(pressure: &ChatContextPressure, value: f64) -> String {
+    let prefix = if pressure.source == ContextPressureSource::Estimated { "~" } else { "" };
+    format!("{prefix}{}", format_context_token_count(value))
+}
+
+/// The meter: nothing until main supplies a projection.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn context_meter<H: ComposerHost + 'static>(
+    pressure: Option<&ChatContextPressure>,
+    compacting: bool,
+    recently_compacted: bool,
+    open: bool,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let Some(pressure) = pressure else { return el() };
+    let percent = context_pressure_percent(pressure.percent_of_usable_input);
+    let phase = context_meter_phase(pressure, compacting, recently_compacted);
+    let emphasized = matches!(phase, ContextMeterPhase::CompactionPending | ContextMeterPhase::Compacting);
+    let warning = emphasized || phase == ContextMeterPhase::Approaching;
+    let ink = if emphasized { p.support[2].fill } else { p.text2 };
+    let label = format!(
+        "Context usage, {percent} percent{}",
+        if emphasized { ", will compact before the next request" } else { "" }
+    );
+    // Ten pips, one per tenth of usable input.
+    let lit = ((percent / 10.0).ceil() as usize).min(10);
+    let mut pips = row().gap(1.5).items_center();
+    for i in 0..10 {
+        let on = i < lit && pressure.context_tokens > 0.0;
+        let fill = match (on, warning) {
+            (true, true) => p.support[2].fill,
+            (true, false) => p.text2,
+            (false, _) => p.control,
+        };
+        pips = pips.child(el().w(2.0).h(10.0).circle().fill(fill));
+    }
+    let trigger = Button::<H>::new(METER_KEY, label.clone())
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .expanded(open)
+        .on_press(|h: &mut H, _| {
+            let s = h.composer_mut();
+            s.meter_open = !s.meter_open;
+        })
+        .build(p, t)
+        .label(label)
+        .help("Projected context for the next request")
+        .child(
+            row().items_center().gap(4.0).child(pips).child(
+                text(context_percent_label(percent, pressure.context_tokens))
+                    .key("context-meter-percent")
+                    .font(t.mini)
+                    .color(ink),
+            ),
+        );
+    let mut out = row().child(trigger);
+    if open {
+        let content = shadows(
+            col()
+                .key("context-meter-details")
+                .role("dialog")
+                .label("Context usage")
+                .radius(aiden_theme::generated::RADII.popover)
+                .fill(p.popover)
+                .padding(14.0)
+                .anchored(METER_KEY.to_owned(), Side::Top, Align::End, 6.0)
+                .modal_tx(true, |h: &mut H, _tx: &mut Tx| h.composer_mut().meter_open = false)
+                .child(details(pressure, percent, warning, context_state_text(pressure, phase), p, t)),
+            p.elevation.popover,
+        );
+        out = out.child(popup_motion(content, PopupMotion::Popover(Side::Top), m));
+    }
+    out
+}
+
+/// `ContextMeterDetails`: the headline percent, "~X of Y usable", then terms and values.
+pub fn details(pressure: &ChatContextPressure, percent: f64, emphasized: bool, state: &str, p: &Pal, t: &Type) -> El {
+    let mut rows: Vec<(&str, String)> = vec![
+        ("conversation", format!("~{}", format_context_token_count(pressure.message_tokens))),
+        ("system + tools", format!("~{}", format_context_token_count(pressure.static_tokens))),
+    ];
+    if let Some(recent) = pressure.added_after_usage_anchor_tokens {
+        rows.push(("recent work", format!("~{}", format_context_token_count(recent))));
+    }
+    rows.push(("reserved", format!("~{}", format_context_token_count(pressure.reserved_tokens))));
+    rows.push(("model context", format_context_token_count(pressure.context_window)));
+    let mut list = col().key("context-meter-terms").role("list").gap(4.0).mt(10.0);
+    for (term, value) in rows {
+        list = list.child(
+            row()
+                .key(format!("context-term-{term}"))
+                .role("listitem")
+                .label(format!("{term}: {value}"))
+                .justify_between()
+                .gap(12.0)
+                .child(text(term).role("term").font(t.small).color(p.text3).nowrap())
+                .child(text(value).role("definition").font(t.small).color(p.text2)),
+        );
+    }
+    let ink = if emphasized { p.support[2].fill } else { p.text };
+    col()
+        .key("context-meter-body")
+        .w(308.0)
+        .child(text(context_percent_label(percent, pressure.context_tokens)).font(t.heading1).color(ink))
+        .child(
+            text(format!(
+                "{} of {} usable",
+                token_label(pressure, pressure.context_tokens),
+                format_context_token_count(pressure.input_budget_tokens)
+            ))
+            .font(t.small)
+            .color(p.text2),
+        )
+        .child(list)
+        .child(
+            text(state.to_owned())
+                .key("context-meter-state")
+                .font(t.small)
+                .color(if emphasized { p.status(Tone::Warning).ink } else { p.text2 })
+                .wrap()
+                .mt(12.0),
+        )
+}

@@ -1,0 +1,329 @@
+[
+  {
+    "ts": "main/services/legacy-pi-credential-migration-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-secrets/tests/parity/legacy_pi_credential_migration_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "25629083741588322b51234851d51f474e18bf57584c3d9088655cc530b88127"
+    },
+    "reason": "All behaviour cases ported; the one source-grep case has no Rust equivalent.",
+    "excludedCases": [
+      {
+        "title": "every Pi credential consumer uses the centralized safe migration gate",
+        "reason": "Greps the Electron sources for their migration call sites; the Rust store has one migration entry point by construction.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/pi-credential-store-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-secrets/tests/parity/pi_credential_store_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "695b04339080d659082a07ae239555b11ccbe6404bcd29220f7eb3e217838b15"
+    },
+    "reason": "Store, lease and fencing cases ported; the two cases that drive Models.getAuth inside a turn wait for the v0.2 agent runtime.",
+    "excludedCases": [
+      {
+        "title": "Pi persists a rotated OAuth credential even when the requesting turn is cancelled",
+        "reason": "Drives pi-coding-agent Models.getAuth refresh inside a live turn; the Rust agent runtime that owns Models.getAuth lands in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "a Pi OAuth refresh publishes as the same grant, so a running Bot lease survives it",
+        "reason": "Needs Models.getAuth refresh and Bot computer leases, which land with the Rust agent runtime in v0.2.",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/pi-credential-store.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-secrets/tests/parity/pi_credential_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "332e30ef7def623cc8df6fc32d185c8c73486781267167722521184e0c1c45fe"
+    },
+    "reason": "Chat credential cases ported; image-generation key cases wait for the v0.3 image-generation port.",
+    "excludedCases": [
+      {
+        "title": "image keys and chat keys share the file but never authorize each other",
+        "reason": "Image-generation keys belong to the image-generation port (v0.3); v0.1 has no image-key namespace.",
+        "milestone": "v0.3"
+      },
+      {
+        "title": "image-generation writes leave Bot authority intact while chat credential changes fence it",
+        "reason": "Image-generation keys and Bot authority fencing land with image generation (v0.3).",
+        "milestone": "v0.3"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/secret-map-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-secrets/tests/parity/secret_map_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "1547af9128e94eb643cb8c9f82c208cf27ca4dc7771186f7407d77f8d68f8770"
+    }
+  },
+  {
+    "ts": "main/services/secrets.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-secrets/tests/parity/secrets.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "a5835596f64a3e4111c662530e590bc18dcab1085586a66bc6fad9cc6b72ff15"
+    }
+  },
+  {
+    "ts": "main/services/secure-storage-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-secrets/tests/parity/secure_storage_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "d02aceab5a8e913bdaf981052c26669cd98c41df4b30c6435aa72644fa24b3e2"
+    }
+  },
+  {
+    "ts": "renderer/lib/agent-slider-view.test.ts",
+    "area": "transcript",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/agent_slider_view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "425d80e6e758512d3b3e6000571842f7108ebb1c6c06a14e9988194df411bbd7"
+    }
+  },
+  {
+    "ts": "renderer/lib/model-display.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/model_display.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "331831147fed264f36e7bb0d79c0ac6246d6c8769071e4046c3b95a78d2619d2"
+    }
+  },
+  {
+    "ts": "renderer/lib/model-picker-data.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/model_picker_data.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "7c00089b41209e23bd83dda01e22e10b109870df652c58fbf99ce26534849620"
+    },
+    "reason": "Picker data ported; custom provider artwork waits for the v0.2 provider editor.",
+    "excludedCases": [
+      {
+        "title": "picker entries carry custom provider artwork into the model list",
+        "reason": "Custom provider artwork (PNG icon payloads) lands with the provider editor in v0.2.",
+        "milestone": "v0.2"
+      },
+      {
+        "title": "provider artwork accepts only bounded normalized PNG payloads",
+        "reason": "Custom provider artwork (PNG icon payloads) lands with the provider editor in v0.2.",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/lib/model-preferences.test.tsx",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/model_preferences_lib.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "ec60e5546b850b2db88e84d9283216dd66541c02a38f02df0a37dfc76fd597eb"
+    }
+  },
+  {
+    "ts": "renderer/lib/pi-provider-display.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/pi_provider_display.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "7fbefdc8f2feb5a249263391a062b8fef515dec20a7eb01dc713d9bf27e7d3b3"
+    },
+    "reason": "Display data ported; the one CSS source-grep case has no Rust equivalent.",
+    "excludedCases": [
+      {
+        "title": "provider marks and icon wells remain theme-aware in both appearances",
+        "reason": "Greps renderer CSS/TSX for theme-aware icon wells; Rune styling is covered by the UI shard.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/lib/provider-catalog-revalidation.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/provider_catalog_revalidation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "f1b9aafd4868331e7bb167e3dfb814c70c8e76518fb80be0f7185b5aa479fa31"
+    }
+  },
+  {
+    "ts": "renderer/lib/use-model-selection.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/use_model_selection.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "bc2d6b70d35f03ff455e636cef864caeb92167810bc9287c619587d0f463648b"
+    }
+  },
+  {
+    "ts": "renderer/shared/anthropic-thinking.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/anthropic_thinking.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "6b8683196c6b6557c5b890e4bad6aaf5fcfbfcb9f610dbc0478c6787c9a293b6"
+    }
+  },
+  {
+    "ts": "renderer/shared/codex-thinking.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/codex_thinking.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c3646303470786ac1fefd36c07afaceca62c90f5d2f7b1d21dab4e518542ff0a"
+    }
+  },
+  {
+    "ts": "renderer/shared/google-thinking.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/google_thinking.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "aea33612f3247c0d12cc5ca4639ebbfc9479cb132511dff96530180648e0cef6"
+    }
+  },
+  {
+    "ts": "renderer/shared/model-preferences.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/model_preferences.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "e50deee97fdee9b8842b85d288c2473cce3202c6244722ccf024c95e588fd0af"
+    }
+  },
+  {
+    "ts": "renderer/shared/provider-thinking.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/provider_thinking.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "29e38a162ca8f6b8547d59e33f6b741cbc9b540a50feabc3a8aad076d3a7548a"
+    }
+  }
+]

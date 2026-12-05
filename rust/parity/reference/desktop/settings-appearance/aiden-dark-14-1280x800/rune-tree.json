@@ -1,0 +1,478 @@
+[
+  {
+    "role": "button",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back to app"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "All settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search settings"
+  },
+  {
+    "role": "navigation",
+    "name": "Settings"
+  },
+  {
+    "role": "text",
+    "name": "Models & Context"
+  },
+  {
+    "role": "button",
+    "name": "Providers"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Providers"
+  },
+  {
+    "role": "text",
+    "name": "Autonomy & Devices"
+  },
+  {
+    "role": "button",
+    "name": "Approvals"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Approvals"
+  },
+  {
+    "role": "text",
+    "name": "App"
+  },
+  {
+    "role": "button",
+    "name": "Appearance"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Appearance"
+  },
+  {
+    "role": "button",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Keyboard shortcuts"
+  },
+  {
+    "role": "button",
+    "name": "About"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "About"
+  },
+  {
+    "role": "separator",
+    "name": "Resize sidebar"
+  },
+  {
+    "role": "group",
+    "name": "Settings"
+  },
+  {
+    "role": "heading",
+    "name": "Appearance"
+  },
+  {
+    "role": "text",
+    "name": "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read."
+  },
+  {
+    "role": "heading",
+    "name": "Theme"
+  },
+  {
+    "role": "radiogroup",
+    "name": "Theme mode"
+  },
+  {
+    "role": "radio",
+    "name": "System",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "System"
+  },
+  {
+    "role": "radio",
+    "name": "Light"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Light"
+  },
+  {
+    "role": "radio",
+    "name": "Dark"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Dark"
+  },
+  {
+    "role": "radiogroup",
+    "name": "Themes"
+  },
+  {
+    "role": "radio",
+    "name": "Aiden",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Aiden"
+  },
+  {
+    "role": "radio",
+    "name": "Slate"
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "text",
+    "name": "Slate"
+  },
+  {
+    "role": "radio",
+    "name": "Berry"
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "text",
+    "name": "Berry"
+  },
+  {
+    "role": "radio",
+    "name": "Moss"
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "text",
+    "name": "Moss"
+  },
+  {
+    "role": "radio",
+    "name": "Paper"
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "text",
+    "name": "Paper"
+  },
+  {
+    "role": "radio",
+    "name": "Calm"
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "text",
+    "name": "Calm"
+  },
+  {
+    "role": "radio",
+    "name": "Graphite"
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "text",
+    "name": "Graphite"
+  },
+  {
+    "role": "radio",
+    "name": "Dusk"
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "text",
+    "name": "Dusk"
+  },
+  {
+    "role": "radio",
+    "name": "Midnight"
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "text",
+    "name": "Midnight"
+  },
+  {
+    "role": "radio",
+    "name": "Monochrome"
+  },
+  {
+    "role": "text",
+    "name": "Aa"
+  },
+  {
+    "role": "text",
+    "name": "Monochrome"
+  },
+  {
+    "role": "text",
+    "name": "Current theme: Aiden"
+  },
+  {
+    "role": "heading",
+    "name": "Chat"
+  },
+  {
+    "role": "group",
+    "name": "Work details"
+  },
+  {
+    "role": "text",
+    "name": "Work details"
+  },
+  {
+    "role": "text",
+    "name": "Choose how much tool activity to show. Verbose keeps it open in history. Thinking always stays one line until you open it."
+  },
+  {
+    "role": "combobox",
+    "name": "Work details"
+  },
+  {
+    "role": "text",
+    "name": "Standard"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "group",
+    "name": "When to collapse work details"
+  },
+  {
+    "role": "text",
+    "name": "When to collapse work details"
+  },
+  {
+    "role": "text",
+    "name": "Choose when to automatically collapse work previews. Verbose keeps them open; manual choices always take priority."
+  },
+  {
+    "role": "combobox",
+    "name": "When to collapse work details"
+  },
+  {
+    "role": "text",
+    "name": "On completion"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "group",
+    "name": "Show tool activity"
+  },
+  {
+    "role": "text",
+    "name": "Show tool activity"
+  },
+  {
+    "role": "text",
+    "name": "In Bot chats on this computer, show the steps a Bot takes while it works. They fold to one line when it finishes."
+  },
+  {
+    "role": "switch",
+    "name": "Show tool activity"
+  },
+  {
+    "role": "group",
+    "name": "Send behavior while busy"
+  },
+  {
+    "role": "text",
+    "name": "Send behavior while busy"
+  },
+  {
+    "role": "text",
+    "name": "Enter and the Send button use this default while a response runs. Cmd/Ctrl+Enter uses the other action. Steer accepts text only."
+  },
+  {
+    "role": "combobox",
+    "name": "Send behavior while busy"
+  },
+  {
+    "role": "text",
+    "name": "Queue"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "group",
+    "name": "Show context usage in composer"
+  },
+  {
+    "role": "text",
+    "name": "Show context usage in composer"
+  },
+  {
+    "role": "text",
+    "name": "Show the token meter beside your message. Context details remain available in the workspace panel."
+  },
+  {
+    "role": "switch",
+    "name": "Show context usage in composer",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "heading",
+    "name": "Chat width"
+  },
+  {
+    "role": "text",
+    "name": "Sets how wide messages and the composer can grow in the conversation."
+  },
+  {
+    "role": "radiogroup",
+    "name": "Chat width"
+  },
+  {
+    "role": "radio",
+    "name": "Narrow"
+  },
+  {
+    "role": "text",
+    "name": "Narrow"
+  },
+  {
+    "role": "radio",
+    "name": "Default",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Default"
+  },
+  {
+    "role": "radio",
+    "name": "Wide"
+  },
+  {
+    "role": "text",
+    "name": "Wide"
+  },
+  {
+    "role": "radio",
+    "name": "Full"
+  },
+  {
+    "role": "text",
+    "name": "Full"
+  },
+  {
+    "role": "heading",
+    "name": "Sidebar"
+  },
+  {
+    "role": "text",
+    "name": "Chooses how the sidebar lists chats. The sidebar’s Organize menu switches the same setting."
+  },
+  {
+    "role": "radiogroup",
+    "name": "Sidebar"
+  },
+  {
+    "role": "radio",
+    "name": "By workspace",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "By workspace"
+  },
+  {
+    "role": "radio",
+    "name": "Recent only"
+  },
+  {
+    "role": "text",
+    "name": "Recent only"
+  }
+]

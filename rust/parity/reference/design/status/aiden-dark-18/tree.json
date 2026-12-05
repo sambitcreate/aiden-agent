@@ -1,0 +1,25 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Status: default, error",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Connected",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Failed",
+      "states": [],
+      "children": []
+    }
+  ]
+}

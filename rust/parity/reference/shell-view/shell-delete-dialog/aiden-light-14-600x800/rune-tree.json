@@ -1,0 +1,31 @@
+[
+  {
+    "role": "alertdialog",
+    "name": "Delete this chat?"
+  },
+  {
+    "role": "heading",
+    "name": "Delete this chat?"
+  },
+  {
+    "role": "text",
+    "name": "“Sidebar polish” and its messages will be permanently removed."
+  },
+  {
+    "role": "button",
+    "name": "Cancel",
+    "focused": true
+  },
+  {
+    "role": "text",
+    "name": "Cancel"
+  },
+  {
+    "role": "button",
+    "name": "Delete"
+  },
+  {
+    "role": "text",
+    "name": "Delete"
+  }
+]

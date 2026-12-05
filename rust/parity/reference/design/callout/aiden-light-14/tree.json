@@ -1,0 +1,73 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Callout: neutral and status fills",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "neutral",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "A short explanation of what happened.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "blue",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "A short explanation of what happened.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "green",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "A short explanation of what happened.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "warning",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "A short explanation of what happened.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "red",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "A short explanation of what happened.",
+      "states": [],
+      "children": []
+    }
+  ]
+}

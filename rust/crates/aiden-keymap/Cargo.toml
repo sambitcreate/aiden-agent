@@ -1,0 +1,22 @@
+[package]
+name = "aiden-keymap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The 69 command ids, chords, overrides v1, conflicts, the menu model and dispatch."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

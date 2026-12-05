@@ -1,0 +1,32 @@
+[package]
+name = "aiden-generation-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Agent contracts shared by agent, remote and apps (`GenerationEvent`, `GenerationOwner`, `AgentCommand`, usage/spending/limits/memory ports) and the pure generation modules."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-protocol.workspace = true
+aiden-shared.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+# assistantPresentationRows and activityLineText, which the TS timeline tests read back.
+aiden-transcript-core.workspace = true
+# The compaction slash commands the TS compaction tests read back.
+aiden-slash.workspace = true
+# Pi's tool-result image gate, which the TS generation-messages test reads back.
+aiden-pi-ai.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+{
+  "story": "radio-choice-card",
+  "rune": {
+    "story": "radio-choice-card"
+  },
+  "case": {
+    "title": "RadioChoiceCard: borderless selection cards"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

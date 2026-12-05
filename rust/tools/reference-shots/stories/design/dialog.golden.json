@@ -1,0 +1,19 @@
+{
+  "story": "dialog",
+  "rune": {
+    "story": "dialog"
+  },
+  "case": {
+    "title": "Dialog: plain, busy, confirm off; destructive alert"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

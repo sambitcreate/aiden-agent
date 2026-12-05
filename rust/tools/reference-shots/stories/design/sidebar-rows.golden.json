@@ -1,0 +1,27 @@
+{
+  "story": "sidebar-rows",
+  "rune": {
+    "story": "sidebar-rows"
+  },
+  "case": {
+    "title": "Sidebar rows: rest, selected, trailing"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    },
+    "row-selected": {
+      "selector": "[aria-current=page]",
+      "rune": "row-selected"
+    },
+    "row-disabled": {
+      "selector": "button:disabled",
+      "rune": "row-disabled"
+    }
+  }
+}

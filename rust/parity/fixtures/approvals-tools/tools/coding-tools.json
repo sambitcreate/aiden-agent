@@ -1,0 +1,162 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/approvals-tools/tools.mjs",
+    "tsCommit": "bdb4b26c6",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures approvals-tools`."
+  },
+  "order": [
+    "read_file",
+    "list_dir",
+    "glob",
+    "grep",
+    "edit_file",
+    "write_file",
+    "run_command"
+  ],
+  "tools": [
+    {
+      "name": "read_file",
+      "label": "Read File",
+      "description": "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File path relative to the workspace folder."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_dir",
+      "label": "List Directory",
+      "description": "List the entries of a directory in the workspace folder.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Directory relative to the workspace folder (default root)."
+          }
+        }
+      }
+    },
+    {
+      "name": "glob",
+      "label": "Find Files",
+      "description": "Find files in the workspace folder matching a glob pattern, e.g. \"src/**/*.ts\". Large searches return an incomplete-result notice.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "pattern"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Glob pattern relative to the workspace folder."
+          }
+        }
+      }
+    },
+    {
+      "name": "grep",
+      "label": "Search Files",
+      "description": "Search the workspace folder for lines matching a JavaScript regular expression. Returns file:line: match, capped at 200 hits. Large searches return an incomplete-result notice.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "pattern"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "JavaScript regular expression to search for."
+          },
+          "path": {
+            "type": "string",
+            "description": "Subdirectory to limit the search to (default root)."
+          }
+        }
+      }
+    },
+    {
+      "name": "edit_file",
+      "label": "Edit File",
+      "description": "Replace an exact substring in an existing file. old_string must appear exactly once; use enough surrounding context to make it unique.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "path",
+          "old_string",
+          "new_string"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File path relative to the workspace folder."
+          },
+          "old_string": {
+            "type": "string",
+            "description": "Exact text to replace (must be unique in the file)."
+          },
+          "new_string": {
+            "type": "string",
+            "description": "Replacement text."
+          }
+        }
+      }
+    },
+    {
+      "name": "write_file",
+      "label": "Write File",
+      "description": "Create or overwrite a text file in the workspace folder with the given content. Creates parent directories as needed.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "path",
+          "content"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File path relative to the workspace folder."
+          },
+          "content": {
+            "type": "string",
+            "description": "Full file content to write."
+          }
+        }
+      }
+    },
+    {
+      "name": "run_command",
+      "label": "Run Command",
+      "description": "Run a shell command with the workspace folder as the working directory. Returns combined stdout/stderr (capped). Use for builds, tests, git, package managers, etc.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "command",
+          "description"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "The shell command to run."
+          },
+          "description": {
+            "type": "string",
+            "pattern": "\\S",
+            "description": "Required. One short, plain-language sentence for someone who does not read code, saying what the command will do and naming the files, folders and websites it touches, e.g. \"Runs the unit tests\" or \"Makes a bf-out folder, points fetch.py at it and runs it\". Be accurate and complete: the person approves the command from this line, and Aiden shows the exact command beside it."
+          }
+        }
+      }
+    }
+  ]
+}

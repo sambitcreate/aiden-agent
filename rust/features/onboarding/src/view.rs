@@ -1,0 +1,557 @@
+//! The onboarding overlay (`OnboardingDialogShell` + `OnboardingFlow`'s render): a fixed
+//! `min(860, w−32) × min(600, h−60)` panel over the app with the progress aside, the step
+//! header, one scrolling content area and the fixed footer.
+
+use aiden_settings_core::copy::local_computer_noun;
+use aiden_theme::generated::RADII;
+use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::controls::switch;
+use aiden_ui::components::field::{Focus, input};
+use aiden_ui::components::shell::scroll_area;
+use aiden_ui::pal::to_shadow;
+use rune::{Cx, El, Key, KeyEvent, Tx, col, el, icon, row, text};
+
+use crate::Look;
+use crate::host::{OnboardingHost, ProvidersState};
+use crate::machine::{self, SCROLL_KEY, STEPS, Step, heading_key};
+
+/// The overlay's copy, verbatim.
+pub mod copy {
+    pub const TITLE: &str = "Set up Aiden";
+    pub const SR_DESCRIPTION: &str = "Add your profile and a model connection, then review Aiden's core features.";
+    pub const BLURB: &str = "Add your profile and one model connection. You can change either later in Settings.";
+    pub const PROGRESS: &str = "Setup progress";
+    pub const SET_UP_LATER: &str = "Set up later";
+    pub const CHECKING: &str = "Checking setup…";
+    pub const TRY_AGAIN: &str = "Try again";
+    pub const PROFILE_TITLE: &str = "What should Aiden call you?";
+    pub const PROFILE_BODY: &str = "This personalizes your profile and model context on this device.";
+    pub const NAME: &str = "Name";
+    pub const NAME_PLACEHOLDER: &str = "Your name";
+    pub const STORED_PRIVATELY: &str = "Stored privately on this device.";
+    pub const PROVIDER_TITLE: &str = "Connect your AI";
+    pub const PROVIDER_BODY: &str = "Choose something you already use.";
+    pub const CHOOSE_ANOTHER: &str = "Choose another connection";
+    pub const LOADING_PROVIDERS: &str = "Loading providers…";
+    pub const PROVIDERS_FAILED: &str = "Couldn’t load providers.";
+    pub const SKIPPED: &str = "Provider setup skipped";
+    pub const SKIPPED_BODY: &str = "Add one anytime from Settings → Providers.";
+    pub const TOUR_TITLE: &str = "Finish setup";
+    pub const EXPLORE: &str = "Explore Aiden’s features";
+    pub const OTHER: &str = "Other features and privacy";
+    pub const DEVICES: &str = "Phone and tablet access starts off. After setup, choose Connect a device in Settings → Connections; Aiden must stay running, and Tailscale is optional. Paired computers can switch between verified local-network and Tailscale routes. If delivery is uncertain, review the saved request before choosing Retry.";
+    pub const PROMPT_CACHE: &str = "Settings → Context & Limits also offers optional prompt cache warming. It is off by default; enabling it allows paid refresh requests during active Aiden Agent chats when estimated savings justify the cost.";
+    pub const IMAGE_KEYS: &str = "Image generation uses its own keys, added later in Settings → Image Generation. The connection you choose here is never used for images.";
+    pub const BACK: &str = "Back";
+    pub const NEXT: &str = "Next";
+    pub const CONTINUE: &str = "Continue setup";
+    pub const START: &str = "Start using Aiden";
+    pub const USAGE_DATA_LABEL: &str = "Share anonymous usage and crash data";
+    pub const USAGE_DATA_SUMMARY: &str = "Helps improve Aiden. Never includes your chats, files or keys.";
+    pub const USAGE_DATA_ENV_DISABLED: &str = "Turned off by your environment (DO_NOT_TRACK or AIDEN_ANALYTICS)";
+
+    /// `Step N of M`.
+    pub fn step_of(n: usize, of: usize) -> String {
+        format!("Step {n} of {of}")
+    }
+
+    /// The Read aloud disclosure (`data-onboarding-tts-privacy`).
+    pub fn tts_privacy(computer: &str) -> String {
+        format!(
+            "Read aloud is separate and off by default. Configure it later in Settings → Voice & Speech → Text to Speech. Pressing the speaker sends the latest response text to Google, even for local-model replies; Google charges may apply. Paired phones and tablets use this {computer}’s setup; they cannot enable or configure Read aloud themselves. This setup screen does not send speech requests."
+        )
+    }
+
+    /// The connected card's title.
+    pub fn ready_for_chat(label: &str) -> String {
+        format!("{label} is ready for chat")
+    }
+
+    /// An existing provider's button.
+    pub fn use_connection(label: &str) -> String {
+        format!("Use this connection: {label}")
+    }
+}
+
+pub const OVERLAY_KEY: &str = "onboarding";
+pub const PANEL_KEY: &str = "onboarding-panel";
+pub const FOOTER_KEY: &str = "onboarding-footer";
+pub const BACK_KEY: &str = "onboarding-back";
+pub const NEXT_KEY: &str = "onboarding-next";
+pub const SKIP_KEY: &str = "onboarding-skip";
+pub const NAME_KEY: &str = "onboarding-name";
+pub const USAGE_ROW_KEY: &str = "onboarding-usage";
+pub const USAGE_SWITCH_KEY: &str = "onboarding-usage-switch";
+pub const EXPLORE_KEY: &str = "onboarding-explore";
+pub const OTHER_KEY: &str = "onboarding-other";
+pub const TTS_PRIVACY_KEY: &str = "onboarding-tts-privacy";
+
+/// The panel size for a window (`min(860, w−32) × min(600, h−60)`).
+pub fn panel_size((w, h): (f32, f32)) -> (f32, f32) {
+    (860.0_f32.min(w - 32.0), 600.0_f32.min(h - 60.0))
+}
+
+/// The overlay: `view(host, cx)` for the app's root while onboarding is open.
+pub fn view<H: OnboardingHost + 'static>(host: &H, _cx: &Cx<H>) -> El {
+    overlay(host, &host.onboarding_look())
+}
+
+/// The overlay with an explicit look.
+pub fn overlay<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    let p = &look.p;
+    let (w, h) = panel_size(host.viewport());
+    let ui = host.onboarding_ui();
+    let mut panel = row()
+        .key(PANEL_KEY)
+        .role("region")
+        .label(copy::TITLE)
+        .busy(ui.saving)
+        .size(w, h)
+        .radius(RADII.dialog)
+        .clip_rounded(RADII.dialog)
+        .fill(p.popover)
+        .child(aside(host, look))
+        .child(main_column(host, look));
+    for s in p.elevation.onboarding {
+        panel = panel.box_shadow(to_shadow(s));
+    }
+    col()
+        .key(OVERLAY_KEY)
+        .role("dialog")
+        .label(copy::TITLE)
+        .description(copy::SR_DESCRIPTION)
+        .modal_trap()
+        .w_full()
+        .h_full()
+        .fill(p.background)
+        .items_center()
+        .justify_center()
+        .pt(44.0)
+        .px(16.0)
+        .pb(16.0)
+        .child(panel)
+}
+
+fn aside<H: OnboardingHost>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let index = host.onboarding_ui().index;
+    let mut steps = col().role("list").label(copy::PROGRESS).gap(8.0);
+    for (i, step) in STEPS.iter().enumerate() {
+        let reached = i <= index;
+        let badge = el()
+            .size(20.0, 20.0)
+            .radius(RADII.pill)
+            .fill(if reached { p.fill_accent.rest } else { p.control })
+            .items_center()
+            .justify_center()
+            .child(if i < index {
+                icon(&aiden_icons::lucide::CHECK, 12.0).color(p.fill_accent.foreground)
+            } else {
+                text((i + 1).to_string()).font(rune::TextStyle { weight: 600.0, ..t.mini }).color(if reached {
+                    p.fill_accent.foreground
+                } else {
+                    p.text
+                })
+            });
+        let mut item = row()
+            .key(format!("onboarding-progress-{}", step.id()))
+            .role("listitem")
+            .label(step.label())
+            .items_center()
+            .gap(8.0)
+            .child(badge)
+            .child(text(step.label()).font(t.small_strong).color(if reached { p.text } else { p.text3 }));
+        if i == index {
+            item = item.current(rune::Current::Step);
+        }
+        steps = steps.child(item);
+    }
+    col()
+        .w(220.0)
+        .h_full()
+        .fill(p.sidebar)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.separator)
+        .px(20.0)
+        .pb(20.0)
+        .pt(28.0)
+        .justify_between()
+        .child(
+            col()
+                .child(icon(&aiden_icons::AIDEN, 56.0).color(p.text).a11y_hidden())
+                .child(
+                    text(copy::TITLE)
+                        .role("heading")
+                        .level(1)
+                        .label(copy::TITLE)
+                        .font(t.heading2)
+                        .color(p.text)
+                        .mt(20.0),
+                )
+                .child(text(copy::BLURB).font(t.small.lh(20.0)).color(p.text2).mt(8.0).wrap()),
+        )
+        .child(steps)
+}
+
+fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = host.onboarding_ui();
+    let step = machine::step(host);
+    let mut header = row()
+        .h(56.0)
+        .items_center()
+        .justify_between()
+        .gap(16.0)
+        .px(24.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
+        .child(text(copy::step_of(ui.index + 1, STEPS.len())).font(t.small_strong).color(p.text2));
+    if step == Step::Provider && ui.connected.is_none() {
+        header = header.child(
+            Button::new(SKIP_KEY, copy::SET_UP_LATER)
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .disabled(!ui.state_ready || ui.saving)
+                .on_press(|s: &mut H, tx: &mut Tx| machine::skip_provider(s, tx))
+                .build(p, t),
+        );
+    }
+
+    let mut content = col().w_full().px(24.0).py(20.0);
+    if let Some(error) = &ui.load_error {
+        content = content.child(
+            col()
+                .role("alert")
+                .mb(16.0)
+                .radius(RADII.card)
+                .fill(p.status(aiden_ui::pal::Tone::Red).surface)
+                .padding(12.0)
+                .child(text(error.clone()).font(t.small).color(p.status(aiden_ui::pal::Tone::Red).ink).wrap()),
+        );
+    }
+    if !ui.state_ready && ui.load_error.is_none() {
+        content = content.child(
+            row()
+                .role("status")
+                .min_h(192.0)
+                .w_full()
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .child(icon(&aiden_icons::lucide::LOADER_CIRCLE, 16.0).color(p.text2).a11y_hidden())
+                .child(text(copy::CHECKING).font(t.small).color(p.text2)),
+        );
+    } else if ui.state_ready {
+        content = content.child(match step {
+            Step::Profile => profile_step(host, look),
+            Step::Provider => provider_step(host, look),
+            Step::Tour => tour_step(host, look),
+        });
+    }
+
+    let back = Button::new(BACK_KEY, copy::BACK)
+        .variant(Variant::Transparent)
+        .icon(&aiden_icons::lucide::CHEVRON_LEFT)
+        .disabled(!ui.state_ready || ui.index == 0 || ui.saving)
+        .on_press(|s: &mut H, tx: &mut Tx| machine::back(s, tx))
+        .build(p, t);
+    let mut actions = row().min_w(0.0).items_center().gap(12.0);
+    if step != Step::Provider || ui.connected.is_some() {
+        let label = match step {
+            Step::Tour => copy::START,
+            Step::Provider => copy::CONTINUE,
+            Step::Profile => copy::NEXT,
+        };
+        actions = actions.child(
+            Button::new(NEXT_KEY, label)
+                .variant(Variant::Accent)
+                .press_feedback(look.m.reduced)
+                .disabled(!machine::can_continue(host) || ui.saving)
+                .on_press(|s: &mut H, tx: &mut Tx| machine::next(s, tx))
+                .build(p, t),
+        );
+    }
+    let footer = row()
+        .key(FOOTER_KEY)
+        .items_center()
+        .justify_between()
+        .px(24.0)
+        .py(16.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
+        .child(back)
+        .child(actions);
+
+    col().grow(1.0).min_w(0.0).h_full().child(header).child(scroll_area(SCROLL_KEY, content).min_h(0.0)).child(footer)
+}
+
+/// A step heading: icon, `h2` (focusable by script), and its lead.
+fn step_heading(step: Step, glyph: &'static rune::Icon, title: &str, body: Option<&str>, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let mut copy_col = col().child(
+        text(title.to_owned())
+            .key(heading_key(step))
+            .role("heading")
+            .level(2)
+            .label(title.to_owned())
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
+            .font(t.heading2)
+            .color(p.text),
+    );
+    if let Some(body) = body {
+        copy_col = copy_col.child(text(body.to_owned()).font(t.small).color(p.text2).mt(6.0).wrap());
+    }
+    row().items_start().gap(12.0).child(icon(glyph, 20.0).color(p.accent_text).mt(2.0)).child(copy_col)
+}
+
+fn name_access<H: OnboardingHost>(host: &mut H) -> &mut rune::TextEdit {
+    &mut host.onboarding_ui_mut().name
+}
+
+fn set_name_focus<H: OnboardingHost>(host: &mut H, on: bool) {
+    host.onboarding_ui_mut().name_focused = on;
+}
+
+fn profile_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = host.onboarding_ui();
+    let field = input(
+        NAME_KEY,
+        copy::NAME,
+        &ui.name,
+        name_access::<H>,
+        copy::NAME_PLACEHOLDER,
+        (false, ui.saving),
+        Focus { focused: ui.name_focused, set: set_name_focus::<H> },
+        p,
+        t,
+    )
+    .h(40.0)
+    .mt(8.0)
+    .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+        if ev.key != Key::Enter {
+            return false;
+        }
+        machine::next(s, tx);
+        true
+    });
+    col()
+        .key("onboarding-step-profile")
+        .max_w(448.0)
+        .child(step_heading(
+            Step::Profile,
+            &aiden_icons::lucide::USER_ROUND,
+            copy::PROFILE_TITLE,
+            Some(copy::PROFILE_BODY),
+            look,
+        ))
+        .child(col().mt(24.0).child(text(copy::NAME).font(t.small_strong).color(p.text)).child(field))
+        .child(
+            row()
+                .mt(16.0)
+                .items_center()
+                .gap(8.0)
+                .child(icon(&aiden_icons::lucide::LOCK, 16.0).color(p.accent_text))
+                .child(text(copy::STORED_PRIVATELY).font(t.small).color(p.text2)),
+        )
+}
+
+fn provider_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = host.onboarding_ui();
+    let mut list = col().mt(16.0).gap(12.0);
+    if let Some(connected) = &ui.connected {
+        list = list.child(
+            col()
+                .key("onboarding-connected")
+                .role("status")
+                .radius(RADII.card)
+                .fill(p.well)
+                .padding(16.0)
+                .child(text(copy::ready_for_chat(&connected.label)).font(t.strong).color(p.text))
+                .child(text(connected.model.clone()).font(t.small).color(p.text2))
+                .child(
+                    row().child(
+                        Button::new("onboarding-choose-another", copy::CHOOSE_ANOTHER)
+                            .variant(Variant::Transparent)
+                            .size(Size::Small)
+                            .disabled(ui.saving)
+                            .on_press(|s: &mut H, _tx: &mut Tx| machine::choose_another(s))
+                            .build(p, t),
+                    ),
+                ),
+        );
+    } else {
+        match host.onboarding_providers() {
+            ProvidersState::Loading => {
+                list = list.child(text(copy::LOADING_PROVIDERS).role("status").font(t.regular).color(p.text));
+            }
+            ProvidersState::Failed => {
+                list = list.child(
+                    row()
+                        .role("alert")
+                        .items_center()
+                        .gap(8.0)
+                        .child(text(copy::PROVIDERS_FAILED).font(t.regular).color(p.text))
+                        .child(
+                            Button::new("onboarding-providers-retry", copy::TRY_AGAIN)
+                                .on_press(|s: &mut H, _tx: &mut Tx| s.reload_providers())
+                                .build(p, t),
+                        ),
+                );
+            }
+            ProvidersState::Ready(providers) => {
+                let existing = providers.iter().filter(|pr| {
+                    pr.id != "openai-codex"
+                        && (pr.is_builtin != Some(true) || pr.has_key || pr.can_logout == Some(true))
+                });
+                for provider in existing.filter(|pr| host.available_chat_model(pr).is_some()) {
+                    let chosen = provider.clone();
+                    list = list.child(
+                        Button::new(format!("onboarding-use-{}", provider.id), copy::use_connection(&provider.label))
+                            .disabled(ui.saving)
+                            .on_press(move |s: &mut H, _tx: &mut Tx| machine::use_connection(s, &chosen))
+                            .build(p, t),
+                    );
+                }
+                if let Some(chooser) = host.provider_chooser() {
+                    list = list.child(chooser(host, look));
+                }
+            }
+        }
+    }
+    let mut step = col()
+        .key("onboarding-step-provider")
+        .child(step_heading(
+            Step::Provider,
+            &aiden_icons::lucide::NETWORK,
+            copy::PROVIDER_TITLE,
+            Some(copy::PROVIDER_BODY),
+            look,
+        ))
+        .child(list);
+    if let Some(error) = &ui.provider_error {
+        step = step.child(
+            text(error.clone())
+                .role("alert")
+                .font(t.small)
+                .color(p.status(aiden_ui::pal::Tone::Red).ink)
+                .mt(12.0)
+                .wrap(),
+        );
+    }
+    step
+}
+
+/// A `<details>` box on the last step.
+fn disclosure<H: OnboardingHost + 'static>(
+    key: &str,
+    summary: &str,
+    open: bool,
+    toggle: fn(&mut H),
+    body: Vec<El>,
+    look: &Look,
+) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let mut details = col().key(key.to_owned()).mt(12.0).radius(RADII.card).fill(p.well).px(16.0).py(12.0).child(
+        row()
+            .key(format!("{key}-summary"))
+            .role("button")
+            .label(summary.to_owned())
+            .expanded(open)
+            .focusable(true)
+            .items_center()
+            .gap(6.0)
+            .child(
+                icon(if open { &aiden_icons::lucide::CHEVRON_DOWN } else { &aiden_icons::lucide::CHEVRON_RIGHT }, 12.0)
+                    .color(p.text),
+            )
+            .child(text(summary.to_owned()).font(t.small_strong).color(p.text))
+            .on_press(toggle),
+    );
+    if open {
+        for child in body {
+            details = details.child(child);
+        }
+    }
+    details
+}
+
+fn toggle_features<H: OnboardingHost>(host: &mut H) {
+    let ui = host.onboarding_ui_mut();
+    ui.features_open = !ui.features_open;
+}
+
+fn toggle_privacy<H: OnboardingHost>(host: &mut H) {
+    let ui = host.onboarding_ui_mut();
+    ui.privacy_open = !ui.privacy_open;
+}
+
+/// `UsageDataOnboardingRow`.
+pub fn usage_row<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let status = host.usage_data();
+    let on = status.is_some_and(|s| s.shown_enabled());
+    let summary =
+        if status.is_some_and(|s| s.env_disabled) { copy::USAGE_DATA_ENV_DISABLED } else { copy::USAGE_DATA_SUMMARY };
+    let mut control =
+        switch(USAGE_SWITCH_KEY, copy::USAGE_DATA_LABEL, on, move |s: &mut H| machine::set_usage_data(s, !on), p);
+    if status.is_none_or(|s| s.env_disabled) {
+        control = control.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+    }
+    row()
+        .key(USAGE_ROW_KEY)
+        .role("group")
+        .label(copy::USAGE_DATA_LABEL)
+        .description(summary)
+        .mt(20.0)
+        .items_center()
+        .gap(16.0)
+        .radius(RADII.card)
+        .fill(p.well)
+        .px(16.0)
+        .py(12.0)
+        .child(
+            col()
+                .min_w(0.0)
+                .grow(1.0)
+                .child(text(copy::USAGE_DATA_LABEL).font(t.small_strong).color(p.text))
+                .child(text(summary).font(t.small).color(p.text2).mt(2.0).wrap()),
+        )
+        .child(control)
+}
+
+fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = host.onboarding_ui();
+    let mut step = col().key("onboarding-step-tour");
+    if ui.provider_skipped {
+        step = step.child(
+            col()
+                .mb(16.0)
+                .radius(RADII.card)
+                .fill(p.well)
+                .px(16.0)
+                .py(12.0)
+                .child(text(copy::SKIPPED).font(t.small_strong).color(p.text))
+                .child(text(copy::SKIPPED_BODY).font(t.small).color(p.text2).mt(4.0)),
+        );
+    }
+    let paragraph = |s: String, key: Option<&str>| {
+        let mut e = text(s).font(t.small.lh(20.0)).color(p.text2).mt(12.0).max_w(672.0).wrap();
+        if let Some(k) = key {
+            e = e.key(k.to_owned());
+        }
+        e
+    };
+    let computer = local_computer_noun(host.platform());
+    let privacy = vec![
+        text(copy::DEVICES).font(t.small).color(p.text3).mt(4.0).wrap(),
+        paragraph(copy::tts_privacy(computer), Some(TTS_PRIVACY_KEY)),
+        paragraph(copy::PROMPT_CACHE.to_owned(), None),
+        paragraph(copy::IMAGE_KEYS.to_owned(), None),
+    ];
+    step.child(step_heading(Step::Tour, &aiden_icons::lucide::CHECK, copy::TOUR_TITLE, None, look))
+        .child(usage_row(host, look))
+        .child(disclosure(EXPLORE_KEY, copy::EXPLORE, ui.features_open, toggle_features::<H>, Vec::new(), look))
+        .child(disclosure(OTHER_KEY, copy::OTHER, ui.privacy_open, toggle_privacy::<H>, privacy, look))
+}

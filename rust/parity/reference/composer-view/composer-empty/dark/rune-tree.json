@@ -1,0 +1,54 @@
+[
+  {
+    "role": "group",
+    "name": "What should we build in api?"
+  },
+  {
+    "role": "text",
+    "name": "What should we build in "
+  },
+  {
+    "role": "button",
+    "name": "api"
+  },
+  {
+    "role": "text",
+    "name": "?"
+  },
+  {
+    "role": "group",
+    "name": "Composer workspace bar"
+  },
+  {
+    "role": "button",
+    "name": "Choose a workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "api"
+  },
+  {
+    "role": "textbox",
+    "name": "Message"
+  },
+  {
+    "role": "button",
+    "name": "Attach files or images"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Send message",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  }
+]

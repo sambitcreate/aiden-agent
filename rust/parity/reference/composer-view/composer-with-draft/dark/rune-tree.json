@@ -1,0 +1,45 @@
+[
+  {
+    "role": "region",
+    "name": "Approval needed"
+  },
+  {
+    "role": "text",
+    "name": "Approval card"
+  },
+  {
+    "role": "textbox",
+    "name": "Message",
+    "focused": true
+  },
+  {
+    "role": "button",
+    "name": "Attach files or images"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Thinking"
+  },
+  {
+    "role": "text",
+    "name": "Medium"
+  },
+  {
+    "role": "button",
+    "name": "Choose model"
+  },
+  {
+    "role": "text",
+    "name": "GPT-5"
+  },
+  {
+    "role": "button",
+    "name": "Send message"
+  },
+  {
+    "role": "icon"
+  }
+]

@@ -1,0 +1,126 @@
+//! port-of: renderer/components/settings/appearance-settings.test.tsx
+
+use aiden_feature_settings::appearance::{self, MODE_GROUP_KEY, THEME_GROUP_KEY, tile_swatch_key};
+use aiden_feature_settings::fake::FakeSettingsHost;
+use aiden_rune_test::Harness;
+use aiden_settings_core::SettingsSection;
+use aiden_theme::{AppearanceConfig, AppearanceMode, PRESETS, Scheme};
+
+use crate::{checked_in, mount_appearance, states};
+
+fn mount() -> Harness<FakeSettingsHost> {
+    let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
+    host.appearance = Some(AppearanceConfig { mode: AppearanceMode::System, ..AppearanceConfig::default() });
+    let h = mount_appearance(host);
+    assert_eq!(checked_in(&h, MODE_GROUP_KEY).as_deref(), Some("System"));
+    h
+}
+
+fn radio_key(mode: &str) -> String {
+    format!("{MODE_GROUP_KEY}-{mode}")
+}
+
+/// The host finishes (or fails) the oldest running native change.
+fn finish(h: &mut Harness<FakeSettingsHost>, result: Result<(), String>) {
+    h.update(|s, _| appearance::theme_source_finished(s, result));
+    h.settle();
+}
+
+/// WCAG relative luminance of an `#rrggbb` colour.
+fn luminance(hex: &str) -> f64 {
+    let channel = |i: usize| {
+        let v = f64::from(u8::from_str_radix(&hex[i..i + 2], 16).expect("hex")) / 255.0;
+        if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+}
+
+/// Each drawn tile swatch's preset and how bright it is (the swatch's key names the scheme it fills with).
+fn tile_brightness(h: &Harness<FakeSettingsHost>) -> Vec<(&'static str, f64)> {
+    PRESETS
+        .iter()
+        .map(|preset| {
+            let scheme = [Scheme::Light, Scheme::Dark]
+                .into_iter()
+                .find(|s| h.by_key(&tile_swatch_key(preset.id, *s)).is_some())
+                .expect("every tile draws a swatch");
+            (preset.label, luminance(preset.palette(scheme).canvas))
+        })
+        .collect()
+}
+
+/// ts: arrowing through theme modes keeps focus on the radios while each change is pending, and the last one wins
+#[test]
+fn arrowing_through_theme_modes_keeps_focus_on_the_radios_while_each_change_is_pending_and_the_last_one_wins() {
+    let mut h = mount();
+    h.focus(&radio_key("system"));
+    h.press("ArrowRight");
+    h.settle();
+    assert_eq!(h.state().theme_requests.len(), 1);
+    assert!(h.focused().is_some_and(|k| k.ends_with(&radio_key("light"))));
+    assert!(!states(&h, &radio_key("light")).iter().any(|s| s == "disabled"));
+    assert_eq!(checked_in(&h, MODE_GROUP_KEY).as_deref(), Some("Light"));
+
+    // The next arrow still moves while Light is pending, and supersedes it.
+    h.press("ArrowRight");
+    h.settle();
+    assert!(h.focused().is_some_and(|k| k.ends_with(&radio_key("dark"))));
+    assert!(!states(&h, &radio_key("dark")).iter().any(|s| s == "disabled"));
+    assert_eq!(checked_in(&h, MODE_GROUP_KEY).as_deref(), Some("Dark"));
+
+    // Let every native change land, including the superseded Light putting the system back before Dark runs.
+    while appearance::mode_change_running(h.state()) {
+        finish(&mut h, Ok(()));
+    }
+    assert_eq!(h.state().theme_requests.last(), Some(&AppearanceMode::Dark));
+    assert_eq!(h.state().theme_requests, [AppearanceMode::Light, AppearanceMode::System, AppearanceMode::Dark]);
+    assert_eq!(checked_in(&h, MODE_GROUP_KEY).as_deref(), Some("Dark"));
+    assert!(h.focused().is_some_and(|k| k.ends_with(&radio_key("dark"))));
+}
+
+/// ts: a theme mode the system refuses puts the previous mode back
+#[test]
+fn a_theme_mode_the_system_refuses_puts_the_previous_mode_back() {
+    let mut h = mount();
+    assert!(h.click(&radio_key("dark")));
+    h.settle();
+    assert_eq!(h.state().theme_requests.len(), 1);
+    assert_eq!(checked_in(&h, MODE_GROUP_KEY).as_deref(), Some("Dark"));
+    finish(&mut h, Err("The system refused the theme.".to_owned()));
+    assert_eq!(checked_in(&h, MODE_GROUP_KEY).as_deref(), Some("System"));
+    assert!(!states(&h, &radio_key("dark")).iter().any(|s| s == "disabled"));
+}
+
+/// ts: every theme tile previews the light or dark look the chosen mode gives it
+#[test]
+fn every_theme_tile_previews_the_light_or_dark_look_the_chosen_mode_gives_it() {
+    let mut h = mount();
+    assert_eq!(
+        h.all_by_role("radio").iter().filter(|n| n.key().contains(&format!("{THEME_GROUP_KEY}-"))).count(),
+        PRESETS.len()
+    );
+    // System on a computer in light mode: every tile, Graphite, Dusk and Midnight included, shows its light look.
+    for (name, l) in tile_brightness(&h) {
+        assert!(l > 0.5, "{name} should preview light");
+    }
+
+    assert!(h.click(&radio_key("dark")));
+    h.settle();
+    assert_eq!(h.state().theme_requests.len(), 1);
+    // The tiles follow the choice at once, before the system confirms it.
+    for (name, l) in tile_brightness(&h) {
+        assert!(l < 0.1, "{name} should preview dark");
+    }
+    finish(&mut h, Ok(()));
+    for (name, l) in tile_brightness(&h) {
+        assert!(l < 0.1, "{name} should stay dark");
+    }
+
+    assert!(h.click(&radio_key("light")));
+    h.settle();
+    assert_eq!(h.state().theme_requests.len(), 2);
+    finish(&mut h, Ok(()));
+    for (name, l) in tile_brightness(&h) {
+        assert!(l > 0.5, "{name} should preview light again");
+    }
+}

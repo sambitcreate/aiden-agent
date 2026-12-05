@@ -1,0 +1,266 @@
+[
+  {
+    "role": "button",
+    "name": "Close sidebar"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search chats…",
+    "focused": true
+  },
+  {
+    "role": "group",
+    "name": "Chats"
+  },
+  {
+    "role": "navigation",
+    "name": "Primary"
+  },
+  {
+    "role": "button",
+    "name": "New Agent"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "New Agent"
+  },
+  {
+    "role": "button",
+    "name": "New chat in…"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Workspaces"
+  },
+  {
+    "role": "button",
+    "name": "Organize sidebar"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Add workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Collapse Aiden",
+    "states": [
+      "expanded"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Aiden"
+  },
+  {
+    "role": "button",
+    "name": "New chat in Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Actions for Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Fix the build"
+  },
+  {
+    "role": "text",
+    "name": "Fix the build"
+  },
+  {
+    "role": "button",
+    "name": "More for Fix the build"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Sidebar polish"
+  },
+  {
+    "role": "text",
+    "name": "Sidebar polish"
+  },
+  {
+    "role": "button",
+    "name": "More for Sidebar polish"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Release notes"
+  },
+  {
+    "role": "text",
+    "name": "Release notes"
+  },
+  {
+    "role": "button",
+    "name": "More for Release notes"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Flaky e2e"
+  },
+  {
+    "role": "text",
+    "name": "Flaky e2e"
+  },
+  {
+    "role": "button",
+    "name": "More for Flaky e2e"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Show 3 more"
+  },
+  {
+    "role": "text",
+    "name": "Show 3 more"
+  },
+  {
+    "role": "button",
+    "name": "Collapse Site",
+    "states": [
+      "expanded"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Site"
+  },
+  {
+    "role": "button",
+    "name": "New chat in Site"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Actions for Site"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Landing page"
+  },
+  {
+    "role": "text",
+    "name": "Landing page"
+  },
+  {
+    "role": "button",
+    "name": "More for Landing page"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Expand Notes"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Notes"
+  },
+  {
+    "role": "button",
+    "name": "New chat in Notes"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Actions for Notes"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Settings"
+  },
+  {
+    "role": "button",
+    "name": "Hide sidebar",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go back"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go forward"
+  },
+  {
+    "role": "icon"
+  }
+]

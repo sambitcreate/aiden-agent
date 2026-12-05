@@ -1,0 +1,46 @@
+[
+  {
+    "role": "dialog",
+    "name": "Connect LM Studio"
+  },
+  {
+    "role": "heading",
+    "name": "Connect LM Studio"
+  },
+  {
+    "role": "text",
+    "name": "Start LM Studio, enable its server and load a chat model."
+  },
+  {
+    "role": "button",
+    "name": "Advanced Edit the server address and connection options",
+    "focused": true
+  },
+  {
+    "role": "text",
+    "name": "Advanced"
+  },
+  {
+    "role": "text",
+    "name": "Edit the server address and connection options"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Cancel"
+  },
+  {
+    "role": "text",
+    "name": "Cancel"
+  },
+  {
+    "role": "button",
+    "name": "Check for models"
+  },
+  {
+    "role": "text",
+    "name": "Check for models"
+  }
+]

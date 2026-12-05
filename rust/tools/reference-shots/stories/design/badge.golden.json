@@ -1,0 +1,19 @@
+{
+  "story": "badge",
+  "rune": {
+    "story": "badge"
+  },
+  "case": {
+    "title": "Badge: every color, with and without icon"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

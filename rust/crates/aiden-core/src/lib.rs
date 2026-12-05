@@ -1,0 +1,27 @@
+//! Seams every Aiden crate shares (master plan 2.1 rule 4, 2.3, tests.md 3.2).
+//!
+//! - [`Clock`]: wall and monotonic time. [`SystemClock`] is the only real-time source in the
+//!   workspace (arch-check allowlists this file); tests use [`FakeClock`].
+//! - [`IdSource`]: UUID v4 ids, with a seeded [`SequentialIds`] for tests.
+//! - [`Platform`], [`HostCapabilities`], [`HostIntegrations`]: what this build can do (D10).
+//! - [`Utf16Index`]: UTF-16 offsets (what TS stores on disk and on the wire) to byte offsets.
+//! - [`EnvSnapshot`]: the immutable environment values Aiden reads, built only by apps.
+//! - [`Opener`]: every external open (URL, reveal) goes through it, so tests record instead.
+
+#![forbid(unsafe_code)]
+
+mod capabilities;
+mod clock;
+mod env;
+mod ids;
+mod opener;
+mod platform;
+mod utf16;
+
+pub use capabilities::{HostCapabilities, HostIntegrations};
+pub use clock::{Clock, FakeClock, SystemClock};
+pub use env::EnvSnapshot;
+pub use ids::{IdSource, RandomIds, SequentialIds};
+pub use opener::{OpenRequest, Opener, RecordingOpener};
+pub use platform::Platform;
+pub use utf16::{Utf16Index, utf16_len};

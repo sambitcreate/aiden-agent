@@ -1,0 +1,17 @@
+//! port-of: main/math.test.ts
+
+/// ts: adds numbers
+#[test]
+fn adds_numbers() {}
+
+/// ts: a title on its own line
+#[test]
+#[ignore = "fixture"]
+fn a_title_on_its_own_line() {}
+
+/// ts: runs in ${mode} mode
+#[tokio::test]
+async fn runs_in_mode_mode() {}
+
+#[test]
+fn rust_only_helper_test() {}

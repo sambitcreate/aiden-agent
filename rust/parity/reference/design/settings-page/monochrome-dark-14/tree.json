@@ -1,0 +1,517 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "sectionheader",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Settings page",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Settings page",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "paragraph",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "The shared heading, grouped cards, rows and folds.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "tablist",
+      "name": "Subagents",
+      "states": [],
+      "children": [
+        {
+          "role": "tab",
+          "name": "Models & Scope",
+          "states": [
+            "selected"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Models & Scope",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "tab",
+          "name": "Agents",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Agents",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "tab",
+          "name": "Watchdog & Verification",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Watchdog & Verification",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "tabpanel",
+      "name": "Models & Scope",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Panel for ",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "StaticText",
+          "name": "subagentModels",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Group",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Group",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "About this group",
+          "states": [],
+          "children": []
+        },
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "button",
+              "name": "Group action",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Group action",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Trailing switch",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Trailing switch",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "A row with a direct switch keeps it on the right.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "switch",
+              "name": "Trailing switch",
+              "states": [
+                "checked"
+              ],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Text field",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Text field",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "button",
+              "name": "About text field",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "textbox",
+              "name": "Text field",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Disabled row",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Disabled row",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Controls show their disabled state.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "switch",
+              "name": "Disabled row",
+              "states": [
+                "disabled"
+              ],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Vertical row",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Vertical row",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Editors and lists stack under the label.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "textbox",
+                  "name": "Vertical row",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "generic",
+                      "name": "",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "heading",
+          "name": "Interactive row buttons",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Interactive row buttons",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Workspace memory Inset focus ring and flush row hover inside a grouped card. Active",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Workspace memory",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Inset focus ring and flush row hover inside a grouped card.",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Active",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "button",
+          "name": "Disabled row button Disabled rows dim cleanly without losing layout.",
+          "states": [
+            "disabled"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Disabled row button",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Disabled rows dim cleanly without losing layout.",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "group",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "DisclosureTriangle",
+          "name": "Folded group Two reference rows inside",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Folded group",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Two reference rows inside",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "group",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "DisclosureTriangle",
+          "name": "Fold with a badge Needs attention Opens by default",
+          "states": [
+            "expanded"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Fold with a badge",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Needs attention",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Opens by default",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "group",
+          "name": "Visible row",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Visible row",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "switch",
+              "name": "Visible row",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "heading",
+      "name": "Custom page heading",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Custom page heading",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "About custom page heading",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Pages with their own hint or trailing actions share this layout.",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Page action",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Page action",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

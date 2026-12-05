@@ -1,0 +1,55 @@
+//! Settings shell and the ported pages (Appearance, Approvals, Keyboard shortcuts, About);
+//! `SettingsHost`.
+//!
+//! Tier 2 Rune feature crate (docs/plans/rust-rune-port/settings.md §2–§3, §5): the two-pane
+//! shell of `settings-view.tsx` (Back to app, All settings, search, grouped nav, page heading and
+//! tab strip) and the v0.1 pages. State lives in the host (`SettingsHost::settings_ui`); views
+//! are `fn(&H, &Look) -> El`, and [`view`] is the shell's `fn(&H, &Cx<H>) -> El` edge. Pages
+//! other features draw (Providers) are mounted through [`registry::PageRegistry`].
+//!
+//! Electron has no General page; the v0.1 pages are the ported sections of `V0_1_PORTED`.
+
+#![forbid(unsafe_code)]
+
+pub mod about;
+pub mod appearance;
+pub mod approvals;
+pub mod fake;
+pub mod host;
+pub mod registry;
+pub mod shell;
+pub mod shortcuts;
+mod widgets;
+
+pub use host::{
+    AboutUi, AppInfo, AppInfoState, GlobalShortcutState, OpenSelect, SettingsHost, SettingsUi, SidebarView,
+    UsageDataStatus,
+};
+pub use registry::PageRegistry;
+pub use shell::view;
+pub use widgets::{SelectSection, SelectValue};
+
+/// The palette, type scale and motion one view renders with.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub p: aiden_ui::Pal,
+    pub t: aiden_ui::Type,
+    pub m: aiden_ui::Motion,
+}
+
+impl Look {
+    /// The fallback look for a scheme at the default 14 pt UI size (tests and goldens).
+    pub fn fallback(dark: bool) -> Self {
+        let scheme = if dark { aiden_theme::Scheme::Dark } else { aiden_theme::Scheme::Light };
+        Self { p: aiden_ui::Pal::fallback(scheme), t: aiden_ui::Type::at(14.0, 12.0), m: aiden_ui::Motion::new(true) }
+    }
+
+    /// The look of an applied appearance.
+    pub fn applied(applied: &aiden_theme::AppliedAppearance, reduced_motion: bool) -> Self {
+        Self {
+            p: aiden_ui::Pal::new(applied),
+            t: aiden_ui::Type::of(applied),
+            m: aiden_ui::Motion::new(reduced_motion),
+        }
+    }
+}

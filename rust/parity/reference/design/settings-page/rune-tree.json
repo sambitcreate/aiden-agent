@@ -1,0 +1,257 @@
+[
+  {
+    "role": "text",
+    "name": "Settings page"
+  },
+  {
+    "role": "heading",
+    "name": "Settings page"
+  },
+  {
+    "role": "text",
+    "name": "The shared heading, grouped cards, rows and folds."
+  },
+  {
+    "role": "tablist",
+    "name": "Subagents"
+  },
+  {
+    "role": "tab",
+    "name": "Models & Scope",
+    "states": [
+      "selected"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Models & Scope"
+  },
+  {
+    "role": "tab",
+    "name": "Agents"
+  },
+  {
+    "role": "text",
+    "name": "Agents"
+  },
+  {
+    "role": "tab",
+    "name": "Watchdog & Verification"
+  },
+  {
+    "role": "text",
+    "name": "Watchdog & Verification"
+  },
+  {
+    "role": "tabpanel",
+    "name": "Models & Scope"
+  },
+  {
+    "role": "text",
+    "name": "Panel for models"
+  },
+  {
+    "role": "heading",
+    "name": "Group"
+  },
+  {
+    "role": "button",
+    "name": "About this group"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Group action"
+  },
+  {
+    "role": "text",
+    "name": "Group action"
+  },
+  {
+    "role": "group",
+    "name": "Trailing switch"
+  },
+  {
+    "role": "text",
+    "name": "Trailing switch"
+  },
+  {
+    "role": "text",
+    "name": "A row with a direct switch keeps it on the right."
+  },
+  {
+    "role": "switch",
+    "name": "Trailing switch",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "group",
+    "name": "Text field"
+  },
+  {
+    "role": "text",
+    "name": "Text field"
+  },
+  {
+    "role": "button",
+    "name": "About text field"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "textbox",
+    "name": "Text field"
+  },
+  {
+    "role": "group",
+    "name": "Disabled row"
+  },
+  {
+    "role": "text",
+    "name": "Disabled row"
+  },
+  {
+    "role": "text",
+    "name": "Controls show their disabled state."
+  },
+  {
+    "role": "switch",
+    "name": "Disabled row",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "group",
+    "name": "Vertical row"
+  },
+  {
+    "role": "text",
+    "name": "Vertical row"
+  },
+  {
+    "role": "text",
+    "name": "Editors and lists stack under the label."
+  },
+  {
+    "role": "textbox",
+    "name": "Vertical row"
+  },
+  {
+    "role": "heading",
+    "name": "Interactive row buttons"
+  },
+  {
+    "role": "button",
+    "name": "Workspace memory Inset focus ring and flush row hover inside a grouped card. Active"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Workspace memory"
+  },
+  {
+    "role": "text",
+    "name": "Inset focus ring and flush row hover inside a grouped card."
+  },
+  {
+    "role": "text",
+    "name": "Active"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Disabled row button Disabled rows dim cleanly without losing layout.",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Disabled row button"
+  },
+  {
+    "role": "text",
+    "name": "Disabled rows dim cleanly without losing layout."
+  },
+  {
+    "role": "button",
+    "name": "Folded group Two reference rows inside"
+  },
+  {
+    "role": "text",
+    "name": "Folded group"
+  },
+  {
+    "role": "text",
+    "name": "Two reference rows inside"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Fold with a badge Needs attention Opens by default",
+    "states": [
+      "expanded"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Fold with a badge"
+  },
+  {
+    "role": "text",
+    "name": "Needs attention"
+  },
+  {
+    "role": "text",
+    "name": "Opens by default"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "group",
+    "name": "Visible row"
+  },
+  {
+    "role": "text",
+    "name": "Visible row"
+  },
+  {
+    "role": "switch",
+    "name": "Visible row"
+  },
+  {
+    "role": "heading",
+    "name": "Custom page heading"
+  },
+  {
+    "role": "button",
+    "name": "About custom page heading"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Page action"
+  },
+  {
+    "role": "text",
+    "name": "Page action"
+  }
+]

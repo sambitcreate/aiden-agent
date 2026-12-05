@@ -1,0 +1,91 @@
+//! Launch: the environment is read once into an [`EnvSnapshot`], the profile resolved and
+//! bootstrapped, and the single-writer lease taken before any profile file is opened.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aiden_core::{EnvSnapshot, Platform, RandomIds, SystemClock};
+pub use aiden_profile::ProfileLease;
+use aiden_profile::RuntimeProfileInput;
+
+use crate::app::{AppPaths, LaunchEnv};
+
+/// The variables the launch reads (and nothing else).
+pub const ENV_NAMES: [&str; 8] =
+    ["HOME", "XDG_CONFIG_HOME", "AIDEN_CONFIG_DIR", "AIDEN_RUNTIME_PROFILE", "PATH", "LANG", "SHELL", "USER"];
+
+/// The desktop's own arguments (Rune's tooling flags are parsed by Rune).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DesktopArgs {
+    /// `--version`.
+    pub version: bool,
+    /// `--profile-dir <dir>`: a whole profile (userData and `.aiden`) under `dir`; tests and
+    /// offscreen renders only.
+    pub profile_dir: Option<PathBuf>,
+}
+
+/// Parses `argv` (program name first).
+pub fn parse_args(argv: &[String]) -> DesktopArgs {
+    let mut out = DesktopArgs {
+        version: crate::core::desktop_cli::desktop_version_requested(argv, false),
+        ..DesktopArgs::default()
+    };
+    let mut it = argv.iter().skip(1);
+    while let Some(arg) = it.next() {
+        if arg == "--profile-dir" {
+            out.profile_dir = it.next().map(PathBuf::from);
+        } else if let Some(dir) = arg.strip_prefix("--profile-dir=") {
+            out.profile_dir = Some(PathBuf::from(dir));
+        }
+    }
+    out
+}
+
+/// The paths of a test profile rooted at `dir`.
+pub fn test_profile(dir: &Path) -> AppPaths {
+    AppPaths { user_data: dir.join("userData"), config_dir: dir.join("aiden"), home: dir.join("home") }
+}
+
+/// Resolves the real profile from the environment.
+pub fn resolve_paths(env: &EnvSnapshot, platform: Platform) -> Result<AppPaths, String> {
+    let home = aiden_profile::home_dir(env).ok_or("HOME is not set.")?;
+    let app_data = aiden_profile::electron_app_data(platform, env, &home);
+    let profile = aiden_profile::resolve_runtime_profile(&RuntimeProfileInput {
+        app_data_path: &app_data,
+        explicit_user_data_path: None,
+        home_path: &home,
+        is_packaged: !cfg!(debug_assertions),
+        environment: env,
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(AppPaths { user_data: profile.user_data_path, config_dir: profile.config_dir, home })
+}
+
+/// Creates the profile folders (0700).
+pub fn bootstrap(paths: &AppPaths) -> Result<(), String> {
+    for dir in [&paths.user_data, &paths.config_dir, &paths.home] {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The launch environment for the running app.
+pub fn launch_env(env: &EnvSnapshot, platform: Platform, viewport: (f32, f32)) -> LaunchEnv {
+    let child_env = aiden_tools::bounded_shell::run_command_base_env(env);
+    LaunchEnv {
+        platform,
+        clock: Arc::new(SystemClock::new()),
+        ids: Arc::new(RandomIds),
+        child_env,
+        dark: false,
+        viewport,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        opener: Arc::new(crate::links::SystemOpener),
+        redirect: None,
+    }
+}
+
+/// Takes the profile lease; another Aiden (Electron or Rust) holding it refuses the launch.
+pub fn take_lease(paths: &AppPaths) -> Result<ProfileLease, String> {
+    ProfileLease::acquire(&paths.user_data).map_err(|e| e.to_string())
+}

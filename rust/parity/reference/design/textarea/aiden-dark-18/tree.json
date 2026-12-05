@@ -1,0 +1,115 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Textarea: empty, filled, compact, disabled, invalid",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "textbox",
+      "name": "Empty textarea",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "textbox",
+      "name": "Filled textarea",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Line one",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "LineBreak",
+              "name": "\n",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Line two",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "textbox",
+      "name": "Compact textarea",
+      "states": [],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
+      "role": "textbox",
+      "name": "Disabled textarea",
+      "states": [
+        "disabled"
+      ],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Read only",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "textbox",
+      "name": "Invalid textarea",
+      "states": [
+        "invalid"
+      ],
+      "children": [
+        {
+          "role": "generic",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Too long",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

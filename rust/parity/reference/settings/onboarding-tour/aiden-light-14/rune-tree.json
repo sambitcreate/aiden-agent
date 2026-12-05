@@ -1,0 +1,150 @@
+[
+  {
+    "role": "dialog",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "region",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "text",
+    "name": "Add your profile and one model connection. You can change either later in Settings."
+  },
+  {
+    "role": "list",
+    "name": "Setup progress"
+  },
+  {
+    "role": "listitem",
+    "name": "Your name"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Your name"
+  },
+  {
+    "role": "listitem",
+    "name": "Connect AI"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Connect AI"
+  },
+  {
+    "role": "listitem",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "3"
+  },
+  {
+    "role": "text",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "Step 3 of 3"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Finish setup"
+  },
+  {
+    "role": "group",
+    "name": "Share anonymous usage and crash data"
+  },
+  {
+    "role": "text",
+    "name": "Share anonymous usage and crash data"
+  },
+  {
+    "role": "text",
+    "name": "Helps improve Aiden. Never includes your chats, files or keys."
+  },
+  {
+    "role": "switch",
+    "name": "Share anonymous usage and crash data",
+    "states": [
+      "checked"
+    ],
+    "focused": true
+  },
+  {
+    "role": "button",
+    "name": "Explore Aiden’s features"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Explore Aiden’s features"
+  },
+  {
+    "role": "button",
+    "name": "Other features and privacy",
+    "states": [
+      "expanded"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Other features and privacy"
+  },
+  {
+    "role": "text",
+    "name": "Phone and tablet access starts off. After setup, choose Connect a device in Settings → Connections; Aiden must stay running, and Tailscale is optional. Paired computers can switch between verified local-network and Tailscale routes. If delivery is uncertain, review the saved request before choosing Retry."
+  },
+  {
+    "role": "text",
+    "name": "Read aloud is separate and off by default. Configure it later in Settings → Voice & Speech → Text to Speech. Pressing the speaker sends the latest response text to Google, even for local-model replies; Google charges may apply. Paired phones and tablets use this Mac’s setup; they cannot enable or configure Read aloud themselves. This setup screen does not send speech requests."
+  },
+  {
+    "role": "text",
+    "name": "Settings → Context & Limits also offers optional prompt cache warming. It is off by default; enabling it allows paid refresh requests during active Aiden Agent chats when estimated savings justify the cost."
+  },
+  {
+    "role": "text",
+    "name": "Image generation uses its own keys, added later in Settings → Image Generation. The connection you choose here is never used for images."
+  },
+  {
+    "role": "button",
+    "name": "Back"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back"
+  },
+  {
+    "role": "button",
+    "name": "Start using Aiden"
+  },
+  {
+    "role": "text",
+    "name": "Start using Aiden"
+  }
+]

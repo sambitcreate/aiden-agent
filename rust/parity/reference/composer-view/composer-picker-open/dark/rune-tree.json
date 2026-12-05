@@ -1,0 +1,149 @@
+[
+  {
+    "role": "dialog",
+    "name": "Choose a workspace"
+  },
+  {
+    "role": "combobox",
+    "name": "Search workspaces",
+    "focused": true
+  },
+  {
+    "role": "listbox",
+    "name": "Search workspaces"
+  },
+  {
+    "role": "text",
+    "name": "Recent"
+  },
+  {
+    "role": "option",
+    "name": "web 12 days ago",
+    "states": [
+      "selected"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "web"
+  },
+  {
+    "role": "text",
+    "name": "12 days ago"
+  },
+  {
+    "role": "option",
+    "name": "api"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "api"
+  },
+  {
+    "role": "img",
+    "name": "Current workspace"
+  },
+  {
+    "role": "option",
+    "name": "docs 14 days ago"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "docs"
+  },
+  {
+    "role": "text",
+    "name": "14 days ago"
+  },
+  {
+    "role": "option",
+    "name": "infra 15 days ago"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "infra"
+  },
+  {
+    "role": "text",
+    "name": "15 days ago"
+  },
+  {
+    "role": "option",
+    "name": "mobile 16 days ago"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "mobile"
+  },
+  {
+    "role": "text",
+    "name": "16 days ago"
+  },
+  {
+    "role": "option",
+    "name": "All workspaces (7)"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "All workspaces (7)"
+  },
+  {
+    "role": "option",
+    "name": "Open folder…"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Open folder…"
+  },
+  {
+    "role": "option",
+    "name": "Scratch chat Uses a new folder in ~/aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Scratch chat"
+  },
+  {
+    "role": "text",
+    "name": "Uses a new folder in ~/aiden"
+  },
+  {
+    "role": "option",
+    "name": "No workspace Just chat, with your global settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "No workspace"
+  },
+  {
+    "role": "text",
+    "name": "Just chat, with your global settings"
+  }
+]

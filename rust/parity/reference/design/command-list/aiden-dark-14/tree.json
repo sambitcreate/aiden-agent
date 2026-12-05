@@ -1,0 +1,26 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Command list in a popover, as the pickers use it",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Open command list",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Open command list",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

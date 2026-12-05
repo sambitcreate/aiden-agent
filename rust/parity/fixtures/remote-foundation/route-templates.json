@@ -1,0 +1,412 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/remote-foundation/routes.mjs",
+    "tsCommit": "bdb4b26c6",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures remote-foundation`."
+  },
+  "templates": {
+    "health": [
+      "/health"
+    ],
+    "botRoutineWebhook": [
+      "/hooks/bot-routines/:token"
+    ],
+    "taskTriggerWebhook": [
+      "/hooks/tasks/:token"
+    ],
+    "pairingManualBootstrap": [
+      "/pairing/manual-bootstrap"
+    ],
+    "pairingExchange": [
+      "/pairing/exchange"
+    ],
+    "pairingRequests": [
+      "/pairing/requests"
+    ],
+    "pairingRequest": [
+      "/pairing/requests/:requestId"
+    ],
+    "pairingRequestReveal": [
+      "/pairing/requests/:requestId/reveal"
+    ],
+    "server": [
+      "/server"
+    ],
+    "deviceIdentity": [
+      "/device/identity"
+    ],
+    "deviceCapabilities": [
+      "/device/capabilities"
+    ],
+    "bots": [
+      "/bots",
+      "/bots/:botId/chats",
+      "/bots/from-preset"
+    ],
+    "bot": [
+      "/bots/:botId"
+    ],
+    "botSession": [
+      "/bots/:botId/session",
+      "/bots/:botId/messages",
+      "/bots/:botId/resume",
+      "/bots/:botId/dismiss",
+      "/bots/:botId/stop"
+    ],
+    "botAttachment": [
+      "/bots/:botId/attachments",
+      "/bots/:botId/attachments/:attachmentId"
+    ],
+    "botSessionEvents": [
+      "/bots/:botId/session/events"
+    ],
+    "botSessionEntries": [
+      "/bots/:botId/session/entries"
+    ],
+    "botQueuedWithdraw": [
+      "/bots/:botId/queued/:submissionId/withdraw"
+    ],
+    "botSessionImage": [
+      "/bots/:botId/session/images/:entryId"
+    ],
+    "botQuestionAnswer": [
+      "/bots/:botId/questions/:waitId/answer"
+    ],
+    "botAllowed": [
+      "/bots/:botId/allowed"
+    ],
+    "botAllowedRemove": [
+      "/bots/:botId/allowed/:entryId/remove"
+    ],
+    "botSettingsChange": [
+      "/bots/:botId/settings-changes/:changeId/respond"
+    ],
+    "botSuggestion": [
+      "/bots/:botId/skill-proposals/:proposalId/respond",
+      "/bots/:botId/lessons/:lessonId/respond",
+      "/bots/:botId/lessons/:lessonId/remove",
+      "/bots/:botId/learning/:changeId/undo"
+    ],
+    "approvalSettings": [
+      "/approvals/mode",
+      "/approvals/rules",
+      "/approvals/rules/picker",
+      "/approvals/rules/change",
+      "/approvals/rules/remove"
+    ],
+    "botPlanRespond": [
+      "/bots/:botId/plans/:planId/respond"
+    ],
+    "botAccessRequestAnswer": [
+      "/bots/:botId/access-requests/:waitId/answer"
+    ],
+    "botHandoffAnswer": [
+      "/bots/:botId/handoffs/:waitId/answer"
+    ],
+    "botHandoffOpenOnMac": [
+      "/bots/:botId/handoffs/:waitId/open-on-mac"
+    ],
+    "botPause": [
+      "/bots/:botId/pause"
+    ],
+    "botIssueAct": [
+      "/bots/:botId/issues/:issueId/act"
+    ],
+    "botRoutineModels": [
+      "/bots/:botId/routine-models",
+      "/bots/:botId/routine-resume-status",
+      "/bots/:botId/routine-models/:routineId",
+      "/bots/:botId/routine-models/:routineId/catalog",
+      "/bots/:botId/routine-models/:routineId/runs"
+    ],
+    "botPeers": [
+      "/bots/:botId/peers",
+      "/bots/:botId/peers/catalog",
+      "/bots/:botId/peer-exchanges",
+      "/bots/:botId/peer-exchanges/:exchangeId",
+      "/bots/:botId/peer-exchanges/:exchangeId/stop",
+      "/bots/:botId/peer-exchanges/:exchangeId/evidence/:kind"
+    ],
+    "botOpenWork": [
+      "/bots/:botId/open-work",
+      "/bots/:botId/open-work/:itemId/evidence/:kind"
+    ],
+    "botWatches": [
+      "/bots/:botId/watches",
+      "/bots/:botId/watches/sources",
+      "/bots/:botId/watches/test",
+      "/bots/:botId/watches/:watchId",
+      "/bots/:botId/watches/:watchId/enabled",
+      "/bots/:botId/watches/:watchId/run"
+    ],
+    "botRoutines": [
+      "/bots/:botId/routines",
+      "/bots/:botId/routines/:routineId"
+    ],
+    "botConnectionRequests": [
+      "/bots/:botId/connection-requests"
+    ],
+    "botMemory": [
+      "/bots/:botId/memory",
+      "/bots/:botId/memory/edits"
+    ],
+    "botRoutineProposals": [
+      "/bots/:botId/routine-proposals/:proposalId/respond"
+    ],
+    "botRoutineSuggestions": [
+      "/bots/:botId/routine-suggestions"
+    ],
+    "botMessaging": [
+      "/bots/messaging"
+    ],
+    "botRoutineNotifications": [
+      "/bots/routine-notifications"
+    ],
+    "botPresets": [
+      "/bot-presets"
+    ],
+    "botCapabilities": [
+      "/bot-capabilities",
+      "/bots/:botId/capabilities"
+    ],
+    "botConversations": [
+      "/bot-conversations"
+    ],
+    "botFiles": [
+      "/bot-conversations/:chatId/files"
+    ],
+    "botFile": [
+      "/bot-conversations/:chatId/files/:fileId"
+    ],
+    "botAvatar": [
+      "/bots/:botId/avatar",
+      "/bots/:botId/avatar/:avatarRevision"
+    ],
+    "botSpending": [
+      "/bots/:botId/spending",
+      "/bots/:botId/spending/allow-more"
+    ],
+    "spendingBots": [
+      "/spending/bots"
+    ],
+    "keepAwake": [
+      "/server/keep-awake"
+    ],
+    "workspaces": [
+      "/workspaces"
+    ],
+    "workspace": [
+      "/workspaces/:id"
+    ],
+    "workspaceArtifacts": [
+      "/workspaces/:id/artifacts"
+    ],
+    "workspaceArtifactDocument": [
+      "/workspaces/:id/artifacts/:artifactId/document"
+    ],
+    "workspaceBrowserRoots": [
+      "/workspace-browser/roots"
+    ],
+    "workspaceBrowserChildren": [
+      "/workspace-browser/children"
+    ],
+    "workspaceBrowserSelection": [
+      "/workspace-browser/selections"
+    ],
+    "workspaceFiles": [
+      "/workspaces/:id/files"
+    ],
+    "workspaceFile": [
+      "/workspaces/:id/files/:fileId"
+    ],
+    "workspaceGit": [
+      "/workspaces/:id/git/managed-worktree",
+      "/workspaces/:id/git/:action"
+    ],
+    "scheduledTasks": [
+      "/scheduled-tasks",
+      "/scheduled-tasks/preview",
+      "/scheduled-tasks/scripts",
+      "/scheduled-tasks/mcp-servers",
+      "/scheduled-tasks/settings",
+      "/scheduled-tasks/:id/runs",
+      "/scheduled-tasks/:id/:action",
+      "/scheduled-tasks/:id"
+    ],
+    "appControls": [
+      "/chats/:chatId/controls/:panelId"
+    ],
+    "providers": [
+      "/providers"
+    ],
+    "memorySettings": [
+      "/memory/settings"
+    ],
+    "usage": [
+      "/usage"
+    ],
+    "readAloud": [
+      "/read-aloud",
+      "/chats/:id/read-aloud",
+      "/chats/:id/read-aloud/stop",
+      "/chats/:id/read-aloud/audio/:jobId/:segment/:offset"
+    ],
+    "liveVoice": [
+      "/live",
+      "/live/sessions",
+      "/live/sessions/:id",
+      "/live/sessions/:id/:action"
+    ],
+    "speech": [
+      "/speech",
+      "/speech/transcriptions",
+      "/speech/models/:modelId/download",
+      "/speech/models/:modelId"
+    ],
+    "chats": [
+      "/chats"
+    ],
+    "chatSummaries": [
+      "/chat-summaries"
+    ],
+    "chat": [
+      "/chats/:id"
+    ],
+    "chatMove": [
+      "/chats/:id/move"
+    ],
+    "chatFork": [
+      "/chats/:id/fork"
+    ],
+    "chatForkSummary": [
+      "/chats/:id/fork-summary/:action"
+    ],
+    "chatRead": [
+      "/chats/:id/read"
+    ],
+    "chatTriage": [
+      "/chats/:id/triage"
+    ],
+    "chatTasks": [
+      "/chats/:id/tasks"
+    ],
+    "chatAgents": [
+      "/chats/:id/agents"
+    ],
+    "chatAgentInterrupt": [
+      "/chats/:id/agents/:agentId/interrupt"
+    ],
+    "chatAgentSteer": [
+      "/chats/:id/agents/:agentId/steer"
+    ],
+    "chatAgentRetry": [
+      "/chats/:id/agents/:agentId/retry"
+    ],
+    "chatAgentDetach": [
+      "/chats/:id/agents/:agentId/detach"
+    ],
+    "chatAgentDiscardWorktree": [
+      "/chats/:id/agents/:agentId/discard-worktree"
+    ],
+    "chatAgentQuestionAnswer": [
+      "/chats/:id/agents/:agentId/questions/:questionId/answer"
+    ],
+    "chatWorkflowResume": [
+      "/chats/:id/workflows/:workflowId/resume"
+    ],
+    "chatSkills": [
+      "/chats/:id/skills"
+    ],
+    "chatContext": [
+      "/chats/:id/context"
+    ],
+    "chatProgressEvents": [
+      "/chats/:id/progress/events"
+    ],
+    "chatAttachment": [
+      "/chats/:id/attachments",
+      "/chats/:id/attachments/:attachmentId",
+      "/chats/:id/attachments/:attachmentName/content"
+    ],
+    "chatVisualDocument": [
+      "/chats/:id/visuals/:visualId/document"
+    ],
+    "chatBrowserRecording": [
+      "/chats/:id/recordings/:recordingId"
+    ],
+    "chatSpending": [
+      "/chats/:id/spending",
+      "/chats/:id/spending/allow-more"
+    ],
+    "chatBackgroundJobs": [
+      "/chats/:id/jobs",
+      "/chats/:id/jobs/:jobId/stop"
+    ],
+    "chatNewWorktree": [
+      "/chats/:id/worktree"
+    ],
+    "turns": [
+      "/chats/:id/turns"
+    ],
+    "models": [
+      "/models"
+    ],
+    "stream": [
+      "/streams/:streamId"
+    ],
+    "streamApproval": [
+      "/streams/:streamId/approval"
+    ],
+    "streamQuestion": [
+      "/streams/:streamId/question"
+    ],
+    "streamEvents": [
+      "/streams/:streamId/events"
+    ],
+    "streamCancel": [
+      "/streams/:streamId/cancel"
+    ],
+    "streamInputs": [
+      "/streams/:streamId/inputs"
+    ],
+    "approvalRespond": [
+      "/approvals/:approvalId/respond"
+    ],
+    "questionRespond": [
+      "/questions/:promptId/respond"
+    ],
+    "simulators": [
+      "/simulators",
+      "/simulators/:action"
+    ],
+    "simulatorHub": [
+      "/simulators/hub/:path"
+    ],
+    "hostEvents": [
+      "/host/events"
+    ],
+    "chatMessages": [
+      "/chats/:id/messages"
+    ],
+    "runEvents": [
+      "/runs/:runId/events"
+    ],
+    "chatCurrentRunEvents": [
+      "/chats/:id/runs/current/events"
+    ],
+    "runCancel": [
+      "/runs/:runId/cancel"
+    ],
+    "runApprovalRespond": [
+      "/runs/:runId/approvals/:approvalId/respond"
+    ],
+    "runQuestionRespond": [
+      "/runs/:runId/questions/:promptId/respond"
+    ],
+    "runInputs": [
+      "/runs/:runId/inputs"
+    ],
+    "unknown": []
+  }
+}

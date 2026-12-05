@@ -1,0 +1,245 @@
+[
+  {
+    "ts": "main/services/custom-model-options.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/generation-runtime.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/model-runtime-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/models.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/models.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "63585db3f1f2e7e4ed0dd3e1ff48ccf4db02dcb47fe6680221eb147afb308c0c"
+    },
+    "excludedCases": [
+      {
+        "title": "Google discovery validates the native endpoint and returns only Pi-supported models",
+        "reason": "Filters discovered Google ids against Pi's bundled Google catalog (pi-ai getModels), which lands with the Pi runtime bridge.",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "main/services/onboarding-provider-validation.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/onboarding_provider_validation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "09b8119bb0c01f89c92e1aaefec69851e27da8f61df1a49cde1284acb535f1b8"
+    }
+  },
+  {
+    "ts": "main/services/pi-provider-contract.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "contract",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pi-remote-catalog.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/provider-list-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/provider_list_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "5caaf3561ca1898cc9b0ce9478169ddb82940882a2d208a6d8d3ebeb730b7a69"
+    }
+  },
+  {
+    "ts": "main/services/provider-model-info-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/provider_model_info_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "e23eca89bf3c4ae70aad65cdc56839818e33bf22c5349b98f8439373d3887e6c"
+    }
+  },
+  {
+    "ts": "main/services/provider-registry-legacy-migration-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/provider_registry_legacy_migration_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b66e650355fcd269265a157d7302909a38eecdade6de0a5ee486bd20c116972b"
+    }
+  },
+  {
+    "ts": "main/services/provider-registry.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/provider_registry.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "2bc46b3766f454692c23d0264b64e658cff00279d85e5ca2837a683815bea9ba"
+    }
+  },
+  {
+    "ts": "main/services/spending-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/spending_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "bd035adfbf54aeea2c7030ae6ed68f6233b7db9ce7dc41fb3620c81feef183ed"
+    }
+  },
+  {
+    "ts": "main/services/spending-dispatch-ledger.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "integration",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/spending_dispatch_ledger.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "2788f715016fe2ed5fdfd5568e8233e237781ded387cb3b346ee10574e69d6a7"
+    }
+  },
+  {
+    "ts": "main/services/spending-service.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/spending_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "0ccbd7c526dc990ce01d549a99df96fd7c4634884961ab4b0f25ed7dd2117ce7"
+    }
+  },
+  {
+    "ts": "main/services/usage-limit-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/usage_limit_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "43a301003a64cbbed60835c84b8342f4b1c775ac0860011495b8dd941dfe0757"
+    }
+  },
+  {
+    "ts": "main/services/usage-store-core.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/usage_store_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "f273bd41bff3d11dca4a0f2fe46622c06c52d5a285de64bff40c208862d841d9"
+    },
+    "reason": "The pure core (aiden_limits::usage_accounting (no turn builds a UsageRequestRecord yet, so Settings Usage and GET /usage get no turn records)) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "renderer/shared/spending.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/spending.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "bdb673fe88dfb5cab9ed031889abca1d21af19579946aeebdcb2a54be135f194"
+    }
+  },
+  {
+    "ts": "renderer/shared/usage-limits.test.ts",
+    "area": "providers",
+    "spec": "docs/plans/rust-rune-port/providers.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/usage_limits.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "93d01c5f2c6a402925ffa80487b3d06175fed903199f9f0f5228505fe3b545d9"
+    }
+  }
+]

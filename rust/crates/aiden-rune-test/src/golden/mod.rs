@@ -1,0 +1,230 @@
+//! The one comparator (master plan 5.4–5.6): accessibility trees against the React `tree.json`
+//! through [`aria_map`], rects within 0.5 px (text widths 1 px) and pixels within ΔE2000 ≤ 2
+//! outside text with SSIM ≥ 0.985 overall. Pixel and rect goldens run on macOS only in v0.1.
+
+pub mod aria_map;
+mod pixels;
+
+use std::path::{Path, PathBuf};
+
+pub use pixels::{PixelReport, compare_pixels, delta_e2000, ssim};
+
+/// Where a story's React reference lives: `rust/parity/reference/<shard>/<story>/<variant>/`.
+pub fn reference_dir(shard: &str, story: &str, variant: &str) -> PathBuf {
+    crate::repo_root().join("rust/parity/reference").join(shard).join(story).join(variant)
+}
+
+/// A normalised accessibility node: `{role, name, states, children}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeNode {
+    pub role: String,
+    pub name: String,
+    pub states: Vec<String>,
+}
+
+/// Flattens a `{role, name, states, children}` tree to its named, mapped nodes in order.
+pub fn flatten_reference(tree: &serde_json::Value) -> Vec<TreeNode> {
+    let mut out = Vec::new();
+    fn walk(v: &serde_json::Value, out: &mut Vec<TreeNode>) {
+        let role = v.get("role").and_then(|r| r.as_str()).unwrap_or("");
+        if let Some(mapped) = aria_map::rune_role(role) {
+            let mut states: Vec<String> = v
+                .get("states")
+                .and_then(|s| s.as_array())
+                .map(|a| {
+                    a.iter().filter_map(|s| s.as_str()).filter_map(aria_map::rune_state).map(str::to_owned).collect()
+                })
+                .unwrap_or_default();
+            states.sort();
+            out.push(TreeNode {
+                role: mapped.to_owned(),
+                name: v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_owned(),
+                states,
+            });
+        }
+        if let Some(children) = v.get("children").and_then(|c| c.as_array()) {
+            for c in children {
+                walk(c, out);
+            }
+        }
+    }
+    walk(tree, &mut out);
+    out
+}
+
+/// Flattens the harness tree (`Harness::tree`).
+pub fn flatten_rune(tree: &serde_json::Value) -> Vec<TreeNode> {
+    tree.as_array()
+        .map(|nodes| {
+            nodes
+                .iter()
+                .map(|n| TreeNode {
+                    role: n.get("role").and_then(|r| r.as_str()).unwrap_or("").to_owned(),
+                    name: n.get("name").and_then(|r| r.as_str()).unwrap_or("").to_owned(),
+                    states: {
+                        let mut s: Vec<String> = n
+                            .get("states")
+                            .and_then(|s| s.as_array())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|s| s.as_str())
+                            .filter(|s| aria_map::COMPARED_RUNE_STATES.contains(s))
+                            .map(str::to_owned)
+                            .collect();
+                        s.sort();
+                        s
+                    },
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Reads a reference file, or `None` when the reference has not been captured yet.
+pub fn read_reference(dir: &Path, file: &str) -> Option<String> {
+    std::fs::read_to_string(dir.join(file)).ok()
+}
+
+/// Asserts the Rune tree matches the React reference by role, name and the compared states
+/// (checked, selected, expanded, disabled), in order. Roles that have no Rune counterpart
+/// (`aria_map::rune_role` is `None`) are skipped on both sides; React states are mapped through
+/// [`aria_map::rune_state`] and kept only when they are among
+/// [`aria_map::COMPARED_RUNE_STATES`]. When the reference has not been captured, compares
+/// against the Rust-owned snapshot next to the test (`expected`) instead, so behaviour still
+/// regresses loudly.
+pub fn assert_tree(actual: &serde_json::Value, reference_dir: &Path, expected: &serde_json::Value) {
+    type Row = (String, String, Vec<String>);
+    let rune: Vec<Row> = flatten_rune(actual).into_iter().map(|n| (n.role, n.name, n.states)).collect();
+    match read_reference(reference_dir, "tree.json").and_then(|t| serde_json::from_str(&t).ok()) {
+        Some(reference) => {
+            let react: Vec<Row> = flatten_reference(&reference)
+                .into_iter()
+                .filter(|n| !n.name.is_empty())
+                .map(|n| {
+                    let states =
+                        n.states.into_iter().filter(|s| aria_map::COMPARED_RUNE_STATES.contains(&s.as_str())).collect();
+                    (n.role, n.name, states)
+                })
+                .collect();
+            let named: Vec<Row> =
+                rune.into_iter().filter(|(r, n, _)| !n.is_empty() && aria_map::compared_rune_role(r)).collect();
+            assert_eq!(named, react, "accessibility tree differs from {}", reference_dir.display());
+        }
+        None => {
+            let snapshot: Vec<Row> = flatten_rune(expected).into_iter().map(|n| (n.role, n.name, n.states)).collect();
+            assert_eq!(rune, snapshot, "accessibility tree differs from the Rust snapshot");
+        }
+    }
+}
+
+/// One keyed rect in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Rect tolerance: 0.5 px, widths of text-bearing boxes 1 px.
+pub fn rects_match(actual: Rect, expected: Rect, text: bool) -> bool {
+    let w_tol = if text { 1.0 } else { 0.5 };
+    (actual.x - expected.x).abs() <= 0.5
+        && (actual.y - expected.y).abs() <= 0.5
+        && (actual.w - expected.w).abs() <= w_tol
+        && (actual.h - expected.h).abs() <= 0.5
+}
+
+/// Asserts every `(key, rect, is_text)` matches `rects.json` (`{key: {x, y, width, height}}`).
+/// Skips with one printed line off macOS or before the reference exists.
+pub fn assert_rects(actual: &[(&str, Rect, bool)], reference_dir: &Path) {
+    if !crate::pixel_goldens_enabled("rect") {
+        return;
+    }
+    let Some(text) = read_reference(reference_dir, "rects.json") else {
+        println!(
+            "aiden-rune-test: no rects.json under {}; capture with rust/tools/reference-shots",
+            reference_dir.display()
+        );
+        return;
+    };
+    let Ok(reference) = serde_json::from_str::<serde_json::Value>(&text) else {
+        panic!("malformed rects.json under {}", reference_dir.display());
+    };
+    let mut failures = Vec::new();
+    for (key, rect, is_text) in actual {
+        let Some(r) = reference.get(*key) else {
+            failures.push(format!("{key}: missing from reference"));
+            continue;
+        };
+        let f = |k: &str| r.get(k).and_then(serde_json::Value::as_f64).unwrap_or(f64::NAN) as f32;
+        let expected = Rect { x: f("x"), y: f("y"), w: f("width"), h: f("height") };
+        if !rects_match(*rect, expected, *is_text) {
+            failures.push(format!("{key}: rune {rect:?} vs react {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "rect goldens differ:\n{}", failures.join("\n"));
+}
+
+/// A pixel mask over `width`×`height` covering `rects` (points, scaled by `scale`), grown by one
+/// device pixel: text boxes and squircle corners are excluded from the ΔE check.
+pub fn rect_mask(rects: &[[f32; 4]], width: u32, height: u32, scale: f32) -> Vec<bool> {
+    let mut mask = vec![false; (width * height) as usize];
+    for r in rects {
+        let x0 = ((r[0] * scale).floor() - 1.0).max(0.0) as u32;
+        let y0 = ((r[1] * scale).floor() - 1.0).max(0.0) as u32;
+        let x1 = (((r[0] + r[2]) * scale).ceil() + 1.0).max(0.0) as u32;
+        let y1 = (((r[1] + r[3]) * scale).ceil() + 1.0).max(0.0) as u32;
+        for y in y0..y1.min(height) {
+            for x in x0..x1.min(width) {
+                mask[(y * width + x) as usize] = true;
+            }
+        }
+    }
+    mask
+}
+
+/// The pixel comparison of a render against `reference.png`, or `None` before capture.
+pub fn pixel_report(
+    actual: &crate::Snap,
+    reference_dir: &Path,
+    mask: Option<&[bool]>,
+) -> Option<Result<PixelReport, String>> {
+    let path = reference_dir.join("reference.png");
+    let reference = image::open(&path).ok()?.to_rgba8();
+    if (reference.width(), reference.height()) != (actual.width, actual.height) {
+        return Some(Err(format!(
+            "size {}x{} vs reference {}x{}",
+            actual.width,
+            actual.height,
+            reference.width(),
+            reference.height()
+        )));
+    }
+    Some(Ok(compare_pixels(&actual.rgba, reference.as_raw(), actual.width, actual.height, mask)))
+}
+
+/// Asserts a render matches `reference.png` under the pixel tolerances; `text_mask` marks pixels
+/// excluded from the ΔE check (text and squircle corners). Skips off macOS or before capture.
+pub fn assert_pixels(actual: &crate::Snap, reference_dir: &Path, text_mask: Option<&[bool]>) {
+    if !crate::pixel_goldens_enabled("pixel") {
+        return;
+    }
+    let path = reference_dir.join("reference.png");
+    let Ok(reference) = image::open(&path) else {
+        println!(
+            "aiden-rune-test: no reference.png under {}; capture with rust/tools/reference-shots",
+            reference_dir.display()
+        );
+        return;
+    };
+    let reference = reference.to_rgba8();
+    assert_eq!(
+        (reference.width(), reference.height()),
+        (actual.width, actual.height),
+        "render size differs from {}",
+        path.display()
+    );
+    let report = compare_pixels(&actual.rgba, reference.as_raw(), actual.width, actual.height, text_mask);
+    assert!(report.passes(), "pixel golden differs from {}: {report:?}", path.display());
+}

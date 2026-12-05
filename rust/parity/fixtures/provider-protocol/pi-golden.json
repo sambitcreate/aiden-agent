@@ -1,0 +1,4478 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/provider-protocol/pi-golden.mjs",
+    "tsCommit": "bdb4b26c6",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures provider-protocol`."
+  },
+  "piAi": "1.6.0",
+  "now": 1767225600000,
+  "cases": [
+    {
+      "name": "completions-text",
+      "model": {
+        "id": "qwen3-coder",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "custom:lmstudio",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "systemPrompt": "You are Aiden.",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Say hello.",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "lm-studio",
+        "sessionId": "session-1"
+      },
+      "request": {
+        "url": "http://127.0.0.1:1234/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer lm-studio",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"qwen3-coder\",\"messages\":[{\"role\":\"system\",\"content\":\"You are Aiden.\"},{\"role\":\"user\",\"content\":\"Say hello.\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7InJvbGUiOiI=",
+          "YXNzaXN0YW50IiwiY29udGVudCI6IiJ9LCJmaW4=",
+          "aXNoX3JlYXNvbiI6bnVsbH1dfQoKZGF0YTogeyI=",
+          "aWQiOiJjaGF0Y21wbC1nb2xkZW4iLCJvYmplY3Q=",
+          "IjoiY2hhdC5jb21wbGV0aW9uLmNodW5rIiwiY3I=",
+          "ZWF0ZWQiOjE3NjcyMjU2MDAsIm1vZGVsIjoicXc=",
+          "ZW4zLWNvZGVyIiwiY2hvaWNlcyI6W3siaW5kZXg=",
+          "IjowLCJkZWx0YSI6eyJjb250ZW50IjoiSGVsIn0=",
+          "LCJmaW5pc2hfcmVhc29uIjpudWxsfV19CgpkYXQ=",
+          "YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiIsIm8=",
+          "YmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2h1bms=",
+          "IiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW9kZWw=",
+          "IjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjpbeyI=",
+          "aW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQiOiI=",
+          "bG8g4pyTIPCfmIAifSwiZmluaXNoX3JlYXNvbiI=",
+          "Om51bGx9XX0KCmRhdGE6IHsiaWQiOiJjaGF0Y20=",
+          "cGwtZ29sZGVuIiwib2JqZWN0IjoiY2hhdC5jb20=",
+          "cGxldGlvbi5jaHVuayIsImNyZWF0ZWQiOjE3Njc=",
+          "MjI1NjAwLCJtb2RlbCI6InF3ZW4zLWNvZGVyIiw=",
+          "ImNob2ljZXMiOlt7ImluZGV4IjowLCJkZWx0YSI=",
+          "Ont9LCJmaW5pc2hfcmVhc29uIjoic3RvcCJ9XX0=",
+          "CgpkYXRhOiB7ImlkIjoiY2hhdGNtcGwtZ29sZGU=",
+          "biIsIm9iamVjdCI6ImNoYXQuY29tcGxldGlvbi4=",
+          "Y2h1bmsiLCJjcmVhdGVkIjoxNzY3MjI1NjAwLCI=",
+          "bW9kZWwiOiJxd2VuMy1jb2RlciIsImNob2ljZXM=",
+          "IjpbXSwidXNhZ2UiOnsicHJvbXB0X3Rva2VucyI=",
+          "OjQwLCJjb21wbGV0aW9uX3Rva2VucyI6MywidG8=",
+          "dGFsX3Rva2VucyI6NDMsInByb21wdF90b2tlbnM=",
+          "X2RldGFpbHMiOnsiY2FjaGVkX3Rva2VucyI6OH0=",
+          "fX0KCmRhdGE6IFtET05FXQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hel"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "lo ✓ 😀"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hello ✓ 😀"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello ✓ 😀"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "custom:lmstudio",
+            "model": "qwen3-coder",
+            "usage": {
+              "input": 32,
+              "output": 3,
+              "cacheRead": 8,
+              "cacheWrite": 0,
+              "reasoning": 0,
+              "totalTokens": 43,
+              "cost": {
+                "input": 0.000016,
+                "output": 0.0000045,
+                "cacheRead": 4.0000000000000003e-7,
+                "cacheWrite": 0,
+                "total": 0.0000209,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "rawStopReason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-tools",
+      "model": {
+        "id": "qwen3-coder",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "custom:lmstudio",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "systemPrompt": "Use tools.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "bash",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ]
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "List the readme.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Reading it now."
+              },
+              {
+                "type": "toolCall",
+                "id": "call_ab|fc_01",
+                "name": "read_file",
+                "arguments": {
+                  "path": "README.md"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call_orphan",
+                "name": "bash",
+                "arguments": {
+                  "command": "ls"
+                }
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "custom:lmstudio",
+            "model": "qwen3-coder",
+            "usage": {
+              "input": 100,
+              "output": 20,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 120,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "call_ab|fc_01",
+            "toolName": "read_file",
+            "content": [
+              {
+                "type": "text",
+                "text": "# Aiden\nA desktop agent."
+              },
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Summarize it in one line. Ünïcödé ✓ 😀"
+              }
+            ],
+            "timestamp": 4
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "lm-studio",
+        "maxTokens": 4096,
+        "temperature": 0.2,
+        "toolChoice": "auto"
+      },
+      "request": {
+        "url": "http://127.0.0.1:1234/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer lm-studio",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"qwen3-coder\",\"messages\":[{\"role\":\"system\",\"content\":\"Use tools.\"},{\"role\":\"user\",\"content\":\"List the readme.\"},{\"role\":\"assistant\",\"content\":\"Reading it now.\",\"tool_calls\":[{\"id\":\"call_ab|fc_01\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}},{\"id\":\"call_orphan\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"# Aiden\\nA desktop agent.\",\"tool_call_id\":\"call_ab|fc_01\"},{\"role\":\"tool\",\"content\":\"No result provided\",\"tool_call_id\":\"call_orphan\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Attached image(s) from tool result:\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Summarize it in one line. Ünïcödé ✓ 😀\"}]}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":4096,\"temperature\":0.2,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}},{\"type\":\"function\",\"function\":{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}}}],\"tool_choice\":\"auto\"}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXQ=",
+          "Y21wbC1nb2xkZW4iLCJvYmo=",
+          "ZWN0IjoiY2hhdC5jb21wbGU=",
+          "dGlvbi5jaHVuayIsImNyZWE=",
+          "dGVkIjoxNzY3MjI1NjAwLCI=",
+          "bW9kZWwiOiJxd2VuMy1jb2Q=",
+          "ZXIiLCJjaG9pY2VzIjpbeyI=",
+          "aW5kZXgiOjAsImRlbHRhIjo=",
+          "eyJyb2xlIjoiYXNzaXN0YW4=",
+          "dCIsImNvbnRlbnQiOm51bGw=",
+          "LCJ0b29sX2NhbGxzIjpbeyI=",
+          "aW5kZXgiOjAsImlkIjoiY2E=",
+          "bGxfOSIsInR5cGUiOiJmdW4=",
+          "Y3Rpb24iLCJmdW5jdGlvbiI=",
+          "OnsibmFtZSI6ImJhc2giLCI=",
+          "YXJndW1lbnRzIjoiIn19XX0=",
+          "LCJmaW5pc2hfcmVhc29uIjo=",
+          "bnVsbH1dfQoKZGF0YTogeyI=",
+          "aWQiOiJjaGF0Y21wbC1nb2w=",
+          "ZGVuIiwib2JqZWN0IjoiY2g=",
+          "YXQuY29tcGxldGlvbi5jaHU=",
+          "bmsiLCJjcmVhdGVkIjoxNzY=",
+          "NzIyNTYwMCwibW9kZWwiOiI=",
+          "cXdlbjMtY29kZXIiLCJjaG8=",
+          "aWNlcyI6W3siaW5kZXgiOjA=",
+          "LCJkZWx0YSI6eyJ0b29sX2M=",
+          "YWxscyI6W3siaW5kZXgiOjA=",
+          "LCJmdW5jdGlvbiI6eyJhcmc=",
+          "dW1lbnRzIjoie1wiY29tbSI=",
+          "fX1dfSwiZmluaXNoX3JlYXM=",
+          "b24iOm51bGx9XX0KCmRhdGE=",
+          "OiB7ImlkIjoiY2hhdGNtcGw=",
+          "LWdvbGRlbiIsIm9iamVjdCI=",
+          "OiJjaGF0LmNvbXBsZXRpb24=",
+          "LmNodW5rIiwiY3JlYXRlZCI=",
+          "OjE3NjcyMjU2MDAsIm1vZGU=",
+          "bCI6InF3ZW4zLWNvZGVyIiw=",
+          "ImNob2ljZXMiOlt7ImluZGU=",
+          "eCI6MCwiZGVsdGEiOnsidG8=",
+          "b2xfY2FsbHMiOlt7ImluZGU=",
+          "eCI6MCwiZnVuY3Rpb24iOns=",
+          "ImFyZ3VtZW50cyI6ImFuZFw=",
+          "IjogXCJjYXQgUkVBRE1FIn0=",
+          "fV19LCJmaW5pc2hfcmVhc28=",
+          "biI6bnVsbH1dfQoKZGF0YTo=",
+          "IHsiaWQiOiJjaGF0Y21wbC0=",
+          "Z29sZGVuIiwib2JqZWN0Ijo=",
+          "ImNoYXQuY29tcGxldGlvbi4=",
+          "Y2h1bmsiLCJjcmVhdGVkIjo=",
+          "MTc2NzIyNTYwMCwibW9kZWw=",
+          "IjoicXdlbjMtY29kZXIiLCI=",
+          "Y2hvaWNlcyI6W3siaW5kZXg=",
+          "IjowLCJkZWx0YSI6eyJ0b28=",
+          "bF9jYWxscyI6W3siaW5kZXg=",
+          "IjowLCJmdW5jdGlvbiI6eyI=",
+          "YXJndW1lbnRzIjoiLm1kXCI=",
+          "fSJ9fV19LCJmaW5pc2hfcmU=",
+          "YXNvbiI6bnVsbH1dfQoKZGE=",
+          "dGE6IHsiaWQiOiJjaGF0Y20=",
+          "cGwtZ29sZGVuIiwib2JqZWM=",
+          "dCI6ImNoYXQuY29tcGxldGk=",
+          "b24uY2h1bmsiLCJjcmVhdGU=",
+          "ZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXI=",
+          "IiwiY2hvaWNlcyI6W3siaW4=",
+          "ZGV4IjowLCJkZWx0YSI6eyI=",
+          "dG9vbF9jYWxscyI6W3siaW4=",
+          "ZGV4IjoxLCJpZCI6ImNhbGw=",
+          "XzEwIiwidHlwZSI6ImZ1bmM=",
+          "dGlvbiIsImZ1bmN0aW9uIjo=",
+          "eyJuYW1lIjoicmVhZF9maWw=",
+          "ZSIsImFyZ3VtZW50cyI6Ins=",
+          "XCJwYXRoXCI6XCJhXFx1MDA=",
+          "ZTkubWRcIixcImxpbWl0XCI=",
+          "OjV9In19XX0sImZpbmlzaF8=",
+          "cmVhc29uIjpudWxsfV19Cgo=",
+          "ZGF0YTogeyJpZCI6ImNoYXQ=",
+          "Y21wbC1nb2xkZW4iLCJvYmo=",
+          "ZWN0IjoiY2hhdC5jb21wbGU=",
+          "dGlvbi5jaHVuayIsImNyZWE=",
+          "dGVkIjoxNzY3MjI1NjAwLCI=",
+          "bW9kZWwiOiJxd2VuMy1jb2Q=",
+          "ZXIiLCJjaG9pY2VzIjpbeyI=",
+          "aW5kZXgiOjAsImRlbHRhIjo=",
+          "e30sImZpbmlzaF9yZWFzb24=",
+          "IjoidG9vbF9jYWxscyIsInU=",
+          "c2FnZSI6eyJwcm9tcHRfdG8=",
+          "a2VucyI6MzAwLCJjb21wbGU=",
+          "dGlvbl90b2tlbnMiOjMwLCI=",
+          "dG90YWxfdG9rZW5zIjozMzA=",
+          "fX1dfQoKZGF0YTogW0RPTkU=",
+          "XQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": ""
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "{\"comm"
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "and\": \"cat README"
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": ".md\"}"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "{\"path\":\"a\\u00e9.md\",\"limit\":5}"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 0,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call_9",
+            "name": "bash",
+            "arguments": {
+              "command": "cat README.md"
+            }
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 1,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call_10",
+            "name": "read_file",
+            "arguments": {
+              "path": "aé.md",
+              "limit": 5
+            }
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_9",
+                "name": "bash",
+                "arguments": {
+                  "command": "cat README.md"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call_10",
+                "name": "read_file",
+                "arguments": {
+                  "path": "aé.md",
+                  "limit": 5
+                }
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "custom:lmstudio",
+            "model": "qwen3-coder",
+            "usage": {
+              "input": 300,
+              "output": 30,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "reasoning": 0,
+              "totalTokens": 330,
+              "cost": {
+                "input": 0.00015,
+                "output": 0.000045,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.000195,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "rawStopReason": "tool_calls"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-reasoning",
+      "model": {
+        "id": "o-mini",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "openai",
+        "baseUrl": "https://api.openai.com/v1",
+        "reasoning": true,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "systemPrompt": "Think first.",
+        "messages": [
+          {
+            "role": "user",
+            "content": "2+2?",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Simple.",
+                "thinkingSignature": "reasoning_content"
+              },
+              {
+                "type": "text",
+                "text": "4"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "openai",
+            "model": "o-mini",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 2
+          },
+          {
+            "role": "user",
+            "content": "And 3+3?",
+            "timestamp": 3
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "sk-test",
+        "reasoning": "high",
+        "sessionId": "sess-reason"
+      },
+      "request": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer sk-test",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"o-mini\",\"messages\":[{\"role\":\"developer\",\"content\":\"Think first.\"},{\"role\":\"user\",\"content\":\"2+2?\"},{\"role\":\"assistant\",\"content\":\"4\",\"reasoning_content\":\"Simple.\"},{\"role\":\"user\",\"content\":\"And 3+3?\"}],\"stream\":true,\"prompt_cache_key\":\"sess-reason\",\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384,\"reasoning_effort\":\"high\"}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7InJlYXNvbmk=",
+          "bmdfY29udGVudCI6IkFkZCB0aHJlZSAifSwiZmk=",
+          "bmlzaF9yZWFzb24iOm51bGx9XX0KCmRhdGE6IHs=",
+          "ImlkIjoiY2hhdGNtcGwtZ29sZGVuIiwib2JqZWM=",
+          "dCI6ImNoYXQuY29tcGxldGlvbi5jaHVuayIsImM=",
+          "cmVhdGVkIjoxNzY3MjI1NjAwLCJtb2RlbCI6InE=",
+          "d2VuMy1jb2RlciIsImNob2ljZXMiOlt7ImluZGU=",
+          "eCI6MCwiZGVsdGEiOnsicmVhc29uaW5nX2NvbnQ=",
+          "ZW50IjoiYW5kIHRocmVlLiJ9LCJmaW5pc2hfcmU=",
+          "YXNvbiI6bnVsbH1dfQoKZGF0YTogeyJpZCI6ImM=",
+          "aGF0Y21wbC1nb2xkZW4iLCJvYmplY3QiOiJjaGE=",
+          "dC5jb21wbGV0aW9uLmNodW5rIiwiY3JlYXRlZCI=",
+          "OjE3NjcyMjU2MDAsIm1vZGVsIjoicXdlbjMtY28=",
+          "ZGVyIiwiY2hvaWNlcyI6W3siaW5kZXgiOjAsImQ=",
+          "ZWx0YSI6eyJjb250ZW50IjoiNiJ9LCJmaW5pc2g=",
+          "X3JlYXNvbiI6bnVsbH1dfQoKZGF0YTogeyJpZCI=",
+          "OiJjaGF0Y21wbC1nb2xkZW4iLCJvYmplY3QiOiI=",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwiY3JlYXQ=",
+          "ZWQiOjE3NjcyMjU2MDAsIm1vZGVsIjoicXdlbjM=",
+          "LWNvZGVyIiwiY2hvaWNlcyI6W3siaW5kZXgiOjA=",
+          "LCJkZWx0YSI6e30sImZpbmlzaF9yZWFzb24iOiI=",
+          "bGVuZ3RoIiwidXNhZ2UiOnsicHJvbXB0X3Rva2U=",
+          "bnMiOjUwLCJjb21wbGV0aW9uX3Rva2VucyI6OTA=",
+          "MCwidG90YWxfdG9rZW5zIjo5NTAsImNvbXBsZXQ=",
+          "aW9uX3Rva2Vuc19kZXRhaWxzIjp7InJlYXNvbmk=",
+          "bmdfdG9rZW5zIjo4ODB9fX1dfQoKZGF0YTogW0Q=",
+          "T05FXQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Add three "
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "and three."
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "6"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Add three and three."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "6"
+        },
+        {
+          "type": "done",
+          "reason": "length",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Add three and three.",
+                "thinkingSignature": "reasoning_content"
+              },
+              {
+                "type": "text",
+                "text": "6"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "openai",
+            "model": "o-mini",
+            "usage": {
+              "input": 50,
+              "output": 900,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "reasoning": 880,
+              "totalTokens": 950,
+              "cost": {
+                "input": 0.000024999999999999998,
+                "output": 0.00135,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.0013750000000000001,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "length",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "responseModel": "qwen3-coder",
+            "rawStopReason": "length"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-openrouter",
+      "model": {
+        "id": "anthropic/claude-sonnet-5",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "openrouter",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "reasoning": true,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384,
+        "thinkingLevelMap": {
+          "off": "none"
+        }
+      },
+      "context": {
+        "systemPrompt": "Be brief.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "or-key",
+        "sessionId": "or-session",
+        "cacheRetention": "long"
+      },
+      "request": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer or-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-session-id": "or-session",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"anthropic/claude-sonnet-5\",\"messages\":[{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"Be brief.\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hi\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"stream\":true,\"prompt_cache_key\":\"or-session\",\"prompt_cache_retention\":\"24h\",\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}},\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}],\"reasoning\":{\"effort\":\"none\"}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQ=",
+          "IjoiRmlsdGVyZWQifSwiZmluaXNoX3JlYXNvbiI=",
+          "Om51bGx9XX0KCmRhdGE6IHsiaWQiOiJjaGF0Y20=",
+          "cGwtZ29sZGVuIiwib2JqZWN0IjoiY2hhdC5jb20=",
+          "cGxldGlvbi5jaHVuayIsImNyZWF0ZWQiOjE3Njc=",
+          "MjI1NjAwLCJtb2RlbCI6InF3ZW4zLWNvZGVyIiw=",
+          "ImNob2ljZXMiOlt7ImluZGV4IjowLCJkZWx0YSI=",
+          "Ont9LCJmaW5pc2hfcmVhc29uIjoiY29udGVudF8=",
+          "ZmlsdGVyIn1dfQoKZGF0YTogW0RPTkVdCgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Filtered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Filtered"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Filtered"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "openrouter",
+            "model": "anthropic/claude-sonnet-5",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "responseModel": "qwen3-coder",
+            "rawStopReason": "content_filter",
+            "errorMessage": "Provider finish_reason: content_filter"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-deepseek",
+      "model": {
+        "id": "deepseek-reasoner",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "deepseek",
+        "baseUrl": "https://api.deepseek.com/v1",
+        "reasoning": true,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Plan.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Step one.",
+                "thinkingSignature": "reasoning_content"
+              },
+              {
+                "type": "toolCall",
+                "id": "t1",
+                "name": "read_file",
+                "arguments": {
+                  "path": "x"
+                }
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "deepseek",
+            "model": "deepseek-reasoner",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "t1",
+            "toolName": "read_file",
+            "content": [],
+            "isError": false,
+            "timestamp": 3
+          }
+        ],
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "ds-key",
+        "reasoning": "medium"
+      },
+      "request": {
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer ds-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"deepseek-reasoner\",\"messages\":[{\"role\":\"user\",\"content\":\"Plan.\"},{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"Step one.\",\"tool_calls\":[{\"id\":\"t1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"(no tool output)\",\"tool_call_id\":\"t1\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":16384,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}}],\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"medium\"}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7InJlYXNvbmk=",
+          "bmciOiJEb25lLiJ9LCJmaW5pc2hfcmVhc29uIjo=",
+          "bnVsbH1dfQoKZGF0YTogeyJpZCI6ImNoYXRjbXA=",
+          "bC1nb2xkZW4iLCJvYmplY3QiOiJjaGF0LmNvbXA=",
+          "bGV0aW9uLmNodW5rIiwiY3JlYXRlZCI6MTc2NzI=",
+          "MjU2MDAsIm1vZGVsIjoicXdlbjMtY29kZXIiLCI=",
+          "Y2hvaWNlcyI6W3siaW5kZXgiOjAsImRlbHRhIjo=",
+          "eyJjb250ZW50Ijoib2sifSwiZmluaXNoX3JlYXM=",
+          "b24iOm51bGx9XX0KCmRhdGE6IHsiaWQiOiJjaGE=",
+          "dGNtcGwtZ29sZGVuIiwib2JqZWN0IjoiY2hhdC4=",
+          "Y29tcGxldGlvbi5jaHVuayIsImNyZWF0ZWQiOjE=",
+          "NzY3MjI1NjAwLCJtb2RlbCI6InF3ZW4zLWNvZGU=",
+          "ciIsImNob2ljZXMiOlt7ImluZGV4IjowLCJkZWw=",
+          "dGEiOnt9LCJmaW5pc2hfcmVhc29uIjoic3RvcCI=",
+          "fV19CgpkYXRhOiBbRE9ORV0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Done."
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "ok"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Done."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "ok"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Done.",
+                "thinkingSignature": "reasoning"
+              },
+              {
+                "type": "text",
+                "text": "ok"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "deepseek",
+            "model": "deepseek-reasoner",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "responseModel": "qwen3-coder",
+            "rawStopReason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-cut-off",
+      "model": {
+        "id": "qwen3-coder",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "custom:lmstudio",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Write a story.",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:1234/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer k",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"qwen3-coder\",\"messages\":[{\"role\":\"user\",\"content\":\"Write a story.\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQ=",
+          "IjoiT25jZSB1cG9uIn0sImZpbmlzaF9yZWFzb24=",
+          "IjpudWxsfV19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Once upon"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Once upon"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Once upon"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "custom:lmstudio",
+            "model": "qwen3-coder",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "errorMessage": "Stream ended without finish_reason"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-http-400",
+      "model": {
+        "id": "qwen3-coder",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "custom:lmstudio",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:1234/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer k",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"qwen3-coder\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384}"
+      },
+      "response": {
+        "status": 400,
+        "chunksBase64": [
+          "eyJlcnJvciI6eyJtZXNzYWdlIjoiQ29udGV4dCA=",
+          "dG9vIGxvbmciLCJ0eXBlIjoiaW52YWxpZF9yZXE=",
+          "dWVzdF9lcnJvciIsImNvZGUiOiJjb250ZXh0X2w=",
+          "ZW5ndGhfZXhjZWVkZWQifX0="
+        ]
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "openai-completions",
+            "provider": "custom:lmstudio",
+            "model": "qwen3-coder",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "400: {\"message\":\"Context too long\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-http-500-text",
+      "model": {
+        "id": "qwen3-coder",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "custom:lmstudio",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:1234/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer k",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"qwen3-coder\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384}"
+      },
+      "response": {
+        "status": 500,
+        "chunksBase64": [
+          "dXBzdHJlYW0gZXhwbG9kZWQ="
+        ]
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "openai-completions",
+            "provider": "custom:lmstudio",
+            "model": "qwen3-coder",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "500 upstream exploded"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-http-429-empty",
+      "model": {
+        "id": "qwen3-coder",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "custom:lmstudio",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:1234/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer k",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"qwen3-coder\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384}"
+      },
+      "response": {
+        "status": 429,
+        "chunksBase64": []
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "openai-completions",
+            "provider": "custom:lmstudio",
+            "model": "qwen3-coder",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "429 status code (no body)"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-stream-error",
+      "model": {
+        "id": "qwen3-coder",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "custom:lmstudio",
+        "baseUrl": "http://127.0.0.1:1234/v1",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:1234/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer k",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"qwen3-coder\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQ=",
+          "IjoicGFyIn0sImZpbmlzaF9yZWFzb24iOm51bGw=",
+          "fV19CgpkYXRhOiB7ImVycm9yIjp7Im1lc3NhZ2U=",
+          "IjoiTW9kZWwgY3Jhc2hlZCIsImNvZGUiOjUwMH0=",
+          "fQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "par"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "par"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "custom:lmstudio",
+            "model": "qwen3-coder",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "errorMessage": "Model crashed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-tools",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000
+      },
+      "context": {
+        "systemPrompt": "You are Aiden.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "bash",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ]
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "List the readme.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Reading it now."
+              },
+              {
+                "type": "toolCall",
+                "id": "call_ab|fc_01",
+                "name": "read_file",
+                "arguments": {
+                  "path": "README.md"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call_orphan",
+                "name": "bash",
+                "arguments": {
+                  "command": "ls"
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-x",
+            "usage": {
+              "input": 100,
+              "output": 20,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 120,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "call_ab|fc_01",
+            "toolName": "read_file",
+            "content": [
+              {
+                "type": "text",
+                "text": "# Aiden\nA desktop agent."
+              },
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Summarize it in one line. Ünïcödé ✓ 😀"
+              }
+            ],
+            "timestamp": 4
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "toolu_2",
+                "name": "bash",
+                "arguments": {
+                  "command": "false"
+                }
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 5
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "toolu_2",
+            "toolName": "bash",
+            "content": [
+              {
+                "type": "text",
+                "text": "exit 1"
+              },
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "isError": true,
+            "timestamp": 6
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "sk-ant-api-test",
+        "sessionId": "anth-1",
+        "metadata": {
+          "user_id": "u-1"
+        },
+        "toolChoice": "auto",
+        "temperature": 0.5
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-api-key": "sk-ant-api-test",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":\"List the readme.\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Reading it now.\"},{\"type\":\"tool_use\",\"id\":\"call_ab_fc_01\",\"name\":\"read_file\",\"input\":{\"path\":\"README.md\"}},{\"type\":\"tool_use\",\"id\":\"call_orphan\",\"name\":\"bash\",\"input\":{\"command\":\"ls\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_ab_fc_01\",\"content\":[{\"type\":\"text\",\"text\":\"# Aiden\\nA desktop agent.\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}}],\"is_error\":false},{\"type\":\"tool_result\",\"tool_use_id\":\"call_orphan\",\"content\":\"No result provided\",\"is_error\":true}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Summarize it in one line. Ünïcödé ✓ 😀\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"bash\",\"input\":{\"command\":\"false\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_2\",\"content\":\"exit 1\\n(image attached after the tool results)\",\"is_error\":true},{\"type\":\"text\",\"text\":\"Images from the error result of tool call toolu_2 (bash):\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Aiden.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"temperature\":0.5,\"tools\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}},{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"metadata\":{\"user_id\":\"u-1\"},\"tool_choice\":{\"type\":\"auto\"}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWc=",
+          "ZSI6eyJpZCI6Im1zZ19nb2xkZW4iLCJ0eXBlIjo=",
+          "Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50Iiw=",
+          "Im1vZGVsIjoiY2xhdWRlLXNvbm5ldC00LTUiLCI=",
+          "Y29udGVudCI6W10sInVzYWdlIjp7ImlucHV0X3Q=",
+          "b2tlbnMiOjEyMDAsIm91dHB1dF90b2tlbnMiOjE=",
+          "LCJjYWNoZV9yZWFkX2lucHV0X3Rva2VucyI6ODA=",
+          "MCwiY2FjaGVfY3JlYXRpb25faW5wdXRfdG9rZW4=",
+          "cyI6NjQsImNhY2hlX2NyZWF0aW9uIjp7ImVwaGU=",
+          "bWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfX19fQo=",
+          "CmV2ZW50OiBwaW5nCmRhdGE6IHsidHlwZSI6InA=",
+          "aW5nIn0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX3M=",
+          "dGFydApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW4=",
+          "dF9ibG9jayI6eyJ0eXBlIjoidGV4dCIsInRleHQ=",
+          "IjoiIn19CgpldmVudDogY29udGVudF9ibG9ja18=",
+          "ZGVsdGEKZGF0YTogeyJ0eXBlIjoiY29udGVudF8=",
+          "YmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGE=",
+          "Ijp7InR5cGUiOiJ0ZXh0X2RlbHRhIiwidGV4dCI=",
+          "OiJSdW5uaSJ9fQoKZXZlbnQ6IGNvbnRlbnRfYmw=",
+          "b2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnQ=",
+          "ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjAsImQ=",
+          "ZWx0YSI6eyJ0eXBlIjoidGV4dF9kZWx0YSIsInQ=",
+          "ZXh0Ijoibmcg4pyTIG5vdy4ifX0KCmV2ZW50OiA=",
+          "Y29udGVudF9ibG9ja19zdG9wCmRhdGE6IHsidHk=",
+          "cGUiOiJjb250ZW50X2Jsb2NrX3N0b3AiLCJpbmQ=",
+          "ZXgiOjB9CgpldmVudDogY29udGVudF9ibG9ja18=",
+          "c3RhcnQKZGF0YTogeyJ0eXBlIjoiY29udGVudF8=",
+          "YmxvY2tfc3RhcnQiLCJpbmRleCI6MSwiY29udGU=",
+          "bnRfYmxvY2siOnsidHlwZSI6InRvb2xfdXNlIiw=",
+          "ImlkIjoidG9vbHVfMyIsIm5hbWUiOiJyZWFkX2Y=",
+          "aWxlIiwiaW5wdXQiOnt9fX0KCmV2ZW50OiBjb24=",
+          "dGVudF9ibG9ja19kZWx0YQpkYXRhOiB7InR5cGU=",
+          "IjoiY29udGVudF9ibG9ja19kZWx0YSIsImluZGU=",
+          "eCI6MSwiZGVsdGEiOnsidHlwZSI6ImlucHV0X2o=",
+          "c29uX2RlbHRhIiwicGFydGlhbF9qc29uIjoiIn0=",
+          "fQoKZXZlbnQ6IGNvbnRlbnRfYmxvY2tfZGVsdGE=",
+          "CmRhdGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2s=",
+          "X2RlbHRhIiwiaW5kZXgiOjEsImRlbHRhIjp7InQ=",
+          "eXBlIjoiaW5wdXRfanNvbl9kZWx0YSIsInBhcnQ=",
+          "aWFsX2pzb24iOiJ7XCJwYXRoXCIifX0KCmV2ZW4=",
+          "dDogY29udGVudF9ibG9ja19kZWx0YQpkYXRhOiA=",
+          "eyJ0eXBlIjoiY29udGVudF9ibG9ja19kZWx0YSI=",
+          "LCJpbmRleCI6MSwiZGVsdGEiOnsidHlwZSI6Imk=",
+          "bnB1dF9qc29uX2RlbHRhIiwicGFydGlhbF9qc28=",
+          "biI6IjogXCJzcmMvbWFpbi5yc1wifSJ9fQoKZXY=",
+          "ZW50OiBjb250ZW50X2Jsb2NrX3N0b3AKZGF0YTo=",
+          "IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfc3RvcCI=",
+          "LCJpbmRleCI6MX0KCmV2ZW50OiBtZXNzYWdlX2Q=",
+          "ZWx0YQpkYXRhOiB7InR5cGUiOiJtZXNzYWdlX2Q=",
+          "ZWx0YSIsImRlbHRhIjp7InN0b3BfcmVhc29uIjo=",
+          "InRvb2xfdXNlIiwic3RvcF9zZXF1ZW5jZSI6bnU=",
+          "bGx9LCJ1c2FnZSI6eyJvdXRwdXRfdG9rZW5zIjo=",
+          "NDJ9fQoKZXZlbnQ6IG1lc3NhZ2Vfc3RvcApkYXQ=",
+          "YTogeyJ0eXBlIjoibWVzc2FnZV9zdG9wIn0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Runni"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ng ✓ now."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Running ✓ now."
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": ""
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "{\"path\""
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": ": \"src/main.rs\"}"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 1,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "toolu_3",
+            "name": "read_file",
+            "arguments": {
+              "path": "src/main.rs"
+            }
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Running ✓ now."
+              },
+              {
+                "type": "toolCall",
+                "id": "toolu_3",
+                "name": "read_file",
+                "arguments": {
+                  "path": "src/main.rs"
+                }
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 1200,
+              "output": 42,
+              "cacheRead": 800,
+              "cacheWrite": 64,
+              "totalTokens": 2106,
+              "cost": {
+                "input": 0.0036,
+                "output": 0.00063,
+                "cacheRead": 0.00023999999999999998,
+                "cacheWrite": 0.00024,
+                "total": 0.00471,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "toolUse",
+            "timestamp": 1767225600000,
+            "responseId": "msg_golden",
+            "rawStopReason": "tool_use"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-budget-thinking",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000
+      },
+      "context": {
+        "systemPrompt": "Think.",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Why?",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "sk-ant-api-test",
+        "reasoning": "medium",
+        "maxTokens": 8000,
+        "cacheRetention": "long"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-beta": "interleaved-thinking-2025-05-14",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-api-key": "sk-ant-api-test",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Why?\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"max_tokens\":16192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"Think.\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}],\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":8192,\"display\":\"summarized\"}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWc=",
+          "ZSI6eyJpZCI6Im1zZ19nb2xkZW4iLCJ0eXBlIjo=",
+          "Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50Iiw=",
+          "Im1vZGVsIjoiY2xhdWRlLXNvbm5ldC00LTUiLCI=",
+          "Y29udGVudCI6W10sInVzYWdlIjp7ImlucHV0X3Q=",
+          "b2tlbnMiOjEyMDAsIm91dHB1dF90b2tlbnMiOjE=",
+          "LCJjYWNoZV9yZWFkX2lucHV0X3Rva2VucyI6ODA=",
+          "MCwiY2FjaGVfY3JlYXRpb25faW5wdXRfdG9rZW4=",
+          "cyI6NjQsImNhY2hlX2NyZWF0aW9uIjp7ImVwaGU=",
+          "bWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfX19fQo=",
+          "CmV2ZW50OiBwaW5nCmRhdGE6IHsidHlwZSI6InA=",
+          "aW5nIn0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX3M=",
+          "dGFydApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW4=",
+          "dF9ibG9jayI6eyJ0eXBlIjoidGhpbmtpbmciLCI=",
+          "dGhpbmtpbmciOiIiLCJzaWduYXR1cmUiOiIifX0=",
+          "CgpldmVudDogY29udGVudF9ibG9ja19kZWx0YQo=",
+          "ZGF0YTogeyJ0eXBlIjoiY29udGVudF9ibG9ja18=",
+          "ZGVsdGEiLCJpbmRleCI6MCwiZGVsdGEiOnsidHk=",
+          "cGUiOiJ0aGlua2luZ19kZWx0YSIsInRoaW5raW4=",
+          "ZyI6IkxldCBtZSBjaGVjayAifX0KCmV2ZW50OiA=",
+          "Y29udGVudF9ibG9ja19kZWx0YQpkYXRhOiB7InQ=",
+          "eXBlIjoiY29udGVudF9ibG9ja19kZWx0YSIsImk=",
+          "bmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InRoaW4=",
+          "a2luZ19kZWx0YSIsInRoaW5raW5nIjoidGhlIGY=",
+          "aWxlLiJ9fQoKZXZlbnQ6IGNvbnRlbnRfYmxvY2s=",
+          "X2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnRlbnQ=",
+          "X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjAsImRlbHQ=",
+          "YSI6eyJ0eXBlIjoic2lnbmF0dXJlX2RlbHRhIiw=",
+          "InNpZ25hdHVyZSI6InNpZy1BQUEifX0KCmV2ZW4=",
+          "dDogY29udGVudF9ibG9ja19kZWx0YQpkYXRhOiA=",
+          "eyJ0eXBlIjoiY29udGVudF9ibG9ja19kZWx0YSI=",
+          "LCJpbmRleCI6MCwiZGVsdGEiOnsidHlwZSI6InM=",
+          "aWduYXR1cmVfZGVsdGEiLCJzaWduYXR1cmUiOiI=",
+          "QkJCIn19CgpldmVudDogY29udGVudF9ibG9ja18=",
+          "c3RvcApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdG9wIiwiaW5kZXgiOjB9CgpldmVudDo=",
+          "IGNvbnRlbnRfYmxvY2tfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6ImNvbnRlbnRfYmxvY2tfc3RhcnQiLCI=",
+          "aW5kZXgiOjEsImNvbnRlbnRfYmxvY2siOnsidHk=",
+          "cGUiOiJ0ZXh0IiwidGV4dCI6IiJ9fQoKZXZlbnQ=",
+          "OiBjb250ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHs=",
+          "InR5cGUiOiJjb250ZW50X2Jsb2NrX2RlbHRhIiw=",
+          "ImluZGV4IjoxLCJkZWx0YSI6eyJ0eXBlIjoidGU=",
+          "eHRfZGVsdGEiLCJ0ZXh0IjoiQmVjYXUifX0KCmU=",
+          "dmVudDogY29udGVudF9ibG9ja19kZWx0YQpkYXQ=",
+          "YTogeyJ0eXBlIjoiY29udGVudF9ibG9ja19kZWw=",
+          "dGEiLCJpbmRleCI6MSwiZGVsdGEiOnsidHlwZSI=",
+          "OiJ0ZXh0X2RlbHRhIiwidGV4dCI6InNlLiJ9fQo=",
+          "CmV2ZW50OiBjb250ZW50X2Jsb2NrX3N0b3AKZGE=",
+          "dGE6IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfc3Q=",
+          "b3AiLCJpbmRleCI6MX0KCmV2ZW50OiBtZXNzYWc=",
+          "ZV9kZWx0YQpkYXRhOiB7InR5cGUiOiJtZXNzYWc=",
+          "ZV9kZWx0YSIsImRlbHRhIjp7InN0b3BfcmVhc28=",
+          "biI6Im1heF90b2tlbnMiLCJzdG9wX3NlcXVlbmM=",
+          "ZSI6bnVsbH0sInVzYWdlIjp7Im91dHB1dF90b2s=",
+          "ZW5zIjo4MDAwLCJvdXRwdXRfdG9rZW5zX2RldGE=",
+          "aWxzIjp7InRoaW5raW5nX3Rva2VucyI6NzAwMH0=",
+          "fX0KCmV2ZW50OiBtZXNzYWdlX3N0b3AKZGF0YTo=",
+          "IHsidHlwZSI6Im1lc3NhZ2Vfc3RvcCJ9Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Let me check "
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "the file."
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Let me check the file."
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "Becau"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "se."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "Because."
+        },
+        {
+          "type": "done",
+          "reason": "length",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me check the file.",
+                "thinkingSignature": "sig-AAABBB"
+              },
+              {
+                "type": "text",
+                "text": "Because."
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 1200,
+              "output": 8000,
+              "cacheRead": 800,
+              "cacheWrite": 64,
+              "totalTokens": 10064,
+              "cost": {
+                "input": 0.0036,
+                "output": 0.12000000000000001,
+                "cacheRead": 0.00023999999999999998,
+                "cacheWrite": 0.00024,
+                "total": 0.12408000000000002,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0,
+              "reasoning": 7000
+            },
+            "stopReason": "length",
+            "timestamp": 1767225600000,
+            "responseId": "msg_golden",
+            "rawStopReason": "max_tokens"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-adaptive-managed",
+      "model": {
+        "id": "claude-fable-5-1",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000,
+        "thinkingLevelMap": {
+          "off": null,
+          "xhigh": "xhigh",
+          "max": "max"
+        },
+        "compat": {
+          "forceAdaptiveThinking": true,
+          "supportsMidConvoEffort": true,
+          "supportsMidConvoSystemMessages": true,
+          "supportsMidConvoToolChanges": true,
+          "supportsTemperature": false
+        }
+      },
+      "context": {
+        "systemPrompt": "Base prompt.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Start.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Hm.",
+                "thinkingSignature": "sig1"
+              },
+              {
+                "type": "text",
+                "text": "Started."
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-fable-5-1",
+            "providerThinkingLevel": "medium",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 2
+          },
+          {
+            "role": "system",
+            "content": "Now in plan mode.",
+            "sections": {
+              "mode": "plan"
+            },
+            "toolsAdded": [
+              {
+                "name": "bash",
+                "description": "Run a shell command.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "command": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "command"
+                  ]
+                }
+              }
+            ],
+            "toolsRemoved": [
+              {
+                "name": "read_file"
+              }
+            ],
+            "timestamp": 3
+          },
+          {
+            "role": "user",
+            "content": "Continue.",
+            "timestamp": 4
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "sk-ant-api-test",
+        "reasoning": "xhigh",
+        "temperature": 0.7
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-beta": "mid-conversation-output-config-2026-07-01,thinking-binding-controls-2026-08-01,inline-tools-2026-09-15",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-api-key": "sk-ant-api-test",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-fable-5-1\",\"messages\":[{\"role\":\"user\",\"content\":\"Start.\"},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"medium\"}},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Hm.\",\"signature\":\"sig1\"},{\"type\":\"text\",\"text\":\"Started.\"}]},{\"role\":\"user\",\"content\":\"Continue.\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"Now in plan mode.\\n\\nUpdated system prompt section \\\"mode\\\":\\n\\nplan\"},{\"type\":\"tool_removal\",\"tool\":{\"type\":\"tool_reference\",\"name\":\"read_file\"}},{\"type\":\"tool_addition\",\"tool\":{\"type\":\"tool_definition\",\"definition\":{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}}},\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"xhigh\"}}],\"max_tokens\":64000,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"Base prompt.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"cache_control\":{\"type\":\"ephemeral\"}},{\"name\":\"__pi_deferred_placeholder__\",\"description\":\"Reserved placeholder. Never available. Never call this.\",\"input_schema\":{\"type\":\"object\",\"properties\":{},\"required\":[]},\"defer_loading\":true}],\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}},\"output_config\":{\"effort\":\"low\"}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWc=",
+          "ZSI6eyJpZCI6Im1zZ19nb2xkZW4iLCJ0eXBlIjo=",
+          "Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50Iiw=",
+          "Im1vZGVsIjoiY2xhdWRlLXNvbm5ldC00LTUiLCI=",
+          "Y29udGVudCI6W10sInVzYWdlIjp7ImlucHV0X3Q=",
+          "b2tlbnMiOjEyMDAsIm91dHB1dF90b2tlbnMiOjE=",
+          "LCJjYWNoZV9yZWFkX2lucHV0X3Rva2VucyI6ODA=",
+          "MCwiY2FjaGVfY3JlYXRpb25faW5wdXRfdG9rZW4=",
+          "cyI6NjQsImNhY2hlX2NyZWF0aW9uIjp7ImVwaGU=",
+          "bWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfX19fQo=",
+          "CmV2ZW50OiBwaW5nCmRhdGE6IHsidHlwZSI6InA=",
+          "aW5nIn0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX3M=",
+          "dGFydApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW4=",
+          "dF9ibG9jayI6eyJ0eXBlIjoidGV4dCIsInRleHQ=",
+          "IjoiIn19CgpldmVudDogY29udGVudF9ibG9ja18=",
+          "ZGVsdGEKZGF0YTogeyJ0eXBlIjoiY29udGVudF8=",
+          "YmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGE=",
+          "Ijp7InR5cGUiOiJ0ZXh0X2RlbHRhIiwidGV4dCI=",
+          "OiJDb250aSJ9fQoKZXZlbnQ6IGNvbnRlbnRfYmw=",
+          "b2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnQ=",
+          "ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjAsImQ=",
+          "ZWx0YSI6eyJ0eXBlIjoidGV4dF9kZWx0YSIsInQ=",
+          "ZXh0IjoibnVpbmcuIn19CgpldmVudDogY29udGU=",
+          "bnRfYmxvY2tfc3RvcApkYXRhOiB7InR5cGUiOiI=",
+          "Y29udGVudF9ibG9ja19zdG9wIiwiaW5kZXgiOjA=",
+          "fQoKZXZlbnQ6IG1lc3NhZ2VfZGVsdGEKZGF0YTo=",
+          "IHsidHlwZSI6Im1lc3NhZ2VfZGVsdGEiLCJkZWw=",
+          "dGEiOnsic3RvcF9yZWFzb24iOiJlbmRfdHVybiI=",
+          "LCJzdG9wX3NlcXVlbmNlIjpudWxsfSwidXNhZ2U=",
+          "Ijp7Im91dHB1dF90b2tlbnMiOjQyfX0KCmV2ZW4=",
+          "dDogbWVzc2FnZV9zdG9wCmRhdGE6IHsidHlwZSI=",
+          "OiJtZXNzYWdlX3N0b3AifQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Conti"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "nuing."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Continuing."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Continuing."
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-fable-5-1",
+            "usage": {
+              "input": 1200,
+              "output": 42,
+              "cacheRead": 800,
+              "cacheWrite": 64,
+              "totalTokens": 2106,
+              "cost": {
+                "input": 0.0036,
+                "output": 0.00063,
+                "cacheRead": 0.00023999999999999998,
+                "cacheWrite": 0.00024,
+                "total": 0.00471,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "providerThinkingLevel": "xhigh",
+            "responseId": "msg_golden",
+            "responseModel": "claude-sonnet-4-5",
+            "rawStopReason": "end_turn"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-oauth",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000
+      },
+      "context": {
+        "systemPrompt": "Be Aiden.",
+        "tools": [
+          {
+            "name": "bash",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ]
+            }
+          },
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Run ls",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "sk-ant-oat01-golden",
+        "cacheRetention": "none"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "authorization": "Bearer sk-ant-oat01-golden",
+          "content-type": "application/json",
+          "user-agent": "claude-cli/2.1.322",
+          "x-app": "cli",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":\"Run ls\"}],\"max_tokens\":64000,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\"},{\"type\":\"text\",\"text\":\"Be Aiden.\"}],\"tools\":[{\"name\":\"Bash\",\"description\":\"Run a shell command.\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}},{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}]}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWc=",
+          "ZSI6eyJpZCI6Im1zZ19nb2xkZW4iLCJ0eXBlIjo=",
+          "Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50Iiw=",
+          "Im1vZGVsIjoiY2xhdWRlLXNvbm5ldC00LTUiLCI=",
+          "Y29udGVudCI6W10sInVzYWdlIjp7ImlucHV0X3Q=",
+          "b2tlbnMiOjEyMDAsIm91dHB1dF90b2tlbnMiOjE=",
+          "LCJjYWNoZV9yZWFkX2lucHV0X3Rva2VucyI6ODA=",
+          "MCwiY2FjaGVfY3JlYXRpb25faW5wdXRfdG9rZW4=",
+          "cyI6NjQsImNhY2hlX2NyZWF0aW9uIjp7ImVwaGU=",
+          "bWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfX19fQo=",
+          "CmV2ZW50OiBwaW5nCmRhdGE6IHsidHlwZSI6InA=",
+          "aW5nIn0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX3M=",
+          "dGFydApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW4=",
+          "dF9ibG9jayI6eyJ0eXBlIjoidG9vbF91c2UiLCI=",
+          "aWQiOiJ0b29sdV94IiwibmFtZSI6IkJhc2giLCI=",
+          "aW5wdXQiOnt9fX0KCmV2ZW50OiBjb250ZW50X2I=",
+          "bG9ja19kZWx0YQpkYXRhOiB7InR5cGUiOiJjb24=",
+          "dGVudF9ibG9ja19kZWx0YSIsImluZGV4IjowLCI=",
+          "ZGVsdGEiOnsidHlwZSI6ImlucHV0X2pzb25fZGU=",
+          "bHRhIiwicGFydGlhbF9qc29uIjoiIn19CgpldmU=",
+          "bnQ6IGNvbnRlbnRfYmxvY2tfZGVsdGEKZGF0YTo=",
+          "IHsidHlwZSI6ImNvbnRlbnRfYmxvY2tfZGVsdGE=",
+          "IiwiaW5kZXgiOjAsImRlbHRhIjp7InR5cGUiOiI=",
+          "aW5wdXRfanNvbl9kZWx0YSIsInBhcnRpYWxfanM=",
+          "b24iOiJ7XCJjb21tYSJ9fQoKZXZlbnQ6IGNvbnQ=",
+          "ZW50X2Jsb2NrX2RlbHRhCmRhdGE6IHsidHlwZSI=",
+          "OiJjb250ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXg=",
+          "IjowLCJkZWx0YSI6eyJ0eXBlIjoiaW5wdXRfanM=",
+          "b25fZGVsdGEiLCJwYXJ0aWFsX2pzb24iOiJuZFw=",
+          "IjpcImxzIC1sYVwifSJ9fQoKZXZlbnQ6IGNvbnQ=",
+          "ZW50X2Jsb2NrX3N0b3AKZGF0YTogeyJ0eXBlIjo=",
+          "ImNvbnRlbnRfYmxvY2tfc3RvcCIsImluZGV4Ijo=",
+          "MH0KCmV2ZW50OiBtZXNzYWdlX2RlbHRhCmRhdGE=",
+          "OiB7InR5cGUiOiJtZXNzYWdlX2RlbHRhIiwiZGU=",
+          "bHRhIjp7InN0b3BfcmVhc29uIjoidG9vbF91c2U=",
+          "Iiwic3RvcF9zZXF1ZW5jZSI6bnVsbH0sInVzYWc=",
+          "ZSI6eyJvdXRwdXRfdG9rZW5zIjo0Mn19CgpldmU=",
+          "bnQ6IG1lc3NhZ2Vfc3RvcApkYXRhOiB7InR5cGU=",
+          "IjoibWVzc2FnZV9zdG9wIn0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": ""
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "{\"comma"
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "nd\":\"ls -la\"}"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 0,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "toolu_x",
+            "name": "bash",
+            "arguments": {
+              "command": "ls -la"
+            }
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "toolu_x",
+                "name": "bash",
+                "arguments": {
+                  "command": "ls -la"
+                }
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 1200,
+              "output": 42,
+              "cacheRead": 800,
+              "cacheWrite": 64,
+              "totalTokens": 2106,
+              "cost": {
+                "input": 0.0036,
+                "output": 0.00063,
+                "cacheRead": 0.00023999999999999998,
+                "cacheWrite": 0.00024,
+                "total": 0.00471,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "toolUse",
+            "timestamp": 1767225600000,
+            "responseId": "msg_golden",
+            "rawStopReason": "tool_use"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-refusal",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-api-key": "k",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWc=",
+          "ZSI6eyJpZCI6Im1zZ19nb2xkZW4iLCJ0eXBlIjo=",
+          "Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50Iiw=",
+          "Im1vZGVsIjoiY2xhdWRlLXNvbm5ldC00LTUiLCI=",
+          "Y29udGVudCI6W10sInVzYWdlIjp7ImlucHV0X3Q=",
+          "b2tlbnMiOjEyMDAsIm91dHB1dF90b2tlbnMiOjE=",
+          "LCJjYWNoZV9yZWFkX2lucHV0X3Rva2VucyI6ODA=",
+          "MCwiY2FjaGVfY3JlYXRpb25faW5wdXRfdG9rZW4=",
+          "cyI6NjQsImNhY2hlX2NyZWF0aW9uIjp7ImVwaGU=",
+          "bWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfX19fQo=",
+          "CmV2ZW50OiBwaW5nCmRhdGE6IHsidHlwZSI6InA=",
+          "aW5nIn0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX3M=",
+          "dGFydApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW4=",
+          "dF9ibG9jayI6eyJ0eXBlIjoidGV4dCIsInRleHQ=",
+          "IjoiIn19CgpldmVudDogY29udGVudF9ibG9ja18=",
+          "ZGVsdGEKZGF0YTogeyJ0eXBlIjoiY29udGVudF8=",
+          "YmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGE=",
+          "Ijp7InR5cGUiOiJ0ZXh0X2RlbHRhIiwidGV4dCI=",
+          "OiJJIGNhbiJ9fQoKZXZlbnQ6IGNvbnRlbnRfYmw=",
+          "b2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnQ=",
+          "ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjAsImQ=",
+          "ZWx0YSI6eyJ0eXBlIjoidGV4dF9kZWx0YSIsInQ=",
+          "ZXh0IjoiJ3QgaGVscCJ9fQoKZXZlbnQ6IGNvbnQ=",
+          "ZW50X2Jsb2NrX3N0b3AKZGF0YTogeyJ0eXBlIjo=",
+          "ImNvbnRlbnRfYmxvY2tfc3RvcCIsImluZGV4Ijo=",
+          "MH0KCmV2ZW50OiBtZXNzYWdlX2RlbHRhCmRhdGE=",
+          "OiB7InR5cGUiOiJtZXNzYWdlX2RlbHRhIiwiZGU=",
+          "bHRhIjp7InN0b3BfcmVhc29uIjoicmVmdXNhbCI=",
+          "LCJzdG9wX3NlcXVlbmNlIjpudWxsfSwidXNhZ2U=",
+          "Ijp7Im91dHB1dF90b2tlbnMiOjQyfX0KCmV2ZW4=",
+          "dDogbWVzc2FnZV9zdG9wCmRhdGE6IHsidHlwZSI=",
+          "OiJtZXNzYWdlX3N0b3AifQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "I can"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "'t help"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "I can't help"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I can't help"
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 1200,
+              "output": 42,
+              "cacheRead": 800,
+              "cacheWrite": 64,
+              "totalTokens": 2106,
+              "cost": {
+                "input": 0.0036,
+                "output": 0.00063,
+                "cacheRead": 0.00023999999999999998,
+                "cacheWrite": 0.00024,
+                "total": 0.00471,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "msg_golden",
+            "rawStopReason": "refusal",
+            "errorMessage": "The model refused to complete the request"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-cut-off",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-api-key": "k",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWc=",
+          "ZSI6eyJpZCI6Im1zZ19nb2xkZW4iLCJ0eXBlIjo=",
+          "Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50Iiw=",
+          "Im1vZGVsIjoiY2xhdWRlLXNvbm5ldC00LTUiLCI=",
+          "Y29udGVudCI6W10sInVzYWdlIjp7ImlucHV0X3Q=",
+          "b2tlbnMiOjEyMDAsIm91dHB1dF90b2tlbnMiOjE=",
+          "LCJjYWNoZV9yZWFkX2lucHV0X3Rva2VucyI6ODA=",
+          "MCwiY2FjaGVfY3JlYXRpb25faW5wdXRfdG9rZW4=",
+          "cyI6NjQsImNhY2hlX2NyZWF0aW9uIjp7ImVwaGU=",
+          "bWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfX19fQo=",
+          "CmV2ZW50OiBwaW5nCmRhdGE6IHsidHlwZSI6InA=",
+          "aW5nIn0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX3M=",
+          "dGFydApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW4=",
+          "dF9ibG9jayI6eyJ0eXBlIjoidGV4dCIsInRleHQ=",
+          "IjoiIn19CgpldmVudDogY29udGVudF9ibG9ja18=",
+          "ZGVsdGEKZGF0YTogeyJ0eXBlIjoiY29udGVudF8=",
+          "YmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGE=",
+          "Ijp7InR5cGUiOiJ0ZXh0X2RlbHRhIiwidGV4dCI=",
+          "OiJQYXJ0aSJ9fQoKZXZlbnQ6IGNvbnRlbnRfYmw=",
+          "b2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnQ=",
+          "ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjAsImQ=",
+          "ZWx0YSI6eyJ0eXBlIjoidGV4dF9kZWx0YSIsInQ=",
+          "ZXh0IjoiYWwgdGV4dCJ9fQoKZXZlbnQ6IGNvbnQ=",
+          "ZW50X2Jsb2NrX3N0b3AKZGF0YTogeyJ0eXBlIjo=",
+          "ImNvbnRlbnRfYmxvY2tfc3RvcCIsImluZGV4Ijo=",
+          "MH0KCmV2ZW50OiBtZXNzYWdlX2RlbHRhCmRhdGE=",
+          "OiB7InR5cGUiOiJtZXNzYWdlX2RlbHRhIiwiZGU=",
+          "bHRhIjp7InN0b3BfcmVhc29uIjoiZW5kX3R1cm4=",
+          "Iiwic3RvcF9zZXF1ZW5jZSI6bnVsbH0sInVzYWc=",
+          "ZSI6eyJvdXRwdXRfdG9rZW5zIjo0Mn19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Parti"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "al text"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Partial text"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Partial text"
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 1200,
+              "output": 42,
+              "cacheRead": 800,
+              "cacheWrite": 64,
+              "totalTokens": 2106,
+              "cost": {
+                "input": 0.0036,
+                "output": 0.00063,
+                "cacheRead": 0.00023999999999999998,
+                "cacheWrite": 0.00024,
+                "total": 0.00471,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "msg_golden",
+            "rawStopReason": "end_turn",
+            "errorMessage": "Anthropic stream ended before message_stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-http-400",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-api-key": "k",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+      },
+      "response": {
+        "status": 400,
+        "chunksBase64": [
+          "eyJ0eXBlIjoiZXJyb3IiLCJlcnJvciI6eyJ0eXA=",
+          "ZSI6ImludmFsaWRfcmVxdWVzdF9lcnJvciIsIm0=",
+          "ZXNzYWdlIjoicHJvbXB0IGlzIHRvbyBsb25nIn0=",
+          "LCJyZXF1ZXN0X2lkIjoicmVxXzEifQ=="
+        ]
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long\"},\"request_id\":\"req_1\"}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-http-529-text",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-api-key": "k",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+      },
+      "response": {
+        "status": 529,
+        "chunksBase64": [
+          "T3ZlcmxvYWRlZA=="
+        ]
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "529 Overloaded"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-sse-error",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-api-key": "k",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"x\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IGVycm9yCmRhdGE6IHsidHlwZSI6ImU=",
+          "cnJvciIsImVycm9yIjp7InR5cGUiOiJvdmVybG8=",
+          "YWRlZF9lcnJvciIsIm1lc3NhZ2UiOiJPdmVybG8=",
+          "YWRlZCJ9fQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "responses-tools",
+      "model": {
+        "id": "gpt-5.2",
+        "name": "GPT-5.2",
+        "api": "openai-responses",
+        "provider": "openai",
+        "baseUrl": "http://127.0.0.1:8766/v1",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 1.25,
+          "output": 10,
+          "cacheRead": 0.125,
+          "cacheWrite": 0
+        },
+        "contextWindow": 400000,
+        "maxTokens": 128000
+      },
+      "context": {
+        "systemPrompt": "You are Aiden.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Look around.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Earlier",
+                "thinkingSignature": "{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"OLD\"}"
+              },
+              {
+                "type": "text",
+                "text": "Sure.",
+                "textSignature": "{\"v\":1,\"id\":\"msg_0\",\"phase\":\"final_answer\"}"
+              },
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read_file",
+                "arguments": {
+                  "path": "a"
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-5.2",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "call_1|fc_1",
+            "toolName": "read_file",
+            "content": [
+              {
+                "type": "text",
+                "text": "contents"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          },
+          {
+            "role": "user",
+            "content": "Next.",
+            "timestamp": 4
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "sk-test",
+        "reasoning": "high",
+        "sessionId": "resp-session",
+        "maxTokens": 8,
+        "toolChoice": "auto"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8766/v1/responses",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer sk-test",
+          "content-type": "application/json",
+          "session-id": "resp-session",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-client-request-id": "resp-session",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"role\":\"developer\",\"content\":\"You are Aiden.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Look around.\"}]},{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"OLD\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sure.\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_0\",\"phase\":\"final_answer\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"contents\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Next.\"}]}],\"stream\":true,\"prompt_cache_key\":\"resp-session\",\"store\":false,\"max_output_tokens\":16,\"tools\":[{\"type\":\"function\",\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}],\"tool_choice\":\"auto\",\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IHJlc3BvbnNlLmNyZWF0ZWQ=",
+          "CmRhdGE6IHsidHlwZSI6InJlc3BvbnM=",
+          "ZS5jcmVhdGVkIiwicmVzcG9uc2UiOns=",
+          "ImlkIjoicmVzcF9nb2xkZW4iLCJzdGE=",
+          "dHVzIjoiaW5fcHJvZ3Jlc3MifX0KCmU=",
+          "dmVudDogcmVzcG9uc2Uub3V0cHV0X2k=",
+          "dGVtLmFkZGVkCmRhdGE6IHsidHlwZSI=",
+          "OiJyZXNwb25zZS5vdXRwdXRfaXRlbS4=",
+          "YWRkZWQiLCJvdXRwdXRfaW5kZXgiOjA=",
+          "LCJpdGVtIjp7ImlkIjoicnNfMSIsInQ=",
+          "eXBlIjoicmVhc29uaW5nIiwic3VtbWE=",
+          "cnkiOltdfX0KCmV2ZW50OiByZXNwb24=",
+          "c2UucmVhc29uaW5nX3N1bW1hcnlfdGU=",
+          "eHQuZGVsdGEKZGF0YTogeyJ0eXBlIjo=",
+          "InJlc3BvbnNlLnJlYXNvbmluZ19zdW0=",
+          "bWFyeV90ZXh0LmRlbHRhIiwib3V0cHU=",
+          "dF9pbmRleCI6MCwiZGVsdGEiOiJDaGU=",
+          "Y2tpbmcgIn0KCmV2ZW50OiByZXNwb24=",
+          "c2UucmVhc29uaW5nX3N1bW1hcnlfdGU=",
+          "eHQuZGVsdGEKZGF0YTogeyJ0eXBlIjo=",
+          "InJlc3BvbnNlLnJlYXNvbmluZ19zdW0=",
+          "bWFyeV90ZXh0LmRlbHRhIiwib3V0cHU=",
+          "dF9pbmRleCI6MCwiZGVsdGEiOiJmaWw=",
+          "ZXMifQoKZXZlbnQ6IHJlc3BvbnNlLnI=",
+          "ZWFzb25pbmdfc3VtbWFyeV9wYXJ0LmQ=",
+          "b25lCmRhdGE6IHsidHlwZSI6InJlc3A=",
+          "b25zZS5yZWFzb25pbmdfc3VtbWFyeV8=",
+          "cGFydC5kb25lIiwib3V0cHV0X2luZGU=",
+          "eCI6MH0KCmV2ZW50OiByZXNwb25zZS4=",
+          "b3V0cHV0X2l0ZW0uZG9uZQpkYXRhOiA=",
+          "eyJ0eXBlIjoicmVzcG9uc2Uub3V0cHU=",
+          "dF9pdGVtLmRvbmUiLCJvdXRwdXRfaW4=",
+          "ZGV4IjowLCJpdGVtIjp7ImlkIjoicnM=",
+          "XzEiLCJ0eXBlIjoicmVhc29uaW5nIiw=",
+          "InN1bW1hcnkiOlt7InR5cGUiOiJzdW0=",
+          "bWFyeV90ZXh0IiwidGV4dCI6IkNoZWM=",
+          "a2luZyBmaWxlcyJ9XSwiZW5jcnlwdGU=",
+          "ZF9jb250ZW50IjoiRU5DPT0ifX0KCmU=",
+          "dmVudDogcmVzcG9uc2Uub3V0cHV0X2k=",
+          "dGVtLmFkZGVkCmRhdGE6IHsidHlwZSI=",
+          "OiJyZXNwb25zZS5vdXRwdXRfaXRlbS4=",
+          "YWRkZWQiLCJvdXRwdXRfaW5kZXgiOjE=",
+          "LCJpdGVtIjp7ImlkIjoibXNnXzEiLCI=",
+          "dHlwZSI6Im1lc3NhZ2UiLCJyb2xlIjo=",
+          "ImFzc2lzdGFudCIsImNvbnRlbnQiOls=",
+          "XSwicGhhc2UiOiJjb21tZW50YXJ5In0=",
+          "fQoKZXZlbnQ6IHJlc3BvbnNlLm91dHA=",
+          "dXRfdGV4dC5kZWx0YQpkYXRhOiB7InQ=",
+          "eXBlIjoicmVzcG9uc2Uub3V0cHV0X3Q=",
+          "ZXh0LmRlbHRhIiwib3V0cHV0X2luZGU=",
+          "eCI6MSwiZGVsdGEiOiJMb29raW5nIOI=",
+          "nJMifQoKZXZlbnQ6IHJlc3BvbnNlLm8=",
+          "dXRwdXRfaXRlbS5kb25lCmRhdGE6IHs=",
+          "InR5cGUiOiJyZXNwb25zZS5vdXRwdXQ=",
+          "X2l0ZW0uZG9uZSIsIm91dHB1dF9pbmQ=",
+          "ZXgiOjEsIml0ZW0iOnsiaWQiOiJtc2c=",
+          "XzEiLCJ0eXBlIjoibWVzc2FnZSIsInI=",
+          "b2xlIjoiYXNzaXN0YW50IiwicGhhc2U=",
+          "IjoiY29tbWVudGFyeSIsImNvbnRlbnQ=",
+          "IjpbeyJ0eXBlIjoib3V0cHV0X3RleHQ=",
+          "IiwidGV4dCI6Ikxvb2tpbmcg4pyTIiw=",
+          "ImFubm90YXRpb25zIjpbXX1dfX0KCmU=",
+          "dmVudDogcmVzcG9uc2Uub3V0cHV0X2k=",
+          "dGVtLmFkZGVkCmRhdGE6IHsidHlwZSI=",
+          "OiJyZXNwb25zZS5vdXRwdXRfaXRlbS4=",
+          "YWRkZWQiLCJvdXRwdXRfaW5kZXgiOjI=",
+          "LCJpdGVtIjp7ImlkIjoiZmNfNyIsInQ=",
+          "eXBlIjoiZnVuY3Rpb25fY2FsbCIsImM=",
+          "YWxsX2lkIjoiY2FsbF83IiwibmFtZSI=",
+          "OiJyZWFkX2ZpbGUiLCJhcmd1bWVudHM=",
+          "IjoiIn19CgpldmVudDogcmVzcG9uc2U=",
+          "LmZ1bmN0aW9uX2NhbGxfYXJndW1lbnQ=",
+          "cy5kZWx0YQpkYXRhOiB7InR5cGUiOiI=",
+          "cmVzcG9uc2UuZnVuY3Rpb25fY2FsbF8=",
+          "YXJndW1lbnRzLmRlbHRhIiwib3V0cHU=",
+          "dF9pbmRleCI6MiwiZGVsdGEiOiJ7XCI=",
+          "cGF0aFwiOiJ9CgpldmVudDogcmVzcG8=",
+          "bnNlLmZ1bmN0aW9uX2NhbGxfYXJndW0=",
+          "ZW50cy5kb25lCmRhdGE6IHsidHlwZSI=",
+          "OiJyZXNwb25zZS5mdW5jdGlvbl9jYWw=",
+          "bF9hcmd1bWVudHMuZG9uZSIsIm91dHA=",
+          "dXRfaW5kZXgiOjIsImFyZ3VtZW50cyI=",
+          "OiJ7XCJwYXRoXCI6XCJDYXJnby50b20=",
+          "bFwifSJ9CgpldmVudDogcmVzcG9uc2U=",
+          "Lm91dHB1dF9pdGVtLmRvbmUKZGF0YTo=",
+          "IHsidHlwZSI6InJlc3BvbnNlLm91dHA=",
+          "dXRfaXRlbS5kb25lIiwib3V0cHV0X2k=",
+          "bmRleCI6MiwiaXRlbSI6eyJpZCI6ImY=",
+          "Y183IiwidHlwZSI6ImZ1bmN0aW9uX2M=",
+          "YWxsIiwiY2FsbF9pZCI6ImNhbGxfNyI=",
+          "LCJuYW1lIjoicmVhZF9maWxlIiwiYXI=",
+          "Z3VtZW50cyI6IntcInBhdGhcIjpcIkM=",
+          "YXJnby50b21sXCJ9In19CgpldmVudDo=",
+          "IHJlc3BvbnNlLmNvbXBsZXRlZApkYXQ=",
+          "YTogeyJ0eXBlIjoicmVzcG9uc2UuY28=",
+          "bXBsZXRlZCIsInJlc3BvbnNlIjp7Imk=",
+          "ZCI6InJlc3BfZ29sZGVuIiwic3RhdHU=",
+          "cyI6ImNvbXBsZXRlZCIsInVzYWdlIjo=",
+          "eyJpbnB1dF90b2tlbnMiOjUwMCwiaW4=",
+          "cHV0X3Rva2Vuc19kZXRhaWxzIjp7ImM=",
+          "YWNoZWRfdG9rZW5zIjoxMDB9LCJvdXQ=",
+          "cHV0X3Rva2VucyI6NjAsIm91dHB1dF8=",
+          "dG9rZW5zX2RldGFpbHMiOnsicmVhc28=",
+          "bmluZ190b2tlbnMiOjIwfSwidG90YWw=",
+          "X3Rva2VucyI6NTYwfX19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Checking "
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "files"
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "\n\n"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Checking files"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "Looking ✓"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "Looking ✓"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 2
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "{\"path\":"
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "\"Cargo.toml\"}"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 2,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call_7|fc_7",
+            "name": "read_file",
+            "arguments": {
+              "path": "Cargo.toml"
+            }
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Checking files",
+                "thinkingSignature": "{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Checking files\"}],\"encrypted_content\":\"ENC==\"}"
+              },
+              {
+                "type": "text",
+                "text": "Looking ✓",
+                "textSignature": "{\"v\":1,\"id\":\"msg_1\",\"phase\":\"commentary\"}"
+              },
+              {
+                "type": "toolCall",
+                "id": "call_7|fc_7",
+                "name": "read_file",
+                "arguments": {
+                  "path": "Cargo.toml"
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-5.2",
+            "usage": {
+              "input": 400,
+              "output": 60,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "reasoning": 20,
+              "totalTokens": 560,
+              "cost": {
+                "input": 0.0005,
+                "output": 0.0006000000000000001,
+                "cacheRead": 0.000012499999999999999,
+                "cacheWrite": 0,
+                "total": 0.0011125,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 1767225600000,
+            "responseId": "resp_golden",
+            "rawStopReason": "completed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "responses-catalog-compat",
+      "model": {
+        "id": "gpt-5.2",
+        "name": "GPT-5.2",
+        "api": "openai-responses",
+        "provider": "openai",
+        "baseUrl": "http://127.0.0.1:8766/v1",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 1.25,
+          "output": 10,
+          "cacheRead": 0.125,
+          "cacheWrite": 0
+        },
+        "contextWindow": 400000,
+        "maxTokens": 128000,
+        "compat": {
+          "supportsStrictMode": true,
+          "supportsMidConvoSystemMessages": true,
+          "supportsExplicitPromptCacheMode": true,
+          "supportsAdditionalTools": true,
+          "supportsToolSearch": true,
+          "supportsMidConvoEffort": true
+        }
+      },
+      "context": {
+        "systemPrompt": "You are Aiden.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Look around.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Earlier",
+                "thinkingSignature": "{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"OLD\"}"
+              },
+              {
+                "type": "text",
+                "text": "Sure.",
+                "textSignature": "{\"v\":1,\"id\":\"msg_0\",\"phase\":\"final_answer\"}"
+              },
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read_file",
+                "arguments": {
+                  "path": "a"
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-5.2",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "call_1|fc_1",
+            "toolName": "read_file",
+            "content": [
+              {
+                "type": "text",
+                "text": "contents"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          },
+          {
+            "role": "system",
+            "content": "",
+            "toolsAdded": [
+              {
+                "name": "bash",
+                "description": "Run a shell command.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "command": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "command"
+                  ]
+                }
+              }
+            ],
+            "toolsRemoved": [
+              {
+                "name": "read_file"
+              }
+            ],
+            "timestamp": 3.5
+          },
+          {
+            "role": "user",
+            "content": "Next.",
+            "timestamp": 4
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "sk-test",
+        "reasoning": "medium",
+        "sessionId": "s2",
+        "cacheRetention": "long"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8766/v1/responses",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer sk-test",
+          "content-type": "application/json",
+          "session-id": "s2",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-client-request-id": "s2",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":[{\"type\":\"function\",\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"strict\":false}]},{\"role\":\"developer\",\"content\":\"You are Aiden.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Look around.\"}]},{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"OLD\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sure.\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_0\",\"phase\":\"final_answer\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"contents\"},{\"role\":\"developer\",\"content\":\"This is an incremental tools update. Previously declared tools remain available unless explicitly marked unavailable. A tool declared again here is available again, and its latest definition replaces the earlier one.\"},{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":[{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]},{\"role\":\"developer\",\"content\":\"The following tools are no longer available. Do not call them:\\n- read_file\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Next.\"}]},{\"type\":\"configuration_update\",\"reasoning\":{\"effort\":\"medium\"}}],\"stream\":true,\"prompt_cache_key\":\"s2\",\"prompt_cache_options\":{\"ttl\":\"30m\"},\"store\":false,\"max_output_tokens\":128000,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IHJlc3BvbnNlLmNyZWF0ZWQKZGF0YTo=",
+          "IHsidHlwZSI6InJlc3BvbnNlLmNyZWF0ZWQiLCI=",
+          "cmVzcG9uc2UiOnsiaWQiOiJyZXNwX2dvbGRlbiI=",
+          "LCJzdGF0dXMiOiJpbl9wcm9ncmVzcyJ9fQoKZXY=",
+          "ZW50OiByZXNwb25zZS5vdXRwdXRfaXRlbS5hZGQ=",
+          "ZWQKZGF0YTogeyJ0eXBlIjoicmVzcG9uc2Uub3U=",
+          "dHB1dF9pdGVtLmFkZGVkIiwib3V0cHV0X2luZGU=",
+          "eCI6MCwiaXRlbSI6eyJpZCI6InJzXzEiLCJ0eXA=",
+          "ZSI6InJlYXNvbmluZyIsInN1bW1hcnkiOltdfX0=",
+          "CgpldmVudDogcmVzcG9uc2UucmVhc29uaW5nX3M=",
+          "dW1tYXJ5X3RleHQuZGVsdGEKZGF0YTogeyJ0eXA=",
+          "ZSI6InJlc3BvbnNlLnJlYXNvbmluZ19zdW1tYXI=",
+          "eV90ZXh0LmRlbHRhIiwib3V0cHV0X2luZGV4Ijo=",
+          "MCwiZGVsdGEiOiJDaGVja2luZyAifQoKZXZlbnQ=",
+          "OiByZXNwb25zZS5yZWFzb25pbmdfc3VtbWFyeV8=",
+          "dGV4dC5kZWx0YQpkYXRhOiB7InR5cGUiOiJyZXM=",
+          "cG9uc2UucmVhc29uaW5nX3N1bW1hcnlfdGV4dC4=",
+          "ZGVsdGEiLCJvdXRwdXRfaW5kZXgiOjAsImRlbHQ=",
+          "YSI6ImZpbGVzIn0KCmV2ZW50OiByZXNwb25zZS4=",
+          "cmVhc29uaW5nX3N1bW1hcnlfcGFydC5kb25lCmQ=",
+          "YXRhOiB7InR5cGUiOiJyZXNwb25zZS5yZWFzb24=",
+          "aW5nX3N1bW1hcnlfcGFydC5kb25lIiwib3V0cHU=",
+          "dF9pbmRleCI6MH0KCmV2ZW50OiByZXNwb25zZS4=",
+          "b3V0cHV0X2l0ZW0uZG9uZQpkYXRhOiB7InR5cGU=",
+          "IjoicmVzcG9uc2Uub3V0cHV0X2l0ZW0uZG9uZSI=",
+          "LCJvdXRwdXRfaW5kZXgiOjAsIml0ZW0iOnsiaWQ=",
+          "IjoicnNfMSIsInR5cGUiOiJyZWFzb25pbmciLCI=",
+          "c3VtbWFyeSI6W3sidHlwZSI6InN1bW1hcnlfdGU=",
+          "eHQiLCJ0ZXh0IjoiQ2hlY2tpbmcgZmlsZXMifV0=",
+          "LCJlbmNyeXB0ZWRfY29udGVudCI6IkVOQz09In0=",
+          "fQoKZXZlbnQ6IHJlc3BvbnNlLm91dHB1dF9pdGU=",
+          "bS5hZGRlZApkYXRhOiB7InR5cGUiOiJyZXNwb24=",
+          "c2Uub3V0cHV0X2l0ZW0uYWRkZWQiLCJvdXRwdXQ=",
+          "X2luZGV4IjoxLCJpdGVtIjp7ImlkIjoibXNnXzE=",
+          "IiwidHlwZSI6Im1lc3NhZ2UiLCJyb2xlIjoiYXM=",
+          "c2lzdGFudCIsImNvbnRlbnQiOltdLCJwaGFzZSI=",
+          "OiJjb21tZW50YXJ5In19CgpldmVudDogcmVzcG8=",
+          "bnNlLm91dHB1dF90ZXh0LmRlbHRhCmRhdGE6IHs=",
+          "InR5cGUiOiJyZXNwb25zZS5vdXRwdXRfdGV4dC4=",
+          "ZGVsdGEiLCJvdXRwdXRfaW5kZXgiOjEsImRlbHQ=",
+          "YSI6Ikxvb2tpbmcg4pyTIn0KCmV2ZW50OiByZXM=",
+          "cG9uc2Uub3V0cHV0X2l0ZW0uZG9uZQpkYXRhOiA=",
+          "eyJ0eXBlIjoicmVzcG9uc2Uub3V0cHV0X2l0ZW0=",
+          "LmRvbmUiLCJvdXRwdXRfaW5kZXgiOjEsIml0ZW0=",
+          "Ijp7ImlkIjoibXNnXzEiLCJ0eXBlIjoibWVzc2E=",
+          "Z2UiLCJyb2xlIjoiYXNzaXN0YW50IiwicGhhc2U=",
+          "IjoiY29tbWVudGFyeSIsImNvbnRlbnQiOlt7InQ=",
+          "eXBlIjoib3V0cHV0X3RleHQiLCJ0ZXh0IjoiTG8=",
+          "b2tpbmcg4pyTIiwiYW5ub3RhdGlvbnMiOltdfV0=",
+          "fX0KCmV2ZW50OiByZXNwb25zZS5jb21wbGV0ZWQ=",
+          "CmRhdGE6IHsidHlwZSI6InJlc3BvbnNlLmNvbXA=",
+          "bGV0ZWQiLCJyZXNwb25zZSI6eyJpZCI6InJlc3A=",
+          "X2dvbGRlbiIsInN0YXR1cyI6ImNvbXBsZXRlZCI=",
+          "LCJ1c2FnZSI6eyJpbnB1dF90b2tlbnMiOjUwMCw=",
+          "ImlucHV0X3Rva2Vuc19kZXRhaWxzIjp7ImNhY2g=",
+          "ZWRfdG9rZW5zIjoxMDB9LCJvdXRwdXRfdG9rZW4=",
+          "cyI6NjAsIm91dHB1dF90b2tlbnNfZGV0YWlscyI=",
+          "OnsicmVhc29uaW5nX3Rva2VucyI6MjB9LCJ0b3Q=",
+          "YWxfdG9rZW5zIjo1NjB9fX0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Checking "
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "files"
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "\n\n"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Checking files"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "Looking ✓"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "Looking ✓"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Checking files",
+                "thinkingSignature": "{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Checking files\"}],\"encrypted_content\":\"ENC==\"}"
+              },
+              {
+                "type": "text",
+                "text": "Looking ✓",
+                "textSignature": "{\"v\":1,\"id\":\"msg_1\",\"phase\":\"commentary\"}"
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-5.2",
+            "providerThinkingLevel": "medium",
+            "usage": {
+              "input": 400,
+              "output": 60,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "reasoning": 20,
+              "totalTokens": 560,
+              "cost": {
+                "input": 0.0005,
+                "output": 0.0006000000000000001,
+                "cacheRead": 0.000012499999999999999,
+                "cacheWrite": 0,
+                "total": 0.0011125,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "resp_golden",
+            "rawStopReason": "completed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "responses-incomplete",
+      "model": {
+        "id": "gpt-5.2",
+        "name": "GPT-5.2",
+        "api": "openai-responses",
+        "provider": "custom:gateway",
+        "baseUrl": "http://127.0.0.1:8766/v1",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 1.25,
+          "output": 10,
+          "cacheRead": 0.125,
+          "cacheWrite": 0
+        },
+        "contextWindow": 400000,
+        "maxTokens": 128000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Long answer",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8766/v1/responses",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer k",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Long answer\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":128000,\"reasoning\":{\"effort\":\"none\"}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IHJlc3BvbnNlLmNyZWF0ZWQKZGF0YTo=",
+          "IHsidHlwZSI6InJlc3BvbnNlLmNyZWF0ZWQiLCI=",
+          "cmVzcG9uc2UiOnsiaWQiOiJyZXNwX2dvbGRlbiI=",
+          "LCJzdGF0dXMiOiJpbl9wcm9ncmVzcyJ9fQoKZXY=",
+          "ZW50OiByZXNwb25zZS5vdXRwdXRfaXRlbS5hZGQ=",
+          "ZWQKZGF0YTogeyJ0eXBlIjoicmVzcG9uc2Uub3U=",
+          "dHB1dF9pdGVtLmFkZGVkIiwib3V0cHV0X2luZGU=",
+          "eCI6MCwiaXRlbSI6eyJpZCI6InJzXzEiLCJ0eXA=",
+          "ZSI6InJlYXNvbmluZyIsInN1bW1hcnkiOltdfX0=",
+          "CgpldmVudDogcmVzcG9uc2UucmVhc29uaW5nX3M=",
+          "dW1tYXJ5X3RleHQuZGVsdGEKZGF0YTogeyJ0eXA=",
+          "ZSI6InJlc3BvbnNlLnJlYXNvbmluZ19zdW1tYXI=",
+          "eV90ZXh0LmRlbHRhIiwib3V0cHV0X2luZGV4Ijo=",
+          "MCwiZGVsdGEiOiJDaGVja2luZyAifQoKZXZlbnQ=",
+          "OiByZXNwb25zZS5yZWFzb25pbmdfc3VtbWFyeV8=",
+          "dGV4dC5kZWx0YQpkYXRhOiB7InR5cGUiOiJyZXM=",
+          "cG9uc2UucmVhc29uaW5nX3N1bW1hcnlfdGV4dC4=",
+          "ZGVsdGEiLCJvdXRwdXRfaW5kZXgiOjAsImRlbHQ=",
+          "YSI6ImZpbGVzIn0KCmV2ZW50OiByZXNwb25zZS4=",
+          "cmVhc29uaW5nX3N1bW1hcnlfcGFydC5kb25lCmQ=",
+          "YXRhOiB7InR5cGUiOiJyZXNwb25zZS5yZWFzb24=",
+          "aW5nX3N1bW1hcnlfcGFydC5kb25lIiwib3V0cHU=",
+          "dF9pbmRleCI6MH0KCmV2ZW50OiByZXNwb25zZS4=",
+          "b3V0cHV0X2l0ZW0uZG9uZQpkYXRhOiB7InR5cGU=",
+          "IjoicmVzcG9uc2Uub3V0cHV0X2l0ZW0uZG9uZSI=",
+          "LCJvdXRwdXRfaW5kZXgiOjAsIml0ZW0iOnsiaWQ=",
+          "IjoicnNfMSIsInR5cGUiOiJyZWFzb25pbmciLCI=",
+          "c3VtbWFyeSI6W3sidHlwZSI6InN1bW1hcnlfdGU=",
+          "eHQiLCJ0ZXh0IjoiQ2hlY2tpbmcgZmlsZXMifV0=",
+          "LCJlbmNyeXB0ZWRfY29udGVudCI6IkVOQz09In0=",
+          "fQoKZXZlbnQ6IHJlc3BvbnNlLm91dHB1dF9pdGU=",
+          "bS5hZGRlZApkYXRhOiB7InR5cGUiOiJyZXNwb24=",
+          "c2Uub3V0cHV0X2l0ZW0uYWRkZWQiLCJvdXRwdXQ=",
+          "X2luZGV4IjoxLCJpdGVtIjp7ImlkIjoibXNnXzE=",
+          "IiwidHlwZSI6Im1lc3NhZ2UiLCJyb2xlIjoiYXM=",
+          "c2lzdGFudCIsImNvbnRlbnQiOltdLCJwaGFzZSI=",
+          "OiJjb21tZW50YXJ5In19CgpldmVudDogcmVzcG8=",
+          "bnNlLm91dHB1dF90ZXh0LmRlbHRhCmRhdGE6IHs=",
+          "InR5cGUiOiJyZXNwb25zZS5vdXRwdXRfdGV4dC4=",
+          "ZGVsdGEiLCJvdXRwdXRfaW5kZXgiOjEsImRlbHQ=",
+          "YSI6Ikxvb2tpbmcg4pyTIn0KCmV2ZW50OiByZXM=",
+          "cG9uc2Uub3V0cHV0X2l0ZW0uZG9uZQpkYXRhOiA=",
+          "eyJ0eXBlIjoicmVzcG9uc2Uub3V0cHV0X2l0ZW0=",
+          "LmRvbmUiLCJvdXRwdXRfaW5kZXgiOjEsIml0ZW0=",
+          "Ijp7ImlkIjoibXNnXzEiLCJ0eXBlIjoibWVzc2E=",
+          "Z2UiLCJyb2xlIjoiYXNzaXN0YW50IiwicGhhc2U=",
+          "IjoiY29tbWVudGFyeSIsImNvbnRlbnQiOlt7InQ=",
+          "eXBlIjoib3V0cHV0X3RleHQiLCJ0ZXh0IjoiTG8=",
+          "b2tpbmcg4pyTIiwiYW5ub3RhdGlvbnMiOltdfV0=",
+          "fX0KCmV2ZW50OiByZXNwb25zZS5pbmNvbXBsZXQ=",
+          "ZQpkYXRhOiB7InR5cGUiOiJyZXNwb25zZS5pbmM=",
+          "b21wbGV0ZSIsInJlc3BvbnNlIjp7ImlkIjoicmU=",
+          "c3BfZ29sZGVuIiwic3RhdHVzIjoiaW5jb21wbGU=",
+          "dGUiLCJpbmNvbXBsZXRlX2RldGFpbHMiOnsicmU=",
+          "YXNvbiI6Im1heF9vdXRwdXRfdG9rZW5zIn0sInU=",
+          "c2FnZSI6eyJpbnB1dF90b2tlbnMiOjUwMCwiaW4=",
+          "cHV0X3Rva2Vuc19kZXRhaWxzIjp7ImNhY2hlZF8=",
+          "dG9rZW5zIjoxMDB9LCJvdXRwdXRfdG9rZW5zIjo=",
+          "NjAsIm91dHB1dF90b2tlbnNfZGV0YWlscyI6eyI=",
+          "cmVhc29uaW5nX3Rva2VucyI6MjB9LCJ0b3RhbF8=",
+          "dG9rZW5zIjo1NjB9fX0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Checking "
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "files"
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "\n\n"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Checking files"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "Looking ✓"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "Looking ✓"
+        },
+        {
+          "type": "done",
+          "reason": "length",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Checking files",
+                "thinkingSignature": "{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Checking files\"}],\"encrypted_content\":\"ENC==\"}"
+              },
+              {
+                "type": "text",
+                "text": "Looking ✓",
+                "textSignature": "{\"v\":1,\"id\":\"msg_1\",\"phase\":\"commentary\"}"
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "custom:gateway",
+            "model": "gpt-5.2",
+            "usage": {
+              "input": 400,
+              "output": 60,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "reasoning": 20,
+              "totalTokens": 560,
+              "cost": {
+                "input": 0.0005,
+                "output": 0.0006000000000000001,
+                "cacheRead": 0.000012499999999999999,
+                "cacheWrite": 0,
+                "total": 0.0011125,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "length",
+            "timestamp": 1767225600000,
+            "responseId": "resp_golden",
+            "rawStopReason": "incomplete.max_output_tokens"
+          }
+        }
+      ]
+    },
+    {
+      "name": "responses-failed",
+      "model": {
+        "id": "gpt-5.2",
+        "name": "GPT-5.2",
+        "api": "openai-responses",
+        "provider": "openai",
+        "baseUrl": "http://127.0.0.1:8766/v1",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 1.25,
+          "output": 10,
+          "cacheRead": 0.125,
+          "cacheWrite": 0
+        },
+        "contextWindow": 400000,
+        "maxTokens": 128000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8766/v1/responses",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer k",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"x\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":128000,\"reasoning\":{\"effort\":\"none\"}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IHJlc3BvbnNlLmNyZWF0ZWQKZGF0YTo=",
+          "IHsidHlwZSI6InJlc3BvbnNlLmNyZWF0ZWQiLCI=",
+          "cmVzcG9uc2UiOnsiaWQiOiJyZXNwX2YifX0KCmU=",
+          "dmVudDogcmVzcG9uc2UuZmFpbGVkCmRhdGE6IHs=",
+          "InR5cGUiOiJyZXNwb25zZS5mYWlsZWQiLCJyZXM=",
+          "cG9uc2UiOnsiaWQiOiJyZXNwX2YiLCJzdGF0dXM=",
+          "IjoiZmFpbGVkIiwiZXJyb3IiOnsiY29kZSI6InM=",
+          "ZXJ2ZXJfZXJyb3IiLCJtZXNzYWdlIjoiYm9vbSI=",
+          "fX19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-5.2",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "resp_f",
+            "rawStopReason": "failed",
+            "errorMessage": "server_error: boom"
+          }
+        }
+      ]
+    },
+    {
+      "name": "responses-http-401",
+      "model": {
+        "id": "gpt-5.2",
+        "name": "GPT-5.2",
+        "api": "openai-responses",
+        "provider": "openai",
+        "baseUrl": "http://127.0.0.1:8766/v1",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 1.25,
+          "output": 10,
+          "cacheRead": 0.125,
+          "cacheWrite": 0
+        },
+        "contextWindow": 400000,
+        "maxTokens": 128000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8766/v1/responses",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer k",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"x\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":128000,\"reasoning\":{\"effort\":\"none\"}}"
+      },
+      "response": {
+        "status": 401,
+        "chunksBase64": [
+          "eyJlcnJvciI6eyJtZXNzYWdlIjoiSW5jb3JyZWM=",
+          "dCBBUEkga2V5IHByb3ZpZGVkIiwidHlwZSI6Imk=",
+          "bnZhbGlkX3JlcXVlc3RfZXJyb3IiLCJjb2RlIjo=",
+          "ImludmFsaWRfYXBpX2tleSJ9fQ=="
+        ]
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-5.2",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "OpenAI API error (401): {\"message\":\"Incorrect API key provided\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "responses-cut-off",
+      "model": {
+        "id": "gpt-5.2",
+        "name": "GPT-5.2",
+        "api": "openai-responses",
+        "provider": "custom:gateway",
+        "baseUrl": "http://127.0.0.1:8766/v1",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 1.25,
+          "output": 10,
+          "cacheRead": 0.125,
+          "cacheWrite": 0
+        },
+        "contextWindow": 400000,
+        "maxTokens": 128000
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8766/v1/responses",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer k",
+          "content-type": "application/json",
+          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"x\"}]}],\"stream\":true,\"store\":false,\"max_output_tokens\":128000,\"reasoning\":{\"effort\":\"none\"}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IHJlc3BvbnNlLmNyZWF0ZWQKZGF0YTo=",
+          "IHsidHlwZSI6InJlc3BvbnNlLmNyZWF0ZWQiLCI=",
+          "cmVzcG9uc2UiOnsiaWQiOiJyIn19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "openai-responses",
+            "provider": "custom:gateway",
+            "model": "gpt-5.2",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "r",
+            "errorMessage": "OpenAI Responses stream ended before a terminal response event"
+          }
+        }
+      ]
+    }
+  ]
+}

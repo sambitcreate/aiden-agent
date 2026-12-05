@@ -1,0 +1,64 @@
+[
+  {
+    "role": "text",
+    "name": "AidenActivityMark, ProviderIcon, MemoryCardIcon & broken-image fallback"
+  },
+  {
+    "role": "text",
+    "name": "tri-step"
+  },
+  {
+    "role": "text",
+    "name": "quad-shuffle"
+  },
+  {
+    "role": "text",
+    "name": "compose"
+  },
+  {
+    "role": "text",
+    "name": "scan-grid"
+  },
+  {
+    "role": "text",
+    "name": "glance"
+  },
+  {
+    "role": "text",
+    "name": "bounce"
+  },
+  {
+    "role": "text",
+    "name": "helix-duplex"
+  },
+  {
+    "role": "text",
+    "name": "frozen"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "N"
+  },
+  {
+    "role": "separator"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Memory"
+  }
+]

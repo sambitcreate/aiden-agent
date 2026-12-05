@@ -1,0 +1,425 @@
+//! port-of: renderer/lib/settings-section.test.ts
+
+use aiden_json::json;
+use aiden_settings_core::section::*;
+
+use SettingsSection as S;
+
+const APPLE_SILICON: SettingsCapabilities = SettingsCapabilities::electron(true, true, true, true, true);
+const INTEL_MAC: SettingsCapabilities = SettingsCapabilities::electron(true, true, false, true, true);
+const LINUX: SettingsCapabilities = SettingsCapabilities::electron(false, false, false, true, true);
+
+fn caps(computer_use: bool, devices: bool, bot_computers: bool, hooks: bool, mcp_server: bool) -> SettingsCapabilities {
+    SettingsCapabilities::electron(computer_use, devices, bot_computers, hooks, mcp_server)
+}
+
+fn ids(c: &SettingsCapabilities) -> Vec<SettingsSection> {
+    available_settings_destinations(c).iter().map(|d| d.id).collect()
+}
+
+fn destination(id: SettingsSection) -> &'static Destination {
+    SETTINGS_DESTINATIONS.iter().find(|d| d.id == id).unwrap()
+}
+
+fn search_ids(search: &str) -> Vec<SettingsSection> {
+    SETTINGS_DESTINATIONS.iter().filter(|d| destination_matches(d, search, "")).map(|d| d.id).collect()
+}
+
+fn no_description(_: SettingsSection) -> String {
+    String::new()
+}
+
+fn page_of(caps: &SettingsCapabilities, id: SettingsPageId) -> Option<SettingsPage> {
+    available_settings_pages(caps).into_iter().find(|p| p.id == id)
+}
+
+fn search_sidebar(search: &str, caps: &SettingsCapabilities) -> Vec<(SettingsPageId, SettingsSection)> {
+    available_settings_pages(caps)
+        .iter()
+        .filter_map(|page| first_matching_settings_section(page, search, &no_description).map(|t| (page.id, t)))
+        .collect()
+}
+
+fn joined(pages: &[String]) -> String {
+    pages.join(",")
+}
+
+/// ts: capability-aware settings destinations hide Computer Use everywhere
+#[test]
+fn capability_aware_destinations_hide_computer_use() {
+    assert!(!ids(&caps(false, true, true, true, true)).contains(&S::ComputerUse));
+    assert!(ids(&caps(true, true, true, true, true)).contains(&S::ComputerUse));
+}
+
+/// ts: capability-aware settings destinations hide Simulator without the devices capability
+#[test]
+fn capability_aware_destinations_hide_simulator() {
+    assert!(!ids(&caps(true, false, true, true, true)).contains(&S::Simulator));
+    assert!(ids(&caps(true, true, true, true, true)).contains(&S::Simulator));
+    let linux = ids(&caps(false, false, false, true, true));
+    assert!(!linux.contains(&S::Simulator));
+    assert!(!linux.contains(&S::ComputerUse));
+    assert!(!linux.contains(&S::BotComputers));
+    assert_eq!(linux.len(), SETTINGS_DESTINATIONS.len() - 3);
+}
+
+/// ts: Bot computers appear only on Apple silicon and are found by VM words
+#[test]
+fn bot_computers_only_on_apple_silicon() {
+    assert!(!ids(&caps(true, true, false, true, true)).contains(&S::BotComputers));
+    assert!(ids(&caps(true, true, true, true, true)).contains(&S::BotComputers));
+    let d = destination(S::BotComputers);
+    for term in ["virtual machine", "vm", "lume", "macos", "bot computer"] {
+        assert!(destination_matches(d, term, ""), "{term}");
+    }
+    assert_eq!(parse_settings_section("botComputers"), Some(S::BotComputers));
+    assert!(!joined(&assistant_settings_pages(&INTEL_MAC)).contains("Bot computers"));
+    assert!(joined(&assistant_settings_pages(&APPLE_SILICON)).contains("Bot computers"));
+}
+
+/// ts: Hooks appear only where the host can run them
+#[test]
+fn hooks_only_where_host_runs_them() {
+    let with = ids(&caps(true, true, true, true, true));
+    let without = ids(&caps(true, true, true, false, true));
+    assert!(!without.contains(&S::Hooks));
+    assert!(with.contains(&S::Hooks));
+    assert_eq!(with.into_iter().filter(|id| *id != S::Hooks).collect::<Vec<_>>(), without);
+}
+
+/// ts: Apps using Aiden appears only where the host offers the MCP server
+#[test]
+fn apps_using_aiden_only_with_mcp_server() {
+    let c = |mcp_server: bool| SettingsCapabilities { mcp_server, ..APPLE_SILICON };
+    assert!(!ids(&c(false)).contains(&S::OtherApps));
+    assert!(ids(&c(true)).contains(&S::OtherApps));
+    assert_eq!(ids(&c(true)).into_iter().filter(|id| *id != S::OtherApps).collect::<Vec<_>>(), ids(&c(false)));
+    let connections = |m: bool| page_of(&c(m), SettingsPageId::Connections).unwrap();
+    assert!(connections(true).tabs.contains(&S::OtherApps));
+    assert!(!connections(false).tabs.contains(&S::OtherApps));
+    assert_eq!(connections(false).title, "Connections");
+    assert_eq!(resolve_settings_section(Some(S::OtherApps), &c(true)), S::OtherApps);
+    assert_eq!(resolve_settings_section(Some(S::OtherApps), &c(false)), S::RemoteAccess);
+    for term in ["mcp server", "claude code", "codex", "model context protocol"] {
+        assert!(search_ids(term).contains(&S::OtherApps), "{term}");
+    }
+    assert!(!joined(&assistant_settings_pages(&c(false))).contains("Apps using Aiden"));
+    assert!(joined(&assistant_settings_pages(&c(true))).contains("Apps using Aiden"));
+}
+
+/// ts: Aiden Live appears only where the host has it
+#[test]
+fn aiden_live_only_where_host_has_it() {
+    let c = |live: bool| SettingsCapabilities { gemini_live: Some(live), ..APPLE_SILICON };
+    assert!(!ids(&c(false)).contains(&S::GeminiLive));
+    assert!(ids(&c(true)).contains(&S::GeminiLive));
+    assert_eq!(ids(&c(true)).into_iter().filter(|id| *id != S::GeminiLive).collect::<Vec<_>>(), ids(&c(false)));
+    let voice = |live: bool| page_of(&c(live), SettingsPageId::VoiceSpeech).unwrap();
+    assert_eq!(voice(false).tabs, vec![S::Voice, S::Tts]);
+    assert_eq!(voice(false).title, "Voice & Speech");
+    assert!(voice(true).tabs.contains(&S::GeminiLive));
+    assert_eq!(resolve_settings_section(Some(S::GeminiLive), &c(true)), S::GeminiLive);
+    assert_eq!(resolve_settings_section(Some(S::GeminiLive), &c(false)), S::Voice);
+    assert!(!joined(&assistant_settings_pages(&c(false))).contains("Aiden Live"));
+    assert!(joined(&assistant_settings_pages(&c(true))).contains("Aiden Live"));
+    assert!(ids(&APPLE_SILICON).contains(&S::GeminiLive));
+}
+
+/// ts: accepts known settings deep links and rejects arbitrary search values
+#[test]
+fn accepts_known_deep_links() {
+    assert_eq!(parse_settings_section("agentSlider"), Some(S::AgentSlider));
+    assert_eq!(parse_settings_section("modelData"), None);
+    assert_eq!(parse_settings_section("computerUse"), Some(S::ComputerUse));
+    assert_eq!(parse_settings_section("scheduledTasks"), Some(S::ScheduledTasks));
+    assert_eq!(parse_settings_section("geminiLive"), Some(S::GeminiLive));
+    assert_eq!(parse_settings_section("assistant"), None);
+    assert_eq!(parse_settings_section("remoteAccess"), Some(S::RemoteAccess));
+    assert_eq!(parse_settings_section("memory"), Some(S::Memory));
+    assert_eq!(parse_settings_section("about"), Some(S::About));
+    assert_eq!(parse_settings_section("unknown"), None);
+    assert_eq!(parse_settings_section_value(&json!(["agentSlider"])), None);
+    assert_eq!(parse_settings_search(&json!({"section": "agentSlider", "ignored": "value"})), Some(S::AgentSlider));
+    assert_eq!(parse_settings_search(&json!({"section": "unknown"})), None);
+}
+
+/// ts: moving around Settings keeps one history entry so Back to app leaves it
+#[test]
+fn moving_around_settings_keeps_one_history_entry() {
+    assert!(settings_location(S::Links, true, 1).replace);
+    assert!(settings_location(S::Providers, true, 1).replace);
+    assert!(!settings_location(S::Links, false, 1).replace);
+}
+
+/// ts: parses the Remote Access settings deep link
+#[test]
+fn parses_remote_access_deep_link() {
+    assert_eq!(parse_settings_search(&json!({"section": "remoteAccess"})), Some(S::RemoteAccess));
+}
+
+/// ts: parses the Gemini Live settings deep link
+#[test]
+fn parses_gemini_live_deep_link() {
+    assert_eq!(parse_settings_search(&json!({"section": "geminiLive"})), Some(S::GeminiLive));
+}
+
+/// ts: Connectors navigation is found by its name, MCP, and the apps it connects
+#[test]
+fn connectors_found_by_name() {
+    let d = destination(S::Mcp);
+    assert_eq!(d.title, "Connectors");
+    for keyword in ["mcp", "plugins", "integrations", "composio"] {
+        assert!(d.keywords.contains(&keyword), "{keyword}");
+    }
+}
+
+/// ts: Web Search navigation advertises provider routing and privacy controls
+#[test]
+fn web_search_keywords() {
+    assert_eq!(
+        destination(S::Websearch).keywords,
+        ["web access", "search", "internet", "providers", "route", "automatic", "fixed", "privacy", "exa"]
+    );
+}
+
+/// ts: settings can be found by the user's task without knowing feature names
+#[test]
+fn found_by_users_task() {
+    for (query, expected) in [
+        ("connect my phone", S::RemoteAccess),
+        ("use my voice", S::Voice),
+        ("connect my ai", S::Providers),
+        ("see my screen", S::ComputerUse),
+        ("do this every day", S::ScheduledTasks),
+        ("stop asking me", S::Approvals),
+    ] {
+        assert!(destination(expected).keywords.contains(&query), "{query}");
+    }
+    assert_eq!(destination(S::RemoteAccess).title, "Connections");
+}
+
+/// ts: settings search matches every term in any order across title and keywords
+#[test]
+fn search_matches_every_term_any_order() {
+    assert_eq!(search_ids("phone connect"), search_ids("connect phone"));
+    assert!(search_ids("phone connect").contains(&S::RemoteAccess));
+    assert!(search_ids("  Phone   CONNECT ").contains(&S::RemoteAccess));
+    assert!(search_ids("phone zzqx").is_empty());
+}
+
+/// ts: settings search finds the check-back switch by what it does
+#[test]
+fn search_finds_check_back() {
+    for term in ["check back", "come back later", "check-backs"] {
+        assert!(search_ids(term).contains(&S::ScheduledTasks), "{term}");
+    }
+}
+
+/// ts: settings search finds About by update, diagnostics, logs, and reset terms
+#[test]
+fn search_finds_about() {
+    for term in ["update", "diagnostics", "logs", "reset onboarding"] {
+        assert!(search_ids(term).contains(&S::About), "{term}");
+    }
+}
+
+/// ts: settings search also matches the page description
+#[test]
+fn search_matches_description() {
+    assert!(!matches_settings_search("Voice", &["microphone"], "dictation", ""));
+    assert!(matches_settings_search("Voice", &["microphone"], "voice dictation", "Dictation and transcription."));
+    assert_eq!(search_ids("").len(), SETTINGS_DESTINATIONS.len());
+}
+
+/// ts: Image Generation is reachable by deep link and model names
+#[test]
+fn image_generation_reachable() {
+    assert_eq!(parse_settings_search(&json!({"section": "imageGeneration"})), Some(S::ImageGeneration));
+    assert_eq!(destination(S::ImageGeneration).title, "Image Generation");
+    assert_eq!(page_for(S::ImageGeneration).group, SettingsGroup::Capabilities);
+    for term in ["replicate", "fal", "nano banana", "flux", "seedream", "image api keys"] {
+        assert!(search_ids(term).contains(&S::ImageGeneration), "{term}");
+    }
+    assert!(ids(&caps(false, false, false, false, false)).contains(&S::ImageGeneration));
+}
+
+/// ts: every section lives on exactly one page, and every destination has a section
+#[test]
+fn every_section_on_one_page() {
+    for section in SETTINGS_SECTIONS {
+        let homes = SETTINGS_PAGES.iter().filter(|p| p.tabs.contains(&section) || p.anchors.contains(&section)).count();
+        assert_eq!(homes, 1, "{section:?}");
+        assert_eq!(parse_settings_section(section.id()), Some(section));
+        assert!(SETTINGS_DESTINATIONS.iter().any(|d| d.id == section), "{section:?}");
+    }
+}
+
+/// ts: every sidebar group holds a page
+#[test]
+fn every_group_holds_a_page() {
+    for group in SETTINGS_GROUPS {
+        assert!(SETTINGS_PAGES.iter().any(|p| p.group == group), "{group:?}");
+    }
+}
+
+/// ts: old deep links reach their merged page
+#[test]
+fn old_deep_links_reach_merged_page() {
+    assert_eq!(page_for(S::Approvals).title, "Approvals");
+    assert_eq!(page_for(S::Bots).title, "Approvals");
+    assert_eq!(page_for(S::BotComputers).title, "Computers & VMs");
+    assert_eq!(page_for(S::Tts).title, "Voice & Speech");
+    assert_eq!(page_for(S::Telegram).title, "Connections");
+    assert_eq!(page_for(S::RemoteAccess).title, "Connections");
+}
+
+/// ts: links opens Appearance as a spot on the page, not a tab
+#[test]
+fn links_is_a_spot_on_appearance() {
+    assert_eq!(page_for(S::Links).id, SettingsPageId::Appearance);
+    assert_eq!(page_for(S::Links).tabs, [S::Appearance]);
+    assert_eq!(resolve_settings_section(Some(S::Links), &LINUX), S::Links);
+}
+
+/// ts: Bot messaging is a spot on Approvals, which shows its Approvals tab
+#[test]
+fn bot_messaging_is_a_spot_on_approvals() {
+    let page = page_for(S::Bots);
+    assert_eq!(page.tabs, [S::Approvals, S::AppControls]);
+    assert!(is_settings_anchor(S::Bots));
+    assert!(!is_settings_anchor(S::Approvals));
+    assert_eq!(settings_tab_for(page.tabs, S::Bots), S::Approvals);
+    assert_eq!(settings_tab_for(page.tabs, S::AppControls), S::AppControls);
+    assert_eq!(resolve_settings_section(Some(S::Bots), &LINUX), S::Bots);
+    assert!(settings_location(S::Bots, false, 42).anchor.is_some());
+    assert_eq!(settings_location(S::Approvals, false, 42).anchor, None);
+}
+
+/// ts: Connections names its tabs for what they do
+#[test]
+fn connections_tab_labels() {
+    let labels: Vec<&str> = page_for(S::RemoteAccess).tabs.iter().map(|s| settings_tab_label(*s)).collect();
+    assert_eq!(labels, ["Control this device", "Control other devices", "Apps using Aiden", "Telegram"]);
+}
+
+/// ts: Computers & VMs follows the host
+#[test]
+fn computers_follows_host() {
+    let page = |c: &SettingsCapabilities| page_of(c, SettingsPageId::Computers);
+    assert_eq!(page(&APPLE_SILICON).unwrap().tabs, vec![S::ComputerUse, S::BotComputers]);
+    assert_eq!(page(&APPLE_SILICON).unwrap().title, "Computers & VMs");
+    assert_eq!(page(&INTEL_MAC).unwrap().tabs, vec![S::ComputerUse]);
+    assert_eq!(page(&INTEL_MAC).unwrap().title, "Computer Use");
+    assert_eq!(page(&LINUX), None);
+}
+
+/// ts: a section this host can't show opens the next tab on its page, then Providers
+#[test]
+fn unavailable_section_falls_through() {
+    assert_eq!(resolve_settings_section(Some(S::BotComputers), &INTEL_MAC), S::ComputerUse);
+    assert_eq!(resolve_settings_section(Some(S::BotComputers), &LINUX), S::Providers);
+    assert_eq!(resolve_settings_section(Some(S::ComputerUse), &LINUX), S::Providers);
+    assert_eq!(resolve_settings_section(Some(S::Simulator), &LINUX), S::Providers);
+    assert_eq!(resolve_settings_section(None, &APPLE_SILICON), S::Providers);
+    assert_eq!(resolve_settings_section(Some(S::Tts), &LINUX), S::Tts);
+}
+
+/// ts: the assistant names pages as people see them, and none this host hides
+#[test]
+fn assistant_names_pages() {
+    let pages = assistant_settings_pages(&APPLE_SILICON);
+    assert!(pages.contains(&"Approvals (Approvals, Controls in chat, Bot messaging)".to_owned()));
+    assert!(
+        pages.contains(
+            &"Connections (Control this device, Control other devices, Apps using Aiden, Telegram)".to_owned()
+        )
+    );
+    assert!(pages.contains(&"Appearance (Links)".to_owned()));
+    assert!(pages.contains(&"Memory".to_owned()));
+    assert!(assistant_settings_pages(&INTEL_MAC).contains(&"Computer Use".to_owned()));
+    assert!(!joined(&assistant_settings_pages(&LINUX)).contains("Computer"));
+}
+
+/// ts: search finds a tab by what the tab says
+#[test]
+fn search_finds_tab_by_label() {
+    let connections = SettingsPage::from(page_for(S::PeerHosts));
+    assert_eq!(first_matching_settings_section(&connections, "this device", &no_description), Some(S::RemoteAccess));
+    assert_eq!(first_matching_settings_section(&connections, "other devices", &no_description), Some(S::PeerHosts));
+}
+
+/// ts: chat links finds the Links row
+#[test]
+fn chat_links_finds_links() {
+    let page = SettingsPage::from(page_for(S::Links));
+    assert_eq!(first_matching_settings_section(&page, "chat links", &no_description), Some(S::Links));
+}
+
+/// ts: sidebar search opens the tab that matched
+#[test]
+fn sidebar_search_opens_matched_tab() {
+    use SettingsPageId as P;
+    assert_eq!(search_sidebar("read aloud", &APPLE_SILICON), [(P::VoiceSpeech, S::Tts)]);
+    assert_eq!(search_sidebar("stop asking me", &APPLE_SILICON), [(P::Approvals, S::Approvals)]);
+    assert_eq!(search_sidebar("message each other", &APPLE_SILICON), [(P::Approvals, S::Bots)]);
+    assert!(search_sidebar("chat controls", &APPLE_SILICON).iter().any(|r| r.1 == S::AppControls));
+    assert!(search_sidebar("multiple computers", &APPLE_SILICON).iter().any(|r| r.1 == S::PeerHosts));
+}
+
+/// ts: sidebar search on a page title's word prefers the tab that names it
+#[test]
+fn sidebar_search_prefers_named_tab() {
+    use SettingsPageId as P;
+    assert!(search_sidebar("approvals", &APPLE_SILICON).iter().any(|r| r.1 == S::Approvals));
+    assert_eq!(search_sidebar("voice & speech", &APPLE_SILICON), [(P::VoiceSpeech, S::Voice)]);
+    assert_eq!(search_sidebar("connections telegram", &APPLE_SILICON), [(P::Connections, S::Telegram)]);
+}
+
+/// ts: sidebar search opens the links row from Appearance
+#[test]
+fn sidebar_search_opens_links_row() {
+    assert!(search_sidebar("open links", &APPLE_SILICON).contains(&(SettingsPageId::Appearance, S::Links)));
+}
+
+/// ts: an empty sidebar search opens each page's first tab
+#[test]
+fn empty_sidebar_search_opens_first_tabs() {
+    let rows = search_sidebar("", &INTEL_MAC);
+    assert_eq!(rows.len(), available_settings_pages(&INTEL_MAC).len());
+    assert_eq!(rows.iter().find(|r| r.0 == SettingsPageId::Connections).unwrap().1, S::RemoteAccess);
+    assert_eq!(rows.iter().find(|r| r.0 == SettingsPageId::Appearance).unwrap().1, S::Appearance);
+}
+
+/// ts: sidebar search can't open a hidden tab
+#[test]
+fn sidebar_search_cant_open_hidden_tab() {
+    assert!(search_sidebar("lume", &INTEL_MAC).is_empty());
+}
+
+/// ts: sleep words find the keep-awake row on Scheduled tasks
+#[test]
+fn sleep_words_find_scheduled_tasks() {
+    for term in ["awake", "sleep", "caffeinate", "keep awake"] {
+        assert_eq!(
+            search_sidebar(term, &APPLE_SILICON),
+            [(SettingsPageId::ScheduledTasks, S::ScheduledTasks)],
+            "{term}"
+        );
+    }
+}
+
+/// ts: Bots → Bubbles is its own page under Autonomy & Devices, found by bubble words, and only where Bots run
+#[test]
+fn bot_bubbles_page() {
+    let page = page_of(&LINUX, SettingsPageId::BotBubbles).unwrap();
+    assert_eq!(page.title, "Bots");
+    assert_eq!(page.group, SettingsGroup::AutonomyDevices);
+    assert_eq!(page.tabs, vec![S::BotBubbles]);
+    for term in ["bubbles", "chat heads", "float over apps"] {
+        assert_eq!(search_sidebar(term, &LINUX), [(SettingsPageId::BotBubbles, S::BotBubbles)], "{term}");
+    }
+    assert_eq!(parse_settings_section("botBubbles"), Some(S::BotBubbles));
+    let no_bots = SettingsCapabilities { bots: Some(false), ..LINUX };
+    assert!(page_of(&no_bots, SettingsPageId::BotBubbles).is_none());
+    assert_eq!(resolve_settings_section(Some(S::BotBubbles), &no_bots), S::Providers);
+}

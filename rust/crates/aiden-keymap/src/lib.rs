@@ -1,0 +1,31 @@
+//! The 69 command ids, chords, overrides v1, conflicts, the menu model and dispatch.
+//!
+//! Tier 3 headless crate (docs/plans/rust-rune-port-plan.md, section 2.2). A port of
+//! `renderer/shared/keybindings.ts`, `main/services/application-menu-core.ts`,
+//! `renderer/lib/command-system-core.ts` and `renderer/lib/sidebar-chat-shortcuts.ts`.
+//! The keyboard platform is always an input (D21).
+
+#![forbid(unsafe_code)]
+
+pub mod accelerator;
+pub mod chat_shortcuts;
+pub mod command;
+pub mod commands;
+pub mod dispatch;
+pub mod menu;
+pub mod overrides;
+pub mod studio;
+pub mod surface;
+
+pub use accelerator::{
+    KeyboardEventLike, KeyboardPlatform, NavigatorLike, accelerator_from_keyboard_event,
+    aria_key_shortcut_for_platform, detected_keyboard_platform, electron_accelerator_for_platform, matches_accelerator,
+    normalize_accelerator, pretty_accelerator_for_platform,
+};
+pub use command::{
+    CommandCapability, CommandCategory, CommandDefinition, CommandScope, FocusArea, command, is_command_id,
+};
+pub use commands::{COMMAND_IDS, COMMANDS, CommandId};
+pub use overrides::*;
+pub use studio::{StudioFeature, is_studio_path, studio_feature_for_path};
+pub use surface::{CommandSurface, V0_1_COMMANDS};

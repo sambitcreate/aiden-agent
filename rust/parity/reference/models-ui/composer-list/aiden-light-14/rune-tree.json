@@ -1,0 +1,202 @@
+[
+  {
+    "role": "dialog",
+    "name": "Choose agent"
+  },
+  {
+    "role": "button",
+    "name": "Back to slider"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Other models"
+  },
+  {
+    "role": "region"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "combobox",
+    "name": "Filter chat models",
+    "focused": true
+  },
+  {
+    "role": "listbox",
+    "name": "Chat model"
+  },
+  {
+    "role": "option",
+    "name": "Fast Model"
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "text",
+    "name": "Fast Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "option",
+    "name": "Mid Model",
+    "states": [
+      "selected"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "text",
+    "name": "Mid Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "option",
+    "name": "Smart Model"
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "text",
+    "name": "Smart Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "option",
+    "name": "Other Model"
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "text",
+    "name": "Other Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "option",
+    "name": "Qwen Coder"
+  },
+  {
+    "role": "text",
+    "name": "L"
+  },
+  {
+    "role": "text",
+    "name": "Qwen Coder"
+  },
+  {
+    "role": "text",
+    "name": "LM Studio · Local"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "option",
+    "name": "Llama Small"
+  },
+  {
+    "role": "text",
+    "name": "L"
+  },
+  {
+    "role": "text",
+    "name": "Llama Small"
+  },
+  {
+    "role": "text",
+    "name": "LM Studio · Local"
+  },
+  {
+    "role": "button"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "complementary",
+    "name": "Mid Model"
+  },
+  {
+    "role": "text",
+    "name": "A"
+  },
+  {
+    "role": "heading",
+    "name": "Mid Model"
+  },
+  {
+    "role": "text",
+    "name": "Acme Cloud · Hosted"
+  },
+  {
+    "role": "text",
+    "name": "No additional model details."
+  },
+  {
+    "role": "text",
+    "name": "mid-model"
+  }
+]

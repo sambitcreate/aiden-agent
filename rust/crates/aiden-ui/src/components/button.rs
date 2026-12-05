@@ -1,0 +1,328 @@
+//! `Button` (`ui.tsx:88-136`): three sizes, eight variants, a 16 px squircle, `:active`
+//! translateY(1px) and the optional `.96` press scale.
+
+use aiden_theme::generated::{MOTION, RADII};
+use rune::Icon;
+use rune::{El, Shadow, el, icon, text};
+
+use super::{DISABLED_OPACITY, Handler};
+use crate::focus::FocusExt;
+use crate::pal::{Pal, to_shadow};
+use crate::shape::ShapeExt;
+use crate::typo::Type;
+
+/// `variant`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Variant {
+    #[default]
+    Filled,
+    Muted,
+    Transparent,
+    Glass,
+    Toolbar,
+    Bar,
+    Accent,
+    /// `glassAccent`: drawn exactly like `accent` (`ui.tsx`).
+    GlassAccent,
+    Destructive,
+}
+
+/// `size`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Size {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl Size {
+    /// `(min height / icon-only side, horizontal padding, gap, icon size)`.
+    pub const fn metrics(self) -> (f32, f32, f32, f32) {
+        match self {
+            Size::Small => (28.0, 12.0, 6.0, 16.0),
+            Size::Medium => (32.0, 16.0, 6.0, 18.0),
+            Size::Large => (36.0, 20.0, 8.0, 20.0),
+        }
+    }
+}
+
+/// One variant's fills: rest, hover, active, focus-visible, ink, and whether it carries the
+/// control elevation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VariantLook {
+    pub rest: rune::Color,
+    pub hover: rune::Color,
+    pub active: rune::Color,
+    pub focus: rune::Color,
+    pub ink: rune::Color,
+    pub elevated: bool,
+}
+
+/// The fills `ui.tsx:114-129` gives each variant.
+pub fn look(p: &Pal, variant: Variant, pressed: bool) -> VariantLook {
+    let clear = crate::pal::CLEAR;
+    let half = |c: rune::Color| c.alpha(c.a * 0.5);
+    let seventy = |c: rune::Color| c.alpha(c.a * 0.7);
+    match variant {
+        Variant::Filled => VariantLook {
+            rest: p.control,
+            hover: p.control_hover,
+            active: p.control_active,
+            focus: p.control_active,
+            ink: p.text,
+            elevated: true,
+        },
+        Variant::Muted => VariantLook {
+            rest: half(p.control),
+            hover: p.control,
+            active: p.control_hover,
+            focus: p.control,
+            ink: p.text,
+            elevated: false,
+        },
+        Variant::Transparent => VariantLook {
+            rest: clear,
+            hover: p.list_hover,
+            active: p.list_selection,
+            focus: p.list_selection,
+            ink: p.text,
+            elevated: false,
+        },
+        Variant::Glass | Variant::Toolbar => VariantLook {
+            rest: p.glass,
+            hover: seventy(p.control),
+            active: p.control_active,
+            focus: p.control_active,
+            ink: if variant == Variant::Toolbar { p.toolbar_icon } else { p.text },
+            elevated: true,
+        },
+        Variant::Bar => VariantLook {
+            rest: if pressed { p.list_selection } else { clear },
+            hover: p.list_hover,
+            active: p.list_selection,
+            focus: p.list_hover,
+            ink: if pressed { p.text } else { p.toolbar_icon },
+            elevated: false,
+        },
+        Variant::Accent | Variant::GlassAccent => VariantLook {
+            rest: p.fill_accent.rest,
+            hover: p.fill_accent.hover,
+            active: p.fill_accent.active,
+            focus: p.fill_accent.hover,
+            ink: p.fill_accent.foreground,
+            elevated: true,
+        },
+        Variant::Destructive => VariantLook {
+            rest: p.fill_danger.rest,
+            hover: p.fill_danger.hover,
+            active: p.fill_danger.active,
+            focus: p.fill_danger.hover,
+            ink: p.fill_danger.foreground,
+            elevated: true,
+        },
+    }
+}
+
+/// The control elevation as Rune shadows.
+pub fn control_shadows(p: &Pal) -> Vec<Shadow> {
+    p.elevation.control.iter().map(to_shadow).collect()
+}
+
+/// A button.
+pub struct Button<S> {
+    key: String,
+    label: String,
+    icon: Option<&'static Icon>,
+    variant: Variant,
+    size: Size,
+    icon_only: bool,
+    press_feedback: bool,
+    reduced: bool,
+    disabled: bool,
+    pressed: Option<bool>,
+    expanded: Option<bool>,
+    role: &'static str,
+    on_press: Option<Handler<S>>,
+}
+
+impl<S: 'static> Button<S> {
+    /// A medium filled button labelled `label`, keyed `key`.
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            icon: None,
+            variant: Variant::Filled,
+            size: Size::Medium,
+            icon_only: false,
+            press_feedback: false,
+            reduced: false,
+            disabled: false,
+            pressed: None,
+            expanded: None,
+            role: "button",
+            on_press: None,
+        }
+    }
+
+    pub fn variant(mut self, v: Variant) -> Self {
+        self.variant = v;
+        self
+    }
+
+    pub fn size(mut self, s: Size) -> Self {
+        self.size = s;
+        self
+    }
+
+    pub fn icon(mut self, i: &'static Icon) -> Self {
+        self.icon = Some(i);
+        self
+    }
+
+    /// Square, label becomes the accessible name only.
+    pub fn icon_only(mut self) -> Self {
+        self.icon_only = true;
+        self
+    }
+
+    /// The `.96` press scale (`button-press-feedback`); off under Reduce Motion.
+    pub fn press_feedback(mut self, reduced: bool) -> Self {
+        self.press_feedback = true;
+        self.reduced = reduced;
+        self
+    }
+
+    /// Aiden's folded Reduce Motion (`data-reduce-motion`): no 1 pt press sink and no press
+    /// scale. The app's setting is not Rune's system flag, so every button takes it.
+    pub fn reduced(mut self, reduced: bool) -> Self {
+        self.reduced = reduced;
+        self
+    }
+
+    pub fn disabled(mut self, d: bool) -> Self {
+        self.disabled = d;
+        self
+    }
+
+    /// `aria-pressed`.
+    pub fn pressed(mut self, on: bool) -> Self {
+        self.pressed = Some(on);
+        self
+    }
+
+    /// `aria-expanded`.
+    pub fn expanded(mut self, open: bool) -> Self {
+        self.expanded = Some(open);
+        self
+    }
+
+    /// Renders as a link (`asChild` around `<a>`), keeping the button chrome.
+    pub fn as_link(mut self) -> Self {
+        self.role = "link";
+        self
+    }
+
+    pub fn on_press(mut self, f: impl Fn(&mut S, &mut rune::Tx) + 'static) -> Self {
+        self.on_press = Some(Box::new(f));
+        self
+    }
+
+    /// Builds the element.
+    pub fn build(self, p: &Pal, t: &Type) -> El {
+        let (h, px, gap, icon_size) = self.size.metrics();
+        let on = self.pressed.unwrap_or(false) || self.expanded.unwrap_or(false);
+        let look = look(p, self.variant, on);
+        let mut b = el()
+            .key(self.key)
+            .role(self.role)
+            .label(self.label.clone())
+            .focusable(!self.disabled)
+            .items_center()
+            .justify_center()
+            .gap(gap)
+            .min_h(h)
+            .fill(look.rest)
+            .hover_fill(look.hover)
+            .press_fill(look.active)
+            .focus_fill(look.focus)
+            .color(look.ink)
+            .button_shape()
+            .focus_default(p);
+        if self.icon_only {
+            b = b.size(h, h);
+        } else {
+            b = b.px(px).py(2.0);
+        }
+        if look.elevated {
+            for s in control_shadows(p) {
+                b = b.box_shadow(s);
+            }
+            // `hover:shadow-control-hover`: a layer carrying the hover elevation that only the
+            // pointer's hover shows (Rune has no hover shadow of its own).
+            let mut lift = el()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .button_shape()
+                .group_opacity(0.0, 1.0)
+                .group_motion(motion_anim(self.reduced), motion_anim(self.reduced));
+            for s in p.elevation.control_hover {
+                lift = lift.box_shadow(to_shadow(s));
+            }
+            b = b.hover_group_pointer().child(lift);
+        }
+        if matches!(self.variant, Variant::Glass | Variant::Toolbar) {
+            // `.glass-surface`: `backdrop-filter: blur(12px) saturate(1.2)`.
+            b = b.backdrop_blur(GLASS_BLUR);
+        }
+        let hover_ink = (self.variant == Variant::Bar).then_some(p.text);
+        if hover_ink.is_some() && !look.elevated {
+            b = b.hover_group_pointer();
+        }
+        if !self.reduced {
+            b = b.press_offset(0.0, MOTION.press_distance);
+            if self.press_feedback {
+                b = b.press_scale(MOTION.popup_scale);
+            }
+        }
+        if let Some(on) = self.pressed {
+            b = b.checked(on);
+        }
+        if let Some(open) = self.expanded {
+            b = b.expanded(open);
+        }
+        let ink = |e: El| match hover_ink {
+            // `bar`: `hover:text-primary`.
+            Some(c) => e.group_color(c),
+            None => e,
+        };
+        if let Some(i) = self.icon {
+            b = b.child(ink(icon(i, icon_size).color(look.ink)));
+        }
+        if !self.icon_only {
+            b = b.child(ink(text(self.label).font(t.button).color(look.ink).nowrap()));
+        }
+        if self.disabled {
+            b = b.opacity(DISABLED_OPACITY).disabled(true);
+        } else if let Some(f) = self.on_press {
+            b = b.on_press_tx(move |s: &mut S, tx| f(s, tx));
+        }
+        b
+    }
+}
+
+/// `.glass-surface`'s backdrop blur radius.
+pub const GLASS_BLUR: f32 = 12.0;
+
+/// `duration-(--motion-duration) ease-standard`, instant under Reduce Motion.
+fn motion_anim(reduced: bool) -> rune::Anim {
+    crate::motion::Motion::new(reduced).small()
+}
+
+/// The squircle radius every button uses, icon-only or labelled (`--radius-button`).
+pub const BUTTON_RADIUS: f32 = RADII.button;
+
+/// The Rune corner radius that draws [`BUTTON_RADIUS`]'s squircle ([`crate::shape::SQUIRCLE_FIT`]).
+pub const BUTTON_CORNER: f32 = crate::shape::squircle_radius(BUTTON_RADIUS);

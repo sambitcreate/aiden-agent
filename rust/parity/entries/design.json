@@ -1,0 +1,257 @@
+[
+  {
+    "ts": "renderer/components/aiden-activity-mark.test.tsx",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/aiden_activity_mark.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "e40d399336e5d5cb8bdeac4ab72d212f01bb2af1c59513acd956795e53928ec8"
+    }
+  },
+  {
+    "ts": "renderer/components/ui-info-hint.test.tsx",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/ui_info_hint.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "0cf028d8b788966cd968bc089e1a754c157eadcaeaeb43ad25f1092bacd29731"
+    }
+  },
+  {
+    "ts": "renderer/components/ui-primitives.test.tsx",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/ui_primitives.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "22b0d9f151007049af490fb1fb315858fc7b54c3b71c5bc45efaa00034b92a4b"
+    }
+  },
+  {
+    "ts": "renderer/lib/appearance-intent.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-theme/tests/parity/appearance_intent.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "61e4f06fdfd78d8796675da16d1425fea7a9468c87fc9d5e45785c2edbe22555"
+    },
+    "excludedCases": [
+      {
+        "title": "Command-K, full Settings, and hydration share appearance intent ownership",
+        "reason": "reads command-palette.tsx, appearance-settings.tsx and use-theme.ts source text; the Rust owner is one AppearanceIntent type, so there is no second call site to grep",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/lib/button-appearance-contract.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/button_appearance_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "150837a4c2c80e11c1a7e7a55bd3ee8617cff944cec7708d71e9ca247c8a9a00"
+    },
+    "excludedCases": [
+      {
+        "title": "design guidance and interactive specimen document reusable button and composer geometry",
+        "reason": "checks docs/design-guide.md and the HTML specimen for CSS token names; documentation text, not app behaviour",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/lib/dialog-motion-contract.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/dialog_motion_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "f221a93def6236cda06556413292341fd8f19e526fcdf50f05ac01b51b8d7c72"
+    },
+    "excludedCases": [
+      {
+        "title": "provider editor focus targets are path-specific, connected, and one-shot",
+        "reason": "ProviderEditorFocusTarget belongs to the provider settings editor, which ports with Settings",
+        "milestone": "v0.2"
+      }
+    ]
+  },
+  {
+    "ts": "renderer/lib/focus-return.test.tsx",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/focus_return.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "b83e5a913e1bee954256010d60558d20bd7183bf23efb7cf51fa542bfacd33a0"
+    },
+    "reason": "The pure core (aiden_ui::focus_return) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "renderer/lib/input-modality.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/input_modality.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9f91e05281ba5952547933077eaec6c1125f24e31666a3293ea4e7352d0f9796"
+    },
+    "reason": "The pure core (aiden_ui::modality) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "renderer/lib/layer-stack.test.tsx",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/layer_stack.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "4b2f601f49676139b03e8ac8fd59fd00b8c3bcab2ed31ec847e8f4dafc06f6c9"
+    }
+  },
+  {
+    "ts": "renderer/lib/reduced-motion.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/reduced_motion.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9d36e9658338cd41b60eddc66beb3e202607507983cce4d4ca02a7dba2e6ecd0"
+    }
+  },
+  {
+    "ts": "renderer/lib/scrollbar-gutter-contract.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/scrollbar_gutter_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "e2e3aed6172fc95dc7263ebcc2141c686cc1d54838b67f695d2471a7e23792b7"
+    }
+  },
+  {
+    "ts": "renderer/lib/text-entry-focus-contract.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/text_entry_focus_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "0ed8fa4af140bcd210eefa407e8758e88f61ef45807bd85adabdcdca2d4d737f"
+    }
+  },
+  {
+    "ts": "renderer/lib/use-presence.test.tsx",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/use_presence.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "166ff9f8fed1161fc986416cc5cb3af55938367b7edeaabb2aa1ec61478b608f"
+    }
+  },
+  {
+    "ts": "renderer/shared/appearance.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-theme/tests/parity/appearance.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "f2593c2e8f59a30d92e43f01b3fb6f1c921def07af26180f51fd92490d77220c"
+    },
+    "excludedCases": [
+      {
+        "title": "the shared focus treatment separates text entry from non-text keyboard focus",
+        "reason": "greps styles.css and ui.tsx for focus selectors; the behaviour is ported in aiden-ui text_entry_focus_contract.rs",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "audited UI components retain semantic typography, radii, colors, and radio selection",
+        "reason": "greps React component sources for token class names; aiden-ui components take tokens from aiden-theme by type",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "status primitives keep semantic fills and icons without decorative edges",
+        "reason": "narrowed: the Rust test checks the status tokens only; the Badge, Callout and RadioGroupItem fills and the absence of borders, rings and outlines are not asserted by any Rune test yet",
+        "milestone": "v0.1"
+      }
+    ],
+    "reason": "Some view cases are narrowed to arithmetic or token checks and are excluded until they run against the real Rune views: status primitives keep semantic fills and icons without decorative edges"
+  }
+]

@@ -1,0 +1,78 @@
+[
+  {
+    "role": "alert",
+    "name": "Spending limit reached"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Ada reached its $20.00 spending limit this month."
+  },
+  {
+    "role": "text",
+    "name": "It has spent $20.40. Allow $20.00 more to keep going, or change the limit in Settings."
+  },
+  {
+    "role": "button",
+    "name": "Change limits"
+  },
+  {
+    "role": "text",
+    "name": "Change limits"
+  },
+  {
+    "role": "button",
+    "name": "Allow $20.00 more"
+  },
+  {
+    "role": "text",
+    "name": "Allow $20.00 more"
+  },
+  {
+    "role": "region",
+    "name": "Approval needed"
+  },
+  {
+    "role": "text",
+    "name": "Approval card"
+  },
+  {
+    "role": "textbox",
+    "name": "Message"
+  },
+  {
+    "role": "button",
+    "name": "Attach files or images"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Thinking"
+  },
+  {
+    "role": "text",
+    "name": "Medium"
+  },
+  {
+    "role": "button",
+    "name": "Choose model"
+  },
+  {
+    "role": "text",
+    "name": "GPT-5"
+  },
+  {
+    "role": "button",
+    "name": "Send message",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  }
+]

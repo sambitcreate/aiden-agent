@@ -1,0 +1,32 @@
+{
+  "case": {
+    "x": 0,
+    "y": 0,
+    "width": 560,
+    "height": 96
+  },
+  "case-title": {
+    "x": 16,
+    "y": 16,
+    "width": 528,
+    "height": 20
+  },
+  "filter": {
+    "x": 16,
+    "y": 48,
+    "width": 208.765625,
+    "height": 32
+  },
+  "filter-active": {
+    "x": 63.796875,
+    "y": 50,
+    "width": 73.625,
+    "height": 28
+  },
+  "sections-general": {
+    "x": 346.71875,
+    "y": 50,
+    "width": 86.4375,
+    "height": 28
+  }
+}

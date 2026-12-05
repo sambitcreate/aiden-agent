@@ -1,0 +1,99 @@
+[
+  {
+    "role": "text",
+    "name": "Text ladder, colors, metadata, keys, separator, icon"
+  },
+  {
+    "role": "text",
+    "name": "heading1"
+  },
+  {
+    "role": "text",
+    "name": "heading2"
+  },
+  {
+    "role": "text",
+    "name": "large-strong"
+  },
+  {
+    "role": "text",
+    "name": "strong"
+  },
+  {
+    "role": "text",
+    "name": "regular"
+  },
+  {
+    "role": "text",
+    "name": "small"
+  },
+  {
+    "role": "text",
+    "name": "small-strong"
+  },
+  {
+    "role": "text",
+    "name": "mini"
+  },
+  {
+    "role": "text",
+    "name": "primary"
+  },
+  {
+    "role": "text",
+    "name": "secondary"
+  },
+  {
+    "role": "text",
+    "name": "tertiary"
+  },
+  {
+    "role": "text",
+    "name": "quaternary"
+  },
+  {
+    "role": "text",
+    "name": "red"
+  },
+  {
+    "role": "text",
+    "name": "status-red"
+  },
+  {
+    "role": "text",
+    "name": "accent-text"
+  },
+  {
+    "role": "text",
+    "name": "match"
+  },
+  {
+    "role": "text",
+    "name": "Edited 2 minutes ago"
+  },
+  {
+    "role": "separator"
+  },
+  {
+    "role": "code",
+    "name": "⌘"
+  },
+  {
+    "role": "text",
+    "name": "⌘"
+  },
+  {
+    "role": "code",
+    "name": "K"
+  },
+  {
+    "role": "text",
+    "name": "K"
+  },
+  {
+    "role": "separator"
+  },
+  {
+    "role": "icon"
+  }
+]

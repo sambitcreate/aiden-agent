@@ -1,0 +1,119 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Segmented, Tabs",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "radiogroup",
+      "name": "Filter",
+      "states": [],
+      "children": [
+        {
+          "role": "radio",
+          "name": "All",
+          "states": [
+            "checked"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "All",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "radio",
+          "name": "Active",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Active",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "radio",
+          "name": "Paused",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Paused",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "radiogroup",
+      "name": "Disabled filter",
+      "states": [],
+      "children": [
+        {
+          "role": "radio",
+          "name": "Disabled",
+          "states": [
+            "checked",
+            "disabled"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Disabled",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "tablist",
+      "name": "Sections",
+      "states": [],
+      "children": [
+        {
+          "role": "tab",
+          "name": "General",
+          "states": [
+            "selected"
+          ],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "General",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "tab",
+          "name": "Advanced",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Advanced",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

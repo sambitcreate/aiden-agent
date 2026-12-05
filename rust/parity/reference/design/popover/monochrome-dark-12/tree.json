@@ -1,0 +1,26 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Popover",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Open popover",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Open popover",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

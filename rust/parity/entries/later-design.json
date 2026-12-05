@@ -1,0 +1,74 @@
+[
+  {
+    "ts": "main/services/aiden-ui-draft.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/aiden-ui-tool.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/assistant-motion-contract.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-3d/device-motion.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/pill-appearance.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/scroll-into-view.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/generative-ui-theme.test.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "scripts/check-aiden-rules.test.mjs",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "policy",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-styles.spec.ts",
+    "area": "design",
+    "spec": "docs/plans/rust-rune-port/design.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  }
+]

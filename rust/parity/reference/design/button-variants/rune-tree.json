@@ -1,0 +1,339 @@
+[
+  {
+    "role": "text",
+    "name": "Variants: rest, disabled, loading"
+  },
+  {
+    "role": "text",
+    "name": "filled"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Save",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Saving…",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Saving…"
+  },
+  {
+    "role": "text",
+    "name": "muted"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Save",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Saving…",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Saving…"
+  },
+  {
+    "role": "text",
+    "name": "transparent"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Save",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Saving…",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Saving…"
+  },
+  {
+    "role": "text",
+    "name": "glass"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Save",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Saving…",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Saving…"
+  },
+  {
+    "role": "text",
+    "name": "toolbar"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Save",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Saving…",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Saving…"
+  },
+  {
+    "role": "text",
+    "name": "bar"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Save",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Saving…",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Saving…"
+  },
+  {
+    "role": "text",
+    "name": "glassAccent"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Save",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Saving…",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Saving…"
+  },
+  {
+    "role": "text",
+    "name": "accent"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Save",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Saving…",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Saving…"
+  },
+  {
+    "role": "text",
+    "name": "destructive"
+  },
+  {
+    "role": "button",
+    "name": "Save"
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Save",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save"
+  },
+  {
+    "role": "button",
+    "name": "Saving…",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Saving…"
+  }
+]

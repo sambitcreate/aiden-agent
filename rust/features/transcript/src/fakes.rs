@@ -1,0 +1,196 @@
+//! A fake host for tests, stories and goldens: a snapshot, the transcript's view state, a fake
+//! clock, and a record of everything the transcript asked for.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use aiden_markdown::{MarkdownTheme, SvgDrawing};
+use aiden_protocol::{Attachment, ChatMessage};
+use aiden_shared::provider_failure::ProviderFailureAction;
+use aiden_theme::Scheme;
+use aiden_transcript_core::effects::TranscriptEffect;
+use rune::Tx;
+
+use crate::host::{
+    AttachmentImage, TranscriptActions, TranscriptClock, TranscriptHost, TranscriptSnapshot, TranscriptSource,
+};
+use crate::ui::TranscriptUi;
+
+/// An opaque white image `width`×`height` (decoded synchronously).
+pub fn solid_image(width: u32, height: u32) -> rune::Image {
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    cache.rgba(width, height, vec![255u8; (width * height * 4) as usize])
+}
+
+/// A host with no app behind it.
+#[derive(Default)]
+pub struct FakeHost {
+    pub snapshot: TranscriptSnapshot,
+    pub ui: TranscriptUi,
+    /// Host ms.
+    pub now: f64,
+    pub reduced: bool,
+    pub dark: bool,
+    pub hidden: bool,
+    pub effects: Vec<TranscriptEffect>,
+    pub failure_actions: Vec<(String, ProviderFailureAction)>,
+    pub switched: usize,
+    pub retried: usize,
+    /// Decoded attachment images by id (absent: still decoding).
+    pub images: BTreeMap<String, Option<rune::Image>>,
+    /// SVG sources the drawer cannot draw.
+    pub undrawable: Vec<String>,
+}
+
+impl FakeHost {
+    /// A chat with `messages`.
+    pub fn new(chat_id: &str, messages: Vec<ChatMessage>) -> Self {
+        let snapshot = TranscriptSnapshot { chat_id: chat_id.to_owned(), messages, ..TranscriptSnapshot::default() };
+        Self { snapshot, ..Self::default() }
+    }
+
+    /// Messages from their wire JSON (camelCase, as the chat store saves them).
+    ///
+    /// # Panics
+    /// When `value` is not an array of messages; fakes are for tests.
+    pub fn messages(value: serde_json::Value) -> Vec<ChatMessage> {
+        #[allow(clippy::expect_used, reason = "test fixture input")]
+        serde_json::from_value(value).expect("messages")
+    }
+
+    /// The effects asked for so far, taken.
+    pub fn take_effects(&mut self) -> Vec<TranscriptEffect> {
+        std::mem::take(&mut self.effects)
+    }
+}
+
+impl TranscriptSource for FakeHost {
+    fn transcript(&self) -> &TranscriptSnapshot {
+        &self.snapshot
+    }
+}
+
+impl TranscriptActions for FakeHost {
+    fn transcript_effect(&mut self, effect: TranscriptEffect, _tx: &mut Tx) {
+        self.effects.push(effect);
+    }
+    fn provider_failure_action(&mut self, message_id: &str, action: ProviderFailureAction, _tx: &mut Tx) {
+        self.failure_actions.push((message_id.to_owned(), action));
+    }
+    fn switch_model(&mut self, _tx: &mut Tx) {
+        self.switched += 1;
+    }
+    fn retry_usage_limit(&mut self, _tx: &mut Tx) {
+        self.retried += 1;
+    }
+}
+
+impl TranscriptClock for FakeHost {
+    fn now_ms(&self) -> f64 {
+        self.now
+    }
+}
+
+impl TranscriptHost for FakeHost {
+    fn transcript_ui(&self) -> &TranscriptUi {
+        &self.ui
+    }
+    fn transcript_ui_mut(&mut self) -> &mut TranscriptUi {
+        &mut self.ui
+    }
+    fn reduced_motion(&self) -> bool {
+        self.reduced
+    }
+    fn markdown_theme(&self) -> MarkdownTheme {
+        let mut theme = MarkdownTheme::fallback(if self.dark { Scheme::Dark } else { Scheme::Light });
+        theme.reduced_motion = self.reduced;
+        theme
+    }
+    fn svg_drawer(&self) -> Rc<dyn Fn(&str) -> SvgDrawing> {
+        let undrawable = self.undrawable.clone();
+        Rc::new(move |svg: &str| {
+            if undrawable.iter().any(|u| svg.contains(u.as_str())) {
+                SvgDrawing::Failed
+            } else {
+                SvgDrawing::Ready(solid_image(1, 1))
+            }
+        })
+    }
+    fn attachment_image(&self, attachment: &Attachment) -> AttachmentImage {
+        match self.images.get(&attachment.id) {
+            Some(Some(image)) => AttachmentImage::Ready(image.clone()),
+            Some(None) => AttachmentImage::Failed,
+            None => AttachmentImage::Pending,
+        }
+    }
+    fn window_hidden(&self) -> bool {
+        self.hidden
+    }
+}
+
+/// Implements the transcript host traits for a test state by delegating to its [`FakeHost`]
+/// field, so a test can mount one component with props of its own.
+#[macro_export]
+macro_rules! delegate_transcript_host {
+    ($ty:ty, $field:ident) => {
+        impl $crate::host::TranscriptSource for $ty {
+            fn transcript(&self) -> &$crate::host::TranscriptSnapshot {
+                $crate::host::TranscriptSource::transcript(&self.$field)
+            }
+        }
+        impl $crate::host::TranscriptActions for $ty {
+            fn transcript_effect(
+                &mut self,
+                effect: aiden_transcript_core::effects::TranscriptEffect,
+                tx: &mut rune::Tx,
+            ) {
+                $crate::host::TranscriptActions::transcript_effect(&mut self.$field, effect, tx)
+            }
+            fn provider_failure_action(
+                &mut self,
+                message_id: &str,
+                action: aiden_shared::provider_failure::ProviderFailureAction,
+                tx: &mut rune::Tx,
+            ) {
+                $crate::host::TranscriptActions::provider_failure_action(&mut self.$field, message_id, action, tx)
+            }
+            fn switch_model(&mut self, tx: &mut rune::Tx) {
+                $crate::host::TranscriptActions::switch_model(&mut self.$field, tx)
+            }
+            fn retry_usage_limit(&mut self, tx: &mut rune::Tx) {
+                $crate::host::TranscriptActions::retry_usage_limit(&mut self.$field, tx)
+            }
+        }
+        impl $crate::host::TranscriptClock for $ty {
+            fn now_ms(&self) -> f64 {
+                $crate::host::TranscriptClock::now_ms(&self.$field)
+            }
+        }
+        impl $crate::host::TranscriptHost for $ty {
+            fn transcript_ui(&self) -> &$crate::ui::TranscriptUi {
+                $crate::host::TranscriptHost::transcript_ui(&self.$field)
+            }
+            fn transcript_ui_mut(&mut self) -> &mut $crate::ui::TranscriptUi {
+                $crate::host::TranscriptHost::transcript_ui_mut(&mut self.$field)
+            }
+            fn reduced_motion(&self) -> bool {
+                $crate::host::TranscriptHost::reduced_motion(&self.$field)
+            }
+            fn markdown_theme(&self) -> aiden_markdown::MarkdownTheme {
+                $crate::host::TranscriptHost::markdown_theme(&self.$field)
+            }
+            fn approval_slot(&self) -> Option<rune::El> {
+                $crate::host::TranscriptHost::approval_slot(&self.$field)
+            }
+            fn svg_drawer(&self) -> std::rc::Rc<dyn Fn(&str) -> aiden_markdown::SvgDrawing> {
+                $crate::host::TranscriptHost::svg_drawer(&self.$field)
+            }
+            fn attachment_image(&self, attachment: &aiden_protocol::Attachment) -> $crate::host::AttachmentImage {
+                $crate::host::TranscriptHost::attachment_image(&self.$field, attachment)
+            }
+            fn window_hidden(&self) -> bool {
+                $crate::host::TranscriptHost::window_hidden(&self.$field)
+            }
+        }
+    };
+}

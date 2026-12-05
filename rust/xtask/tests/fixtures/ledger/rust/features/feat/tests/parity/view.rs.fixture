@@ -1,0 +1,5 @@
+//! port-of: renderer/view.test.tsx
+
+/// ts: shows the view
+#[test]
+fn shows_the_view() {}

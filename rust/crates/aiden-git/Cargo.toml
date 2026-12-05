@@ -1,0 +1,23 @@
+[package]
+name = "aiden-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Hardened git runner, porcelain v2 parsers, `info` and generation git context (read-only)."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+icu_collator.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

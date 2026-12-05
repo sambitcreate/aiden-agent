@@ -1,0 +1,634 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/transcript-core/copy.mjs",
+    "tsCommit": "bdb4b26c6",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures transcript-core`."
+  },
+  "placeholder": {
+    "newChat": [
+      "Let’s build…",
+      "Let’s work on…",
+      "My next idea is…",
+      "Help me create…",
+      "I want to explore…",
+      "Can you help me…",
+      "Let’s figure out…",
+      "I’m ready to make…",
+      "I want to improve…",
+      "Let’s get started with…"
+    ],
+    "followUp": "Follow up",
+    "deniedApproval": "Tell Aiden what to do instead",
+    "unavailable": "Choose a chat model to start",
+    "backgroundResponseReadiness": "Response continues in the background…",
+    "backgroundResponse": "Waiting for the response…",
+    "readiness": "Can’t send yet",
+    "pending": "One moment…"
+  },
+  "composerImageUnavailable": "The chat composer is not available. Return to this chat's composer, then try again.",
+  "queueErrors": {
+    "empty": "Add a message or an attachment before saving.",
+    "textTooLarge": "Message text exceeds the 1 MB limit.",
+    "tooManyMessages": "The queue is full. Send or remove a message first."
+  },
+  "runInput": {
+    "steerRejection": [
+      {
+        "reason": "run_not_active",
+        "text": "The current response has ended. Send your message normally."
+      },
+      {
+        "reason": "cancelled",
+        "text": "Aiden is stopping this response, so it can't take guidance."
+      },
+      {
+        "reason": "capacity",
+        "text": "This response already has the maximum pending guidance. Queue it instead."
+      },
+      {
+        "reason": "invalid",
+        "text": "Steer accepts plain text only."
+      },
+      {
+        "reason": null,
+        "text": "The current response has ended. Send your message normally."
+      }
+    ],
+    "committedNotice": [
+      {
+        "reason": "run_not_active",
+        "text": "Saved to the chat — the run ended before it could use it"
+      },
+      {
+        "reason": "cancelled",
+        "text": "Saved to the chat — the run was cancelled before it could use it"
+      },
+      {
+        "reason": "capacity",
+        "text": "Saved to the chat — the run queue was full"
+      },
+      {
+        "reason": "invalid",
+        "text": "Saved to the chat — it wasn't sent to the run"
+      },
+      {
+        "reason": null,
+        "text": "Saved to the chat — the run ended before it could use it"
+      }
+    ],
+    "lateSteerQueued": {
+      "paused": "The response ended before it could take the guidance. The message stays queued; resume the queue to send it.",
+      "running": "The response ended before it could take the guidance. It will send as your next message."
+    }
+  },
+  "askUser": {
+    "prompt": {
+      "version": 1,
+      "promptId": "q-1",
+      "streamId": "s-1",
+      "toolCallId": "call-1",
+      "questions": [
+        {
+          "question": "Which database should the service use?",
+          "header": "Database",
+          "multiSelect": false,
+          "options": [
+            {
+              "label": "Postgres (Recommended)",
+              "description": "Relational and familiar."
+            },
+            {
+              "label": "SQLite",
+              "description": "One file, no server."
+            }
+          ]
+        },
+        {
+          "question": "Which platforms ship first?",
+          "header": "Platforms",
+          "multiSelect": true,
+          "options": [
+            {
+              "label": "macOS",
+              "description": "Desktop."
+            },
+            {
+              "label": "Linux",
+              "description": "Servers."
+            },
+            {
+              "label": "Windows",
+              "description": "Desktop."
+            }
+          ]
+        }
+      ]
+    },
+    "cases": [
+      {
+        "name": "none",
+        "response": {
+          "version": 1,
+          "promptId": "q-1",
+          "cancelled": false,
+          "answers": []
+        },
+        "summary": "Database: Skipped\nPlatforms: Skipped",
+        "formatted": "1. Which database should the service use?\nAnswer: Skipped\n\n2. Which platforms ship first?\nAnswer: Skipped",
+        "lateFollowUp": null
+      },
+      {
+        "name": "none-cancelled",
+        "response": {
+          "version": 1,
+          "promptId": "q-1",
+          "cancelled": true,
+          "answers": []
+        },
+        "summary": "Skipped",
+        "formatted": "1. Which database should the service use?\nAnswer: Skipped\n\n2. Which platforms ship first?\nAnswer: Skipped",
+        "lateFollowUp": null
+      },
+      {
+        "name": "option",
+        "response": {
+          "version": 1,
+          "promptId": "q-1",
+          "cancelled": false,
+          "answers": [
+            {
+              "questionIndex": 0,
+              "kind": "option",
+              "answer": "Postgres (Recommended)"
+            }
+          ]
+        },
+        "summary": "Database: Postgres\nPlatforms: Skipped",
+        "formatted": "1. Which database should the service use?\nAnswer: Postgres (Recommended)\n\n2. Which platforms ship first?\nAnswer: Skipped",
+        "lateFollowUp": "Answering your earlier question, which expired before I replied:\n\n1. Which database should the service use?\nAnswer: Postgres\n\n2. Which platforms ship first?\nAnswer: Skipped"
+      },
+      {
+        "name": "all",
+        "response": {
+          "version": 1,
+          "promptId": "q-1",
+          "cancelled": false,
+          "answers": [
+            {
+              "questionIndex": 0,
+              "kind": "custom",
+              "answer": "Use DuckDB for analytics."
+            },
+            {
+              "questionIndex": 1,
+              "kind": "multi",
+              "selected": [
+                "macOS",
+                "Linux"
+              ]
+            }
+          ]
+        },
+        "summary": "Database: Use DuckDB for analytics.\nPlatforms: macOS, Linux",
+        "formatted": "1. Which database should the service use?\nAnswer: Use DuckDB for analytics.\n\n2. Which platforms ship first?\nAnswer: macOS, Linux",
+        "lateFollowUp": "Answering your earlier question, which expired before I replied:\n\n1. Which database should the service use?\nAnswer: Use DuckDB for analytics.\n\n2. Which platforms ship first?\nAnswer: macOS, Linux"
+      }
+    ]
+  },
+  "slashCommands": [
+    {
+      "name": "new",
+      "aliases": [],
+      "title": "New chat",
+      "description": "Start a new chat in this workspace.",
+      "keywords": [
+        "conversation",
+        "compose"
+      ]
+    },
+    {
+      "name": "model",
+      "aliases": [
+        "models"
+      ],
+      "title": "Choose model",
+      "description": "Open the current model selector.",
+      "keywords": [
+        "provider",
+        "llm"
+      ]
+    },
+    {
+      "name": "settings",
+      "aliases": [],
+      "title": "Open Settings",
+      "description": "Open Aiden settings.",
+      "keywords": [
+        "preferences",
+        "configure"
+      ]
+    },
+    {
+      "name": "hotkeys",
+      "aliases": [
+        "shortcuts"
+      ],
+      "title": "Keyboard shortcuts",
+      "description": "Review and customize keyboard shortcuts.",
+      "keywords": [
+        "keys",
+        "bindings"
+      ]
+    },
+    {
+      "name": "name",
+      "aliases": [
+        "rename"
+      ],
+      "title": "Rename chat",
+      "description": "Rename the current chat.",
+      "keywords": [
+        "title"
+      ]
+    },
+    {
+      "name": "copy",
+      "aliases": [],
+      "title": "Copy latest response",
+      "description": "Copy the latest assistant response.",
+      "keywords": [
+        "clipboard",
+        "answer"
+      ]
+    },
+    {
+      "name": "fork",
+      "aliases": [],
+      "title": "Fork from a turn",
+      "description": "Start a new chat from a completed turn.",
+      "keywords": [
+        "branch",
+        "conversation",
+        "copy"
+      ]
+    },
+    {
+      "name": "clone",
+      "aliases": [],
+      "title": "Clone chat",
+      "description": "Copy this visible conversation into a new chat.",
+      "keywords": [
+        "duplicate",
+        "conversation"
+      ]
+    },
+    {
+      "name": "export",
+      "aliases": [],
+      "title": "Export chat",
+      "description": "Save a versioned Aiden chat file.",
+      "keywords": [
+        "download",
+        "json",
+        "backup"
+      ]
+    },
+    {
+      "name": "delete",
+      "aliases": [],
+      "title": "Delete chat",
+      "description": "Delete this chat after you confirm.",
+      "keywords": [
+        "remove",
+        "trash",
+        "conversation"
+      ]
+    },
+    {
+      "name": "compact",
+      "aliases": [],
+      "title": "Compact chat",
+      "description": "Compact this chat using the engine selected in Settings.",
+      "keywords": [
+        "context",
+        "summary",
+        "tokens"
+      ]
+    },
+    {
+      "name": "compact-LLM",
+      "aliases": [],
+      "title": "Compact with LLM",
+      "description": "Use your chat model to summarize context once. Takes time and uses model tokens.",
+      "keywords": [
+        "context",
+        "summary",
+        "tokens"
+      ]
+    },
+    {
+      "name": "compact-VCC",
+      "aliases": [],
+      "title": "Compact with VCC",
+      "description": "Try experimental local pi-vcc compaction once. No summarization call.",
+      "keywords": [
+        "context",
+        "summary",
+        "tokens"
+      ]
+    },
+    {
+      "name": "session",
+      "aliases": [
+        "details"
+      ],
+      "title": "Session details",
+      "description": "Review stored details for this Aiden chat.",
+      "keywords": [
+        "info",
+        "metadata",
+        "summary"
+      ]
+    },
+    {
+      "name": "resume",
+      "aliases": [
+        "chats"
+      ],
+      "title": "Search chats",
+      "description": "Open chat search and history.",
+      "keywords": [
+        "history",
+        "conversation"
+      ]
+    },
+    {
+      "name": "login",
+      "aliases": [],
+      "title": "Connect a provider",
+      "description": "Open provider connections.",
+      "keywords": [
+        "sign in",
+        "account",
+        "oauth"
+      ]
+    },
+    {
+      "name": "logout",
+      "aliases": [
+        "signout"
+      ],
+      "title": "Sign out of a provider",
+      "description": "Choose an authenticated provider to disconnect.",
+      "keywords": [
+        "account",
+        "disconnect",
+        "oauth"
+      ]
+    },
+    {
+      "name": "providers",
+      "aliases": [],
+      "title": "Manage providers",
+      "description": "Review providers and model catalogs.",
+      "keywords": [
+        "connections",
+        "models"
+      ]
+    },
+    {
+      "name": "assistant",
+      "aliases": [],
+      "title": "Open Aiden",
+      "description": "Open the Aiden assistant dock.",
+      "keywords": [
+        "companion",
+        "dock"
+      ]
+    },
+    {
+      "name": "terminal",
+      "aliases": [],
+      "title": "Toggle terminal",
+      "description": "Show or hide the workspace terminal.",
+      "keywords": [
+        "shell",
+        "console"
+      ]
+    },
+    {
+      "name": "environment",
+      "aliases": [],
+      "title": "Toggle Environment",
+      "description": "Show or hide Review, Subagents, and Files.",
+      "keywords": [
+        "review",
+        "subagents",
+        "files",
+        "git"
+      ]
+    },
+    {
+      "name": "quick-view",
+      "aliases": [],
+      "title": "Toggle Quick View",
+      "description": "Show or hide the compact workspace summary.",
+      "keywords": [
+        "summary",
+        "preview",
+        "status",
+        "git"
+      ]
+    },
+    {
+      "name": "review",
+      "aliases": [
+        "code-review"
+      ],
+      "title": "Open code review",
+      "description": "Open the workspace Review destination.",
+      "keywords": [
+        "diff",
+        "changes",
+        "git"
+      ]
+    },
+    {
+      "name": "sidebar",
+      "aliases": [],
+      "title": "Toggle sidebar",
+      "description": "Show or hide chat navigation.",
+      "keywords": [
+        "navigation",
+        "chats"
+      ]
+    },
+    {
+      "name": "editor",
+      "aliases": [],
+      "title": "Open in editor",
+      "description": "Open this workspace in the preferred editor.",
+      "keywords": [
+        "vscode",
+        "cursor",
+        "folder"
+      ]
+    },
+    {
+      "name": "worktree",
+      "aliases": [],
+      "title": "New isolated worktree",
+      "description": "Create an Aiden-managed Git worktree and workspace.",
+      "keywords": [
+        "git",
+        "branch",
+        "workspace",
+        "isolated"
+      ]
+    },
+    {
+      "name": "access",
+      "aliases": [
+        "permissions"
+      ],
+      "title": "Approvals",
+      "description": "Review how this workspace's chats ask before acting.",
+      "keywords": [
+        "approvals",
+        "auto",
+        "ask",
+        "never ask",
+        "chat only",
+        "access"
+      ]
+    },
+    {
+      "name": "connectors",
+      "aliases": [
+        "mcp"
+      ],
+      "title": "Connectors",
+      "description": "Connect apps and tool servers, and check their status.",
+      "keywords": [
+        "tools",
+        "apps",
+        "servers",
+        "mcp",
+        "integrations"
+      ]
+    },
+    {
+      "name": "skills",
+      "aliases": [],
+      "title": "Manage skills",
+      "description": "Open configured and discovered skills.",
+      "keywords": [
+        "instructions",
+        "workflows"
+      ]
+    },
+    {
+      "name": "theme",
+      "aliases": [
+        "appearance"
+      ],
+      "title": "Change appearance",
+      "description": "Open Aiden appearance choices.",
+      "keywords": [
+        "light",
+        "dark",
+        "color"
+      ]
+    },
+    {
+      "name": "btw",
+      "aliases": [
+        "side-question"
+      ],
+      "title": "Ask a side question",
+      "description": "Ask about this chat without adding a message to its history.",
+      "keywords": [
+        "aside",
+        "ephemeral",
+        "question",
+        "context"
+      ]
+    },
+    {
+      "name": "visualize",
+      "aliases": [
+        "generative-ui",
+        "generative_ui"
+      ],
+      "title": "Visualize",
+      "description": "Ask Aiden to draw an inline chart, diagram, or interactive explainer.",
+      "keywords": [
+        "chart",
+        "plotly",
+        "artifact",
+        "html",
+        "diagram"
+      ]
+    },
+    {
+      "name": "goal",
+      "aliases": [
+        "keep-going"
+      ],
+      "title": "Keep going until done",
+      "description": "Aiden keeps working in new rounds until the goal is done, up to 50. Type /goal pause, resume or clear to change it.",
+      "keywords": [
+        "goal",
+        "loop",
+        "keep going",
+        "until done",
+        "autonomous",
+        "objective"
+      ]
+    },
+    {
+      "name": "until",
+      "aliases": [
+        "done-when"
+      ],
+      "title": "Until a check passes",
+      "description": "Keep going until a check, such as your tests, passes: Aiden runs it after each answer and keeps fixing, 5 checks at most.",
+      "keywords": [
+        "test",
+        "check",
+        "loop",
+        "done when",
+        "ci"
+      ]
+    },
+    {
+      "name": "follow",
+      "aliases": [
+        "watch"
+      ],
+      "title": "Follow this pull request",
+      "description": "Tell this chat about failed checks, merge conflicts and reviewers' comments until it is merged.",
+      "keywords": [
+        "pull request",
+        "pr",
+        "checks",
+        "ci",
+        "github",
+        "review"
+      ]
+    },
+    {
+      "name": "design",
+      "aliases": [],
+      "title": "Design mode",
+      "description": "Chat on the left, canvas on the right. Type /design off to leave.",
+      "keywords": [
+        "canvas",
+        "layout",
+        "mockup",
+        "ui"
+      ]
+    }
+  ]
+}

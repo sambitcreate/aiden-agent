@@ -1,0 +1,115 @@
+[
+  {
+    "role": "heading",
+    "name": "Providers"
+  },
+  {
+    "role": "button",
+    "name": "About provider connections"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Choose which AI services Aiden can use for chat."
+  },
+  {
+    "role": "heading",
+    "name": "Give Aiden a way to reply"
+  },
+  {
+    "role": "text",
+    "name": "Connect an account, use an API key or run a model on your Mac."
+  },
+  {
+    "role": "button",
+    "name": "Connect AI",
+    "states": [
+      "expanded"
+    ],
+    "focused": true
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Connect AI"
+  },
+  {
+    "role": "button",
+    "name": "I have an account Sign in with ChatGPT or another service."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "I have an account"
+  },
+  {
+    "role": "text",
+    "name": "Sign in with ChatGPT or another service."
+  },
+  {
+    "role": "button",
+    "name": "I have an API key Use a key from your AI provider."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "I have an API key"
+  },
+  {
+    "role": "text",
+    "name": "Use a key from your AI provider."
+  },
+  {
+    "role": "button",
+    "name": "I run a local model Connect LM Studio or Ollama."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "I run a local model"
+  },
+  {
+    "role": "text",
+    "name": "Connect LM Studio or Ollama."
+  },
+  {
+    "role": "button",
+    "name": "Advanced connection Custom endpoints, Tailscale servers, and other setup methods"
+  },
+  {
+    "role": "text",
+    "name": "Advanced connection"
+  },
+  {
+    "role": "text",
+    "name": "Custom endpoints, Tailscale servers, and other setup methods"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Advanced Custom endpoints, chat titles, and model catalogs"
+  },
+  {
+    "role": "text",
+    "name": "Advanced"
+  },
+  {
+    "role": "text",
+    "name": "Custom endpoints, chat titles, and model catalogs"
+  },
+  {
+    "role": "icon"
+  }
+]

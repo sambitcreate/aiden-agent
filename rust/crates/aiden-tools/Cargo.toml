@@ -1,0 +1,24 @@
+[package]
+name = "aiden-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Agent tools: `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `run_command`, `web_fetch`, `web_search`; descriptors, summaries, side-by-side policy and the bounded shell."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-approvals.workspace = true
+aiden-web.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+rustix.workspace = true
+url.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

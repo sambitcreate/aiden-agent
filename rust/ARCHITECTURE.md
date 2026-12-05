@@ -1,0 +1,269 @@
+# Aiden Rust/Rune architecture
+
+The Rust port of the Aiden desktop app and server: a Rust backend and a Rune (GPU-native Rust UI)
+front end with the same UX as the Electron app. The master plan is
+[docs/plans/rust-rune-port-plan.md](../docs/plans/rust-rune-port-plan.md); the per-area specs
+live in [docs/plans/rust-rune-port/](../docs/plans/rust-rune-port/). This file records the
+shape of the workspace as built; where it and the plan differ, the plan's decision log says why.
+
+## Tiers
+
+```text
+rust/
+  Cargo.toml              every member and workspace dependency (scaffold-owned)
+  rust-toolchain.toml     1.99.1 + clippy + rustfmt
+  clippy.toml             disallowed methods and types
+  .config/nextest.toml    profiles: default, ci, e2e, golden, manual
+  crates/                 Tier 3: headless libraries and the Rune UI foundation
+  features/               Tier 2: Rune feature crates, no cross-feature dependencies
+  apps/                   Tier 4: aiden-desktop, aiden-server, aiden-sink
+  xtask/                  aiden-xtask: parity ledger, test runner, arch-check, ci
+  parity/                 tests.json, tests.schema.json, entries/<shard>.json, fixtures/
+  tools/ts-fixtures/      Node .mjs generators of byte goldens (read-only over the TS app)
+```
+
+`cargo xtask arch-check` enforces the rules below (`xtask/src/arch.rs`):
+
+1. **Headless crates** (`crates/`, no Rune dependency) carry `#![forbid(unsafe_code)]` and never
+   depend on a Rune crate or a feature crate. A `crates/` crate that depends on Rune must be a
+   declared foundation crate.
+2. **Rune foundation crates** follow one acyclic order: `aiden-icons` < `aiden-ui` <
+   {`aiden-markdown`, `aiden-shell`}; `aiden-kernel` depends on no other foundation crate;
+   `aiden-rune-test` (dev) may depend on `aiden-ui`.
+3. **Feature crates** (`features/*`) depend on crates only, never on another feature. Their pure
+   state and `step` functions take `&dyn XHost`; views are generic at the Rune callback edge
+   (`pub fn view<H: XHost + 'static>(host: &H, cx: &Cx<H>) -> El`).
+4. **Apps** depend on anything. Only apps start runtimes, read the process environment and touch
+   the real clock (through `aiden-core::Clock`).
+5. **One Rune git rev** across the workspace (checked against `Cargo.lock`). No
+   `std::env::set_var`/`remove_var` anywhere.
+6. **Dev-only crates** (`aiden-testkit`, `aiden-agent-testkit`, `aiden-fake-provider`,
+   `aiden-rune-test`, `aiden-e2e`) appear only in `[dev-dependencies]`.
+7. `#[allow(clippy::disallowed_methods)]` appears only in the allowlisted files: `aiden-core`'s
+   `clock.rs` and `env.rs`, and `aiden-net-trust`'s `lib.rs` (a verbatim timing log).
+
+## Host-trait pattern
+
+A feature never reaches into another feature or into an app. It declares what it needs as an
+object-safe host trait (`trait ComposerHost { fn send(&self, ...); ... }`) and its machine is
+`fn step(&mut State, Event, &dyn ComposerHost) -> Effects`. `aiden-desktop` implements every
+host over the kernel and composes features through slots and page registries (the composer
+showing the approval card, Settings hosting the Providers page). Harness tests mount a fake
+state type that implements the host through a `fn` item. No headless public API mentions a
+Rune type (`Tx`, `Cx`, `El`); host methods that need `&mut Tx` live in the feature crate.
+
+## Runtime model
+
+- The Rune UI thread owns all view state. `AppSpec::setup` starts one multi-thread tokio
+  runtime on a named background thread for the agent and providers; nothing tokio crosses into
+  feature crates.
+- UI to agent: `AgentCommand` over a tokio mpsc. Agent to UI: `GenerationEvent` over std mpsc
+  plus `rune::Waker`. Cancellation is a `CancellationToken` per run.
+- Outbound HTTP has one stack: `ureq` agents from `aiden-net-trust` on worker threads. `hyper`
+  and `tokio-rustls` serve only the Remote server (`aiden-server`).
+- Every feature is an explicit machine (`enum State`, `enum Event`, `step`); no hidden state in
+  view closures. Time and ids come from `aiden-core` seams (`Clock`, `IdSource`, `EnvSnapshot`).
+
+### One rustls provider: ring
+
+`rustls`, `tokio-rustls` and `rcgen` are declared with `default-features = false` plus their
+`ring` feature, and `ureq` with `rustls` only, so `aws-lc-rs` is never linked
+(`cargo tree -i aws-lc-rs` finds nothing). `aiden-net-trust` builds every client config with
+`ClientConfig::builder_with_provider(ring::default_provider().into())`, so no code path depends
+on a process-default provider. rustls 0.23.48 deprecated the ring constructor (it has no
+post-quantum key exchange); the deprecation is accepted at that one call site with a reason,
+until the workspace may link aws-lc-rs.
+
+### Network and privacy
+
+AGENTS.md's rules apply unchanged: models.dev, image catalogs, harness runtimes, Bot computers
+and restore images are manual-only with fixed endpoints; the pi.dev model overlay is the one
+launch-time refresh; analytics go only through the event registry to the fixed PostHog host and
+never carry chats, prompts, files, paths, credentials or free text. Tests use loopback servers
+only.
+
+## Crates
+
+Owner is the build package (master plan section 9) that writes the crate in v0.1. Every member
+exists from the scaffold on with its final dependency list; until its owner lands, a stub's
+`lib.rs` holds only its module doc.
+
+| Crate | Path | Kind | Owner |
+| --- | --- | --- | --- |
+| `aiden-core` | crates/aiden-core | headless | scaffold |
+| `aiden-shared` | crates/aiden-shared | headless | scaffold |
+| `aiden-json` | crates/aiden-json | headless | scaffold |
+| `aiden-protocol` | crates/aiden-protocol | headless | scaffold |
+| `aiden-net-trust` | crates/aiden-net-trust | headless | scaffold |
+| `aiden-testkit` | crates/aiden-testkit | dev | scaffold |
+| `aiden-fs` | crates/aiden-fs | headless | w1-storage |
+| `aiden-profile` | crates/aiden-profile | headless | w1-storage |
+| `aiden-config` | crates/aiden-config | headless | w1-storage |
+| `aiden-chats` | crates/aiden-chats | headless | w1-storage |
+| `aiden-memory` | crates/aiden-memory | headless | w1-storage |
+| `aiden-secrets` | crates/aiden-secrets | headless | w1-provider-protocol |
+| `aiden-pi-ai` | crates/aiden-pi-ai | headless | w1-provider-protocol |
+| `aiden-provider-prefs` | crates/aiden-provider-prefs | headless | w1-provider-protocol |
+| `aiden-fake-provider` | crates/aiden-fake-provider | dev | w1-provider-protocol |
+| `aiden-theme` | crates/aiden-theme | headless | w1-design |
+| `aiden-icons` | crates/aiden-icons | Rune | w1-design |
+| `aiden-ui` | crates/aiden-ui | Rune | w1-design |
+| `aiden-rune-test` | crates/aiden-rune-test | dev | w1-design |
+| `aiden-keymap` | crates/aiden-keymap | headless | w1-shell-core |
+| `aiden-shell-core` | crates/aiden-shell-core | headless | w1-shell-core |
+| `aiden-kernel` | crates/aiden-kernel | Rune | w1-shell-core |
+| `aiden-transcript-core` | crates/aiden-transcript-core | headless | w1-transcript-core |
+| `aiden-composer-core` | crates/aiden-composer-core | headless | w1-transcript-core |
+| `aiden-slash` | crates/aiden-slash | headless | w1-transcript-core |
+| `aiden-approvals` | crates/aiden-approvals | headless | w1-approvals-tools |
+| `aiden-tools` | crates/aiden-tools | headless | w1-approvals-tools |
+| `aiden-web` | crates/aiden-web | headless | w1-approvals-tools |
+| `aiden-git` | crates/aiden-git | headless | w1-integrations |
+| `aiden-analytics` | crates/aiden-analytics | headless | w1-integrations |
+| `aiden-updater` | crates/aiden-updater | headless | w1-integrations |
+| `aiden-remote-proto` | crates/aiden-remote-proto | headless | w1-remote-foundation |
+| `aiden-remote-crypto` | crates/aiden-remote-crypto | headless | w1-remote-foundation |
+| `aiden-remote-tls` | crates/aiden-remote-tls | headless | w1-remote-foundation |
+| `aiden-generation-core` | crates/aiden-generation-core | headless | w1-generation-core |
+| `aiden-providers` | crates/aiden-providers | headless | w2-providers |
+| `aiden-limits` | crates/aiden-limits | headless | w2-providers |
+| `aiden-agent-core` | crates/aiden-agent-core | headless | w2-agent (pass A) |
+| `aiden-agent-runtime` | crates/aiden-agent-runtime | headless | w2-agent (pass A) |
+| `aiden-compaction` | crates/aiden-compaction | headless | w2-agent (pass A) |
+| `aiden-chat-orchestration` | crates/aiden-chat-orchestration | headless | w2-agent (pass B) |
+| `aiden-agent-testkit` | crates/aiden-agent-testkit | dev | w2-agent (pass A) |
+| `aiden-shell` | crates/aiden-shell | Rune | w2-shell-view |
+| `aiden-markdown` | crates/aiden-markdown | Rune | w2-transcript-view |
+| `aiden-remote-host` | crates/aiden-remote-host | headless | w2-remote-host |
+| `aiden-remote-server` | crates/aiden-remote-server | headless | w3-server |
+| `aiden-feature-transcript` | features/transcript | Rune | w2-transcript-view |
+| `aiden-feature-composer` | features/composer | Rune | w2-composer-view |
+| `aiden-feature-approvals` | features/approvals | Rune | w2-composer-view |
+| `aiden-settings-core` | crates/aiden-settings-core | headless | w2-settings |
+| `aiden-settings-service` | crates/aiden-settings-service | headless | w2-settings |
+| `aiden-feature-settings` | features/settings | Rune | w2-settings |
+| `aiden-feature-onboarding` | features/onboarding | Rune | w2-settings |
+| `aiden-feature-models` | features/models | Rune | w2-models-ui |
+| `aiden-feature-providers` | features/providers | Rune | w2-models-ui |
+| `aiden-e2e` | crates/aiden-e2e | dev | w3-desktop |
+| `aiden-desktop` | apps/aiden-desktop | app | w3-desktop |
+| `aiden-server` | apps/aiden-server | app | w3-server |
+| `aiden-sink` | apps/aiden-sink | app | w1-design |
+| `aiden-xtask` | xtask | tool | scaffold |
+
+## Foundation crates (scaffold)
+
+- **aiden-core**: `Clock`/`SystemClock`/`FakeClock`, `IdSource`, `Platform`,
+  `HostCapabilities`, `HostIntegrations`, `Utf16Index`, `EnvSnapshot` (a values struct; apps
+  build it from the process environment, everything else receives it) and `Opener`.
+- **aiden-json**: JavaScript JSON semantics. `Value`/`Object` keep JavaScript's own-key order
+  (array-index keys ascending, then insertion order); `JsString` keeps lone surrogates;
+  `parse` matches `JSON.parse` (with a nesting bound), `to_string`/`to_string_pretty`/
+  `to_string_indent` match `JSON.stringify` byte for byte; `js_to_fixed`, `js_round` and
+  `js_number_to_string` match `toFixed`, `Math.round` and `String(n)`; plus bounded JSON,
+  guards (`has_exact_keys`) and serde bridges (`from_value`, `to_value`, `json!`). The golden
+  test `tests/golden/main.rs` compares all of it with Node output.
+- **aiden-protocol**: wire types shared by storage, agent, transcript and remote:
+  `ChatMessage`, `Attachment`, `ChatMeta`, `GenerationTimeline` v3, `AgentStep` and the chat
+  message contract limits. Unknown keys are kept (`#[serde(flatten)] extra`); fields owned by
+  later milestones stay `Value` until their owner types them.
+- **aiden-shared**: the shared pure layer (below).
+- **aiden-net-trust**: a copy of opencode-rune `crates/net-trust` (MIT, see
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)): ureq agent configs over the union of
+  webpki and native roots, ring provider.
+- **aiden-testkit**: `TempRoot`, `FakeClock`, seeded ids, `Recorder`, `FakeHttp`, a loopback
+  HTTP server, a git repo fixture and `assert_json_eq`.
+
+## Shared layer
+
+Master plan D21: a function in `renderer/shared/*` or `main/shared/*` that more than one build
+package needs is ported once into `aiden-shared` (or, for wire types, `aiden-protocol`), so no
+package depends on another to reach it.
+
+`rust/tools/ts-fixtures/foundation/import-graph.mjs` scans each package's v0.1 test files
+(master plan Appendix A) and the modules they import, two relative-import hops deep, and lists
+the shared modules reached by more than one package. On the TS baseline (`bdb4b26c6`) it reaches
+241 shared modules from 20 packages; 167 are reached by two or more. The hubs:
+
+| Shared module | Packages |
+| --- | --- |
+| `renderer/shared/ipc-*-contracts.ts` (chat/schedule, provider, settings/usage, workspace/git) | 16 |
+| `renderer/shared/generation-timeline.ts` | 15 |
+| `renderer/shared/bots.ts` | 14 |
+| `renderer/shared/generation-thinking.ts` | 13 |
+| `renderer/shared/browser-element-grab.ts` | 12 |
+| `renderer/shared/ask-user-question.ts`, `keybindings.ts`, `subagent-runs.ts` | 11 |
+| `main/shared/guards.ts`, `renderer/shared/agent-slider.ts`, `chat-copy-contract.ts`, `chat-input-source.ts`, `chat-metadata-update.ts` | 10 |
+
+Most of those are type-only imports (IPC contracts, view-model interfaces) that each owner
+types in its own crate or that `aiden-protocol` grows as packages land; the rule is about
+*functions*. Rerun the scan with `node rust/tools/ts-fixtures/foundation/import-graph.mjs` (it
+reads files only and imports no npm package, so it needs no `npm ci`).
+
+### Ported (scaffold)
+
+| Rust module | TS source |
+| --- | --- |
+| `aiden_json::guards` | `main/shared/guards.ts` |
+| `aiden_json::bounded` | `main/services/bounded-json.ts` |
+| `aiden_protocol::chat_message_contract` | `renderer/shared/chat-message-contract.ts` |
+| `aiden_protocol::timeline` | the types and constants of `renderer/shared/generation-timeline.ts` |
+| `aiden_shared::chat_row_state` | `renderer/shared/chat-row-state.ts` (`isFailedAssistantTurn`, read markers, unread) |
+| `aiden_shared::window_chrome` | `renderer/shared/window-chrome.ts` (Linux title-bar preference) |
+| `aiden_shared::attachment_contract` | `renderer/shared/attachment-contract.ts` (limits, slots, inline bytes, text body) |
+| `aiden_shared::assistant_turn_stats` | `renderer/shared/assistant-turn-stats.ts` (parse, formatting, footer items) |
+| `aiden_shared::tool_approval_preview` | `renderer/shared/tool-approval-preview.ts` |
+| `aiden_shared::tool_approval_scope` | `renderer/shared/tool-approval-scope.ts` |
+| `aiden_shared::provider_failure` | `renderer/shared/provider-failure.ts` and the classification and copy of `main/services/provider-failure.ts` (`parseProviderFailureV1`, `providerFailureFromLegacyPiMessage`, diagnostics) |
+| `aiden_shared::generation_thinking` | `renderer/shared/generation-thinking.ts` |
+| `aiden_shared::google_provider` | `migrateLegacyPiProviderId` and the Google id helpers of `renderer/shared/google-provider.ts` |
+| `aiden_shared::skill_provenance` | `parseSkillProvenanceV1` and `SkillInvocationError` of `renderer/shared/slash-commands.ts` |
+| `aiden_shared::model_visibility` | `renderer/shared/model-visibility.ts` (normalize, hide/show, Hide all, reveal future models, remap); exceptions sort with `js::locale_compare` (ICU4X root collation, as Node's `localeCompare`) |
+| `aiden_shared::bot_routine_thinking` | the thinking levels, labels and clamp of `renderer/shared/bot-routine-models.ts` |
+| `aiden_shared::js` | JavaScript helpers the ports share: UTF-16 length and slicing, `trim`, safe integers, truthiness, `locale_compare` |
+
+### Deferred to their owners
+
+These are on the D21 minimum list but carry enough behaviour that they are ported with their TS
+test files by the owning package, which then moves them into `aiden-shared` if a second package
+needs them. A builder that meets one before it lands takes the value as an input (D21) and
+records it in the status file.
+
+| Function | TS source | Owner |
+| --- | --- | --- |
+| `ask_user_question` parse and recap | `renderer/shared/ask-user-question.ts` | w1-transcript-core |
+| `safeStoredAttachments` | `main/services/attachment-contract.ts` | w1-storage |
+| Generation timeline parse and projection | `renderer/shared/generation-timeline.ts` | w1-generation-core (`aiden-generation-core`) |
+
+## Tests and parity
+
+- One integration target per crate, `tests/parity/main.rs`, with one module per ported TS file;
+  each module starts `//! port-of: <ts path>` and each test has `/// ts: <exact TS title>`
+  above its attribute. Playwright ports go in `tests/e2e/main.rs`, goldens in
+  `tests/golden/main.rs`, opt-in suites in `tests/manual/main.rs`. Selection is by binary.
+- The ledger (`parity/tests.json` plus `parity/entries/<shard>.json`) lists every TS test file
+  of the baseline: 2,025 entries, 289 of them v0.1 (master plan Appendix A). `cargo xtask parity
+  check` validates it against the schema, the TS tree and the Rust `port-of`/`ts:` markers;
+  `parity verify --junit` checks a run; `parity report` summarizes.
+- Byte goldens generated from TS live in `parity/fixtures/<shard>/`, written by
+  `tools/ts-fixtures/<shard>/*.mjs`. Each generator first runs `tools/ts-fixtures/lib/preflight.mjs`,
+  which refuses to run when `node_modules` differs from `package-lock.json`.
+
+## Rune pin notes
+
+- Rune is pinned at `15041b21d7f9728c9c9284be4871d6c0924f11b9` (`rune`, `rune-kit`, `rune-core`
+  and the `[patch.crates-io]` block of Rune's patched `wgpu-hal`, `winit`, `sctk-adwaita`,
+  `accesskit_*`, `parley_engine` and `naga`, copied from opencode-rune). A dependency's `[patch]`
+  does not apply to its dependents, so the workspace repeats it. Every rev stays equal;
+  arch-check reads the lockfile.
+- The workspace declares `rune` with `default-features = false` and `accessibility`, `dbus`,
+  `metal-backend`, `svg`; members add features locally: `aiden-desktop` adds
+  `native-file-dialog` (rfd on macOS, the XDG desktop portal over zbus on Linux; used by
+  `FileDialog::open_folder` for "Open folder as workspace…", D26), `hunspell` and `tooling`.
+- Spellcheck (D28): macOS uses `NSSpellChecker` through Rune with no feature. Rune's `hunspell`
+  feature is pure Rust (`spellbook`, MPL-2.0, plus `unicode-segmentation`) reading the installed
+  system dictionaries on Linux; it needs no system libhunspell, so it is enabled and Linux
+  spellcheck is not a deviation. `spellbook` is the one MPL-2.0 crate in the tree.
+- zbus resolves to 5.19, the same major as Rune's own, so `aiden-secrets` reuses it for the
+  Secret Service and KWallet (D25).
+- Linux has no GPU in CI containers: run headless tests with `RUNE_ALLOW_NO_GPU=1` (README).

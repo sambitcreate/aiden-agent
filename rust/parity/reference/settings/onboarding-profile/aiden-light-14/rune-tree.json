@@ -1,0 +1,114 @@
+[
+  {
+    "role": "dialog",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "region",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "text",
+    "name": "Add your profile and one model connection. You can change either later in Settings."
+  },
+  {
+    "role": "list",
+    "name": "Setup progress"
+  },
+  {
+    "role": "listitem",
+    "name": "Your name"
+  },
+  {
+    "role": "text",
+    "name": "1"
+  },
+  {
+    "role": "text",
+    "name": "Your name"
+  },
+  {
+    "role": "listitem",
+    "name": "Connect AI"
+  },
+  {
+    "role": "text",
+    "name": "2"
+  },
+  {
+    "role": "text",
+    "name": "Connect AI"
+  },
+  {
+    "role": "listitem",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "3"
+  },
+  {
+    "role": "text",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "Step 1 of 3"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "What should Aiden call you?"
+  },
+  {
+    "role": "text",
+    "name": "This personalizes your profile and model context on this device."
+  },
+  {
+    "role": "text",
+    "name": "Name"
+  },
+  {
+    "role": "textbox",
+    "name": "Name",
+    "focused": true
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Stored privately on this device."
+  },
+  {
+    "role": "button",
+    "name": "Back",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back"
+  },
+  {
+    "role": "button",
+    "name": "Next"
+  },
+  {
+    "role": "text",
+    "name": "Next"
+  }
+]

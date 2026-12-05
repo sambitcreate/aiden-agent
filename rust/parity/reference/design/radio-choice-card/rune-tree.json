@@ -1,0 +1,57 @@
+[
+  {
+    "role": "text",
+    "name": "RadioChoiceCard: borderless selection cards"
+  },
+  {
+    "role": "radiogroup",
+    "name": "Approval policy"
+  },
+  {
+    "role": "radio",
+    "name": "Ask before running Recommended Review commands and edits before Aiden applies them.",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Ask before running"
+  },
+  {
+    "role": "text",
+    "name": "Recommended"
+  },
+  {
+    "role": "text",
+    "name": "Review commands and edits before Aiden applies them."
+  },
+  {
+    "role": "radio",
+    "name": "Full access Elevated Run workspace commands without pausing for approval."
+  },
+  {
+    "role": "text",
+    "name": "Full access"
+  },
+  {
+    "role": "text",
+    "name": "Elevated"
+  },
+  {
+    "role": "text",
+    "name": "Run workspace commands without pausing for approval."
+  },
+  {
+    "role": "radio",
+    "name": "Managed by organization Unavailable in this profile."
+  },
+  {
+    "role": "text",
+    "name": "Managed by organization"
+  },
+  {
+    "role": "text",
+    "name": "Unavailable in this profile."
+  }
+]

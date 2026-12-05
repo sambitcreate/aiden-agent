@@ -1,0 +1,290 @@
+[
+  {
+    "role": "icon"
+  },
+  {
+    "role": "searchbox",
+    "name": "Search chats…"
+  },
+  {
+    "role": "group",
+    "name": "Chats"
+  },
+  {
+    "role": "navigation",
+    "name": "Primary"
+  },
+  {
+    "role": "button",
+    "name": "New Agent"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "New Agent"
+  },
+  {
+    "role": "button",
+    "name": "New chat in…"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Workspaces"
+  },
+  {
+    "role": "button",
+    "name": "Organize sidebar"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Add workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Collapse Workspace",
+    "states": [
+      "expanded"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Workspace"
+  },
+  {
+    "role": "button",
+    "name": "New chat in Workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Actions for Workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Plan the launch checklist"
+  },
+  {
+    "role": "text",
+    "name": "Plan the launch checklist"
+  },
+  {
+    "role": "button",
+    "name": "More for Plan the launch checklist"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Summarize the notes"
+  },
+  {
+    "role": "text",
+    "name": "Summarize the notes"
+  },
+  {
+    "role": "button",
+    "name": "More for Summarize the notes"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Settings"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Settings"
+  },
+  {
+    "role": "separator",
+    "name": "Resize sidebar"
+  },
+  {
+    "role": "banner"
+  },
+  {
+    "role": "heading",
+    "name": "Plan the launch checklist"
+  },
+  {
+    "role": "button",
+    "name": "Plan the launch checklist"
+  },
+  {
+    "role": "text",
+    "name": "Plan the launch checklist"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "group",
+    "name": "Workspace Workspace"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Workspace"
+  },
+  {
+    "role": "main"
+  },
+  {
+    "role": "region",
+    "name": "Conversation"
+  },
+  {
+    "role": "log"
+  },
+  {
+    "role": "text",
+    "name": "Help me plan the launch checklist."
+  },
+  {
+    "role": "button",
+    "name": "Copy message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "text",
+    "name": "Here is a short checklist:"
+  },
+  {
+    "role": "list"
+  },
+  {
+    "role": "listitem"
+  },
+  {
+    "role": "list-marker",
+    "name": "1."
+  },
+  {
+    "role": "text",
+    "name": "Freeze the release branch."
+  },
+  {
+    "role": "listitem"
+  },
+  {
+    "role": "list-marker",
+    "name": "2."
+  },
+  {
+    "role": "text",
+    "name": "Run the full test suite."
+  },
+  {
+    "role": "listitem"
+  },
+  {
+    "role": "list-marker",
+    "name": "3."
+  },
+  {
+    "role": "text",
+    "name": "Write the release notes."
+  },
+  {
+    "role": "button",
+    "name": "Copy message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "textbox",
+    "name": "Message"
+  },
+  {
+    "role": "button",
+    "name": "Attach files or images"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Selected model: Aiden E2e Vision. Choose a model."
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Aiden E2e Vision"
+  },
+  {
+    "role": "button",
+    "name": "Send message",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Hide sidebar",
+    "states": [
+      "checked"
+    ]
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go back"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go forward"
+  },
+  {
+    "role": "icon"
+  }
+]

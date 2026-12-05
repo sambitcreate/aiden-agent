@@ -1,0 +1,23 @@
+{
+  "story": "settings-page",
+  "rune": {
+    "story": "settings-page"
+  },
+  "case": {
+    "selector": "[data-sink^=\"SettingsPage \"]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "workspace-memory": {
+      "selector": "[data-shape=flush]",
+      "rune": "workspace-memory"
+    },
+    "folded-group": {
+      "selector": "details > summary",
+      "rune": "folded-group"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "story": "command-list",
+  "rune": {
+    "story": "command-list"
+  },
+  "case": {
+    "title": "Command list in a popover, as the pickers use it"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

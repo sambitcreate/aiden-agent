@@ -1,0 +1,62 @@
+[
+  {
+    "role": "dialog"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "combobox",
+    "name": "Type a command",
+    "focused": true
+  },
+  {
+    "role": "listbox"
+  },
+  {
+    "role": "text",
+    "name": "Chats"
+  },
+  {
+    "role": "option",
+    "name": "New chat",
+    "states": [
+      "selected"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "New chat"
+  },
+  {
+    "role": "option",
+    "name": "Search chats"
+  },
+  {
+    "role": "text",
+    "name": "Search chats"
+  },
+  {
+    "role": "text",
+    "name": "Settings"
+  },
+  {
+    "role": "option",
+    "name": "Appearance"
+  },
+  {
+    "role": "text",
+    "name": "Appearance"
+  },
+  {
+    "role": "option",
+    "name": "Unavailable",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Unavailable"
+  }
+]

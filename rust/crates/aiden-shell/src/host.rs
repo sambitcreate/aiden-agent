@@ -1,0 +1,402 @@
+//! What the shell needs from the app: [`SidebarHost`] (the chat list and its actions) and
+//! [`ChatTopBarHost`] (the open chat's header), plus the shell's own UI state ([`ShellUi`]),
+//! which the app keeps and hands back through [`ShellUiAccess`].
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use aiden_shared::chat_row_state::ChatRowState;
+use aiden_shell_core::sidebar::{
+    GroupMenuItem, SidebarChatSort, SidebarProjectSort, SidebarRowPullRequest, SidebarView, SidebarWorkspace,
+};
+use aiden_ui::components::overlay::{DialogState, MenuState};
+use aiden_ui::components::shell::{SidebarLimits, SplitView};
+use aiden_ui::layers::LayerStack;
+use aiden_ui::platform::Host;
+use rune::{KeyEvent, TextEdit, Tx};
+
+use crate::focus_recovery::FocusRecovery;
+use crate::focus_regions::RegionSpec;
+use crate::resize::ResizeDrag;
+use crate::roving::RovingState;
+use crate::selection::RangeSelection;
+
+/// One chat in the sidebar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidebarChat {
+    pub id: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub created_at: f64,
+    pub last_activity_at: f64,
+    pub state: ChatRowState,
+    /// Unseen output (never shown on the open chat).
+    pub unread: bool,
+    /// The newest output is a failed turn.
+    pub failed: bool,
+    /// Extra work beyond a Working run (a rename in flight).
+    pub busy: bool,
+    /// An unsent draft: “New chat” in italics, `Unsent draft`.
+    pub draft: bool,
+    /// TS `startedByChatLabel`: the title of the chat that started this one, `Some("")` when that
+    /// chat was deleted.
+    pub started_by_chat: Option<String>,
+    /// The source chat's label when this chat is a fork.
+    pub forked_from: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub pull_request: Option<SidebarRowPullRequest>,
+}
+
+impl SidebarChat {
+    pub fn new(id: &str, workspace_id: &str, title: &str, at: f64) -> Self {
+        Self {
+            id: id.to_owned(),
+            workspace_id: workspace_id.to_owned(),
+            title: title.to_owned(),
+            created_at: at,
+            last_activity_at: at,
+            state: ChatRowState::Idle,
+            unread: false,
+            failed: false,
+            busy: false,
+            draft: false,
+            started_by_chat: None,
+            forked_from: None,
+            worktree_branch: None,
+            pull_request: None,
+        }
+    }
+}
+
+/// TS `startedByChatLabel`.
+pub fn started_by_chat_label(title: &str) -> String {
+    if title.trim().is_empty() { "Started by a deleted chat".to_owned() } else { format!("Started by “{title}”") }
+}
+
+/// Which destinations and studio rows exist (`AppCapabilities` and the v0.1 cut).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NavCapabilities {
+    pub scheduled: bool,
+    pub bots: bool,
+    pub create_images: bool,
+    /// The Inbox view in Organize (M2).
+    pub inbox: bool,
+    /// The Profile footer row (D10).
+    pub profile: bool,
+    /// The New chat in… chevron beside New Agent (D26).
+    pub new_chat_in: bool,
+}
+
+impl NavCapabilities {
+    /// v0.1: New Agent and New chat in… only; Scheduled, Bots, Images, Inbox and Profile hidden.
+    pub const V0_1: Self =
+        Self { scheduled: false, bots: false, create_images: false, inbox: false, profile: false, new_chat_in: true };
+    /// Everything, for component tests that port the full React surface.
+    pub const FULL: Self =
+        Self { scheduled: true, bots: true, create_images: true, inbox: true, profile: true, new_chat_in: true };
+}
+
+/// The chat list's load state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LoadState {
+    Loading,
+    #[default]
+    Ready,
+    Error,
+}
+
+/// The sidebar's data, owned by the app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidebarData {
+    pub workspaces: Vec<SidebarWorkspace>,
+    pub chats: Vec<SidebarChat>,
+    pub open_chat: Option<String>,
+    /// The route path (`/scheduled`, `/settings`, `/chat/…`).
+    pub pathname: String,
+    pub caps: NavCapabilities,
+    pub load: LoadState,
+    /// Now, in ms since the epoch (Recent sections).
+    pub now: f64,
+    pub utc_offset_ms: i64,
+    pub new_agent_disabled: bool,
+    /// Why Settings and per-workspace New chat are unavailable, if they are.
+    pub settings_blocked: Option<String>,
+}
+
+impl Default for SidebarData {
+    fn default() -> Self {
+        Self {
+            workspaces: Vec::new(),
+            chats: Vec::new(),
+            open_chat: None,
+            pathname: "/".to_owned(),
+            caps: NavCapabilities::V0_1,
+            load: LoadState::Ready,
+            now: 0.0,
+            utc_offset_ms: 0,
+            new_agent_disabled: false,
+            settings_blocked: None,
+        }
+    }
+}
+
+/// The open chat's Git state, as the header reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitInfo {
+    pub is_repo: bool,
+    pub branch: Option<String>,
+    pub detached: bool,
+}
+
+/// The workspace chip's data.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChipData {
+    pub name: String,
+    pub folder_path: Option<String>,
+    /// Workspace access is on (`permission !== "none"`).
+    pub access: bool,
+    /// `None` until Git has been read.
+    pub git: Option<GitInfo>,
+    pub no_workspace: bool,
+}
+
+impl ChipData {
+    /// TS `WorkspaceChip`'s status line.
+    pub fn status_line(&self) -> Option<String> {
+        self.folder_path.as_ref()?;
+        if !self.access {
+            return Some("Workspace access is off".to_owned());
+        }
+        let git = self.git.as_ref()?;
+        if !git.is_repo {
+            return Some("Not a Git repository".to_owned());
+        }
+        match &git.branch {
+            Some(b) if !git.detached => Some(b.clone()),
+            _ if git.detached => Some("Detached HEAD".to_owned()),
+            _ => None,
+        }
+    }
+
+    /// The chip reads as a repository.
+    pub fn is_repo(&self) -> bool {
+        self.folder_path.is_some() && self.access && self.git.as_ref().is_some_and(|g| g.is_repo)
+    }
+}
+
+/// The open chat's header data.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TopBarData {
+    pub chat_id: Option<String>,
+    pub title: String,
+    /// A saved chat (a draft shows its title as plain text, no menu).
+    pub persisted: bool,
+    pub workspace: Option<ChipData>,
+}
+
+/// Which menu is open (one at a time, as Radix's modal menus behave).
+#[derive(Clone, Debug, PartialEq)]
+pub enum OpenMenu {
+    Organize,
+    AddWorkspace,
+    /// A workspace group's ••• menu.
+    Group(String),
+    /// A chat row's ••• menu, or its context menu at a window point.
+    Row {
+        chat: String,
+        at: Option<(f32, f32)>,
+    },
+    /// The chat title menu in the header.
+    Title,
+}
+
+/// Which dialog is open.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShellDialog {
+    /// Rename chat, from a row or the header.
+    Rename { chat: String, from_title: bool },
+    /// Delete this chat? / Delete n chats?
+    Delete { chats: Vec<(String, String)>, return_to: Option<String> },
+}
+
+/// The shell's own UI state.
+#[derive(Clone, Debug)]
+pub struct ShellUi {
+    pub host: Host,
+    pub dark: bool,
+    /// The person's applied appearance; `None` draws the fallback palette for `dark`.
+    pub appearance: Option<aiden_theme::AppliedAppearance>,
+    pub translucent_sidebar: bool,
+    pub viewport: (f32, f32),
+    pub layers: LayerStack,
+    pub split: SplitView,
+    pub search: TextEdit,
+    pub search_focused: bool,
+    /// The open dialog's text field holds focus.
+    pub dialog_input_focused: bool,
+    /// Rename chat's field.
+    pub rename_edit: TextEdit,
+    pub view: SidebarView,
+    pub chat_sort: SidebarChatSort,
+    pub project_sort: SidebarProjectSort,
+    pub project_order: Vec<String>,
+    /// Workspace ids the person expanded.
+    pub expanded: BTreeSet<String>,
+    /// Workspace ids whose Show n more was pressed.
+    pub revealed: BTreeSet<String>,
+    pub selection: RangeSelection,
+    pub roving: RovingState,
+    pub recovery: FocusRecovery,
+    pub menu: Option<OpenMenu>,
+    pub menu_state: MenuState,
+    pub dialog: Option<ShellDialog>,
+    pub dialog_state: DialogState,
+    /// The last failure a dialog or bulk action reported (shown as a toast by the app).
+    pub notice: Option<String>,
+    /// The person holds the shortcut modifier: rows show their ⌘-number hints.
+    pub shortcuts_revealed: bool,
+    pub divider_drag: Option<ResizeDrag>,
+    /// The activity mark's clock, seconds.
+    pub mark_time: f64,
+    /// Rows the list held at the last commit, for focus recovery.
+    pub last_rows: Vec<String>,
+    /// The chat row the pointer is over (`group-hover/chat-row`).
+    pub hovered_row: Option<String>,
+    /// The chat row focus is inside (`group-focus-within/chat-row`).
+    pub focused_row: Option<String>,
+}
+
+impl ShellUi {
+    /// A shell in a `viewport` window, sidebar open at the saved `width` unless `collapsed`.
+    pub fn new(host: Host, viewport: (f32, f32), collapsed: bool, width: f32) -> Self {
+        Self {
+            host,
+            dark: false,
+            translucent_sidebar: false,
+            viewport,
+            layers: LayerStack::new(),
+            split: SplitView::with_limits(SidebarLimits::APP, collapsed, width, viewport.0),
+            search: TextEdit::default(),
+            search_focused: false,
+            dialog_input_focused: false,
+            rename_edit: TextEdit::default(),
+            view: SidebarView::Projects,
+            chat_sort: SidebarChatSort::LastActivity,
+            project_sort: SidebarProjectSort::LastActivity,
+            project_order: Vec::new(),
+            expanded: BTreeSet::new(),
+            revealed: BTreeSet::new(),
+            selection: RangeSelection::new(),
+            roving: RovingState::new(),
+            recovery: FocusRecovery::new(),
+            menu: None,
+            menu_state: MenuState::new(),
+            dialog: None,
+            dialog_state: DialogState::new(),
+            notice: None,
+            shortcuts_revealed: false,
+            divider_drag: None,
+            mark_time: 0.0,
+            last_rows: Vec::new(),
+            appearance: None,
+            hovered_row: None,
+            focused_row: None,
+        }
+    }
+
+    /// Whether the chat row `key` is hovered or holds focus.
+    pub fn row_hot(&self, key: &str) -> bool {
+        self.hovered_row.as_deref() == Some(key) || self.focused_row.as_deref() == Some(key)
+    }
+
+    pub fn menu_open(&self, menu: &OpenMenu) -> bool {
+        self.menu.as_ref() == Some(menu)
+    }
+
+    /// Opens `menu` (closing any other); `keyboard` highlights its first item.
+    pub fn open_menu(&mut self, menu: OpenMenu, keyboard: bool) {
+        self.menu = Some(menu);
+        self.menu_state.set_open(&mut self.layers, true, keyboard);
+    }
+
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+        self.menu_state.set_open(&mut self.layers, false, false);
+    }
+
+    pub fn open_dialog(&mut self, dialog: ShellDialog, opener: Option<&str>) {
+        self.dialog = Some(dialog);
+        self.dialog_state = DialogState::new();
+        self.dialog_state.open(&mut self.layers, opener);
+    }
+
+    pub fn close_dialog(&mut self) {
+        self.dialog = None;
+        self.dialog_state.close(&mut self.layers);
+    }
+
+    /// A menu or dialog is open (F6 and the command bridge stand down).
+    pub fn overlay_open(&self) -> bool {
+        self.menu.is_some() || self.dialog.is_some()
+    }
+}
+
+/// The app keeps the shell's UI state.
+pub trait ShellUiAccess: 'static {
+    fn ui(&self) -> &ShellUi;
+    fn ui_mut(&mut self) -> &mut ShellUi;
+}
+
+/// The sidebar's data and actions.
+pub trait SidebarHost: ShellUiAccess {
+    fn sidebar(&self) -> &SidebarData;
+    fn open_chat(&mut self, id: &str, tx: &mut Tx);
+    /// New Agent (`None`) or New chat in a workspace.
+    fn new_chat(&mut self, workspace_id: Option<&str>, tx: &mut Tx);
+    /// Opens the New chat in… palette.
+    fn new_chat_in(&mut self, tx: &mut Tx);
+    /// Scheduled, Bots, Images, Settings, Profile.
+    fn navigate(&mut self, path: &str, tx: &mut Tx);
+    fn rename_chat(&mut self, id: &str, title: &str) -> Result<(), String>;
+    fn delete_chat(&mut self, id: &str) -> Result<(), String>;
+    /// Open folder as workspace… answered with a folder.
+    fn add_workspace_folder(&mut self, path: PathBuf, tx: &mut Tx);
+    fn new_empty_workspace(&mut self, tx: &mut Tx);
+    /// A workspace group menu action other than New chat and Open latest chat.
+    fn workspace_action(&mut self, workspace_id: &str, item: GroupMenuItem, tx: &mut Tx);
+    /// Retry after the chat list failed to load.
+    fn retry_load(&mut self, tx: &mut Tx);
+    /// Persist a preference (`aiden-agent.sidebar-width`, `…-collapsed`, the sidebar prefs).
+    fn persist(&mut self, key: &str, value: String);
+    /// Whether history can go back and forward.
+    fn history(&self) -> (bool, bool) {
+        (false, false)
+    }
+    /// Go back (`-1`) or forward (`1`) in history.
+    fn traverse(&mut self, _direction: i32, _tx: &mut Tx) {}
+    /// The window's areas for F6, beyond the sidebar (the conversation, the message box, the
+    /// panel), in visiting order. The shell adds the sidebar.
+    fn regions(&self) -> Vec<RegionSpec> {
+        Vec::new()
+    }
+    /// The command bridge: a key before built-in navigation (TS `CommandSystemProvider`'s
+    /// capture phase). True when a command took it.
+    fn command_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
+        false
+    }
+}
+
+/// The open chat's header data and actions.
+pub trait ChatTopBarHost: ShellUiAccess {
+    fn top_bar(&self) -> &TopBarData;
+    fn rename_open_chat(&mut self, title: &str) -> Result<(), String>;
+    /// Copy title (`copyToClipboard(title, "Chat title")`).
+    fn copy_title(&mut self, tx: &mut Tx) {
+        let title = self.top_bar().title.clone();
+        tx.copy(title);
+    }
+}
+
+/// Both halves of the chat shell.
+pub trait ShellHost: SidebarHost + ChatTopBarHost {}
+impl<T: SidebarHost + ChatTopBarHost> ShellHost for T {}

@@ -1,0 +1,38 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Tooltip, InfoHint, HoverCard",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Copy link",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "About context usage",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Hover for details",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Hover for details",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

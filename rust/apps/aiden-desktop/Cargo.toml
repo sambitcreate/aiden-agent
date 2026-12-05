@@ -1,0 +1,82 @@
+[package]
+name = "aiden-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The Aiden desktop app on Rune: `App::new(paths, env)` and `view`, kernel wiring, host implementations and the tokio bridge. The binary renders offscreen with `--snap`, `--tree`, `--scene`, `--script` and `--settle`."
+
+[lib]
+name = "aiden_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aiden-desktop"
+path = "src/main.rs"
+
+[dependencies]
+rune = { workspace = true, features = ["native-file-dialog", "hunspell", "tooling"] }
+rune-kit.workspace = true
+rune-core.workspace = true
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-protocol.workspace = true
+aiden-shared.workspace = true
+aiden-fs.workspace = true
+aiden-profile.workspace = true
+aiden-config.workspace = true
+aiden-chats.workspace = true
+aiden-memory.workspace = true
+aiden-pi-ai.workspace = true
+aiden-provider-prefs.workspace = true
+aiden-providers.workspace = true
+aiden-limits.workspace = true
+aiden-theme.workspace = true
+aiden-icons.workspace = true
+aiden-ui.workspace = true
+aiden-keymap.workspace = true
+aiden-shell-core.workspace = true
+aiden-kernel.workspace = true
+aiden-shell.workspace = true
+aiden-markdown.workspace = true
+aiden-transcript-core.workspace = true
+aiden-composer-core.workspace = true
+aiden-slash.workspace = true
+aiden-approvals.workspace = true
+aiden-tools.workspace = true
+aiden-web.workspace = true
+url.workspace = true
+aiden-git.workspace = true
+aiden-updater.workspace = true
+aiden-generation-core.workspace = true
+aiden-agent-core.workspace = true
+aiden-agent-runtime.workspace = true
+aiden-compaction.workspace = true
+aiden-chat-orchestration.workspace = true
+aiden-settings-core.workspace = true
+aiden-settings-service.workspace = true
+aiden-feature-transcript.workspace = true
+aiden-feature-composer.workspace = true
+aiden-feature-approvals.workspace = true
+aiden-feature-settings.workspace = true
+aiden-feature-onboarding.workspace = true
+aiden-feature-models.workspace = true
+aiden-feature-providers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-rune-test.workspace = true
+aiden-e2e.workspace = true
+aiden-testkit.workspace = true
+aiden-fake-provider.workspace = true
+aiden-agent-testkit.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

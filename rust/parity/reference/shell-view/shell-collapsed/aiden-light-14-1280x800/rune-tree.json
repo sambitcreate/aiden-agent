@@ -1,0 +1,57 @@
+[
+  {
+    "role": "banner"
+  },
+  {
+    "role": "heading",
+    "name": "Fix the build"
+  },
+  {
+    "role": "button",
+    "name": "Fix the build"
+  },
+  {
+    "role": "text",
+    "name": "Fix the build"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "group",
+    "name": "Workspace Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Aiden"
+  },
+  {
+    "role": "main",
+    "name": "Conversation"
+  },
+  {
+    "role": "button",
+    "name": "Show sidebar",
+    "focused": true
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go back"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Go forward"
+  },
+  {
+    "role": "icon"
+  }
+]

@@ -1,0 +1,1471 @@
+[
+  {
+    "ts": "main/handlers/assistant-live-parse.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/assistant-live-start.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/assistant-live-status.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/assistant-parse.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/bots.contract.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/chat-create-params.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/chat-pending-attention.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/chat-renderer-mutations.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/chat-session-params.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/design-app.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/ipc-contract.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/local-runs.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/phase2-parse.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/handlers/scheduled-tasks-parse.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/agents-instructions.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/assistant/automation-runtime-contract.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/assistant/project-tool.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-append-commit.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-application-service.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-fork-service.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-frozen-state.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-pull-request-service.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-session-copy.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-title-policy.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/chat-title-routing.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/check-report.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/composio-service-tool.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/custom-schemes-core.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/default-session-permissions.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/default-session-web-request.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/desktop-stream-handoff.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/dev-log.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/diagnostic-health.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/diagnostic-support.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/external-editors.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/fork-summary-service.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/interrupted-reply.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/loopback-ports.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/node-toolchain.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/opencode-session-attribution.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pull-request-create-reconciliation.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/pull-request-current-resolver.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/quit-barrier.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/recent-chat-cache.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/renderer-diagnostic-rate.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/renderer-diagnostic-report.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/renderer-document-owner.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/repository-identity.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/run-event-projection.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/schedule-chat-delivery.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/schedule-guard.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/schedule-notification.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/schedule-script.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/schedule-service-core.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/schedule-tool.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/scheduled-chat-creation.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/scheduled-task-application-service.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/scheduled-task-triggers.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/screenshot-trimming.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/side-call-prefix.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/skill-invocation-flow.integration.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/skill-registry-core.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/skill-registry.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/startup-chat-reconciliation.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/superseding-task-core.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "source-contract",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/task-quality-adapter.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "contract",
+    "milestone": "later",
+    "status": "pending",
+    "platforms": [
+      "macos"
+    ]
+  },
+  {
+    "ts": "main/services/terminal.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/vision-analysis-tool.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/services/web-extract-core.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/shared/bounded-body.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/shared/path-containment.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/shared/plain-record.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/shared/process-group.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/shared/redaction.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "main/shared/strict-json.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/component-sink/component-sink.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/assistant/assistant-ui.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/assistant/live-ribbon.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/assistant/live-screen-source-picker.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/assistant/use-assistant-live.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/chat-find-bar.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/chat-task-chips.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/device-features.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/device-mini-player.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/environment-overview.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/fork-summary-card.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/link-open-dialog.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/live-guard.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/quick-view-cards.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/quick-view-section.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/scheduled-task-connector-fields.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/scheduled-task-editor.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/started-chats-chip.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/terminal-drawer.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/components/usage/profile-share-card.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/accessibility-permission-core.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/accessibility-refresh.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/chat-pull-request-chip.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/chat-terminal-sync.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/dev-log.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-3d/android-fold-scene.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-3d/device-3d.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-3d/duo-viewer.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-3d/duo.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-ax.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-clipboard.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-controls.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-display-rotation.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-duo-control.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-duo-stream.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-event-log.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-fold.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-foreground.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-grant.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-multitouch.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/device-stream.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/dialog-enter.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/editor-preference.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/held-modifier-reveal.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/ipc-stream.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/link-opener.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-app-control.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-chat-notes.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-open-chat.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-pcm-capture.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-session-bus.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/live-time-stretch.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/media-recorder-stop.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/pcm-recorder.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/query-client.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/range-selection.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/relative-time.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/reorder-draft.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/reveal-in-list.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/scheduled-task-view.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/switch-to-auto.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/terminal-close-request.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/text-match.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/truncate-path.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/use-mark-chat-read.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/lib/wav-audio.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/main/live-chat-controller.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "view",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/agents-instructions-notice.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/assistant.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/chat-input-source.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/chat-metadata-update.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/chat-pull-requests.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/chat-visibility.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/computer-noun.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/design-app.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/device-features.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/device-ssh-hosts.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/image-dimensions.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "renderer/shared/image-placements.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/assistant-scheduled-profile.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/axe-gate.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "unit",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "replaced: self-test of the axe helper; aiden-rune-test has its own tests for the structural gate (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "tests/e2e/chat-fork.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-app-server.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-app-status.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-containment.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-components.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-consistency.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-directions.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-feedback.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-frames.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-inspect.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-routes.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-live-viewports.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/design-mock-app.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/electron-evaluate.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "integration",
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "electron-only: Playwright Electron evaluate helper (docs/plans/rust-rune-port/tests.md)."
+  },
+  {
+    "ts": "tests/e2e/environment-devices-agent.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/environment-devices-android.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/environment-devices-features.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/environment-devices-stream.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/environment-devices-tab.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/guided-setup.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/interrupted-reply-resume.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/live-app-control.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "later",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/memory-list.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/quick-view-cards.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/svg-code-preview.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  },
+  {
+    "ts": "tests/e2e/terminal.spec.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port/tests.md",
+    "kind": "e2e",
+    "milestone": "v0.2",
+    "status": "pending"
+  }
+]

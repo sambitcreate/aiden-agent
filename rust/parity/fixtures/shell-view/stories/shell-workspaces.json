@@ -1,0 +1,128 @@
+{
+  "about": "shell-view/shell-workspaces: three workspaces: Aiden expanded (four chats and Show 3 more), Notes collapsed, Site expanded. Answers the reference story's IPC reads; never touches the network.",
+  "channels": {
+    "workspaces:list": [
+      {
+        "id": "w1",
+        "name": "Aiden",
+        "folderPath": "/Users/me/Aiden",
+        "permission": "ask",
+        "createdAt": 1,
+        "updatedAt": 1
+      },
+      {
+        "id": "w2",
+        "name": "Notes",
+        "folderPath": "/Users/me/Notes",
+        "permission": "ask",
+        "createdAt": 2,
+        "updatedAt": 2
+      },
+      {
+        "id": "w3",
+        "name": "Site",
+        "folderPath": "/Users/me/Site",
+        "permission": "ask",
+        "createdAt": 3,
+        "updatedAt": 3
+      }
+    ],
+    "chats:list": [
+      {
+        "id": "c1",
+        "workspaceId": "w1",
+        "title": "Fix the build",
+        "createdAt": 9700000,
+        "updatedAt": 9700000,
+        "lastActivityAt": 9700000
+      },
+      {
+        "id": "c2",
+        "workspaceId": "w1",
+        "title": "Sidebar polish",
+        "createdAt": 4300000,
+        "updatedAt": 4300000,
+        "lastActivityAt": 4300000
+      },
+      {
+        "id": "c3",
+        "workspaceId": "w1",
+        "title": "Release notes",
+        "createdAt": -1100000,
+        "updatedAt": -1100000,
+        "lastActivityAt": -1100000
+      },
+      {
+        "id": "c4",
+        "workspaceId": "w1",
+        "title": "Flaky e2e",
+        "createdAt": -6500000,
+        "updatedAt": -6500000,
+        "lastActivityAt": -6500000
+      },
+      {
+        "id": "c5",
+        "workspaceId": "w1",
+        "title": "Icons",
+        "createdAt": -11900000,
+        "updatedAt": -11900000,
+        "lastActivityAt": -11900000
+      },
+      {
+        "id": "c6",
+        "workspaceId": "w1",
+        "title": "Docs pass",
+        "createdAt": -17300000,
+        "updatedAt": -17300000,
+        "lastActivityAt": -17300000
+      },
+      {
+        "id": "c7",
+        "workspaceId": "w1",
+        "title": "Old spike",
+        "createdAt": -22700000,
+        "updatedAt": -22700000,
+        "lastActivityAt": -22700000
+      },
+      {
+        "id": "n1",
+        "workspaceId": "w2",
+        "title": "Outline",
+        "createdAt": -26000000,
+        "updatedAt": -26000000,
+        "lastActivityAt": -26000000
+      },
+      {
+        "id": "n2",
+        "workspaceId": "w2",
+        "title": "Draft post",
+        "createdAt": -170000000,
+        "updatedAt": -170000000,
+        "lastActivityAt": -170000000
+      },
+      {
+        "id": "s1",
+        "workspaceId": "w3",
+        "title": "Landing page",
+        "createdAt": -1190000000,
+        "updatedAt": -1190000000,
+        "lastActivityAt": -1190000000
+      }
+    ],
+    "settings:get": {
+      "sidebar": {
+        "view": "projects",
+        "expandedWorkspaceIds": [
+          "w1",
+          "w3"
+        ]
+      }
+    },
+    "git:info": {
+      "isRepo": true,
+      "branch": "main",
+      "detached": false
+    },
+    "app:getPlatform": "darwin"
+  }
+}

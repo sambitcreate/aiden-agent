@@ -1,0 +1,165 @@
+# Aiden on Rust and Rune
+
+A port of the Aiden desktop app and server to Rust, with a Rune (GPU-native Rust UI) front end.
+The UX matches the Electron app exactly; the TS test suite is ported 1:1 and tracked in a
+parity ledger. Plan: [docs/plans/rust-rune-port-plan.md](../docs/plans/rust-rune-port-plan.md).
+Shape of the workspace: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Setup
+
+- Toolchain: `rust-toolchain.toml` pins Rust 1.99.1 with clippy and rustfmt; rustup installs it
+  on first use. If another `cargo` (for example Homebrew's) comes first on `PATH`, put rustup's
+  first: `export PATH="$HOME/.cargo/bin:$PATH"`.
+- Run every command below from `rust/`. Pass `--locked` so `Cargo.lock` never changes silently.
+- `rust/` is listed in this checkout's `.git/info/exclude`, so `git status` does not show it.
+  `git add -f rust/` would bypass `rust/.gitignore` too and stage the build output (`target/`
+  grows past 100 GB). Stage only what `rust/.gitignore` allows (plan 9.0(1)), from the
+  repository root:
+
+  ```sh
+  git ls-files -z -o --exclude-per-directory=.gitignore rust/ \
+    | git add -f --pathspec-from-file=- --pathspec-file-nul
+  git add -u rust/
+  ```
+
+  Once `/rust/` leaves `.git/info/exclude`, a plain `git add rust/` works.
+- Use a separate target dir per kind of build so headless runs never rebuild Rune:
+
+```sh
+CARGO_TARGET_DIR=target/headless cargo test --locked -p aiden-json   # headless crates
+CARGO_TARGET_DIR=target/warm cargo build --workspace --all-targets --locked
+```
+
+## Run
+
+The desktop app and the server both work on an existing Aiden profile. A debug build resolves
+the `Aiden Agent Dev` profile and a release build resolves `Aiden Agent`, as Electron does.
+`AIDEN_PORTABLE` and `AIDEN_E2E_USER_DATA` are honoured. `--profile-dir <dir>` puts the whole
+profile under `<dir>`; use it to try the app without touching a real profile. Only one writer
+may hold a profile: quit Aiden Agent first. Both binaries refuse to start while Electron's
+`SingletonLock` or `aiden-rust.lock` names a live process.
+
+### Desktop
+
+```sh
+cargo run -p aiden-desktop                                   # opens the window on your profile
+cargo run -p aiden-desktop -- --profile-dir /tmp/aiden-try   # throwaway profile
+cargo run -p aiden-desktop -- --version
+```
+
+The desktop also renders offscreen, with no window, through Rune's headless flags. Use
+`--profile-dir` so a render never touches a real profile:
+
+```sh
+cargo run -p aiden-desktop -- --profile-dir /tmp/aiden-snap --scene chat-history \
+  --theme dark --snap chat-history-dark.png --tree chat-history-dark.json --settle --frames 4
+apps/aiden-desktop/scripts/smoke.sh   # builds, then renders every scene in light and dark
+```
+
+The scenes are `first-launch`, `chat-history`, `streaming`, `approval-pending`,
+`workspace-picker`, `settings-appearance` and `onboarding` (`apps/aiden-desktop/src/scenes.rs`).
+A scene sets in-memory UI state over the profile (a fixture chat and an in-memory LM Studio
+model) and writes nothing to it; no provider is called. What v0.1 hides
+or lacks is listed in [apps/aiden-desktop/README.md](apps/aiden-desktop/README.md).
+
+### Server
+
+```sh
+cargo run -p aiden-server -- status [--profile-dir <dir>]
+cargo run -p aiden-server -- serve  [--profile-dir <dir>] [--port <even port>]
+cargo run -p aiden-server -- pair   [--profile-dir <dir>] [--port <even port>]
+```
+
+`serve` speaks the Remote API (contract revision 73) over LAN HTTPS with the profile's TLS
+identity, so phones already paired with Aiden Agent connect without re-pairing. `pair` prints a
+QR code and setup code for a new phone. The wired routes and the Electron lease caveat are in
+[apps/aiden-server/README.md](apps/aiden-server/README.md).
+
+## Build and check
+
+```sh
+cargo check --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo xtask arch-check            # tiers, foundation order, one Rune rev, forbid(unsafe_code), no set_var
+cargo tree -i aws-lc-rs           # must find nothing: ring is the only rustls provider
+cargo xtask ci                    # fmt, clippy, arch-check, parity check, ci tests, verify (+ goldens on macOS)
+```
+
+## Tests
+
+`cargo xtask test --profile <profile> [-p <crate>]...` is the one test command. It runs
+`cargo nextest run --profile <profile>` when cargo-nextest is installed, and otherwise the same
+selection through `cargo test` (one run per lib and test binary), writing JUnit to
+`target/nextest/<profile>/junit.xml` either way. `--fallback` forces the `cargo test` path.
+
+| Profile | Runs |
+| --- | --- |
+| `default`, `ci` | lib unit tests and every test binary except `e2e`, `golden` and `manual` |
+| `e2e` | `tests/e2e/main.rs` binaries (ported Playwright specs) |
+| `golden` | `tests/golden/main.rs` binaries (byte, tree, rect and pixel goldens), one thread |
+| `manual` | `tests/manual/main.rs` binaries (opt-in, never in CI) |
+
+```sh
+cargo xtask test --profile ci -p aiden-core -p aiden-json -p aiden-protocol -p aiden-shared \
+  -p aiden-net-trust -p aiden-testkit -p aiden-xtask
+cargo xtask test --profile golden -p aiden-json
+```
+
+Desktop suites (parity, e2e, golden) and the offscreen smoke script are described in
+[apps/aiden-desktop/README.md](apps/aiden-desktop/README.md); the server's in
+[apps/aiden-server/README.md](apps/aiden-server/README.md).
+
+### Linux
+
+Run Linux tests in a container (OrbStack or Docker) from the repository root. CI containers
+have no GPU, so tell Rune to fall back to its software path:
+
+```sh
+# Package names are Debian's; add what a crate's build script asks for.
+docker run --rm -v "$PWD":/src -w /src/rust -e RUNE_ALLOW_NO_GPU=1 rust:1.99.1 \
+  bash -c 'apt-get update && apt-get install -y libxkbcommon-dev libwayland-dev libdbus-1-dev pkg-config \
+    && CARGO_TARGET_DIR=target/linux cargo xtask test --profile ci'
+```
+
+Pixel and rect goldens are macOS-only in v0.1; Linux runs tree goldens and behaviour tests.
+
+## Parity ledger
+
+Every TS test file of the baseline has an entry in `parity/entries/<shard>.json` (index:
+`parity/tests.json`, schema: `parity/tests.schema.json`).
+
+```sh
+cargo xtask parity check [--strict] [--milestone v0.1] [--json]   # ledger vs TS tree vs Rust markers
+cargo xtask parity report [--json|--markdown]                     # counts by milestone, status, shard
+cargo xtask parity verify --junit target/nextest/ci/junit.xml     # every ported title passed
+cargo xtask parity sync                                           # add new TS files, drop deleted ones
+cargo xtask parity titles <file>                                  # the test titles xtask reads from a TS file
+```
+
+A ported module starts with `//! port-of: <ts path>`; each ported test carries
+`/// ts: <exact TS title>` directly above its test attribute.
+
+## TS fixtures
+
+Byte goldens generated from the TS app live in `parity/fixtures/<shard>/`, written by
+`tools/ts-fixtures/<shard>/*.mjs` (read-only over `main/` and `renderer/`). Each generator
+first runs `tools/ts-fixtures/lib/preflight.mjs`, which refuses to run while `node_modules`
+differs from `package-lock.json`. Regenerate after `npm ci` at the repository root:
+
+```sh
+node rust/tools/ts-fixtures/lib/preflight.mjs   # from the repository root
+cargo xtask parity fixtures foundation
+```
+
+Until a fixture exists, its golden test prints `skip:` and passes.
+`tools/ts-fixtures/foundation/import-graph.mjs` (the shared-layer scan in ARCHITECTURE.md)
+only reads files and can run any time: `node rust/tools/ts-fixtures/foundation/import-graph.mjs`.
+
+## Rules
+
+AGENTS.md applies here too: manual-only catalogs and downloads with fixed endpoints, analytics
+only through the event registry, never chats, prompts, files, paths or credentials. Headless
+crates carry `#![forbid(unsafe_code)]`; no `unwrap()` outside tests and no `expect()` on user
+data; time, ids and the environment come through `aiden-core` seams; tests use loopback servers
+and temp dirs only.

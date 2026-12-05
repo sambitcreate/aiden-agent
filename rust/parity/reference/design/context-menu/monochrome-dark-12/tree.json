@@ -1,0 +1,19 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Context menu",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Right-click here",
+      "states": [],
+      "children": []
+    }
+  ]
+}

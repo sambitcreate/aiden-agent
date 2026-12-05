@@ -1,0 +1,32 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Popover at an anchor",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Anchor",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Open at the anchor",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Open at the anchor",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

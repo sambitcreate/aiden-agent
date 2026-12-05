@@ -1,0 +1,183 @@
+//! `AssistantMessageEvent` and `AssistantMessageEventStream`.
+//!
+//! Events carry what pi's carry except `partial`: a consumer that needs the in-progress message
+//! folds the events (the stream's final `done`/`error` event has the whole message). The stream
+//! is a channel fed by a worker thread; [`AbortHandle`] is pi's `AbortSignal`.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
+
+use aiden_json::{Object, Value};
+
+use crate::types::{AssistantMessage, StopReason, ToolCall};
+
+/// One `AssistantMessageEvent` (without `partial`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum AssistantMessageEvent {
+    Start,
+    TextStart { content_index: usize },
+    TextDelta { content_index: usize, delta: String },
+    TextEnd { content_index: usize, content: String },
+    ThinkingStart { content_index: usize },
+    ThinkingDelta { content_index: usize, delta: String },
+    ThinkingEnd { content_index: usize, content: String },
+    ToolcallStart { content_index: usize },
+    ToolcallDelta { content_index: usize, delta: String },
+    ToolcallEnd { content_index: usize, tool_call: ToolCall },
+    Done { reason: StopReason, message: AssistantMessage },
+    Error { reason: StopReason, error: AssistantMessage },
+}
+
+impl AssistantMessageEvent {
+    /// `event.type`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::TextStart { .. } => "text_start",
+            Self::TextDelta { .. } => "text_delta",
+            Self::TextEnd { .. } => "text_end",
+            Self::ThinkingStart { .. } => "thinking_start",
+            Self::ThinkingDelta { .. } => "thinking_delta",
+            Self::ThinkingEnd { .. } => "thinking_end",
+            Self::ToolcallStart { .. } => "toolcall_start",
+            Self::ToolcallDelta { .. } => "toolcall_delta",
+            Self::ToolcallEnd { .. } => "toolcall_end",
+            Self::Done { .. } => "done",
+            Self::Error { .. } => "error",
+        }
+    }
+
+    /// Whether this event ends the stream.
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Done { .. } | Self::Error { .. })
+    }
+
+    /// pi's event JSON without `partial`.
+    pub fn to_json(&self) -> Value {
+        let mut o = Object::new();
+        o.insert("type", Value::from(self.kind()));
+        match self {
+            Self::Start => {}
+            Self::TextStart { content_index }
+            | Self::ThinkingStart { content_index }
+            | Self::ToolcallStart { content_index } => {
+                o.insert("contentIndex", Value::from(*content_index));
+            }
+            Self::TextDelta { content_index, delta }
+            | Self::ThinkingDelta { content_index, delta }
+            | Self::ToolcallDelta { content_index, delta } => {
+                o.insert("contentIndex", Value::from(*content_index));
+                o.insert("delta", Value::from(delta.as_str()));
+            }
+            Self::TextEnd { content_index, content } | Self::ThinkingEnd { content_index, content } => {
+                o.insert("contentIndex", Value::from(*content_index));
+                o.insert("content", Value::from(content.as_str()));
+            }
+            Self::ToolcallEnd { content_index, tool_call } => {
+                o.insert("contentIndex", Value::from(*content_index));
+                o.insert("toolCall", tool_call_json(tool_call));
+            }
+            Self::Done { reason, message } => {
+                o.insert("reason", Value::from(reason.as_str()));
+                o.insert("message", message.to_json());
+            }
+            Self::Error { reason, error } => {
+                o.insert("reason", Value::from(reason.as_str()));
+                o.insert("error", error.to_json());
+            }
+        }
+        Value::Object(o)
+    }
+}
+
+fn tool_call_json(call: &ToolCall) -> Value {
+    aiden_json::to_value(&crate::types::Content::ToolCall(call.clone())).unwrap_or(Value::Null)
+}
+
+/// pi's `AbortSignal`: shared, set once.
+#[derive(Debug, Clone, Default)]
+pub struct AbortHandle(Arc<AtomicBool>);
+
+impl AbortHandle {
+    /// A fresh, unaborted handle.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `controller.abort()`.
+    pub fn abort(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// `signal.aborted`.
+    pub fn is_aborted(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// `AssistantMessageEventStream`: events in order, ending with `done` or `error`.
+#[derive(Debug)]
+pub struct EventStream {
+    receiver: Receiver<AssistantMessageEvent>,
+    abort: AbortHandle,
+    finished: bool,
+}
+
+impl EventStream {
+    /// A stream over `receiver`, aborted through `abort`.
+    pub fn new(receiver: Receiver<AssistantMessageEvent>, abort: AbortHandle) -> Self {
+        Self { receiver, abort, finished: false }
+    }
+
+    /// The handle that aborts this stream's request.
+    pub fn abort_handle(&self) -> AbortHandle {
+        self.abort.clone()
+    }
+
+    /// The next event, blocking; `None` after the terminal event.
+    pub fn next_event(&mut self) -> Option<AssistantMessageEvent> {
+        if self.finished {
+            return None;
+        }
+        let event = self.receiver.recv().ok()?;
+        self.finished = event.is_terminal();
+        Some(event)
+    }
+
+    /// The next event if one arrives within `timeout`.
+    pub fn next_event_timeout(&mut self, timeout: Duration) -> Result<Option<AssistantMessageEvent>, RecvTimeoutError> {
+        if self.finished {
+            return Ok(None);
+        }
+        match self.receiver.recv_timeout(timeout) {
+            Ok(event) => {
+                self.finished = event.is_terminal();
+                Ok(Some(event))
+            }
+            Err(RecvTimeoutError::Disconnected) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `stream.result()`: drain to the final message (`done.message` or `error.error`).
+    pub fn result(mut self) -> Option<AssistantMessage> {
+        while let Some(event) = self.next_event() {
+            match event {
+                AssistantMessageEvent::Done { message, .. } => return Some(message),
+                AssistantMessageEvent::Error { error, .. } => return Some(error),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+impl Iterator for EventStream {
+    type Item = AssistantMessageEvent;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_event()
+    }
+}

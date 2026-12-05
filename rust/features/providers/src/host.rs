@@ -1,0 +1,232 @@
+//! `ProvidersHost`: what Settings → Providers needs from the app, the requests it sends, the
+//! replies the app delivers back, and the UI state it keeps in the host.
+//!
+//! Every network-touching action is an attempt: the page calls [`ProvidersHost::request`] once
+//! per user action and the app answers later with [`crate::deliver`]. Nothing here runs from a
+//! render (AGENTS.md: catalogs and checks are manual-only).
+
+use aiden_json::Value;
+use aiden_kernel::{AppEnv, AppFeedback};
+use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
+use aiden_ui::components::overlay::DialogState;
+use aiden_ui::info_hint::InfoHintState;
+use rune::TextEdit;
+use std::collections::BTreeMap;
+
+/// A request id the app echoes in its reply.
+pub type RequestId = u64;
+
+/// What the page asks the app to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProvidersRequest {
+    /// `providers:validateOnboardingApiKey` (checks the key without a chat message; stores an
+    /// accepted key encrypted).
+    ValidateKey { provider_id: String, key: String },
+    /// `providers:test`: discover a server's models.
+    Discover { draft: Provider, api_key: Option<String> },
+    /// `providers:save`.
+    Save { provider: Provider, api_key: Option<String> },
+    /// `providers:remove`.
+    Remove { provider_id: String },
+    /// `providers:updateCatalogs`: the manual models.dev and inventory refresh.
+    UpdateCatalogs,
+    /// Pi's native provider setup with an API key (`providers:auth:setApiKey`).
+    SetBuiltinKey { provider_id: String, key: String },
+    /// Pi's native provider setup by sign-in (`providers:auth:start`).
+    StartBuiltinAuth { provider_id: String, method: String },
+}
+
+/// What the models.dev side of a catalog update did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogUpdate {
+    /// Every inventory source refreshed.
+    pub inventory_ok: bool,
+    /// models.dev refreshed.
+    pub models_dev_ok: bool,
+}
+
+/// `providers:test`'s answer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Discovery {
+    pub models: Vec<String>,
+    pub model_metadata: BTreeMap<String, ProviderModelMetadata>,
+    pub recommended_model: Option<String>,
+}
+
+/// The app's answer to a request.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "a reply is delivered once and dropped, never stored in bulk")]
+pub enum ProvidersReply {
+    /// The validated (or set-up) provider.
+    Provider(Result<Provider, String>),
+    Discovered(Result<Discovery, String>),
+    Removed(Result<(), String>),
+    Catalogs(Result<CatalogUpdate, String>),
+}
+
+/// `useModelCatalogStatus`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogStatus {
+    /// `"device-cache"` or `"bundled"`.
+    pub source: String,
+    /// When the device cache was fetched, already formatted for the locale.
+    pub fetched_at: Option<String>,
+}
+
+/// The connection chooser's method (`Method`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChooserMethod {
+    OAuth,
+    ApiKey,
+    Local,
+    Other,
+}
+
+/// `GuidedProviderChooser`'s state.
+#[derive(Debug, Clone, Default)]
+pub struct ChooserUi {
+    pub method: Option<ChooserMethod>,
+    pub advanced_open: bool,
+}
+
+/// A local runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    LmStudio,
+    Ollama,
+}
+
+impl Runtime {
+    /// The runtime's name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Runtime::LmStudio => "LM Studio",
+            Runtime::Ollama => "Ollama",
+        }
+    }
+
+    /// The custom provider id it saves as.
+    pub fn provider_id(self) -> &'static str {
+        match self {
+            Runtime::LmStudio => "custom:lmstudio",
+            Runtime::Ollama => "custom:ollama",
+        }
+    }
+}
+
+/// The API-key dialog (`ProviderKeyDialog`) for OpenAI or Anthropic.
+#[derive(Debug, Clone, Default)]
+pub struct KeyDialogUi {
+    pub provider_id: String,
+    pub key: TextEdit,
+    pub key_focused: bool,
+    pub pending: Option<RequestId>,
+    pub error: Option<String>,
+    pub dialog: DialogState,
+}
+
+/// `LocalProviderDialog`.
+#[derive(Debug, Clone)]
+pub struct LocalDialogUi {
+    pub runtime: Runtime,
+    pub draft: Option<Provider>,
+    pub discover: Option<RequestId>,
+    pub save: Option<RequestId>,
+    pub error: Option<String>,
+    pub advanced_open: bool,
+    pub dialog: DialogState,
+}
+
+/// Pi's native setup for a built-in provider (`BuiltinProviderEditor`, API key and sign-in).
+#[derive(Debug, Clone, Default)]
+pub struct BuiltinSetupUi {
+    pub provider: Provider,
+    /// `"api_key"` or `"oauth"`.
+    pub method: String,
+    pub key: TextEdit,
+    pub key_focused: bool,
+    pub pending: Option<RequestId>,
+    pub error: Option<String>,
+    pub dialog: DialogState,
+}
+
+/// The custom endpoint editor (`ProviderEditor`).
+#[derive(Debug, Clone, Default)]
+pub struct EditorUi {
+    pub provider: Provider,
+    pub name: TextEdit,
+    pub base_url: TextEdit,
+    pub api_key: TextEdit,
+    pub use_key: bool,
+    pub auth_open: bool,
+    pub focused: Option<&'static str>,
+    pub models: Vec<String>,
+    pub model_metadata: BTreeMap<String, ProviderModelMetadata>,
+    /// Connection settings changed since the last discovery.
+    pub stale: bool,
+    pub discover: Option<RequestId>,
+    pub save: Option<RequestId>,
+    pub notice: Option<(String, bool)>,
+    pub dialog: DialogState,
+    /// Where focus returns when the editor closes.
+    pub return_focus: Option<String>,
+}
+
+/// The remove confirmation.
+#[derive(Debug, Clone, Default)]
+pub struct RemoveUi {
+    pub provider: Provider,
+    pub pending: Option<RequestId>,
+    pub error: Option<String>,
+    pub dialog: DialogState,
+}
+
+/// The page's state.
+#[derive(Debug, Clone, Default)]
+pub struct ProvidersUi {
+    pub chooser_open: bool,
+    pub chooser: ChooserUi,
+    pub advanced_open: bool,
+    pub hint: InfoHintState,
+    pub catalog_pending: Option<RequestId>,
+    pub catalog_outcome: Option<String>,
+    pub key_dialog: Option<KeyDialogUi>,
+    pub local_dialog: Option<LocalDialogUi>,
+    pub builtin: Option<BuiltinSetupUi>,
+    pub editor: Option<EditorUi>,
+    pub remove: Option<RemoveUi>,
+}
+
+/// The providers query.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProvidersLoad<'a> {
+    Loading,
+    Failed,
+    Ready(&'a [Provider]),
+}
+
+/// What Settings → Providers needs.
+pub trait ProvidersHost: AppEnv + AppFeedback {
+    fn providers_ui(&self) -> &ProvidersUi;
+    fn providers_ui_mut(&mut self) -> &mut ProvidersUi;
+    /// `useProviders` (unported providers already filtered out, D10).
+    fn provider_list(&self) -> ProvidersLoad<'_>;
+    /// `providers.refetch()`.
+    fn refetch_providers(&mut self);
+    /// `settings.hiddenModelsByProvider`.
+    fn hidden_models(&self) -> Option<&Value> {
+        None
+    }
+    /// `settings.geminiUsageScope`.
+    fn gemini_usage_scope(&self) -> Option<&str> {
+        None
+    }
+    /// `useModelCatalogStatus`.
+    fn catalog_status(&self) -> CatalogStatus;
+    /// Sends a request; the app answers with [`crate::deliver`].
+    fn request(&mut self, request: ProvidersRequest) -> RequestId;
+    /// The viewport, for dialog sizing.
+    fn viewport(&self) -> (f32, f32) {
+        (1280.0, 900.0)
+    }
+}

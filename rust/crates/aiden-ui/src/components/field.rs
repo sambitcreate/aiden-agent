@@ -1,0 +1,283 @@
+//! Text entry (design.md 2.10): `Input`/`Textarea` (h 32, radius control, 1 px `border-field`,
+//! fill `input`; focus deepens the fill to `control`, never a ring or border change),
+//! `TextEntryShell` (focus-within fill `control-active`, no border), `ListSearchField` and
+//! `SelectTrigger`.
+
+use aiden_theme::generated::RADII;
+use rune::{El, HasPopup, TextEdit, el, icon, row, text, text_input};
+
+use super::DISABLED_OPACITY;
+use crate::focus::FocusExt;
+use crate::pal::Pal;
+use crate::shape::ShapeExt;
+use crate::typo::Type;
+
+/// A text field's focus: whether it holds focus now and how to record changes. Text entry never
+/// draws a ring; focus deepens the field's fill instead.
+pub struct Focus<S> {
+    pub focused: bool,
+    pub set: fn(&mut S, bool),
+}
+
+impl<S: 'static> Focus<S> {
+    /// Attaches the focus listener and turns the ring off.
+    pub fn attach(&self, field: El) -> El {
+        let set = self.set;
+        field.no_focus_ring().on_focus_change(move |s: &mut S, on: bool, _tx: &mut rune::Tx| set(s, on))
+    }
+}
+
+/// The `Input` hover border: text-primary at α .30.
+pub fn hover_border(p: &Pal) -> rune::Color {
+    p.text.alpha(p.text.a * 0.3)
+}
+
+/// `Input`.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn input<S: 'static>(
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    access: fn(&mut S) -> &mut TextEdit,
+    placeholder: &str,
+    (invalid, disabled): (bool, bool),
+    focus: Focus<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let fill = if focus.focused {
+        p.control
+    } else if invalid {
+        p.status(crate::pal::Tone::Red).surface
+    } else {
+        p.input
+    };
+    let field = focus
+        .attach(text_input(edit, t.regular))
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .single_line()
+        .placeholder(placeholder.to_owned(), p.text2)
+        .caret(p.text, p.list_selection)
+        .color(p.text)
+        .grow(1.0)
+        .on_edit(access);
+    let mut shell = row()
+        .key(format!("{key}-shell"))
+        .items_center()
+        .h(32.0)
+        .px(12.0)
+        .radius(RADII.control)
+        .border(1.0, p.border_field)
+        .hover_border(hover_border(p))
+        .fill(fill)
+        .focus_within_flat()
+        .child(field);
+    if disabled {
+        shell = shell.opacity(DISABLED_OPACITY).disabled(true);
+    }
+    shell
+}
+
+/// `Textarea` density (`density="compact"` → `min-h-7`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Density {
+    #[default]
+    Default,
+    Compact,
+}
+
+/// `Textarea`: as `Input` (placeholder secondary, focus → `control` fill, `aria-invalid` → red
+/// surface, disabled .45), `min-h 64` (compact 28), px 12 py 8, grows; spellcheck on (D28).
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn textarea<S: 'static>(
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    access: fn(&mut S) -> &mut TextEdit,
+    placeholder: &str,
+    (invalid, disabled): (bool, bool),
+    density: Density,
+    focus: Focus<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let fill = if focus.focused {
+        p.control
+    } else if invalid {
+        p.status(crate::pal::Tone::Red).surface
+    } else {
+        p.input
+    };
+    let field = focus
+        .attach(text_input(edit, t.regular))
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .placeholder(placeholder.to_owned(), p.text2)
+        .caret(p.text, p.list_selection)
+        .color(p.text)
+        .spellcheck(true)
+        .grow(1.0)
+        .on_edit(access);
+    let mut shell = row()
+        .key(format!("{key}-shell"))
+        .min_h(if density == Density::Compact { 28.0 } else { 64.0 })
+        .px(12.0)
+        .py(8.0)
+        .radius(RADII.control)
+        .border(1.0, p.border_field)
+        .hover_border(hover_border(p))
+        .fill(fill)
+        .focus_within_flat()
+        .child(field);
+    if disabled {
+        shell = shell.opacity(DISABLED_OPACITY).disabled(true);
+    }
+    shell
+}
+
+/// `TextEntryShell`: a wrapper whose focus-within fill is `control-active`, with no border and no
+/// ring (search and shortcut wrappers).
+pub fn text_entry_shell(key: &str, child: El, focused: bool, p: &Pal) -> El {
+    row()
+        .key(key.to_owned())
+        .items_center()
+        .radius(RADII.control)
+        .fill(if focused { p.control_active } else { p.input })
+        .child(child)
+}
+
+/// `ListSearchField`.
+pub struct ListSearch<'a, S> {
+    pub key: &'a str,
+    /// `skills` → “Search skills”.
+    pub noun: &'a str,
+    /// `placeholder` (default “Search”).
+    pub placeholder: Option<&'a str>,
+    /// `ariaLabel` (default “Search <noun>”).
+    pub aria_label: Option<&'a str>,
+    pub edit: &'a TextEdit,
+    pub access: fn(&mut S) -> &mut TextEdit,
+    pub full_width: bool,
+    pub clearable: bool,
+    pub clear_label: Option<&'a str>,
+    pub focus: Focus<S>,
+}
+
+impl<S: 'static> ListSearch<'_, S> {
+    /// The input's key.
+    pub fn input_key(&self) -> String {
+        format!("{}-input", self.key)
+    }
+
+    /// The clear button's key.
+    pub fn clear_key(&self) -> String {
+        format!("{}-clear", self.key)
+    }
+
+    /// Builds: `min-h 32 radius control fill input px 10 py 4 gap 8`, Search 16 tertiary, width 192
+    /// or full; focus-within → control fill; clear button returns focus to the input.
+    pub fn build(self, p: &Pal, t: &Type) -> El {
+        let input_key = self.input_key();
+        let clear_key = self.clear_key();
+        let fill = if self.focus.focused { p.control } else { p.input };
+        let field = self
+            .focus
+            .attach(text_input(self.edit, t.regular))
+            .key(input_key.clone())
+            .role("searchbox")
+            .label(self.aria_label.map_or_else(|| format!("Search {}", self.noun), str::to_owned))
+            .single_line()
+            .placeholder(self.placeholder.unwrap_or("Search").to_owned(), p.text2)
+            .caret(p.text, p.list_selection)
+            .color(p.text)
+            .grow(1.0)
+            .on_edit(self.access);
+        let mut shell = row()
+            .key(self.key.to_owned())
+            .items_center()
+            .min_h(32.0)
+            .radius(RADII.control)
+            .fill(fill)
+            .px(10.0)
+            .py(4.0)
+            .gap(8.0)
+            .child(icon(&aiden_icons::lucide::SEARCH, 16.0).color(p.text3))
+            .child(field);
+        shell = if self.full_width { shell.w_full() } else { shell.w(192.0) };
+        if self.clearable && !self.edit.text.is_empty() {
+            let access = self.access;
+            let label = self.clear_label.map_or_else(|| format!("Clear {} search", self.noun), str::to_owned);
+            shell = shell.child(
+                el().key(clear_key)
+                    .role("button")
+                    .label(label)
+                    .focusable(true)
+                    .size(20.0, 20.0)
+                    .items_center()
+                    .justify_center()
+                    // `data-shape="circle" rounded-pill hover:bg-control-hover hover:text-primary`.
+                    .circle()
+                    .hover_fill(p.control_hover)
+                    .hover_group_pointer()
+                    .focus_default(p)
+                    .child(icon(&aiden_icons::lucide::X, 14.0).color(p.text3).group_color(p.text))
+                    .on_press_tx(move |s: &mut S, tx| {
+                        access(s).clear();
+                        tx.focus(input_key.clone(), false);
+                    }),
+            );
+        }
+        shell
+    }
+}
+
+/// `SelectTrigger` size (`size="small"`: `min-h-7 px-2 py-0.5`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectSize {
+    #[default]
+    Default,
+    Small,
+}
+
+/// `SelectTrigger`: a combobox chip (`min-h 32 py 4 px 12`, small `min-h 28 py 2 px 8`), chevron
+/// 16 tertiary, focus → `control` fill, disabled .45. It is a `<button>`, so the global button
+/// rule draws the 16 pt squircle over `rounded-control`/`rounded-menu`.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn select_trigger<S: 'static>(
+    key: &str,
+    label: &str,
+    value: &str,
+    open: bool,
+    (size, disabled): (SelectSize, bool),
+    toggle: impl Fn(&mut S) + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let (min_h, py, px) = match size {
+        SelectSize::Default => (32.0, 4.0, 12.0),
+        SelectSize::Small => (28.0, 2.0, 8.0),
+    };
+    let trigger = row()
+        .key(key.to_owned())
+        .role("combobox")
+        .label(label.to_owned())
+        .has_popup(HasPopup::Listbox)
+        .expanded(open)
+        .focusable(!disabled)
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .min_h(min_h)
+        .py(py)
+        .px(px)
+        .button_shape()
+        .border(1.0, p.border_field)
+        .hover_border(hover_border(p))
+        .fill(p.input)
+        .focus_fill(p.control)
+        .focus_default(p)
+        .child(text(value.to_owned()).font(t.regular).color(p.text).truncate().grow(1.0).min_w(0.0))
+        .child(icon(&aiden_icons::lucide::CHEVRON_DOWN, 16.0).color(p.text3));
+    if disabled { trigger.opacity(DISABLED_OPACITY).disabled(true) } else { trigger.on_press(toggle) }
+}

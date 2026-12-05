@@ -1,0 +1,19 @@
+{
+  "story": "textarea",
+  "rune": {
+    "story": "textarea"
+  },
+  "case": {
+    "title": "Textarea: empty, filled, compact, disabled, invalid"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

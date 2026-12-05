@@ -1,0 +1,26 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Dropdown menu: items, disabled, destructive, check, radio, submenu",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "button",
+      "name": "Open menu",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Open menu",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

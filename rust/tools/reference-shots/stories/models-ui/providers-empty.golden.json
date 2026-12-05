@@ -1,0 +1,15 @@
+{
+  "story": "providers-empty",
+  "rune": {
+    "story": "providers-empty"
+  },
+  "case": {
+    "selector": "[data-reference-story]"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

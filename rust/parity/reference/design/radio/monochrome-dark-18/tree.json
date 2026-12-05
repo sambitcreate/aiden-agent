@@ -1,0 +1,81 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Radio: vertical, disabled item",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "radiogroup",
+      "name": "Busy sends",
+      "states": [],
+      "children": [
+        {
+          "role": "LabelText",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "Queue",
+              "states": [
+                "checked"
+              ],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Queue",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "LabelText",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "Steer",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Steer",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "LabelText",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "radio",
+              "name": "Unavailable",
+              "states": [
+                "disabled"
+              ],
+              "children": []
+            },
+            {
+              "role": "StaticText",
+              "name": "Unavailable",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "Badge: every color, with and without icon",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "gray",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "green",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "red",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "blue",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "warning",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "gray",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "green",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "red",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "blue",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "warning",
+      "states": [],
+      "children": []
+    }
+  ]
+}

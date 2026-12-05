@@ -1,0 +1,488 @@
+[
+  {
+    "ts": "main/application-lifecycle-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/application_lifecycle_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "0cb577705a5dd9f0d0a4e857d0224eddd14a74f40ec2b51ac434eb7c54fc5230"
+    },
+    "reason": "The pure core (aiden_shell_core::lifecycle) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "main/handlers/window-controls.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/window_controls.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "62b83d20f67b912514a4b9a353c45ea23192d3f5d3aeec8c9ef894ebdac689d7"
+    },
+    "reason": "The pure core (aiden_shell_core::window_controls) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "main/services/aiden-app-navigation.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/aiden_app_navigation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "3793b52457d40029a4cf191f7a2fe3ce782adc497f45bde372587cb69b475ed2"
+    },
+    "reason": "The pure core (aiden_shell_core::app_navigation) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "main/services/application-menu-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-keymap/tests/parity/application_menu_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "767f95a883b431bef7ea19744c9234ddce662d7a3c198169e8e8100e3455372b"
+    }
+  },
+  {
+    "ts": "main/services/main-window-state-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/main_window_state_core.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "window creation rechecks the singleton after asynchronous state restoration",
+        "reason": "Greps Electron main-process source; the Rust shell has no equivalent source to grep.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "bb5751ce7703444868fb810e506c64004e7bda1d89ee9f4e676952e4f68e8a0e"
+    }
+  },
+  {
+    "ts": "main/services/native-menu-command-contract.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-keymap/tests/parity/native_menu_command_contract.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "shortcut recording removes the application menu before capture begins",
+        "reason": "Greps Electron main-process source; the Rust shell has no equivalent source to grep.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "same-document recorder starts join one owned suspension request",
+        "reason": "Greps Electron main-process source; the Rust shell has no equivalent source to grep.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "startup persists semantic V1 repair before runtime registration can fail",
+        "reason": "Greps Electron main-process source; the Rust shell has no equivalent source to grep.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      },
+      {
+        "title": "portal dictation stays owned until a replacement shortcut registers",
+        "reason": "Greps Electron main-process source; the Rust shell has no equivalent source to grep.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "3d4512efe1b778ba46acc248d9cbe6a5ad0de6faaf8466422cf415f5a930855f"
+    }
+  },
+  {
+    "ts": "main/services/renderer-readiness-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "source-contract",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/renderer_readiness_core.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "main invalidates readiness and reloads after the renderer process exits",
+        "reason": "Greps Electron main-process source; the Rust shell has no equivalent source to grep.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "abd03b69c830190dc0ed44a5d0c94e7bacb9865a39c52971f210ae78bba563ef"
+    },
+    "reason": "The pure core (aiden_shell_core::readiness) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "main/services/startup-ipc-admission.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/startup_ipc_admission.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "3f1808b9f8bdf6e896a774bab90fea87838aeac7e9bce81382e2375f821c463a"
+    }
+  },
+  {
+    "ts": "main/windows/main-window-navigation.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/main_window_navigation.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "flag off: the v1 design guard keeps a design frame on its host (G24)",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag off: loopback is refused for every subframe but the renderer's own origin (G9–G12, G14, G21)",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: a subframe redirect never calls openExternal (S1, G1, G2)",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: an app frame's link out is prevented and sends one navigation-refused (G4)",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: mailto:, vscode: and slack: from an app frame are refused and never opened (G23)",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: an app frame's CSP-blocked way out is refused like a redirect, counted, and the frame is put back (S1, D1)",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: other load failures, other frames and the flag off leave a failed load alone",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: an app frame's own data:, blob: or [::1] page, which the window's frame-src refuses, is counted with no toast and put back",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: a placed frame is admitted only on its expected origin and initiator (G7, G8, G15)",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: before the registry is installed, a loopback subframe is refused (G22)",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: a second window gets the same handlers, and the registry decides only for the bound window",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: select-bluetooth-device is answered with an empty choice",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: a registered app frame's failed load with -102 emits load-failed network -102",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: -27, -30, about:blank and another loopback page emit nothing; the existing quiet case is unchanged",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: -3 (aborted) emits nothing, and the frame-src blocked page still emits navigation-restore, not load-failed",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: a 500 response on a registered frame emits load-failed http 500, and a 200 or 304 doesn't",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag on: a frame nested inside an app frame, or a frame that isn't registered, emits nothing",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      },
+      {
+        "title": "flag off: a failed load or an error response emits nothing",
+        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
+        "milestone": "later"
+      }
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "f3da581967618412d5e20730a75b07bdd30fd485a889003223138502d28828ad"
+    }
+  },
+  {
+    "ts": "renderer/lib/app-capabilities.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/app_capabilities.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "01b24906c8c56ec80b1c27ab13c2dcc4170e288cb1ab177e4354dfbde29272ae"
+    }
+  },
+  {
+    "ts": "renderer/lib/chat-draft-git-mode.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/chat_draft_git_mode.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "59674409cadd5f8d3388fbb6881031f29e370df04d93baa68be18c503431db31"
+    },
+    "reason": "The pure core (aiden_shell_core::drafts) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "renderer/lib/chat-draft.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/chat_draft.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "53b8b491cc79feac470e15254a9c0110d1ad7e7cbcf0bd76acdd7ef119c0612a"
+    }
+  },
+  {
+    "ts": "renderer/lib/chat-row-context.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/chat_row_context.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "8d5447ce99daafb142534d1de1cb2af6c5af767a0e236afad27c758fca90edf6"
+    }
+  },
+  {
+    "ts": "renderer/lib/chat-title-reveal.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/chat_title_reveal.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "c15eabfe8f89baf32185a4c31ca2a59e571ace616ef21abcbb43a16f6542989d"
+    },
+    "reason": "The pure core (aiden_shell_core::title_reveal (the top bar has no title fade or reveal yet)) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "renderer/lib/command-system-core.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-keymap/tests/parity/command_system_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "1fc2681aeeb4356fb5affd1451b04f2d3b56407c222156b7cc7f47de0e8ce81c"
+    }
+  },
+  {
+    "ts": "renderer/lib/guarded-history.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/guarded_history.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "5ca59170b5a841bb24f31fc1b23d9d38f1d81b94c86960320a46b6ad0e9f8ccc"
+    },
+    "reason": "The pure core (aiden_shell_core::history) is ported and its cases pass, but the v0.1 app does not reach it yet: no non-test code calls the module. Flip to ported once the app wires it in."
+  },
+  {
+    "ts": "renderer/lib/sidebar-chat-shortcuts.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-keymap/tests/parity/sidebar_chat_shortcuts.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "3ba6e879ebe84ad67c82f98d8eadec29b35bd4d23f551642575a6c555cc7f685"
+    }
+  },
+  {
+    "ts": "renderer/lib/sidebar-organization.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/sidebar_organization.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "893403879ffcd8aa99c4fce1d9162a0c96f52f93b9ab7df7d1c9164a4ff3fecf"
+    }
+  },
+  {
+    "ts": "renderer/lib/sidebar-workspace-groups.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/sidebar_workspace_groups.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "297fff9f8fd160a4c525379f0d41dedf08b40ef94fb58bb62f638f33073d63af"
+    }
+  },
+  {
+    "ts": "renderer/lib/use-sidebar-view.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/use_sidebar_view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "ec06baeb51ea3ce4f1d442cf97f50d21cff30ca820e0e290373b134cbe2e5d50"
+    }
+  },
+  {
+    "ts": "renderer/main/studio-capability-route.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/studio_capability_route.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "28e597d90e0336bfc23acc2cd2908d1ec972987bad5e87f7a39c01277d65f6d5"
+    }
+  },
+  {
+    "ts": "renderer/shared/keybindings.test.ts",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port/settings.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-keymap/tests/parity/keybindings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "923d5d33da0eabfa7f6b120535dcae3afedf2a4bb7d47fb012868e3394e92d7f"
+    }
+  },
+  {
+    "ts": "renderer/shared/studio-routes.test.ts",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/studio_routes.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "387a9b1c519b86a02d2710622c220184db0d75765f49916605f3557f8938692d"
+    }
+  }
+]

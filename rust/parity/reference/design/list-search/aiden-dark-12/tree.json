@@ -1,0 +1,53 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "ListSearchField: compact & fullWidth clearable",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "LabelText",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "searchbox",
+          "name": "Search models",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "LabelText",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "searchbox",
+          "name": "Search settings",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

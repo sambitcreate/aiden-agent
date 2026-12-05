@@ -1,0 +1,152 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "DataTable, Disclosure",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "table",
+      "name": "Models",
+      "states": [],
+      "children": [
+        {
+          "role": "caption",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Models",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "rowgroup",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "row",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "columnheader",
+                  "name": "Model",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Model",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "columnheader",
+                  "name": "Tokens",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Tokens",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "row",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "cell",
+              "name": "Fast",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Fast",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "cell",
+              "name": "1,204",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "1,204",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "row",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "cell",
+              "name": "Deep",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Deep",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "cell",
+              "name": "88,310",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "88,310",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "button",
+      "name": "Show details",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Show details",
+          "states": [],
+          "children": []
+        }
+      ]
+    }
+  ]
+}

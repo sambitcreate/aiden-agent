@@ -1,0 +1,304 @@
+[workspace]
+resolver = "3"
+members = [
+    # Tier 3: headless libraries (scaffold foundation first).
+    "crates/aiden-core",
+    "crates/aiden-json",
+    "crates/aiden-protocol",
+    "crates/aiden-shared",
+    "crates/aiden-net-trust",
+    "crates/aiden-testkit",
+    # w1-storage
+    "crates/aiden-fs",
+    "crates/aiden-profile",
+    "crates/aiden-config",
+    "crates/aiden-chats",
+    "crates/aiden-memory",
+    # w1-provider-protocol
+    "crates/aiden-secrets",
+    "crates/aiden-pi-ai",
+    "crates/aiden-provider-prefs",
+    "crates/aiden-fake-provider",
+    # w1-design
+    "crates/aiden-theme",
+    "crates/aiden-icons",
+    "crates/aiden-ui",
+    "crates/aiden-rune-test",
+    # w1-shell-core
+    "crates/aiden-keymap",
+    "crates/aiden-shell-core",
+    "crates/aiden-kernel",
+    # w1-transcript-core
+    "crates/aiden-transcript-core",
+    "crates/aiden-composer-core",
+    "crates/aiden-slash",
+    # w1-approvals-tools
+    "crates/aiden-approvals",
+    "crates/aiden-tools",
+    "crates/aiden-web",
+    # w1-integrations
+    "crates/aiden-git",
+    "crates/aiden-analytics",
+    "crates/aiden-updater",
+    # w1-remote-foundation
+    "crates/aiden-remote-proto",
+    "crates/aiden-remote-crypto",
+    "crates/aiden-remote-tls",
+    # w1-generation-core
+    "crates/aiden-generation-core",
+    # w2-providers
+    "crates/aiden-providers",
+    "crates/aiden-limits",
+    # w2-agent
+    "crates/aiden-agent-core",
+    "crates/aiden-agent-runtime",
+    "crates/aiden-compaction",
+    "crates/aiden-chat-orchestration",
+    "crates/aiden-agent-testkit",
+    # w2-shell-view
+    "crates/aiden-shell",
+    # w2-transcript-view
+    "crates/aiden-markdown",
+    # w2-remote-host
+    "crates/aiden-remote-host",
+    # w3-server
+    "crates/aiden-remote-server",
+    # w2-settings
+    "crates/aiden-settings-core",
+    "crates/aiden-settings-service",
+    # w3-desktop
+    "crates/aiden-e2e",
+    # Tier 2: Rune feature crates (no cross-feature dependencies).
+    "features/transcript",
+    "features/composer",
+    "features/approvals",
+    "features/settings",
+    "features/onboarding",
+    "features/models",
+    "features/providers",
+    # Tier 4: apps.
+    "apps/aiden-desktop",
+    "apps/aiden-server",
+    "apps/aiden-sink",
+    # Tooling.
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+# ---------------------------------------------------------------------------------------------
+# Rune pin block: copied verbatim from opencode-rune `Cargo.toml` (master plan Appendix B).
+# Keep every rev equal. Members add features locally (aiden-desktop: native-file-dialog,
+# hunspell, tooling; aiden-markdown: rune-kit markdown).
+rune = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9", default-features = false, features = ["accessibility", "dbus", "metal-backend", "svg"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+# ---------------------------------------------------------------------------------------------
+
+# Workspace members (path dependencies).
+aiden-core = { path = "crates/aiden-core" }
+aiden-json = { path = "crates/aiden-json" }
+aiden-protocol = { path = "crates/aiden-protocol" }
+aiden-shared = { path = "crates/aiden-shared" }
+aiden-net-trust = { path = "crates/aiden-net-trust" }
+aiden-testkit = { path = "crates/aiden-testkit" }
+aiden-fs = { path = "crates/aiden-fs" }
+aiden-profile = { path = "crates/aiden-profile" }
+aiden-config = { path = "crates/aiden-config" }
+aiden-chats = { path = "crates/aiden-chats" }
+aiden-memory = { path = "crates/aiden-memory" }
+aiden-pi-ai = { path = "crates/aiden-pi-ai" }
+aiden-provider-prefs = { path = "crates/aiden-provider-prefs" }
+aiden-fake-provider = { path = "crates/aiden-fake-provider" }
+aiden-theme = { path = "crates/aiden-theme" }
+aiden-icons = { path = "crates/aiden-icons" }
+aiden-ui = { path = "crates/aiden-ui" }
+aiden-rune-test = { path = "crates/aiden-rune-test" }
+aiden-keymap = { path = "crates/aiden-keymap" }
+aiden-shell-core = { path = "crates/aiden-shell-core" }
+aiden-kernel = { path = "crates/aiden-kernel" }
+aiden-transcript-core = { path = "crates/aiden-transcript-core" }
+aiden-composer-core = { path = "crates/aiden-composer-core" }
+aiden-slash = { path = "crates/aiden-slash" }
+aiden-approvals = { path = "crates/aiden-approvals" }
+aiden-tools = { path = "crates/aiden-tools" }
+aiden-web = { path = "crates/aiden-web" }
+aiden-git = { path = "crates/aiden-git" }
+aiden-updater = { path = "crates/aiden-updater" }
+aiden-remote-proto = { path = "crates/aiden-remote-proto" }
+aiden-remote-crypto = { path = "crates/aiden-remote-crypto" }
+aiden-remote-tls = { path = "crates/aiden-remote-tls" }
+aiden-generation-core = { path = "crates/aiden-generation-core" }
+aiden-providers = { path = "crates/aiden-providers" }
+aiden-limits = { path = "crates/aiden-limits" }
+aiden-agent-core = { path = "crates/aiden-agent-core" }
+aiden-agent-runtime = { path = "crates/aiden-agent-runtime" }
+aiden-compaction = { path = "crates/aiden-compaction" }
+aiden-chat-orchestration = { path = "crates/aiden-chat-orchestration" }
+aiden-agent-testkit = { path = "crates/aiden-agent-testkit" }
+aiden-shell = { path = "crates/aiden-shell" }
+aiden-markdown = { path = "crates/aiden-markdown" }
+aiden-remote-host = { path = "crates/aiden-remote-host" }
+aiden-remote-server = { path = "crates/aiden-remote-server" }
+aiden-settings-core = { path = "crates/aiden-settings-core" }
+aiden-settings-service = { path = "crates/aiden-settings-service" }
+aiden-e2e = { path = "crates/aiden-e2e" }
+aiden-feature-transcript = { path = "features/transcript" }
+aiden-feature-composer = { path = "features/composer" }
+aiden-feature-approvals = { path = "features/approvals" }
+aiden-feature-settings = { path = "features/settings" }
+aiden-feature-onboarding = { path = "features/onboarding" }
+aiden-feature-models = { path = "features/models" }
+aiden-feature-providers = { path = "features/providers" }
+aiden-desktop = { path = "apps/aiden-desktop" }
+
+# Serialization. serde_json keeps object keys in insertion order, as JavaScript does.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+indexmap = { version = "2.14.2", features = ["serde"] }
+ryu-js = "1.0.4"
+thiserror = "2.0.21"
+
+# Ids, hashing and crypto (RustCrypto digest 0.11 / cipher 0.5 generation, one copy each).
+uuid = { version = "1.29.3", features = ["v4"] }
+sha2 = "0.11.3"
+sha1 = "0.11.0"
+hmac = "0.13.0"
+pbkdf2 = "0.13.0"
+aes = "0.9.4"
+cbc = { version = "0.2.1", features = ["alloc"] }
+aes-gcm = "0.11.1"
+hkdf = "0.13.0"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+scrypt = { version = "0.12.0", default-features = false }
+subtle = "2.6.1"
+zeroize = "1.9.2"
+base64 = "0.23.1"
+getrandom = "0.4.3"
+
+# Storage and OS.
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+security-framework = "3.7.0"
+# Linux Secret Service and KWallet over D-Bus (D25). Same major as Rune's own zbus (5.19), so the
+# tree carries one copy; `blocking-api` gives headless crates a synchronous proxy.
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+
+# Async runtime (agent, providers runtime and the Remote server only; never in feature crates).
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "fs"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+futures-util = "0.3.34"
+async-trait = "0.1.92"
+
+# Outbound HTTP: one stack (ureq through aiden-net-trust), ring provider only.
+ureq = { version = "3.4", default-features = false, features = ["rustls", "gzip"] }
+url = "2.5.9"
+rustls-native-certs = "0.8.5"
+webpki-root-certs = "1.0.12"
+
+# Remote server: hyper 1 + tokio-rustls. rustls, tokio-rustls and rcgen use ring; aws-lc-rs is never linked.
+hyper = { version = "1.13.0", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http = "1.6.0"
+http-body-util = "0.1.5"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pem", "crypto"] }
+rustls-pki-types = "1.16.0"
+p256 = { version = "0.14.0", features = ["ecdsa", "pem", "pkcs8"] }
+x509-parser = "0.18.1"
+
+# Text, files and formats.
+flate2 = "1.1.11"
+qrcode = { version = "0.15.0", default-features = false }
+regex = "1.13.2"
+icu_normalizer = "2.4.0"
+# `String.prototype.localeCompare` (root collation, as Node's default locale sorts ids).
+icu_collator = "2.4"
+fancy-regex = "0.21.0"
+walkdir = "2.5.1"
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+# Tests and tooling (dev-dependencies, plus aiden-testkit's own dependency on tempfile).
+tempfile = "3.27.0"
+jsonschema = { version = "0.64.1", default-features = false }
+pretty_assertions = "1.4.1"
+
+[patch.crates-io]
+# Rune's patched crates at the Rune rev pinned above (copied from opencode-rune; keep the rev
+# equal to the `rune` rev). A dependency's `[patch]` does not apply to the workspace that depends
+# on it, so an app that builds Rune patches them too.
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "15041b21d7f9728c9c9284be4871d6c0924f11b9" }
+
+# Dependencies build without debug info and with light optimisation, so tests and golden renders
+# stay fast; the hot rendering crates build fully optimised (copied from opencode-rune).
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+
+[profile.dev.package.rune]
+opt-level = 3
+[profile.dev.package.rune-text]
+opt-level = 3
+[profile.dev.package.rune-image]
+opt-level = 3
+[profile.dev.package.parley_engine]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
+
+# What ships: the whole program optimised as one.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+incremental = false
+
+# A release build in minutes, for iterating on something you then time with `release`.
+[profile.release-quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+
+# Fastest edit-compile-run loop for local dev.
+[profile.dev-fast]
+inherits = "dev"
+debug = 0
+codegen-units = 64
+
+# Master plan section 7.4 (opencode-rune's shared lints, tightened).
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+unwrap_used = "deny"
+expect_used = "warn"
+todo = "deny"
+unimplemented = "deny"
+let_underscore_must_use = "deny"
+undocumented_unsafe_blocks = "deny"

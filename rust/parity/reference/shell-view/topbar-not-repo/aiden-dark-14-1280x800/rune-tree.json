@@ -1,0 +1,28 @@
+[
+  {
+    "role": "menu",
+    "focused": true
+  },
+  {
+    "role": "menuitem",
+    "name": "Rename…"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Rename…"
+  },
+  {
+    "role": "separator"
+  },
+  {
+    "role": "menuitem",
+    "name": "Copy title"
+  },
+  {
+    "role": "text",
+    "name": "Copy title"
+  }
+]

@@ -1,0 +1,47 @@
+[
+  {
+    "role": "log"
+  },
+  {
+    "role": "text",
+    "name": "Summarize the thread."
+  },
+  {
+    "role": "button",
+    "name": "Copy message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "alert"
+  },
+  {
+    "role": "text",
+    "name": "Generation failed"
+  },
+  {
+    "role": "text",
+    "name": "Aiden still couldn’t reach the model provider after retrying. Check the connection and try again."
+  },
+  {
+    "role": "button",
+    "name": "Try again"
+  },
+  {
+    "role": "text",
+    "name": "Try again"
+  },
+  {
+    "role": "button",
+    "name": "Switch model"
+  },
+  {
+    "role": "text",
+    "name": "Switch model"
+  }
+]

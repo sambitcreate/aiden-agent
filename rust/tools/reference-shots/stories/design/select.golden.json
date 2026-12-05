@@ -1,0 +1,19 @@
+{
+  "story": "select",
+  "rune": {
+    "story": "select"
+  },
+  "case": {
+    "title": "Select: default, small, disabled"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

@@ -1,0 +1,50 @@
+[
+  {
+    "role": "log"
+  },
+  {
+    "role": "img",
+    "name": "screenshot.png"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "notes.txt"
+  },
+  {
+    "role": "text",
+    "name": "512 B"
+  },
+  {
+    "role": "text",
+    "name": "What is in this screenshot?"
+  },
+  {
+    "role": "button",
+    "name": "Copy message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "text",
+    "name": "A settings window with the Appearance pane open."
+  },
+  {
+    "role": "button",
+    "name": "Copy message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  }
+]

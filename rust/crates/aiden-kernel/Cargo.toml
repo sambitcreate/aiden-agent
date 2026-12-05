@@ -1,0 +1,20 @@
+[package]
+name = "aiden-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shell kernel: `Feature`, `StateSlots`/`Slot`, `CommandRegistry`, `OverlayDispatcher` and the host traits `AppEnv`, `AppFeedback`, `AppOverlays`."
+
+[dependencies]
+rune.workspace = true
+rune-core.workspace = true
+aiden-core.workspace = true
+aiden-keymap.workspace = true
+aiden-composer-core.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

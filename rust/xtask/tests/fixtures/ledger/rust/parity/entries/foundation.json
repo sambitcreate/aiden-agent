@@ -1,0 +1,32 @@
+[
+  {
+    "ts": "main/math.test.ts",
+    "area": "unassigned",
+    "spec": "docs/spec.md",
+    "kind": "unit",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/crates/demo/tests/parity/math.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fixture",
+      "sha256": "3ec5e8952c6e6f5edfaaca85ef8a93b79d1cddf23652414797c37e405dc270d6"
+    }
+  },
+  {
+    "ts": "renderer/view.test.tsx",
+    "area": "unassigned",
+    "spec": "docs/spec.md",
+    "kind": "view",
+    "milestone": "v0.1",
+    "status": "ported",
+    "rust": [
+      "rust/features/feat/tests/parity/view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "fixture",
+      "sha256": "50915c7cb6c8708106fadd9a9e29c498f26b0089f4e5fa8dc14c8de90ed296ba"
+    }
+  }
+]

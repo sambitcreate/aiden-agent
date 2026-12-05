@@ -1,0 +1,79 @@
+//! `<userData>/rust-ui-state.json` (D12): the Rust shell's own layout preferences (sidebar width
+//! and collapse, sidebar sort and view), and `main-window-state.json` in the TS shape.
+
+use aiden_fs::{WriteAtomic, WriteJson, write_json_atomic};
+use aiden_json::{Object, Value};
+use aiden_shell_core::window_state::MainWindowState;
+
+use crate::app::App;
+
+/// The UI state file name.
+pub const RUST_UI_STATE_FILE: &str = "rust-ui-state.json";
+/// The window state file name.
+pub const MAIN_WINDOW_STATE_FILE: &str = "main-window-state.json";
+
+/// The saved UI preferences.
+pub fn load(s: &App) -> Object {
+    load_from(&s.paths.user_data)
+}
+
+/// The saved UI preferences under `user_data`.
+pub fn load_from(user_data: &std::path::Path) -> Object {
+    let path = user_data.join(RUST_UI_STATE_FILE);
+    aiden_fs::read_regular_utf8_file(&path)
+        .ok()
+        .and_then(|text| aiden_json::parse(&text).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// Restores the sidebar preferences the shell persisted (`aiden-agent.sidebar.v1:*`); unknown
+/// spellings keep the defaults.
+pub fn restore_sidebar(shell: &mut aiden_shell::host::ShellUi, saved: &Object) {
+    use aiden_shell_core::sidebar::organize::{SidebarChatSort, SidebarProjectSort, SidebarView};
+    let get = |key: &str| saved.get(&format!("aiden-agent.sidebar.v1:{key}")).and_then(Value::as_str);
+    let list = |value: &str| value.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    if let Some(view) = get("view").and_then(SidebarView::parse) {
+        shell.view = view;
+    }
+    if let Some(sort) = get("chatSort").and_then(SidebarChatSort::parse) {
+        shell.chat_sort = sort;
+    }
+    if let Some(sort) = get("projectSort").and_then(SidebarProjectSort::parse) {
+        shell.project_sort = sort;
+    }
+    if let Some(order) = get("projectOrder") {
+        shell.project_order = list(order);
+    }
+    if let Some(ids) = get("expandedWorkspaceIds") {
+        shell.expanded = list(ids).into_iter().collect();
+    }
+}
+
+/// Saves one preference (`aiden-agent.sidebar-width`, …).
+pub fn persist(s: &mut App, key: &str, value: &str) {
+    let mut state = load(s);
+    state.insert(key.to_owned(), Value::from(value));
+    let path = s.paths.user_data.join(RUST_UI_STATE_FILE);
+    crate::write_guard::check(&path, &s.paths);
+    let options = WriteJson { space: Some(2), trailing_newline: true, write: WriteAtomic::default() };
+    if write_json_atomic(&path, &Value::Object(state), options).is_err() {
+        s.toast_error_now("Your layout could not be saved.", None);
+    }
+}
+
+/// Saves the window's bounds (`main-window-state.json`).
+pub fn save_window_state(s: &App, state: &MainWindowState) -> Result<(), String> {
+    let path = s.paths.user_data.join(MAIN_WINDOW_STATE_FILE);
+    crate::write_guard::check(&path, &s.paths);
+    let options = WriteJson { space: Some(2), trailing_newline: true, write: WriteAtomic::default() };
+    write_json_atomic(&path, &state.to_value(), options).map_err(|e| e.to_string())
+}
+
+/// The saved window state (missing or invalid reads as the default).
+pub fn load_window_state(user_data: &std::path::Path) -> MainWindowState {
+    let value = aiden_fs::read_regular_utf8_file(&user_data.join(MAIN_WINDOW_STATE_FILE))
+        .ok()
+        .and_then(|text| aiden_json::parse(&text).ok());
+    aiden_shell_core::window_state::normalize_main_window_state(value.as_ref())
+}

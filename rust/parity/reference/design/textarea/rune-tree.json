@@ -1,0 +1,29 @@
+[
+  {
+    "role": "text",
+    "name": "Textarea: empty, filled, compact, disabled, invalid"
+  },
+  {
+    "role": "textbox",
+    "name": "Empty textarea"
+  },
+  {
+    "role": "textbox",
+    "name": "Filled textarea"
+  },
+  {
+    "role": "textbox",
+    "name": "Compact textarea"
+  },
+  {
+    "role": "textbox",
+    "name": "Disabled textarea",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "textbox",
+    "name": "Invalid textarea"
+  }
+]

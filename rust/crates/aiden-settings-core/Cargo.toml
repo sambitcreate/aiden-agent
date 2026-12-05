@@ -1,0 +1,28 @@
+[package]
+name = "aiden-settings-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Settings map, pages, search, copy tables, typed `AppSettings` (unknown keys kept) and the patch parser."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-shared.workspace = true
+aiden-theme.workspace = true
+aiden-approvals.workspace = true
+aiden-composer-core.workspace = true
+aiden-generation-core.workspace = true
+aiden-provider-prefs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

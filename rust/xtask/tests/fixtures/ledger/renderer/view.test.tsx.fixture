@@ -1,0 +1,8 @@
+import { expect, test } from "./fixtures";
+
+test.describe("not a title", () => {
+  test("shows the view", async () => {
+    test.skip(process.platform === "win32", "conditional skip is not a test");
+    expect(1).toBe(1);
+  });
+});

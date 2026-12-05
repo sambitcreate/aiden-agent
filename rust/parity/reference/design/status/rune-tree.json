@@ -1,0 +1,20 @@
+[
+  {
+    "role": "text",
+    "name": "Status: default, error"
+  },
+  {
+    "role": "status"
+  },
+  {
+    "role": "text",
+    "name": "Connected"
+  },
+  {
+    "role": "status"
+  },
+  {
+    "role": "text",
+    "name": "Failed"
+  }
+]

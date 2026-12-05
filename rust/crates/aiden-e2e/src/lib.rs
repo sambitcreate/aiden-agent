@@ -1,0 +1,650 @@
+//! In-process `AppHarness` over `aiden-desktop` (port of the `tests/e2e/fixtures.ts` fixture).
+//! Dev-only.
+//!
+//! The Playwright fixture launches the built Electron app against a temp profile and a mock LM
+//! Studio. Here the same app state (`aiden_desktop::App`) is mounted in a headless Rune runtime
+//! ([`aiden_rune_test::Harness`]) over a temp profile, with `aiden-fake-provider` standing in
+//! for LM Studio, a [`FakeClock`], sequential ids and a recording opener. Nothing opens a window
+//! and nothing leaves loopback.
+//!
+//! Waiting: the app's background work (generation, provider checks) wakes the UI through the
+//! Rune waker; [`AppHarness::wait_until`] pumps frames (which run the app's `poll`) and blocks on
+//! that wake with a short bounded timeout between frames.
+
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+use aiden_core::{FakeClock, Platform, RecordingOpener, SequentialIds};
+use aiden_desktop::generation::OriginRedirect;
+use aiden_desktop::launch::ProfileLease;
+use aiden_desktop::{App, AppPaths, LaunchEnv};
+use aiden_json::Value;
+use aiden_rune_test::Harness;
+use aiden_testkit::TempRoot;
+
+pub use aiden_fake_provider::{
+    CutOffEnd, CutOffPart, E2E_ASSISTANT_RESPONSE, E2E_MODEL_DISPLAY_NAME, E2E_MODEL_ID, FakeProvider,
+    LM_STUDIO_PROVIDER_ID, ScriptedCall, ToolScenario, ToolScenarioState,
+};
+pub use aiden_rune_test::Node;
+
+/// `E2E_PROFILE_NAME`.
+pub const E2E_PROFILE_NAME: &str = "E2E Local User";
+/// `E2E_WORKSPACE_ID`.
+pub const E2E_WORKSPACE_ID: &str = "aiden-e2e-workspace";
+/// `COMPOSER_PRIMARY_NAME`: the composer's last button once nothing is running.
+pub const COMPOSER_PRIMARY_NAMES: [&str; 4] =
+    ["Send message", "Queue message", "Set up Aiden Live", "Start Aiden Live"];
+/// LM Studio's default origin, which an `empty` seed redirects to the fake provider.
+pub const DEFAULT_LM_STUDIO_ORIGIN: &str = "http://127.0.0.1:1234";
+/// The fake clock's start: 2026-01-01T00:00:00Z.
+pub const START_MS: i64 = 1_767_225_600_000;
+/// How long [`AppHarness::wait_until`] waits by default (Playwright's `expect` timeout).
+pub const DEFAULT_WAIT_MS: u64 = 10_000;
+
+/// `PortableConfigSeed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConfigSeed {
+    /// No providers: first-run setup connects LM Studio.
+    Empty,
+    /// The keyless LM Studio provider on the fake server.
+    #[default]
+    LmStudio,
+}
+
+/// The fixture's options (`portableConfigSeed`, `workspaceSeed`, `lmStudioCatalog`).
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// `portableConfigSeed`.
+    pub config: ConfigSeed,
+    /// `workspaceSeed`: the names of seeded workspaces, first is `aiden-e2e-workspace`.
+    pub workspaces: Vec<String>,
+    /// `lmStudioCatalog`.
+    pub catalog: Option<Vec<String>>,
+    /// The system appearance is dark.
+    pub dark: bool,
+    /// The window size.
+    pub viewport: (f32, f32),
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            config: ConfigSeed::LmStudio,
+            workspaces: Vec::new(),
+            catalog: None,
+            dark: false,
+            viewport: (1280.0, 800.0),
+        }
+    }
+}
+
+impl Options {
+    /// Seeds one workspace named `name` (`workspaceSeed: name`).
+    pub fn with_workspace(mut self, name: &str) -> Self {
+        self.workspaces.push(name.to_owned());
+        self
+    }
+
+    /// The empty portable config (first-run setup).
+    pub fn empty(mut self) -> Self {
+        self.config = ConfigSeed::Empty;
+        self
+    }
+}
+
+/// A temp profile: userData, the portable root and home under one folder.
+pub struct Profile {
+    root: TempRoot,
+    /// The app's paths.
+    pub paths: AppPaths,
+    /// The seeded workspace folder (or `workspace/` when none is seeded).
+    pub workspace_dir: PathBuf,
+}
+
+impl Profile {
+    fn new(workspace_name: Option<&str>) -> Self {
+        let root = TempRoot::new();
+        let paths = aiden_desktop::launch::test_profile(root.path());
+        let workspace_dir = root.dir(workspace_name.unwrap_or("workspace"));
+        if let Err(e) = aiden_desktop::launch::bootstrap(&paths) {
+            panic!("the test profile could not be created: {e}");
+        }
+        Self { root, paths, workspace_dir }
+    }
+
+    /// The temp folder everything lives under.
+    pub fn root(&self) -> &Path {
+        self.root.path()
+    }
+}
+
+fn write_private_json(path: &Path, value: &serde_json::Value) {
+    let text = format!("{}\n", serde_json::to_string_pretty(value).unwrap_or_default());
+    if let Some(parent) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        panic!("could not create {}: {e}", parent.display());
+    }
+    if let Err(e) = std::fs::write(path, text) {
+        panic!("could not seed {}: {e}", path.display());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            panic!("could not restrict {}: {e}", path.display());
+        }
+    }
+}
+
+/// `seedPortableConfig`.
+pub fn seed_portable_config(config_dir: &Path, base_url: &str, seed: ConfigSeed) {
+    let providers = match seed {
+        ConfigSeed::LmStudio => serde_json::json!([{
+            "id": LM_STUDIO_PROVIDER_ID,
+            "kind": "openai",
+            "label": "LM Studio (local)",
+            "baseUrl": base_url,
+            "needsKey": false,
+            "deployment": "local",
+        }]),
+        ConfigSeed::Empty => serde_json::json!([]),
+    };
+    write_private_json(
+        &config_dir.join("config.json"),
+        &serde_json::json!({ "providers": providers, "providerIdAliases": {}, "mcpServers": [], "skills": [] }),
+    );
+}
+
+/// `seedWorkspace`.
+pub fn seed_workspace(user_data: &Path, workspace_dir: &Path, names: &[String], now: i64) {
+    let mut workspaces = vec![serde_json::json!({
+        "id": E2E_WORKSPACE_ID,
+        "name": names.first().map(String::as_str).unwrap_or("Aiden E2E workspace"),
+        "folderPath": workspace_dir.to_string_lossy(),
+        "permission": "full",
+        "createdAt": now,
+        "updatedAt": now,
+    })];
+    for (index, name) in names.iter().enumerate().skip(1) {
+        let folder = workspace_dir.parent().unwrap_or(workspace_dir).join(name);
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            panic!("could not create {}: {e}", folder.display());
+        }
+        workspaces.push(serde_json::json!({
+            "id": format!("{E2E_WORKSPACE_ID}-{}", index + 1),
+            "name": name,
+            "folderPath": folder.to_string_lossy(),
+            "permission": "full",
+            "createdAt": now,
+            "updatedAt": now,
+        }));
+    }
+    write_private_json(
+        &user_data.join("config.json"),
+        &serde_json::json!({ "workspaces": workspaces, "seeded": true, "aidenDirMigratedAt": now }),
+    );
+}
+
+/// The background-to-UI wake: the app's waker sets it and `wait_until` blocks on it.
+#[derive(Default)]
+struct Signal {
+    woken: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Signal {
+    fn wake(&self) {
+        *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.cv.notify_all();
+    }
+
+    fn wait(&self, ms: u64) {
+        let guard = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut guard, _) = self
+            .cv
+            .wait_timeout_while(guard, Duration::from_millis(ms), |woken| !*woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = false;
+    }
+}
+
+/// The running app over a temp profile (`AidenE2e`).
+pub struct AppHarness {
+    /// The mounted app.
+    pub h: Harness<App>,
+    /// The fake LM Studio.
+    pub provider: Arc<FakeProvider>,
+    /// The fake clock the app reads.
+    pub clock: Arc<FakeClock>,
+    /// Links and folders the app asked to open.
+    pub opener: Arc<RecordingOpener>,
+    profile: Arc<Profile>,
+    options: Options,
+    signal: Arc<Signal>,
+    lease: Option<ProfileLease>,
+}
+
+impl AppHarness {
+    /// Starts the fake provider, seeds a fresh profile and launches the app.
+    pub fn launch(options: Options) -> Self {
+        let catalog: Option<Vec<&str>> = options.catalog.as_ref().map(|c| c.iter().map(String::as_str).collect());
+        let provider = match FakeProvider::start_with_catalog(catalog.as_deref()) {
+            Ok(p) => Arc::new(p),
+            Err(e) => panic!("the fake provider could not start: {e}"),
+        };
+        let profile = Arc::new(Profile::new(options.workspaces.first().map(String::as_str)));
+        seed_portable_config(&profile.paths.config_dir, &provider.base_url(), options.config);
+        if !options.workspaces.is_empty() {
+            seed_workspace(&profile.paths.user_data, &profile.workspace_dir, &options.workspaces, START_MS);
+        }
+        let clock = Arc::new(FakeClock::new(START_MS));
+        Self::start(provider, profile, options, clock)
+    }
+
+    fn start(provider: Arc<FakeProvider>, profile: Arc<Profile>, options: Options, clock: Arc<FakeClock>) -> Self {
+        let lease = match aiden_desktop::launch::take_lease(&profile.paths) {
+            Ok(lease) => lease,
+            Err(e) => panic!("the profile lease was refused: {e}"),
+        };
+        let opener = Arc::new(RecordingOpener::default());
+        let redirect = (options.config == ConfigSeed::Empty).then(|| OriginRedirect {
+            from: DEFAULT_LM_STUDIO_ORIGIN.to_owned(),
+            to: provider.base_url().trim_end_matches("/v1").to_owned(),
+        });
+        let home = profile.paths.home.to_string_lossy().into_owned();
+        let env = LaunchEnv {
+            platform: Platform::current(),
+            clock: clock.clone(),
+            ids: Arc::new(SequentialIds::new(0, 7)),
+            child_env: vec![
+                ("HOME".into(), home),
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("LANG".into(), "C".into()),
+            ],
+            dark: options.dark,
+            viewport: options.viewport,
+            version: "0.1.0".into(),
+            opener: opener.clone(),
+            redirect,
+        };
+        let app = App::new(profile.paths.clone(), env);
+        let mut h = Harness::mount(app, aiden_desktop::view::view, options.viewport, options.dark);
+        h.rt.poll = Some(aiden_desktop::poll);
+        h.rt.on_key = Some(aiden_desktop::on_key);
+        let signal = Arc::new(Signal::default());
+        let wake = signal.clone();
+        h.update(move |s, _| s.start(Arc::new(move || wake.wake())));
+        let mut harness = Self { h, provider, clock, opener, profile, options, signal, lease: Some(lease) };
+        harness.pump();
+        harness
+    }
+
+    /// Quits and launches again over the same profile and fake provider (`aiden.relaunch()`).
+    pub fn relaunch(self) -> Self {
+        let Self { h, provider, clock, profile, options, lease, .. } = self;
+        drop(h);
+        drop(lease);
+        Self::start(provider, profile, options, clock)
+    }
+
+    /// The profile's paths.
+    pub fn paths(&self) -> &AppPaths {
+        &self.profile.paths
+    }
+
+    /// The seeded workspace folder.
+    pub fn workspace_dir(&self) -> &Path {
+        &self.profile.workspace_dir
+    }
+
+    /// The temp root.
+    pub fn root(&self) -> &Path {
+        self.profile.root()
+    }
+
+    /// The options the profile was launched with.
+    pub fn options(&self) -> &Options {
+        &self.options
+    }
+
+    /// The app state.
+    pub fn state(&self) -> &App {
+        self.h.state()
+    }
+
+    /// One frame plus whatever the background delivered; the app's clock moves with the frame,
+    /// as wall time does under Playwright.
+    pub fn pump(&mut self) {
+        self.clock.advance(16);
+        self.h.advance(16.0);
+    }
+
+    /// Pumps frames until `pred` holds, waiting on the app's wake between frames. Panics with
+    /// `what` after `DEFAULT_WAIT_MS`.
+    #[track_caller]
+    pub fn wait_until(&mut self, what: &str, pred: impl Fn(&Self) -> bool) {
+        if !self.try_wait_until(DEFAULT_WAIT_MS, &pred) {
+            panic!("timed out waiting for {what}\ntoasts: {:?}\ntree: {}", self.state().live_toasts(), self.h.tree());
+        }
+    }
+
+    /// [`Self::wait_until`] with a bound; false on timeout.
+    pub fn try_wait_until(&mut self, ms: u64, pred: &dyn Fn(&Self) -> bool) -> bool {
+        let rounds = ms / 5;
+        for _ in 0..rounds {
+            self.pump();
+            if pred(self) {
+                return true;
+            }
+            self.signal.wait(5);
+        }
+        self.pump();
+        pred(self)
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Queries.
+
+    /// The first live element with `role` named `name`.
+    pub fn role(&self, role: &str, name: &str) -> Option<Node> {
+        self.h.by_role(role, name)
+    }
+
+    /// The first live button named `name`.
+    pub fn button(&self, name: &str) -> Option<Node> {
+        self.h.by_role("button", name)
+    }
+
+    /// The first live element whose name or text starts with `prefix`.
+    pub fn starting_with(&self, role: &str, prefix: &str) -> Option<Node> {
+        self.h.all_by_role(role).into_iter().find(|n| n.name().is_some_and(|name| name.starts_with(prefix)))
+    }
+
+    /// Some live element shows `text` exactly.
+    pub fn has_text(&self, text: &str) -> bool {
+        self.h
+            .elements()
+            .iter()
+            .any(|e| !e.inert && (e.text.as_deref() == Some(text) || e.label.as_deref() == Some(text)))
+    }
+
+    /// Some live element's text contains `text`.
+    pub fn has_text_containing(&self, text: &str) -> bool {
+        self.h.elements().iter().any(|e| !e.inert && e.text.as_deref().is_some_and(|t| t.contains(text)))
+    }
+
+    /// Whether the live element `role`/`name` reports the AccessKit `disabled` state.
+    pub fn is_disabled(&self, role: &str, name: &str) -> bool {
+        self.has_state(role, name, "disabled")
+    }
+
+    /// Whether the live element `role`/`name` reports `state` in its accessibility tree.
+    pub fn has_state(&self, role: &str, name: &str, state: &str) -> bool {
+        let tree = self.h.tree();
+        tree.as_array().into_iter().flatten().any(|n| {
+            n.get("role").and_then(|r| r.as_str()) == Some(role)
+                && n.get("name").and_then(|r| r.as_str()) == Some(name)
+                && n.get("states")
+                    .and_then(|s| s.as_array())
+                    .is_some_and(|s| s.iter().any(|v| v.as_str() == Some(state)))
+        })
+    }
+
+    /// `composerPrimaryButton`.
+    pub fn composer_primary_button(&self) -> Option<Node> {
+        COMPOSER_PRIMARY_NAMES.iter().find_map(|name| self.button(name))
+    }
+
+    /// Every live element with `role`.
+    pub fn all(&self, role: &str) -> Vec<Node> {
+        self.h.all_by_role(role)
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Actions.
+
+    /// Clicks the live element `role`/`name`, waiting for it to appear.
+    #[track_caller]
+    pub fn click_role(&mut self, role: &str, name: &str) {
+        self.wait_until(&format!("{role} \"{name}\" to take clicks"), |a| {
+            a.role(role, name).is_some_and(|n| a.hittable(&n))
+        });
+        if let Some(node) = self.role(role, name) {
+            self.h.click_node(&node);
+        }
+        self.pump();
+    }
+
+    /// Whether a click at `node`'s centre lands on it (no closing layer or overlay above it),
+    /// as Playwright's actionability check requires.
+    pub fn hittable(&self, node: &Node) -> bool {
+        let (x, y) = node.center();
+        let (w, h) = self.options.viewport;
+        if x < 0.0 || y < 0.0 || x > w || y > h {
+            return false;
+        }
+        self.h
+            .rt
+            .element_at(x, y)
+            .is_some_and(|hit| hit.path() == node.info.path || hit.path().starts_with(&format!("{}/", node.info.path)))
+    }
+
+    /// Clicks the live button `name`, waiting for it to appear.
+    #[track_caller]
+    pub fn click_button(&mut self, name: &str) {
+        self.click_role("button", name);
+    }
+
+    /// Clicks the first live `role` whose name starts with `prefix` (a `/^prefix/u` locator).
+    #[track_caller]
+    pub fn click_starting(&mut self, role: &str, prefix: &str) {
+        self.wait_until(&format!("{role} starting \"{prefix}\" to take clicks"), |a| {
+            a.starting_with(role, prefix).is_some_and(|n| a.hittable(&n))
+        });
+        if let Some(node) = self.starting_with(role, prefix) {
+            self.h.click_node(&node);
+        }
+        self.pump();
+    }
+
+    /// Clicks the element keyed `key`, waiting for it to appear.
+    #[track_caller]
+    pub fn click_key(&mut self, key: &str) {
+        self.wait_until(&format!("element {key} to take clicks"), |a| a.h.by_key(key).is_some_and(|n| a.hittable(&n)));
+        self.h.click(key);
+        self.pump();
+    }
+
+    /// Focuses the field keyed `key`, selects everything and types `text` (`locator.fill`).
+    pub fn fill(&mut self, key: &str, text: &str) {
+        self.click_key(key);
+        self.h.press("mod+a");
+        self.h.press("Backspace");
+        self.h.type_text(text);
+        self.pump();
+    }
+
+    /// Types into whatever has focus.
+    pub fn type_text(&mut self, text: &str) {
+        self.h.type_text(text);
+        self.pump();
+    }
+
+    /// Presses a chord.
+    pub fn press(&mut self, chord: &str) {
+        self.h.press(chord);
+        self.pump();
+    }
+
+    /// Answers the open folder or file dialog with `path` (or cancels with `None`).
+    #[track_caller]
+    pub fn answer_file_dialog(&mut self, path: Option<PathBuf>) {
+        self.wait_until("a file dialog", |a| a.h.rt.file_dialog().is_some());
+        if let Err(e) = self.h.rt.resolve_file_dialog(path) {
+            panic!("the file dialog could not be answered: {e:?}");
+        }
+        self.pump();
+    }
+
+    /// Advances the app's clock (toasts, relative times) and pumps.
+    pub fn advance_clock(&mut self, ms: u64) {
+        self.clock.advance(ms);
+        self.h.advance(ms as f64);
+        self.pump();
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Fixture helpers.
+
+    /// `connectOnboardingLmStudio`.
+    #[track_caller]
+    pub fn connect_onboarding_lm_studio(&mut self) {
+        self.click_starting("button", "I run a local model");
+        self.click_button("LM Studio");
+        self.wait_until("dialog \"Connect LM Studio\"", |a| a.role("dialog", "Connect LM Studio").is_some());
+        self.click_button("Check for models");
+        self.click_button("Continue setup");
+        self.wait_until("heading \"Finish setup\"", |a| a.role("heading", "Finish setup").is_some());
+    }
+
+    /// `finishLmStudioOnboarding`.
+    #[track_caller]
+    pub fn finish_lm_studio_onboarding(&mut self) {
+        self.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
+        assert!(self.is_disabled("button", "Next"), "Next starts disabled");
+        self.fill("onboarding-name", E2E_PROFILE_NAME);
+        self.click_starting("button", "Next");
+        self.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
+        self.connect_onboarding_lm_studio();
+        self.click_button("Start using Aiden");
+        self.wait_until("the setup dialog to close", |a| a.role("dialog", "Set up Aiden").is_none());
+        self.wait_until("the selected model button", |a| {
+            a.all("button").iter().any(|b| {
+                b.name().is_some_and(|n| n.starts_with("Selected model: ") && n.ends_with(". Choose a model."))
+            })
+        });
+    }
+
+    /// `chooseFolderlessWorkspace`.
+    #[track_caller]
+    pub fn choose_folderless_workspace(&mut self, name: &str) {
+        let name = name.to_owned();
+        self.h.update(|s, _| {
+            if let Err(e) = aiden_desktop::workspaces::create(s, &name, None) {
+                panic!("workspaces:create failed: {e}");
+            }
+            s.reload_workspaces();
+            s.sync();
+        });
+        self.pump();
+        self.click_button("Choose a workspace");
+        self.wait_until("the workspace option", |a| a.starting_with("option", &name).is_some());
+        if let Some(option) = self.starting_with("option", &name) {
+            self.h.click_node(&option);
+        }
+        self.pump();
+        let headline = format!("What should we build in {name}?");
+        self.wait_until(&headline, |a| a.has_text(&headline) && a.starting_with("option", &name).is_none());
+        self.h.focus(aiden_feature_composer_input_key());
+        self.pump();
+    }
+
+    /// `waitForToastsToClear`: parks the pointer and lets every toast expire.
+    pub fn wait_for_toasts_to_clear(&mut self) {
+        self.h.rt.pointer_move(1.0, 1.0);
+        for _ in 0..20 {
+            if self.state().toasts.ids().is_empty() {
+                return;
+            }
+            self.advance_clock(1_000);
+        }
+        assert!(self.state().toasts.ids().is_empty(), "toasts did not clear: {:?}", self.state().live_toasts());
+    }
+
+    /// `assertNoPersistedProviderCredentials`.
+    #[track_caller]
+    pub fn assert_no_persisted_provider_credentials(&self) {
+        let user_data = &self.paths().user_data;
+        if let Some(keys) = read_optional_json(&user_data.join("provider-keys.json")) {
+            let Some(o) = keys.as_object() else { panic!("provider-keys.json has an unexpected shape.") };
+            assert!(
+                o.is_empty(),
+                "The keyless E2E profile persisted provider keys: {:?}.",
+                o.keys().collect::<Vec<_>>()
+            );
+        }
+        if let Some(pi) = read_optional_json(&user_data.join("pi-provider-credentials.json")) {
+            let entries = pi.as_object().and_then(|o| o.get("entries")).and_then(Value::as_object);
+            let Some(entries) = entries else { panic!("pi-provider-credentials.json has an unexpected shape.") };
+            assert!(entries.is_empty(), "The keyless E2E profile persisted Pi credentials.");
+        }
+    }
+
+    /// Sends `text` from the composer the way the TS specs do: focus, type, Enter
+    /// (`composer.press("Enter")`).
+    #[track_caller]
+    pub fn send(&mut self, text: &str) {
+        self.h.focus(aiden_feature_composer_input_key());
+        self.type_text(text);
+        self.press("Enter");
+    }
+
+    /// Sends `text` with the Send button instead of Enter.
+    #[track_caller]
+    pub fn send_with_button(&mut self, text: &str) {
+        self.h.focus(aiden_feature_composer_input_key());
+        self.type_text(text);
+        self.click_button("Send message");
+    }
+
+    /// The live elements of `role` inside the element at `path` (Playwright's
+    /// `locator.getByRole` scoped to a container).
+    pub fn within(&self, path: &str, role: &str) -> Vec<Node> {
+        let prefix = format!("{path}/");
+        self.h
+            .elements()
+            .into_iter()
+            .filter(|e| !e.inert && !e.exiting && e.role == role && e.path.starts_with(&prefix))
+            .map(|info| Node { info })
+            .collect()
+    }
+
+    /// Resizes the window (the harness's viewport) and pumps.
+    pub fn resize(&mut self, size: (f32, f32)) {
+        // The harness mounts at scale 1 (`Harness::mount`).
+        self.h.rt.set_viewport(size, 1.0);
+        self.options.viewport = size;
+        self.pump();
+        self.pump();
+    }
+
+    /// Waits for the assistant's reply `text` in the transcript.
+    #[track_caller]
+    pub fn wait_for_reply(&mut self, text: &str) {
+        let text = text.to_owned();
+        self.wait_until(&format!("reply \"{text}\""), |a| a.has_text_containing(&text) && a.state().live.is_empty());
+    }
+}
+
+fn aiden_feature_composer_input_key() -> &'static str {
+    aiden_desktop::view::COMPOSER_INPUT_KEY
+}
+
+/// `readJsonFile`.
+pub fn read_json(path: &Path) -> Value {
+    match std::fs::read_to_string(path) {
+        Ok(text) => aiden_json::parse(&text).unwrap_or_else(|e| panic!("{} is not JSON: {e}", path.display())),
+        Err(e) => panic!("could not read {}: {e}", path.display()),
+    }
+}
+
+/// `readOptionalJson`.
+pub fn read_optional_json(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    aiden_json::parse(&text).ok()
+}

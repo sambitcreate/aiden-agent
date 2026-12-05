@@ -1,0 +1,114 @@
+[
+  {
+    "role": "dialog",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "region",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Set up Aiden"
+  },
+  {
+    "role": "text",
+    "name": "Add your profile and one model connection. You can change either later in Settings."
+  },
+  {
+    "role": "list",
+    "name": "Setup progress"
+  },
+  {
+    "role": "listitem",
+    "name": "Your name"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Your name"
+  },
+  {
+    "role": "listitem",
+    "name": "Connect AI"
+  },
+  {
+    "role": "text",
+    "name": "2"
+  },
+  {
+    "role": "text",
+    "name": "Connect AI"
+  },
+  {
+    "role": "listitem",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "3"
+  },
+  {
+    "role": "text",
+    "name": "Finish setup"
+  },
+  {
+    "role": "text",
+    "name": "Step 2 of 3"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "heading",
+    "name": "Connect your AI"
+  },
+  {
+    "role": "text",
+    "name": "Choose something you already use."
+  },
+  {
+    "role": "status"
+  },
+  {
+    "role": "text",
+    "name": "OpenAI is ready for chat"
+  },
+  {
+    "role": "text",
+    "name": "gpt-5"
+  },
+  {
+    "role": "button",
+    "name": "Choose another connection",
+    "focused": true
+  },
+  {
+    "role": "text",
+    "name": "Choose another connection"
+  },
+  {
+    "role": "button",
+    "name": "Back"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "text",
+    "name": "Back"
+  },
+  {
+    "role": "button",
+    "name": "Continue setup"
+  },
+  {
+    "role": "text",
+    "name": "Continue setup"
+  }
+]

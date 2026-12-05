@@ -1,0 +1,35 @@
+[
+  {
+    "role": "text",
+    "name": "Tooltip, InfoHint, HoverCard"
+  },
+  {
+    "role": "button",
+    "name": "Copy link"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "About context usage"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "button",
+    "name": "Hover for details"
+  },
+  {
+    "role": "text",
+    "name": "Hover for details"
+  },
+  {
+    "role": "tooltip"
+  },
+  {
+    "role": "text",
+    "name": "How much of the model's context this chat uses."
+  }
+]

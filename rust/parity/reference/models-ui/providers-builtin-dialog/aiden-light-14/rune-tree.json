@@ -1,0 +1,46 @@
+[
+  {
+    "role": "dialog",
+    "name": "Set up Mistral"
+  },
+  {
+    "role": "heading",
+    "name": "Set up Mistral"
+  },
+  {
+    "role": "text",
+    "name": "Pi owns this provider's endpoint, models, credentials, and request transport."
+  },
+  {
+    "role": "text",
+    "name": "Your provider bills API usage."
+  },
+  {
+    "role": "text",
+    "name": "API key"
+  },
+  {
+    "role": "textbox",
+    "name": "API key",
+    "focused": true
+  },
+  {
+    "role": "button",
+    "name": "Cancel"
+  },
+  {
+    "role": "text",
+    "name": "Cancel"
+  },
+  {
+    "role": "button",
+    "name": "Save key",
+    "states": [
+      "disabled"
+    ]
+  },
+  {
+    "role": "text",
+    "name": "Save key"
+  }
+]

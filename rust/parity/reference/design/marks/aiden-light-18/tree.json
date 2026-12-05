@@ -1,0 +1,73 @@
+{
+  "role": "generic",
+  "name": "",
+  "states": [],
+  "children": [
+    {
+      "role": "StaticText",
+      "name": "AidenActivityMark, ProviderIcon, MemoryCardIcon & broken-image fallback",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "tri-step",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "quad-shuffle",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "compose",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "scan-grid",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "glance",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "bounce",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "helix-duplex",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "frozen",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "separator",
+      "name": "",
+      "states": [],
+      "children": []
+    },
+    {
+      "role": "StaticText",
+      "name": "Memory",
+      "states": [],
+      "children": []
+    }
+  ]
+}

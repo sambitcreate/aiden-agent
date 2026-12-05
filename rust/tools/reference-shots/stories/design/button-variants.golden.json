@@ -1,0 +1,19 @@
+{
+  "story": "button-variants",
+  "rune": {
+    "story": "button-variants"
+  },
+  "case": {
+    "title": "Variants: rest, disabled, loading"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    },
+    "case-title": {
+      "selector": ":scope > :first-child",
+      "rune": "case-title"
+    }
+  }
+}

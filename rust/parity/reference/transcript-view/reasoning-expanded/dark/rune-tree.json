@@ -1,0 +1,62 @@
+[
+  {
+    "role": "log"
+  },
+  {
+    "role": "text",
+    "name": "Which plan is cheaper?"
+  },
+  {
+    "role": "button",
+    "name": "Copy message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  },
+  {
+    "role": "button",
+    "name": "Thought briefly",
+    "states": [
+      "expanded"
+    ],
+    "focused": true
+  },
+  {
+    "role": "text",
+    "name": "Thought briefly"
+  },
+  {
+    "role": "text",
+    "name": ""
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "region",
+    "name": "Thought briefly"
+  },
+  {
+    "role": "text",
+    "name": "Monthly is 12 × 10 = 120. Annual is 100. The annual plan saves 20, two months of the monthly price."
+  },
+  {
+    "role": "text",
+    "name": "The annual plan is cheaper by two months."
+  },
+  {
+    "role": "button",
+    "name": "Copy message"
+  },
+  {
+    "role": "icon"
+  },
+  {
+    "role": "status",
+    "name": ""
+  }
+]
