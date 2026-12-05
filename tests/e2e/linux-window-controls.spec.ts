@@ -1,12 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ElectronApplication, Locator, Page } from "@playwright/test";
-import {
-  expect,
-  finishLmStudioOnboarding,
-  test,
-  waitForToastsToClear,
-} from "./fixtures";
+import { expect, finishLmStudioOnboarding, test, waitForToastsToClear } from "./fixtures";
 
 // Aiden's own Linux title bar: no desktop frame or menu bar, Aiden-drawn
 // window controls in the 52px top bar, and the system title bar as an opt-out.

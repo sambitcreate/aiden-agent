@@ -457,8 +457,8 @@ function InlineBuiltinAuthBody({
       {needsGoogleAccess && !prompt && !starting ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-popover px-3 py-2.5">
           <Text variant="small" color="secondary" className="min-w-0 flex-1">
-            Your saved Google key is limited to voice transcription. Allow Gemini chat models to
-            use it here.
+            Your saved Google key is limited to voice transcription. Allow Gemini chat models to use
+            it here.
           </Text>
           <Button
             size="small"
@@ -552,7 +552,10 @@ function InlineBuiltinAuthBody({
               >
                 {starting ? (
                   <>
-                    <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                    <LoaderCircle
+                      className="size-3.5 motion-safe:animate-spin"
+                      aria-hidden="true"
+                    />
                     Connecting…
                   </>
                 ) : (
@@ -1223,7 +1226,9 @@ export function OnboardingFlow({
       );
     }
     if (choice === "custom") {
-      return Boolean(savedCustomProvider && availableChatModel(savedCustomProvider, effectiveSettings));
+      return Boolean(
+        savedCustomProvider && availableChatModel(savedCustomProvider, effectiveSettings),
+      );
     }
     return Boolean(readyProviderIdRef.current);
   }, [
@@ -1254,7 +1259,9 @@ export function OnboardingFlow({
     if (choice === "lmstudio" || choice === "ollama") return true;
     if (choice === "tailscale") return baseUrl.trim().length > 0;
     if (choice === "custom") {
-      return Boolean(savedCustomProvider && availableChatModel(savedCustomProvider, effectiveSettings));
+      return Boolean(
+        savedCustomProvider && availableChatModel(savedCustomProvider, effectiveSettings),
+      );
     }
     return false;
   }, [
@@ -1292,7 +1299,14 @@ export function OnboardingFlow({
       return "Configure and save a custom provider to continue.";
     }
     return "Choose a model connection to continue.";
-  }, [canContinue, choice, effectiveSettings.geminiUsageScope, selectedBuiltinProvider, stateReady, step]);
+  }, [
+    canContinue,
+    choice,
+    effectiveSettings.geminiUsageScope,
+    selectedBuiltinProvider,
+    stateReady,
+    step,
+  ]);
 
   const selectProviderChoice = React.useCallback(
     (nextChoice: OnboardingProviderChoice | null) => {
@@ -1369,9 +1383,7 @@ export function OnboardingFlow({
         persistAndSeedModel(provider.id, model);
         await completeProviderStep(provider.id);
       } catch (cause) {
-        setProviderError(
-          cause instanceof Error ? cause.message : "Couldn’t use this connection.",
-        );
+        setProviderError(cause instanceof Error ? cause.message : "Couldn’t use this connection.");
       } finally {
         savingRef.current = false;
         setSaving(false);
@@ -1662,8 +1674,7 @@ export function OnboardingFlow({
           setIndex(2);
         }
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Couldn't validate that API key.";
+        const message = error instanceof Error ? error.message : "Couldn't validate that API key.";
         setProviderError(message);
       } finally {
         setDiscovering(false);
@@ -2250,7 +2261,10 @@ export function OnboardingFlow({
             : "Continue";
 
   return (
-    <OnboardingDialogShell checking={!stateReady && !onboardingLoadError} layerRef={onboardingLayerRef}>
+    <OnboardingDialogShell
+      checking={!stateReady && !onboardingLoadError}
+      layerRef={onboardingLayerRef}
+    >
       <section
         aria-busy={saving || undefined}
         aria-label="Set up Aiden"
@@ -2329,283 +2343,363 @@ export function OnboardingFlow({
                 data-onboarding-scroll
                 className="min-h-0 overflow-y-auto overscroll-contain px-6 pt-5 pb-4"
               >
-              {onboardingLoadError ? (
-                <div role="alert" className="mb-4 rounded-card bg-status-red-surface p-3.5">
-                  <Text variant="small" color="status-red" className="block">
-                    {onboardingLoadError}
-                  </Text>
-                  <Button
-                    className="mt-2.5"
-                    size="small"
-                    variant="filled"
-                    onClick={() => void loadOnboarding()}
-                  >
-                    Try again
-                  </Button>
-                </div>
-              ) : null}
-
-              {!stateReady && !onboardingLoadError ? (
-                <div className="grid min-h-48 place-items-center" role="status" aria-live="polite">
-                  <div className="flex items-center gap-2 text-secondary">
-                    <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
-                    <Text variant="small" color="secondary">
-                      Checking setup…
+                {onboardingLoadError ? (
+                  <div role="alert" className="mb-4 rounded-card bg-status-red-surface p-3.5">
+                    <Text variant="small" color="status-red" className="block">
+                      {onboardingLoadError}
                     </Text>
-                  </div>
-                </div>
-              ) : null}
-
-              {stateReady && step === "profile" ? (
-                <div className="space-y-5">
-                  <div>
-                    <Text
-                      as="h2"
-                      tabIndex={-1}
-                      variant="heading1"
-                      className="block text-heading2 outline-none"
+                    <Button
+                      className="mt-2.5"
+                      size="small"
+                      variant="filled"
+                      onClick={() => void loadOnboarding()}
                     >
-                      Welcome to Aiden
-                    </Text>
-                    <Text as="p" variant="small" color="secondary" className="mt-1 block">
-                      Set your name and pick a look for your workspace.
-                    </Text>
+                      Try again
+                    </Button>
                   </div>
+                ) : null}
 
-                  <div>
-                    <label className="block">
-                      <Text variant="small-strong" className="block">
-                        Your name
-                      </Text>
-                      <Input
-                        className="mt-1.5 h-10"
-                        disabled={saving}
-                        value={name}
-                        maxLength={80}
-                        placeholder="Your name"
-                        onChange={(event) => setName(event.currentTarget.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
-                            void next();
-                          }
-                        }}
+                {!stateReady && !onboardingLoadError ? (
+                  <div
+                    className="grid min-h-48 place-items-center"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <div className="flex items-center gap-2 text-secondary">
+                      <LoaderCircle
+                        className="size-4 motion-safe:animate-spin"
+                        aria-hidden="true"
                       />
-                    </label>
-                    <div className="mt-2 flex items-center gap-1.5 text-secondary">
-                      <Lock className="size-3.5 shrink-0 text-tertiary" aria-hidden="true" />
                       <Text variant="small" color="secondary">
-                        Stored locally on this {computerNoun}
+                        Checking setup…
                       </Text>
                     </div>
                   </div>
+                ) : null}
 
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <Text variant="small-strong">Appearance</Text>
+                {stateReady && step === "profile" ? (
+                  <div className="space-y-5">
+                    <div>
+                      <Text
+                        as="h2"
+                        tabIndex={-1}
+                        variant="heading1"
+                        className="block text-heading2 outline-none"
+                      >
+                        Welcome to Aiden
+                      </Text>
+                      <Text as="p" variant="small" color="secondary" className="mt-1 block">
+                        Set your name and pick a look for your workspace.
+                      </Text>
                     </div>
-                    <OnboardingThemeModePicker
-                      value={appearance.mode}
-                      onChange={changeAppearanceMode}
-                    />
-                    <OnboardingThemePresetGrid
-                      value={selectedPreset}
-                      onChange={changeAppearancePreset}
-                    />
-                  </div>
 
-                  <UsageDataOnboardingRow onDisplay={handleUsageDisplay} />
-                </div>
-              ) : null}
-
-              {stateReady && step === "provider" && onboardingModules ? (
-                <div className="space-y-3">
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <Text
-                          as="h2"
-                          tabIndex={-1}
-                          variant="heading1"
-                          className="block text-heading2 outline-none"
-                        >
-                          Connect your AI
+                    <div>
+                      <label className="block">
+                        <Text variant="small-strong" className="block">
+                          Your name
                         </Text>
-                        <Text as="p" variant="small" color="secondary" className="mt-0.5 block">
-                          Sign in, paste an API key, or connect a local model server.
+                        <Input
+                          className="mt-1.5 h-10"
+                          disabled={saving}
+                          value={name}
+                          maxLength={80}
+                          placeholder="Your name"
+                          onChange={(event) => setName(event.currentTarget.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
+                              void next();
+                            }
+                          }}
+                        />
+                      </label>
+                      <div className="mt-2 flex items-center gap-1.5 text-secondary">
+                        <Lock className="size-3.5 shrink-0 text-tertiary" aria-hidden="true" />
+                        <Text variant="small" color="secondary">
+                          Stored locally on this {computerNoun}
                         </Text>
                       </div>
-                      <Button
-                        size="small"
-                        variant="transparent"
-                        aria-expanded={showPrivacyNotes}
-                        aria-controls="onboarding-privacy-notes"
-                        className="shrink-0 text-secondary hover:text-primary"
-                        onClick={() => setShowPrivacyNotes((visible) => !visible)}
-                      >
-                        Privacy &amp; billing notes
-                        <ChevronDown
-                          aria-hidden="true"
-                          className={`size-3.5 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard ${
-                            showPrivacyNotes ? "rotate-180" : ""
-                          }`}
-                        />
-                      </Button>
                     </div>
-                    {showPrivacyNotes ? (
+
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <Text variant="small-strong">Appearance</Text>
+                      </div>
+                      <OnboardingThemeModePicker
+                        value={appearance.mode}
+                        onChange={changeAppearanceMode}
+                      />
+                      <OnboardingThemePresetGrid
+                        value={selectedPreset}
+                        onChange={changeAppearancePreset}
+                      />
+                    </div>
+
+                    <UsageDataOnboardingRow onDisplay={handleUsageDisplay} />
+                  </div>
+                ) : null}
+
+                {stateReady && step === "provider" && onboardingModules ? (
+                  <div className="space-y-3">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <Text
+                            as="h2"
+                            tabIndex={-1}
+                            variant="heading1"
+                            className="block text-heading2 outline-none"
+                          >
+                            Connect your AI
+                          </Text>
+                          <Text as="p" variant="small" color="secondary" className="mt-0.5 block">
+                            Sign in, paste an API key, or connect a local model server.
+                          </Text>
+                        </div>
+                        <Button
+                          size="small"
+                          variant="transparent"
+                          aria-expanded={showPrivacyNotes}
+                          aria-controls="onboarding-privacy-notes"
+                          className="shrink-0 text-secondary hover:text-primary"
+                          onClick={() => setShowPrivacyNotes((visible) => !visible)}
+                        >
+                          Privacy &amp; billing notes
+                          <ChevronDown
+                            aria-hidden="true"
+                            className={`size-3.5 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard ${
+                              showPrivacyNotes ? "rotate-180" : ""
+                            }`}
+                          />
+                        </Button>
+                      </div>
+                      {showPrivacyNotes ? (
+                        <div
+                          id="onboarding-privacy-notes"
+                          className="space-y-1.5 rounded-card bg-well px-3.5 py-2.5"
+                        >
+                          <Text
+                            as="p"
+                            variant="small"
+                            color="secondary"
+                            className="block leading-5"
+                            data-onboarding-tts-privacy
+                          >
+                            Read aloud is separate and off by default. Configure it later in
+                            Settings → Voice &amp; Speech → Text to Speech. Pressing the speaker
+                            sends the latest response text to Google, even for local-model replies;
+                            Google charges may apply. Paired phones and tablets use this{" "}
+                            {computerNoun}’s setup; they cannot enable or configure Read aloud
+                            themselves. This setup screen does not send speech requests.
+                          </Text>
+                          <Text
+                            as="p"
+                            variant="small"
+                            color="secondary"
+                            className="block leading-5"
+                          >
+                            Settings → Context &amp; Limits offers optional prompt cache warming. It
+                            is off by default; enabling it allows paid refresh requests during
+                            active Aiden Agent chats when estimated savings justify the cost.
+                          </Text>
+                          <Text
+                            as="p"
+                            variant="small"
+                            color="secondary"
+                            className="block leading-5"
+                          >
+                            Image generation uses separate keys configured in Settings → Image
+                            Generation. Your chat connection here is never used for images.
+                          </Text>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {showSavedConnections ? (
                       <div
-                        id="onboarding-privacy-notes"
-                        className="space-y-1.5 rounded-card bg-well px-3.5 py-2.5"
+                        className="flex flex-wrap items-center gap-1.5"
+                        data-onboarding-saved-connections
                       >
                         <Text
-                          as="p"
-                          variant="small"
-                          color="secondary"
-                          className="block leading-5"
-                          data-onboarding-tts-privacy
+                          as="h3"
+                          variant="small-strong"
+                          color="tertiary"
+                          className="mr-1 shrink-0"
                         >
-                          Read aloud is separate and off by default. Configure it later in Settings
-                          → Voice &amp; Speech → Text to Speech. Pressing the speaker sends the
-                          latest response text to Google, even for local-model replies; Google
-                          charges may apply. Paired phones and tablets use this {computerNoun}’s
-                          setup; they cannot enable or configure Read aloud themselves. This setup
-                          screen does not send speech requests.
+                          Saved
                         </Text>
-                        <Text as="p" variant="small" color="secondary" className="block leading-5">
-                          Settings → Context &amp; Limits offers optional prompt cache warming. It
-                          is off by default; enabling it allows paid refresh requests during active
-                          Aiden Agent chats when estimated savings justify the cost.
-                        </Text>
-                        <Text as="p" variant="small" color="secondary" className="block leading-5">
-                          Image generation uses separate keys configured in Settings → Image
-                          Generation. Your chat connection here is never used for images.
-                        </Text>
+                        {existingConnections.map((provider) => {
+                          const ready = Boolean(availableChatModel(provider, effectiveSettings));
+                          const reviewGoogle = !ready && needsGoogleChatAccess(provider);
+                          const ariaLabel = ready
+                            ? `Use this connection: ${provider.label}`
+                            : reviewGoogle
+                              ? `Review chat access: ${provider.label}`
+                              : `Finish connection: ${provider.label}`;
+                          return (
+                            <Button
+                              key={provider.id}
+                              variant="filled"
+                              size="small"
+                              aria-label={ariaLabel}
+                              className="h-8 gap-1.5 px-2.5 text-small"
+                              disabled={saving}
+                              onClick={(event) => {
+                                if (ready) {
+                                  void confirmExistingConnection(provider);
+                                } else {
+                                  repairSavedConnection(provider, event.currentTarget);
+                                }
+                              }}
+                            >
+                              <ProviderIcon
+                                providerId={provider.id}
+                                providerLabel={provider.label}
+                                className="size-3.5 shrink-0"
+                              />
+                              <span>
+                                {provider.label}
+                                {ready ? "" : reviewGoogle ? " · Review" : " · Finish"}
+                              </span>
+                            </Button>
+                          );
+                        })}
+                        {showCodexQuickPick && codexProvider ? (
+                          <Button
+                            variant="filled"
+                            size="small"
+                            aria-label="Use this connection: ChatGPT / Codex"
+                            className="h-8 gap-1.5 px-2.5 text-small"
+                            disabled={saving}
+                            onClick={() => void confirmExistingConnection(codexProvider)}
+                          >
+                            <ProviderIcon
+                              providerId="openai-codex"
+                              providerLabel="ChatGPT / Codex"
+                              className="size-3.5 shrink-0"
+                            />
+                            <span>ChatGPT / Codex</span>
+                          </Button>
+                        ) : null}
                       </div>
                     ) : null}
-                  </div>
 
-                  {showSavedConnections ? (
-                    <div
-                      className="flex flex-wrap items-center gap-1.5"
-                      data-onboarding-saved-connections
-                    >
+                    {/* Group 1 — Sign in */}
+                    <div>
                       <Text
                         as="h3"
                         variant="small-strong"
                         color="tertiary"
-                        className="mr-1 shrink-0"
+                        className="mb-1.5 block px-1"
                       >
-                        Saved
+                        Sign in
                       </Text>
-                      {existingConnections.map((provider) => {
-                        const ready = Boolean(availableChatModel(provider, effectiveSettings));
-                        const reviewGoogle = !ready && needsGoogleChatAccess(provider);
-                        const ariaLabel = ready
-                          ? `Use this connection: ${provider.label}`
-                          : reviewGoogle
-                            ? `Review chat access: ${provider.label}`
-                            : `Finish connection: ${provider.label}`;
-                        return (
-                          <Button
-                            key={provider.id}
-                            variant="filled"
-                            size="small"
-                            aria-label={ariaLabel}
-                            className="h-8 gap-1.5 px-2.5 text-small"
-                            disabled={saving}
-                            onClick={(event) => {
-                              if (ready) {
-                                void confirmExistingConnection(provider);
-                              } else {
-                                repairSavedConnection(provider, event.currentTarget);
-                              }
-                            }}
-                          >
-                            <ProviderIcon
-                              providerId={provider.id}
-                              providerLabel={provider.label}
-                              className="size-3.5 shrink-0"
-                            />
-                            <span>
-                              {provider.label}
-                              {ready ? "" : reviewGoogle ? " · Review" : " · Finish"}
-                            </span>
-                          </Button>
-                        );
-                      })}
-                      {showCodexQuickPick && codexProvider ? (
-                        <Button
-                          variant="filled"
-                          size="small"
-                          aria-label="Use this connection: ChatGPT / Codex"
-                          className="h-8 gap-1.5 px-2.5 text-small"
+                      <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
+                        <ProviderChoiceCard
+                          selected={choice === "openai-signin"}
+                          ready={Boolean(chatGptSelection)}
                           disabled={saving}
-                          onClick={() => void confirmExistingConnection(codexProvider)}
+                          iconProviderId="openai-codex"
+                          title="ChatGPT"
+                          description="Sign in with OpenAI or Codex"
+                          onSelect={() =>
+                            selectProviderChoice(
+                              choice === "openai-signin" ? null : "openai-signin",
+                            )
+                          }
                         >
-                          <ProviderIcon
-                            providerId="openai-codex"
-                            providerLabel="ChatGPT / Codex"
-                            className="size-3.5 shrink-0"
-                          />
-                          <span>ChatGPT / Codex</span>
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  {/* Group 1 — Sign in */}
-                  <div>
-                    <Text
-                      as="h3"
-                      variant="small-strong"
-                      color="tertiary"
-                      className="mb-1.5 block px-1"
-                    >
-                      Sign in
-                    </Text>
-                    <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
-                      <ProviderChoiceCard
-                        selected={choice === "openai-signin"}
-                        ready={Boolean(chatGptSelection)}
-                        disabled={saving}
-                        iconProviderId="openai-codex"
-                        title="ChatGPT"
-                        description="Sign in with OpenAI or Codex"
-                        onSelect={() =>
-                          selectProviderChoice(choice === "openai-signin" ? null : "openai-signin")
-                        }
-                      >
-                        <div className="space-y-2.5">
-                          {chatGptSelection ? (
-                            <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-1.5">
-                              <Check
-                                className="size-3.5 shrink-0 text-status-green"
-                                aria-hidden="true"
+                          <div className="space-y-2.5">
+                            {chatGptSelection ? (
+                              <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-1.5">
+                                <Check
+                                  className="size-3.5 shrink-0 text-status-green"
+                                  aria-hidden="true"
+                                />
+                                <Text variant="small" className="text-status-green">
+                                  Connected and ready ({chatGptSelection.model}).
+                                </Text>
+                              </div>
+                            ) : null}
+                            <OnboardingOpenAiLogin
+                              available={
+                                openAiLoginProvider?.authMethods?.some(
+                                  (method) => method.type === "oauth" && method.canLogin,
+                                ) === true
+                              }
+                              disabled={
+                                saving ||
+                                (inlineAuth.providerId === "openai" && inlineAuth.starting)
+                              }
+                              onConnect={() => {
+                                if (openAiLoginProvider) {
+                                  void startInlineAuth(openAiLoginProvider, "oauth");
+                                }
+                              }}
+                            />
+                            {openAiLoginProvider &&
+                            inlineAuth.providerId === openAiLoginProvider.id ? (
+                              <InlineBuiltinAuthBody
+                                modules={onboardingModules}
+                                provider={openAiLoginProvider}
+                                settings={effectiveSettings}
+                                authState={inlineAuth}
+                                onStart={(provider, method) =>
+                                  void startInlineAuth(provider, method)
+                                }
+                                onValueChange={(value) =>
+                                  setInlineAuth((prev) => ({ ...prev, value }))
+                                }
+                                onRespond={(response) => void respondInlineAuth(response)}
+                                hideMethodList
                               />
-                              <Text variant="small" className="text-status-green">
-                                Connected and ready ({chatGptSelection.model}).
-                              </Text>
+                            ) : null}
+                            <div className="border-t border-separator pt-2.5">
+                              <onboardingModules.CodexProviderSettings layer="onboarding" compact />
                             </div>
-                          ) : null}
-                          <OnboardingOpenAiLogin
-                            available={
-                              openAiLoginProvider?.authMethods?.some(
-                                (method) => method.type === "oauth" && method.canLogin,
-                              ) === true
-                            }
+                            {codexProvider &&
+                            !availableChatModel(codexProvider, effectiveSettings) ? (
+                              <details className="rounded-control bg-popover p-2.5">
+                                <summary className="text-small-strong">
+                                  Advanced model visibility
+                                </summary>
+                                <div className="mt-2">
+                                  <onboardingModules.ProviderModelVisibility
+                                    provider={codexProvider}
+                                  />
+                                </div>
+                              </details>
+                            ) : null}
+                          </div>
+                        </ProviderChoiceCard>
+
+                        {antigravityProvider ? (
+                          <ProviderChoiceCard
+                            selected={builtinChoiceId === antigravityProvider.id}
+                            ready={isOnboardingBuiltinProviderReady(
+                              antigravityProvider,
+                              effectiveSettings,
+                            )}
                             disabled={
                               saving ||
-                              (inlineAuth.providerId === "openai" && inlineAuth.starting)
+                              !canConfigureOnboardingBuiltinProvider(
+                                antigravityProvider,
+                                effectiveSettings,
+                              )
                             }
-                            onConnect={() => {
-                              if (openAiLoginProvider) {
-                                void startInlineAuth(openAiLoginProvider, "oauth");
-                              }
-                            }}
-                          />
-                          {openAiLoginProvider && inlineAuth.providerId === openAiLoginProvider.id ? (
+                            iconProviderId={antigravityProvider.id}
+                            title={antigravityProvider.label}
+                            description={onboardingBuiltinProviderSetupLabel(
+                              antigravityProvider,
+                              effectiveSettings,
+                            )}
+                            onSelect={() =>
+                              builtinChoiceId === antigravityProvider.id
+                                ? selectProviderChoice(null)
+                                : selectBuiltinProvider(antigravityProvider)
+                            }
+                          >
                             <InlineBuiltinAuthBody
                               modules={onboardingModules}
-                              provider={openAiLoginProvider}
+                              provider={antigravityProvider}
                               settings={effectiveSettings}
                               authState={inlineAuth}
                               onStart={(provider, method) => void startInlineAuth(provider, method)}
@@ -2613,627 +2707,587 @@ export function OnboardingFlow({
                                 setInlineAuth((prev) => ({ ...prev, value }))
                               }
                               onRespond={(response) => void respondInlineAuth(response)}
-                              hideMethodList
                             />
-                          ) : null}
-                          <div className="border-t border-separator pt-2.5">
-                            <onboardingModules.CodexProviderSettings layer="onboarding" compact />
-                          </div>
-                          {codexProvider && !availableChatModel(codexProvider, effectiveSettings) ? (
-                            <details className="rounded-control bg-popover p-2.5">
-                              <summary className="text-small-strong">
-                                Advanced model visibility
-                              </summary>
-                              <div className="mt-2">
-                                <onboardingModules.ProviderModelVisibility provider={codexProvider} />
-                              </div>
-                            </details>
-                          ) : null}
-                        </div>
-                      </ProviderChoiceCard>
-
-                      {antigravityProvider ? (
-                        <ProviderChoiceCard
-                          selected={builtinChoiceId === antigravityProvider.id}
-                          ready={isOnboardingBuiltinProviderReady(
-                            antigravityProvider,
-                            effectiveSettings,
-                          )}
-                          disabled={
-                            saving ||
-                            !canConfigureOnboardingBuiltinProvider(
-                              antigravityProvider,
-                              effectiveSettings,
-                            )
-                          }
-                          iconProviderId={antigravityProvider.id}
-                          title={antigravityProvider.label}
-                          description={onboardingBuiltinProviderSetupLabel(
-                            antigravityProvider,
-                            effectiveSettings,
-                          )}
-                          onSelect={() =>
-                            builtinChoiceId === antigravityProvider.id
-                              ? selectProviderChoice(null)
-                              : selectBuiltinProvider(antigravityProvider)
-                          }
-                        >
-                          <InlineBuiltinAuthBody
-                            modules={onboardingModules}
-                            provider={antigravityProvider}
-                            settings={effectiveSettings}
-                            authState={inlineAuth}
-                            onStart={(provider, method) => void startInlineAuth(provider, method)}
-                            onValueChange={(value) => setInlineAuth((prev) => ({ ...prev, value }))}
-                            onRespond={(response) => void respondInlineAuth(response)}
-                          />
-                        </ProviderChoiceCard>
-                      ) : null}
+                          </ProviderChoiceCard>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
 
-                  {/* Group 2 — API Keys (BYOK) */}
-                  <div>
-                    <Text
-                      as="h3"
-                      variant="small-strong"
-                      color="tertiary"
-                      className="mb-1.5 block px-1"
-                    >
-                      API keys
-                    </Text>
-                    <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
-                      <ProviderChoiceCard
-                        selected={choice === "anthropic"}
-                        ready={
-                          validatedHosted?.choice === "anthropic" &&
-                          Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
-                        }
-                        disabled={saving}
-                        iconProviderId="anthropic"
-                        title="Anthropic API key"
-                        description="Use Claude with your API key"
-                        onSelect={() =>
-                          selectProviderChoice(choice === "anthropic" ? null : "anthropic")
-                        }
+                    {/* Group 2 — API Keys (BYOK) */}
+                    <div>
+                      <Text
+                        as="h3"
+                        variant="small-strong"
+                        color="tertiary"
+                        className="mb-1.5 block px-1"
                       >
-                        {renderHostedKeyControls("anthropic")}
-                      </ProviderChoiceCard>
-
-                      <ProviderChoiceCard
-                        selected={choice === "openai-key"}
-                        ready={
-                          validatedHosted?.choice === "openai-key" &&
-                          Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
-                        }
-                        disabled={saving}
-                        iconProviderId="openai"
-                        title="OpenAI API key"
-                        description="Use GPT models with your API key"
-                        onSelect={() =>
-                          selectProviderChoice(choice === "openai-key" ? null : "openai-key")
-                        }
-                      >
-                        {renderHostedKeyControls("openai-key")}
-                      </ProviderChoiceCard>
-
-                      {googleProvider ? (
+                        API keys
+                      </Text>
+                      <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
                         <ProviderChoiceCard
-                          selected={builtinChoiceId === googleProvider.id}
-                          ready={isOnboardingBuiltinProviderReady(
-                            googleProvider,
-                            effectiveSettings,
-                          )}
-                          disabled={
-                            saving ||
-                            !canConfigureOnboardingBuiltinProvider(googleProvider, effectiveSettings)
+                          selected={choice === "anthropic"}
+                          ready={
+                            validatedHosted?.choice === "anthropic" &&
+                            Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
                           }
-                          iconProviderId={googleProvider.id}
-                          title={googleProvider.label}
-                          description={onboardingBuiltinProviderSetupLabel(
-                            googleProvider,
-                            effectiveSettings,
-                          )}
+                          disabled={saving}
+                          iconProviderId="anthropic"
+                          title="Anthropic API key"
+                          description="Use Claude with your API key"
                           onSelect={() =>
-                            builtinChoiceId === googleProvider.id
-                              ? selectProviderChoice(null)
-                              : selectBuiltinProvider(googleProvider)
+                            selectProviderChoice(choice === "anthropic" ? null : "anthropic")
                           }
                         >
-                          <InlineBuiltinAuthBody
-                            modules={onboardingModules}
-                            provider={googleProvider}
-                            settings={effectiveSettings}
-                            authState={inlineAuth}
-                            onStart={(provider, method) => void startInlineAuth(provider, method)}
-                            onValueChange={(value) => setInlineAuth((prev) => ({ ...prev, value }))}
-                            onRespond={(response) => void respondInlineAuth(response)}
-                            onReviewGoogleChatAccess={openGoogleChatAccessDialog}
-                          />
+                          {renderHostedKeyControls("anthropic")}
                         </ProviderChoiceCard>
-                      ) : null}
 
-                      {openRouterProvider ? (
                         <ProviderChoiceCard
-                          selected={builtinChoiceId === openRouterProvider.id}
-                          ready={isOnboardingBuiltinProviderReady(
-                            openRouterProvider,
-                            effectiveSettings,
-                          )}
-                          disabled={
-                            saving ||
-                            !canConfigureOnboardingBuiltinProvider(
+                          selected={choice === "openai-key"}
+                          ready={
+                            validatedHosted?.choice === "openai-key" &&
+                            Boolean(availableChatModel(validatedHosted.provider, effectiveSettings))
+                          }
+                          disabled={saving}
+                          iconProviderId="openai"
+                          title="OpenAI API key"
+                          description="Use GPT models with your API key"
+                          onSelect={() =>
+                            selectProviderChoice(choice === "openai-key" ? null : "openai-key")
+                          }
+                        >
+                          {renderHostedKeyControls("openai-key")}
+                        </ProviderChoiceCard>
+
+                        {googleProvider ? (
+                          <ProviderChoiceCard
+                            selected={builtinChoiceId === googleProvider.id}
+                            ready={isOnboardingBuiltinProviderReady(
+                              googleProvider,
+                              effectiveSettings,
+                            )}
+                            disabled={
+                              saving ||
+                              !canConfigureOnboardingBuiltinProvider(
+                                googleProvider,
+                                effectiveSettings,
+                              )
+                            }
+                            iconProviderId={googleProvider.id}
+                            title={googleProvider.label}
+                            description={onboardingBuiltinProviderSetupLabel(
+                              googleProvider,
+                              effectiveSettings,
+                            )}
+                            onSelect={() =>
+                              builtinChoiceId === googleProvider.id
+                                ? selectProviderChoice(null)
+                                : selectBuiltinProvider(googleProvider)
+                            }
+                          >
+                            <InlineBuiltinAuthBody
+                              modules={onboardingModules}
+                              provider={googleProvider}
+                              settings={effectiveSettings}
+                              authState={inlineAuth}
+                              onStart={(provider, method) => void startInlineAuth(provider, method)}
+                              onValueChange={(value) =>
+                                setInlineAuth((prev) => ({ ...prev, value }))
+                              }
+                              onRespond={(response) => void respondInlineAuth(response)}
+                              onReviewGoogleChatAccess={openGoogleChatAccessDialog}
+                            />
+                          </ProviderChoiceCard>
+                        ) : null}
+
+                        {openRouterProvider ? (
+                          <ProviderChoiceCard
+                            selected={builtinChoiceId === openRouterProvider.id}
+                            ready={isOnboardingBuiltinProviderReady(
                               openRouterProvider,
                               effectiveSettings,
-                            )
-                          }
-                          iconProviderId={openRouterProvider.id}
-                          title={openRouterProvider.label}
-                          description={onboardingBuiltinProviderSetupLabel(
-                            openRouterProvider,
-                            effectiveSettings,
-                          )}
+                            )}
+                            disabled={
+                              saving ||
+                              !canConfigureOnboardingBuiltinProvider(
+                                openRouterProvider,
+                                effectiveSettings,
+                              )
+                            }
+                            iconProviderId={openRouterProvider.id}
+                            title={openRouterProvider.label}
+                            description={onboardingBuiltinProviderSetupLabel(
+                              openRouterProvider,
+                              effectiveSettings,
+                            )}
+                            onSelect={() =>
+                              builtinChoiceId === openRouterProvider.id
+                                ? selectProviderChoice(null)
+                                : selectBuiltinProvider(openRouterProvider)
+                            }
+                          >
+                            <InlineBuiltinAuthBody
+                              modules={onboardingModules}
+                              provider={openRouterProvider}
+                              settings={effectiveSettings}
+                              authState={inlineAuth}
+                              onStart={(provider, method) => void startInlineAuth(provider, method)}
+                              onValueChange={(value) =>
+                                setInlineAuth((prev) => ({ ...prev, value }))
+                              }
+                              onRespond={(response) => void respondInlineAuth(response)}
+                            />
+                          </ProviderChoiceCard>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {/* Group 3 — Local & Private Models */}
+                    <div>
+                      <Text
+                        as="h3"
+                        variant="small-strong"
+                        color="tertiary"
+                        className="mb-1.5 block px-1"
+                      >
+                        Local &amp; private models
+                      </Text>
+                      <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
+                        <ProviderChoiceCard
+                          selected={choice === "lmstudio"}
+                          disabled={saving}
+                          iconProviderId="lmstudio"
+                          title="LM Studio"
+                          description="Use models running in LM Studio"
                           onSelect={() =>
-                            builtinChoiceId === openRouterProvider.id
-                              ? selectProviderChoice(null)
-                              : selectBuiltinProvider(openRouterProvider)
+                            selectProviderChoice(choice === "lmstudio" ? null : "lmstudio")
                           }
                         >
-                          <InlineBuiltinAuthBody
-                            modules={onboardingModules}
-                            provider={openRouterProvider}
-                            settings={effectiveSettings}
-                            authState={inlineAuth}
-                            onStart={(provider, method) => void startInlineAuth(provider, method)}
-                            onValueChange={(value) => setInlineAuth((prev) => ({ ...prev, value }))}
-                            onRespond={(response) => void respondInlineAuth(response)}
-                          />
+                          {renderLocalDraftControls("lmstudio")}
                         </ProviderChoiceCard>
-                      ) : null}
+
+                        <ProviderChoiceCard
+                          selected={choice === "ollama"}
+                          disabled={saving}
+                          iconProviderId="ollama"
+                          title="Ollama"
+                          description="Use models running in Ollama"
+                          onSelect={() =>
+                            selectProviderChoice(choice === "ollama" ? null : "ollama")
+                          }
+                        >
+                          {renderLocalDraftControls("ollama")}
+                        </ProviderChoiceCard>
+                      </div>
                     </div>
-                  </div>
 
-                  {/* Group 3 — Local & Private Models */}
-                  <div>
-                    <Text
-                      as="h3"
-                      variant="small-strong"
-                      color="tertiary"
-                      className="mb-1.5 block px-1"
-                    >
-                      Local &amp; private models
-                    </Text>
-                    <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
-                      <ProviderChoiceCard
-                        selected={choice === "lmstudio"}
+                    {/* Group 4 — More providers & custom endpoints */}
+                    <div>
+                      <button
+                        data-onboarding-more-provider-trigger
+                        type="button"
                         disabled={saving}
-                        iconProviderId="lmstudio"
-                        title="LM Studio"
-                        description="Use models running in LM Studio"
-                        onSelect={() =>
-                          selectProviderChoice(choice === "lmstudio" ? null : "lmstudio")
-                        }
+                        aria-controls="onboarding-more-providers"
+                        aria-expanded={showMoreProviders}
+                        className="flex w-full items-center gap-2.5 rounded-button bg-well px-3 py-2 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-control"
+                        onClick={() => setShowMoreProviders((visible) => !visible)}
                       >
-                        {renderLocalDraftControls("lmstudio")}
-                      </ProviderChoiceCard>
-
-                      <ProviderChoiceCard
-                        selected={choice === "ollama"}
-                        disabled={saving}
-                        iconProviderId="ollama"
-                        title="Ollama"
-                        description="Use models running in Ollama"
-                        onSelect={() =>
-                          selectProviderChoice(choice === "ollama" ? null : "ollama")
-                        }
-                      >
-                        {renderLocalDraftControls("ollama")}
-                      </ProviderChoiceCard>
-                    </div>
-                  </div>
-
-                  {/* Group 4 — More providers & custom endpoints */}
-                  <div>
-                    <button
-                      data-onboarding-more-provider-trigger
-                      type="button"
-                      disabled={saving}
-                      aria-controls="onboarding-more-providers"
-                      aria-expanded={showMoreProviders}
-                      className="flex w-full items-center gap-2.5 rounded-button bg-well px-3 py-2 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-control"
-                      onClick={() => setShowMoreProviders((visible) => !visible)}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="grid size-7 shrink-0 place-items-center rounded-menu bg-popover text-secondary shadow-control"
-                      >
-                        <Blocks className="size-4" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <Text variant="small-strong" truncate className="block">
-                          More providers &amp; custom endpoints
-                        </Text>
-                        <Text variant="small" color="secondary" truncate className="block">
-                          {providers.isLoading
-                            ? "Loading provider catalog…"
-                            : selectedBuiltinProvider &&
-                                !featuredGroupBuiltinIds.has(selectedBuiltinProvider.id)
-                              ? `${selectedBuiltinProvider.label} selected`
-                              : "Tailscale, OpenAI-compatible servers, and additional providers"}
-                        </Text>
-                      </span>
-                      <ChevronDown
-                        aria-hidden="true"
-                        className={`size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard ${
-                          showMoreProviders ? "rotate-180" : ""
-                        }`}
-                      />
-                    </button>
-
-                    {showMoreProviders ? (
-                      <div
-                        id="onboarding-more-providers"
-                        data-onboarding-more-providers
-                        className="mt-2 space-y-2"
-                      >
-                        <Input
-                          aria-label="Search providers"
-                          placeholder="Search providers…"
-                          value={providerSearch}
-                          onChange={(event) => setProviderSearch(event.currentTarget.value)}
-                        />
-
-                        {providers.isLoading && moreProviders.length === 0 ? (
-                          <Text variant="small" color="secondary" className="block px-2 py-2">
-                            Loading provider catalog…
+                        <span
+                          aria-hidden="true"
+                          className="grid size-7 shrink-0 place-items-center rounded-menu bg-popover text-secondary shadow-control"
+                        >
+                          <Blocks className="size-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <Text variant="small-strong" truncate className="block">
+                            More providers &amp; custom endpoints
                           </Text>
-                        ) : providers.isError && moreProviders.length === 0 ? (
-                          <div
-                            role="alert"
-                            className="flex items-center justify-between gap-3 rounded-card bg-well px-3 py-2"
-                          >
-                            <Text variant="small" color="secondary">
-                              Additional providers could not be loaded.
+                          <Text variant="small" color="secondary" truncate className="block">
+                            {providers.isLoading
+                              ? "Loading provider catalog…"
+                              : selectedBuiltinProvider &&
+                                  !featuredGroupBuiltinIds.has(selectedBuiltinProvider.id)
+                                ? `${selectedBuiltinProvider.label} selected`
+                                : "Tailscale, OpenAI-compatible servers, and additional providers"}
+                          </Text>
+                        </span>
+                        <ChevronDown
+                          aria-hidden="true"
+                          className={`size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard ${
+                            showMoreProviders ? "rotate-180" : ""
+                          }`}
+                        />
+                      </button>
+
+                      {showMoreProviders ? (
+                        <div
+                          id="onboarding-more-providers"
+                          data-onboarding-more-providers
+                          className="mt-2 space-y-2"
+                        >
+                          <Input
+                            aria-label="Search providers"
+                            placeholder="Search providers…"
+                            value={providerSearch}
+                            onChange={(event) => setProviderSearch(event.currentTarget.value)}
+                          />
+
+                          {providers.isLoading && moreProviders.length === 0 ? (
+                            <Text variant="small" color="secondary" className="block px-2 py-2">
+                              Loading provider catalog…
                             </Text>
-                            <Button
-                              variant="filled"
-                              size="small"
-                              onClick={() => void providers.refetch()}
+                          ) : providers.isError && moreProviders.length === 0 ? (
+                            <div
+                              role="alert"
+                              className="flex items-center justify-between gap-3 rounded-card bg-well px-3 py-2"
                             >
-                              Try again
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
-                            {matchesSearch(["Tailscale custom model", "tailscale", "private"]) ? (
-                              <ProviderChoiceCard
-                                selected={choice === "tailscale"}
-                                disabled={saving}
-                                iconProviderId="tailscale"
-                                title="Tailscale custom model"
-                                description="Connect a private model server over your tailnet."
-                                onSelect={() =>
-                                  selectProviderChoice(choice === "tailscale" ? null : "tailscale")
-                                }
+                              <Text variant="small" color="secondary">
+                                Additional providers could not be loaded.
+                              </Text>
+                              <Button
+                                variant="filled"
+                                size="small"
+                                onClick={() => void providers.refetch()}
                               >
-                                <div className="space-y-2.5">
-                                  <div className="flex items-center gap-2 max-[480px]:flex-col max-[480px]:items-stretch">
-                                    <Input
-                                      aria-label="Tailscale server URL"
-                                      className="flex-1"
-                                      disabled={saving || checkingServer}
-                                      value={baseUrl}
-                                      placeholder="http://model.tailnet.ts.net:11434/v1"
-                                      onChange={(event) => {
-                                        setBaseUrl(event.currentTarget.value);
-                                        setLocalServerModels(null);
-                                        setProviderError(null);
-                                      }}
-                                    />
+                                Try again
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 grid-flow-row-dense gap-2 max-[560px]:grid-cols-1">
+                              {matchesSearch(["Tailscale custom model", "tailscale", "private"]) ? (
+                                <ProviderChoiceCard
+                                  selected={choice === "tailscale"}
+                                  disabled={saving}
+                                  iconProviderId="tailscale"
+                                  title="Tailscale custom model"
+                                  description="Connect a private model server over your tailnet."
+                                  onSelect={() =>
+                                    selectProviderChoice(
+                                      choice === "tailscale" ? null : "tailscale",
+                                    )
+                                  }
+                                >
+                                  <div className="space-y-2.5">
+                                    <div className="flex items-center gap-2 max-[480px]:flex-col max-[480px]:items-stretch">
+                                      <Input
+                                        aria-label="Tailscale server URL"
+                                        className="flex-1"
+                                        disabled={saving || checkingServer}
+                                        value={baseUrl}
+                                        placeholder="http://model.tailnet.ts.net:11434/v1"
+                                        onChange={(event) => {
+                                          setBaseUrl(event.currentTarget.value);
+                                          setLocalServerModels(null);
+                                          setProviderError(null);
+                                        }}
+                                      />
+                                      <Button
+                                        size="small"
+                                        variant="muted"
+                                        disabled={saving || checkingServer || !baseUrl.trim()}
+                                        onClick={() => void checkEndpointServer("tailscale")}
+                                      >
+                                        {checkingServer ? "Checking…" : "Check server"}
+                                      </Button>
+                                    </div>
+                                    {localServerModels !== null ? (
+                                      <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2">
+                                        <Check
+                                          className="size-3.5 shrink-0 text-status-green"
+                                          aria-hidden="true"
+                                        />
+                                        <Text variant="small" className="text-status-green">
+                                          Server reachable — {localServerModels} model
+                                          {localServerModels === 1 ? "" : "s"} found.
+                                        </Text>
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                </ProviderChoiceCard>
+                              ) : null}
+
+                              {matchesSearch(["Other Custom Provider", "custom", "endpoint"]) ? (
+                                <ProviderChoiceCard
+                                  selected={choice === "custom"}
+                                  ready={Boolean(
+                                    savedCustomProvider &&
+                                    availableChatModel(savedCustomProvider, effectiveSettings),
+                                  )}
+                                  disabled={saving}
+                                  title="Other Custom Provider"
+                                  description="Connect any OpenAI- or Anthropic-compatible endpoint."
+                                  onSelect={() => {
+                                    selectProviderChoice("custom");
+                                    openCustomProviderEditor();
+                                  }}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <Text variant="small" color="secondary">
+                                      {savedCustomProvider
+                                        ? `${savedCustomProvider.label} ready (${savedCustomProvider.models.length} model${savedCustomProvider.models.length === 1 ? "" : "s"}).`
+                                        : "Configure your endpoint URL, credentials, and default model."}
+                                    </Text>
                                     <Button
                                       size="small"
                                       variant="muted"
-                                      disabled={saving || checkingServer || !baseUrl.trim()}
-                                      onClick={() => void checkEndpointServer("tailscale")}
+                                      disabled={saving}
+                                      onClick={(event) =>
+                                        openCustomProviderEditor(event.currentTarget)
+                                      }
                                     >
-                                      {checkingServer ? "Checking…" : "Check server"}
+                                      {savedCustomProvider ? "Edit…" : "Configure…"}
                                     </Button>
                                   </div>
-                                  {localServerModels !== null ? (
-                                    <div className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2">
-                                      <Check
-                                        className="size-3.5 shrink-0 text-status-green"
-                                        aria-hidden="true"
-                                      />
-                                      <Text variant="small" className="text-status-green">
-                                        Server reachable — {localServerModels} model
-                                        {localServerModels === 1 ? "" : "s"} found.
-                                      </Text>
-                                    </div>
-                                  ) : null}
-                                </div>
-                              </ProviderChoiceCard>
-                            ) : null}
+                                </ProviderChoiceCard>
+                              ) : null}
 
-                            {matchesSearch(["Other Custom Provider", "custom", "endpoint"]) ? (
-                              <ProviderChoiceCard
-                                selected={choice === "custom"}
-                                ready={Boolean(
-                                  savedCustomProvider &&
-                                    availableChatModel(savedCustomProvider, effectiveSettings),
-                                )}
-                                disabled={saving}
-                                title="Other Custom Provider"
-                                description="Connect any OpenAI- or Anthropic-compatible endpoint."
-                                onSelect={() => {
-                                  selectProviderChoice("custom");
-                                  openCustomProviderEditor();
-                                }}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <Text variant="small" color="secondary">
-                                    {savedCustomProvider
-                                      ? `${savedCustomProvider.label} ready (${savedCustomProvider.models.length} model${savedCustomProvider.models.length === 1 ? "" : "s"}).`
-                                      : "Configure your endpoint URL, credentials, and default model."}
-                                  </Text>
-                                  <Button
-                                    size="small"
-                                    variant="muted"
-                                    disabled={saving}
-                                    onClick={(event) =>
-                                      openCustomProviderEditor(event.currentTarget)
+                              {filteredMoreBuiltins.map((provider) => {
+                                const canChoose = canConfigureOnboardingBuiltinProvider(
+                                  provider,
+                                  effectiveSettings,
+                                );
+                                const isSelected = builtinChoiceId === provider.id;
+                                return (
+                                  <ProviderChoiceCard
+                                    key={provider.id}
+                                    selected={isSelected}
+                                    ready={isOnboardingBuiltinProviderReady(
+                                      provider,
+                                      effectiveSettings,
+                                    )}
+                                    disabled={!canChoose || saving}
+                                    iconProviderId={provider.id}
+                                    title={provider.label}
+                                    description={onboardingBuiltinProviderSetupLabel(
+                                      provider,
+                                      effectiveSettings,
+                                    )}
+                                    onSelect={() =>
+                                      isSelected
+                                        ? selectProviderChoice(null)
+                                        : selectBuiltinProvider(provider)
                                     }
                                   >
-                                    {savedCustomProvider ? "Edit…" : "Configure…"}
-                                  </Button>
-                                </div>
-                              </ProviderChoiceCard>
-                            ) : null}
+                                    <InlineBuiltinAuthBody
+                                      modules={onboardingModules}
+                                      provider={provider}
+                                      settings={effectiveSettings}
+                                      authState={inlineAuth}
+                                      onStart={(target, method) =>
+                                        void startInlineAuth(target, method)
+                                      }
+                                      onValueChange={(value) =>
+                                        setInlineAuth((prev) => ({ ...prev, value }))
+                                      }
+                                      onRespond={(response) => void respondInlineAuth(response)}
+                                      onReviewGoogleChatAccess={openGoogleChatAccessDialog}
+                                    />
+                                  </ProviderChoiceCard>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
 
-                            {filteredMoreBuiltins.map((provider) => {
-                              const canChoose = canConfigureOnboardingBuiltinProvider(
-                                provider,
-                                effectiveSettings,
-                              );
-                              const isSelected = builtinChoiceId === provider.id;
-                              return (
-                                <ProviderChoiceCard
-                                  key={provider.id}
-                                  selected={isSelected}
-                                  ready={isOnboardingBuiltinProviderReady(
-                                    provider,
-                                    effectiveSettings,
-                                  )}
-                                  disabled={!canChoose || saving}
-                                  iconProviderId={provider.id}
-                                  title={provider.label}
-                                  description={onboardingBuiltinProviderSetupLabel(
-                                    provider,
-                                    effectiveSettings,
-                                  )}
-                                  onSelect={() =>
-                                    isSelected
-                                      ? selectProviderChoice(null)
-                                      : selectBuiltinProvider(provider)
-                                  }
-                                >
-                                  <InlineBuiltinAuthBody
-                                    modules={onboardingModules}
-                                    provider={provider}
-                                    settings={effectiveSettings}
-                                    authState={inlineAuth}
-                                    onStart={(target, method) =>
-                                      void startInlineAuth(target, method)
-                                    }
-                                    onValueChange={(value) =>
-                                      setInlineAuth((prev) => ({ ...prev, value }))
-                                    }
-                                    onRespond={(response) => void respondInlineAuth(response)}
-                                    onReviewGoogleChatAccess={openGoogleChatAccessDialog}
-                                  />
-                                </ProviderChoiceCard>
-                              );
-                            })}
-                          </div>
-                        )}
+                    {providerError ? (
+                      <div
+                        role="alert"
+                        className="rounded-card bg-status-red-surface px-3.5 py-2.5"
+                      >
+                        <Text variant="small" color="status-red" className="block">
+                          {providerError}
+                        </Text>
                       </div>
                     ) : null}
                   </div>
+                ) : null}
 
-                  {providerError ? (
-                    <div role="alert" className="rounded-card bg-status-red-surface px-3.5 py-2.5">
-                      <Text variant="small" color="status-red" className="block">
-                        {providerError}
+                {stateReady && step === "workspace" ? (
+                  <div className="space-y-5">
+                    <div>
+                      <Text
+                        as="h2"
+                        tabIndex={-1}
+                        variant="heading1"
+                        className="block text-heading2 outline-none"
+                      >
+                        Project folder &amp; safety
+                      </Text>
+                      <Text as="p" variant="small" color="secondary" className="mt-1 block">
+                        Configure your starter chat. Future folders follow Settings → Approvals
+                        unless customized.
                       </Text>
                     </div>
-                  ) : null}
-                </div>
-              ) : null}
 
-              {stateReady && step === "workspace" ? (
-                <div className="space-y-5">
-                  <div>
-                    <Text
-                      as="h2"
-                      tabIndex={-1}
-                      variant="heading1"
-                      className="block text-heading2 outline-none"
-                    >
-                      Project folder &amp; safety
-                    </Text>
-                    <Text as="p" variant="small" color="secondary" className="mt-1 block">
-                      Configure your starter chat. Future folders follow Settings → Approvals unless
-                      customized.
-                    </Text>
-                  </div>
+                    {providerSkipped && !selectedChoiceReady ? (
+                      <div role="status" className="rounded-card bg-well px-3.5 py-2.5">
+                        <Text variant="small" color="secondary" className="block">
+                          Provider setup skipped — connect a provider anytime in Settings →
+                          Providers.
+                        </Text>
+                      </div>
+                    ) : null}
 
-                  {providerSkipped && !selectedChoiceReady ? (
-                    <div role="status" className="rounded-card bg-well px-3.5 py-2.5">
-                      <Text variant="small" color="secondary" className="block">
-                        Provider setup skipped — connect a provider anytime in Settings → Providers.
+                    <div className="space-y-1.5">
+                      <Text variant="small-strong" className="block">
+                        Project folder (optional)
                       </Text>
-                    </div>
-                  ) : null}
-
-                  <div className="space-y-1.5">
-                    <Text variant="small-strong" className="block">
-                      Project folder (optional)
-                    </Text>
-                    <div className="flex items-center justify-between gap-3 rounded-card bg-well px-3.5 py-3">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <FolderOpen
-                          className="size-4.5 shrink-0 text-secondary"
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0">
+                      <div className="flex items-center justify-between gap-3 rounded-card bg-well px-3.5 py-3">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <FolderOpen
+                            className="size-4.5 shrink-0 text-secondary"
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            {pickedWorkspace ? (
+                              <>
+                                <Text variant="small-strong" truncate className="block">
+                                  {pickedWorkspace.name}
+                                </Text>
+                                {pickedWorkspace.folderPath ? (
+                                  <Text
+                                    variant="small"
+                                    color="tertiary"
+                                    truncate
+                                    className="mt-0.5 block"
+                                  >
+                                    {pickedWorkspace.folderPath}
+                                  </Text>
+                                ) : null}
+                              </>
+                            ) : (
+                              <Text variant="small" color="secondary" className="block">
+                                No folder selected (general chat)
+                              </Text>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
                           {pickedWorkspace ? (
                             <>
-                              <Text variant="small-strong" truncate className="block">
-                                {pickedWorkspace.name}
-                              </Text>
-                              {pickedWorkspace.folderPath ? (
-                                <Text
-                                  variant="small"
-                                  color="tertiary"
-                                  truncate
-                                  className="mt-0.5 block"
-                                >
-                                  {pickedWorkspace.folderPath}
-                                </Text>
-                              ) : null}
+                              <Button
+                                size="small"
+                                variant="muted"
+                                disabled={saving || pickingFolder}
+                                onClick={() => void chooseProjectFolder()}
+                              >
+                                Change…
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="transparent"
+                                disabled={saving || pickingFolder}
+                                onClick={() => setPickedWorkspace(null)}
+                              >
+                                Clear
+                              </Button>
                             </>
                           ) : (
-                            <Text variant="small" color="secondary" className="block">
-                              No folder selected (general chat)
-                            </Text>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {pickedWorkspace ? (
-                          <>
                             <Button
                               size="small"
                               variant="muted"
                               disabled={saving || pickingFolder}
                               onClick={() => void chooseProjectFolder()}
                             >
-                              Change…
+                              Choose folder…
                             </Button>
-                            <Button
-                              size="small"
-                              variant="transparent"
-                              disabled={saving || pickingFolder}
-                              onClick={() => setPickedWorkspace(null)}
-                            >
-                              Clear
-                            </Button>
-                          </>
-                        ) : (
-                          <Button
-                            size="small"
-                            variant="muted"
-                            disabled={saving || pickingFolder}
-                            onClick={() => void chooseProjectFolder()}
-                          >
-                            Choose folder…
-                          </Button>
-                        )}
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="space-y-2">
-                    <Text variant="small-strong" className="block">
-                      Starter workspace approvals
-                    </Text>
-                    <div
-                      role="radiogroup"
-                      aria-label="Starter workspace approvals"
-                      className="space-y-2"
-                    >
-                      {safetyOptions.map((item, safetyIndex) => {
-                        const checked = effectiveSafetyChoice === item.value;
-                        const choose = (value: StarterWorkspaceSafetyChoice) => {
-                          setSafetyChoice(value);
-                          setSafetyTouched(true);
-                        };
-                        return (
-                          <button
-                            key={item.value}
-                            type="button"
-                            role="radio"
-                            aria-checked={checked}
-                            disabled={saving}
-                            tabIndex={checked ? 0 : -1}
-                            className={`flex w-full items-start gap-3 rounded-control px-3.5 py-3 text-left outline-none transition-colors duration-(--motion-duration) ease-standard ${
-                              checked ? "bg-control" : "bg-well hover:bg-control"
-                            }`}
-                            onClick={() => choose(item.value)}
-                            onKeyDown={(event) =>
-                              handleRadioNavigation(event, safetyIndex, safetyOptions, choose)
-                            }
-                          >
-                            <span
-                              aria-hidden="true"
-                              className={`mt-0.5 grid size-4 shrink-0 place-items-center rounded-pill ${
-                                checked ? "bg-fill-accent" : "border border-field bg-popover"
-                              }`}
-                            >
-                              {checked ? (
-                                <span className="size-1.5 rounded-pill bg-fill-accent-foreground" />
-                              ) : null}
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="flex flex-wrap items-center gap-2">
-                                <Text variant="small-strong">{item.label}</Text>
-                                {item.recommended ? <Badge>Recommended</Badge> : null}
-                              </span>
-                              <Text
-                                variant="small"
-                                color="secondary"
-                                className="mt-0.5 block leading-5"
-                              >
-                                {item.description}
-                              </Text>
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {effectiveSafetyChoice === "never" ? (
+                    <div className="space-y-2">
+                      <Text variant="small-strong" className="block">
+                        Starter workspace approvals
+                      </Text>
                       <div
-                        role="note"
-                        className="flex items-start gap-2.5 rounded-card bg-status-warning-surface px-3.5 py-2.5 text-status-warning"
+                        role="radiogroup"
+                        aria-label="Starter workspace approvals"
+                        className="space-y-2"
                       >
-                        <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                        <Text variant="small" className="block leading-5 text-status-warning">
-                          In this starter workspace Aiden won’t ask first, even before a purchase
-                          or the first use of your {computerNoun}. Your other workspaces and your
-                          Bots follow Settings → Approvals.
-                        </Text>
+                        {safetyOptions.map((item, safetyIndex) => {
+                          const checked = effectiveSafetyChoice === item.value;
+                          const choose = (value: StarterWorkspaceSafetyChoice) => {
+                            setSafetyChoice(value);
+                            setSafetyTouched(true);
+                          };
+                          return (
+                            <button
+                              key={item.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={checked}
+                              disabled={saving}
+                              tabIndex={checked ? 0 : -1}
+                              className={`flex w-full items-start gap-3 rounded-control px-3.5 py-3 text-left outline-none transition-colors duration-(--motion-duration) ease-standard ${
+                                checked ? "bg-control" : "bg-well hover:bg-control"
+                              }`}
+                              onClick={() => choose(item.value)}
+                              onKeyDown={(event) =>
+                                handleRadioNavigation(event, safetyIndex, safetyOptions, choose)
+                              }
+                            >
+                              <span
+                                aria-hidden="true"
+                                className={`mt-0.5 grid size-4 shrink-0 place-items-center rounded-pill ${
+                                  checked ? "bg-fill-accent" : "border border-field bg-popover"
+                                }`}
+                              >
+                                {checked ? (
+                                  <span className="size-1.5 rounded-pill bg-fill-accent-foreground" />
+                                ) : null}
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="flex flex-wrap items-center gap-2">
+                                  <Text variant="small-strong">{item.label}</Text>
+                                  {item.recommended ? <Badge>Recommended</Badge> : null}
+                                </span>
+                                <Text
+                                  variant="small"
+                                  color="secondary"
+                                  className="mt-0.5 block leading-5"
+                                >
+                                  {item.description}
+                                </Text>
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
-                    ) : null}
 
-                    {botAccessDisclosure === "full" ? (
-                      <Text as="p" variant="small" color="tertiary" className="leading-5">
-                        Bots you make start with Full access: they can use your files, apps and
-                        the web as you can. Start using Aiden accepts this; you can narrow a Bot’s
-                        access any time in its Settings tab.
-                      </Text>
-                    ) : botAccessDisclosure === "review-first" ? (
-                      <Text as="p" variant="small" color="tertiary" className="leading-5">
-                        {BOT_REVIEW_FIRST_KEPT}
-                      </Text>
-                    ) : botAccessDisclosure === "unknown" ? (
-                      <Text as="p" variant="small" color="tertiary" className="leading-5">
-                        You can choose what a Bot may reach any time in its Settings tab.
-                      </Text>
-                    ) : null}
+                      {effectiveSafetyChoice === "never" ? (
+                        <div
+                          role="note"
+                          className="flex items-start gap-2.5 rounded-card bg-status-warning-surface px-3.5 py-2.5 text-status-warning"
+                        >
+                          <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                          <Text variant="small" className="block leading-5 text-status-warning">
+                            In this starter workspace Aiden won’t ask first, even before a purchase
+                            or the first use of your {computerNoun}. Your other workspaces and your
+                            Bots follow Settings → Approvals.
+                          </Text>
+                        </div>
+                      ) : null}
+
+                      {botAccessDisclosure === "full" ? (
+                        <Text as="p" variant="small" color="tertiary" className="leading-5">
+                          Bots you make start with Full access: they can use your files, apps and
+                          the web as you can. Start using Aiden accepts this; you can narrow a Bot’s
+                          access any time in its Settings tab.
+                        </Text>
+                      ) : botAccessDisclosure === "review-first" ? (
+                        <Text as="p" variant="small" color="tertiary" className="leading-5">
+                          {BOT_REVIEW_FIRST_KEPT}
+                        </Text>
+                      ) : botAccessDisclosure === "unknown" ? (
+                        <Text as="p" variant="small" color="tertiary" className="leading-5">
+                          You can choose what a Bot may reach any time in its Settings tab.
+                        </Text>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              ) : null}
+                ) : null}
               </div>
             </div>
 

@@ -15,7 +15,11 @@ import {
   type DeviceSettings,
   type DeviceTextSize,
 } from "../../../renderer/shared/devices.js";
-import { DEVICE_ACTION_LABELS, DeviceActionUnavailableError, type DeviceActionCommand } from "./device-actions.js";
+import {
+  DEVICE_ACTION_LABELS,
+  DeviceActionUnavailableError,
+  type DeviceActionCommand,
+} from "./device-actions.js";
 import type { DeviceHostReady } from "./device-host.js";
 
 const ADB_ACTION_TIMEOUT_MS = 30_000;

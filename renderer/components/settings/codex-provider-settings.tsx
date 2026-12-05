@@ -2,16 +2,7 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, LoaderCircle, LogIn, MessageSquareCode, RefreshCw } from "lucide-react";
 
-import {
-  AlertDialog,
-  Badge,
-  Button,
-  Input,
-  Separator,
-  Text,
-  toast,
-  type DialogLayer,
-} from "../ui";
+import { AlertDialog, Badge, Button, Input, Separator, Text, toast, type DialogLayer } from "../ui";
 import { CopyButton } from "../copy-button";
 import { ProviderIcon } from "../provider-icon";
 import { providersApi } from "../../lib/ipc";
@@ -396,9 +387,19 @@ export function CodexProviderSettings({
                 ChatGPT / Codex
               </Text>
               {!compact ? <Badge color="blue">Built in</Badge> : null}
-              {!compact || signingOut || statusBusy || status.isError || needsAttention || configured ? (
+              {!compact ||
+              signingOut ||
+              statusBusy ||
+              status.isError ||
+              needsAttention ||
+              configured ? (
                 <span>
-                  {statusBadge(signingOut, statusBusy, status.isError || needsAttention, configured)}
+                  {statusBadge(
+                    signingOut,
+                    statusBusy,
+                    status.isError || needsAttention,
+                    configured,
+                  )}
                 </span>
               ) : null}
             </div>
@@ -411,7 +412,8 @@ export function CodexProviderSettings({
             ) : (
               <>
                 <Text variant="small" color="secondary" className="mt-1 block">
-                  Use your ChatGPT account for Codex models. Your sign-in is saved securely on this device.
+                  Use your ChatGPT account for Codex models. Your sign-in is saved securely on this
+                  device.
                 </Text>
                 <Text variant="small" color="tertiary" className="mt-1 block">
                   {secondaryStatusCopy}

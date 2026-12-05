@@ -62,9 +62,7 @@ export function isGetStartedDismissed(
   }
 }
 
-export function dismissGetStarted(
-  storage: OnboardingWriteStorage | null = defaultStorage(),
-): void {
+export function dismissGetStarted(storage: OnboardingWriteStorage | null = defaultStorage()): void {
   try {
     storage?.setItem(ONBOARDING_GET_STARTED_DISMISSED_KEY, "true");
   } catch {

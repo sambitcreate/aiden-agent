@@ -49,7 +49,11 @@ function inspectVue(element: unknown): FrameworkInspectionResult | null {
   // The named component's file, else the innermost frame's (a minified inner
   // component often still carries `__file` when its named parent does not).
   const vueResult = (frames: RawGrabComponentFrame[]) =>
-    frameworkResult("vue", frames, frames.find((frame) => !frame.minified)?.source ?? frames[0]?.source);
+    frameworkResult(
+      "vue",
+      frames,
+      frames.find((frame) => !frame.minified)?.source ?? frames[0]?.source,
+    );
 
   // Vue 3: __vueParentComponent or __vnode.component
   let comp: unknown =
@@ -69,7 +73,9 @@ function inspectVue(element: unknown): FrameworkInspectionResult | null {
             ? fileBaseComponentName(filePath)
             : undefined;
       if (name) {
-        frames.push(componentFrame(name, filePath ? { fileName: filePath.slice(0, 512) } : undefined));
+        frames.push(
+          componentFrame(name, filePath ? { fileName: filePath.slice(0, 512) } : undefined),
+        );
       }
       comp = safeOwnProp(comp, "parent");
     }
@@ -93,7 +99,9 @@ function inspectVue(element: unknown): FrameworkInspectionResult | null {
             ? fileBaseComponentName(filePath)
             : undefined;
       if (name) {
-        frames.push(componentFrame(name, filePath ? { fileName: filePath.slice(0, 512) } : undefined));
+        frames.push(
+          componentFrame(name, filePath ? { fileName: filePath.slice(0, 512) } : undefined),
+        );
       }
       vm = safeOwnProp(vm, "$parent");
     }

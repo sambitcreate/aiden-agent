@@ -202,10 +202,15 @@ test("a feature tile scrolled out of the gallery is marked off-screen so its loo
 });
 
 test("every feature tile renders both its illustration stage and always-visible title and description at rest", () => {
-  const { container } = render(<OnboardingFeatureGallery features={onboardingFeatures} platform="darwin" />);
+  const { container } = render(
+    <OnboardingFeatureGallery features={onboardingFeatures} platform="darwin" />,
+  );
   const bento = container.querySelector("[data-onboarding-bento]");
   assert.ok(bento);
-  assert.equal(bento.getAttribute("data-onboarding-feature-count"), String(onboardingFeatures.length));
+  assert.equal(
+    bento.getAttribute("data-onboarding-feature-count"),
+    String(onboardingFeatures.length),
+  );
 
   for (const feature of onboardingFeatures) {
     const expectedDescription = onboardingFeatureDescription(feature, "darwin");
@@ -225,7 +230,11 @@ test("every feature tile renders both its illustration stage and always-visible 
 
     let node: HTMLElement | null = description;
     while (node && node !== tile) {
-      assert.equal(node.className.includes("opacity-0"), false, `tile ${feature.id} never hides copy at rest`);
+      assert.equal(
+        node.className.includes("opacity-0"),
+        false,
+        `tile ${feature.id} never hides copy at rest`,
+      );
       assert.notEqual(node.getAttribute("aria-hidden"), "true");
       node = node.parentElement;
     }
@@ -242,16 +251,27 @@ test("filterOnboardingFeatures matches title and description case-insensitively 
   assert.equal(all.length, onboardingFeatures.length);
 
   const byTitle = filterOnboardingFeatures(onboardingFeatures, { query: "INTEGRATED TERMINAL" });
-  assert.deepEqual(byTitle.map((item) => item.id), ["terminal"]);
+  assert.deepEqual(
+    byTitle.map((item) => item.id),
+    ["terminal"],
+  );
 
-  const byDescription = filterOnboardingFeatures(onboardingFeatures, { query: "sanitized local history" });
-  assert.deepEqual(byDescription.map((item) => item.id), ["terminal"]);
+  const byDescription = filterOnboardingFeatures(onboardingFeatures, {
+    query: "sanitized local history",
+  });
+  assert.deepEqual(
+    byDescription.map((item) => item.id),
+    ["terminal"],
+  );
 
   const byPlatformDescription = filterOnboardingFeatures(onboardingFeatures, {
     query: "keep audio on this computer",
     platform: "linux",
   });
-  assert.deepEqual(byPlatformDescription.map((item) => item.id), ["voice"]);
+  assert.deepEqual(
+    byPlatformDescription.map((item) => item.id),
+    ["voice"],
+  );
 
   const wrongGroup = filterOnboardingFeatures(onboardingFeatures, {
     group: "control",
@@ -276,7 +296,9 @@ test("OnboardingFeatureGallery omits empty group sections and shows an empty sta
 
   rerender(<OnboardingFeatureGallery features={[]} platform="linux" />);
   assert.equal(
-    container.querySelector("[data-onboarding-bento]")?.getAttribute("data-onboarding-feature-count"),
+    container
+      .querySelector("[data-onboarding-bento]")
+      ?.getAttribute("data-onboarding-feature-count"),
     "0",
   );
   assert.ok(screen.getByText("No capabilities match your search."));

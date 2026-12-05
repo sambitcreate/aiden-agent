@@ -32,10 +32,10 @@ test("ChatGPT onboarding resumes current OpenAI without reconnecting or switchin
     providerId: "openai",
     model: "preferred",
   });
-  assert.deepEqual(
-    onboardingChatGptSelection({ ...openai, defaultModel: "removed" }, legacy),
-    { providerId: "openai", model: "current" },
-  );
+  assert.deepEqual(onboardingChatGptSelection({ ...openai, defaultModel: "removed" }, legacy), {
+    providerId: "openai",
+    model: "current",
+  });
   assert.deepEqual(
     onboardingChatGptSelection(openai, legacy, {
       hiddenModelsByProvider: { openai: ["preferred"] },

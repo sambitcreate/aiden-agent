@@ -98,8 +98,11 @@ export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependenc
   deps.handle("bots:acceptFirstBotAccess", async (event, input: unknown) => {
     const assertCurrent = ownerCheck(event);
     const acknowledgement = parseBotNoticeAcknowledgement(input);
-    if (acknowledgement.decision !== "continue_full") throw new Error("Invalid first Bot access acceptance.");
-    return service.acknowledgeNotice(desktopAudienceId, acknowledgement, assertCurrent, { keepReviewFirst: true });
+    if (acknowledgement.decision !== "continue_full")
+      throw new Error("Invalid first Bot access acceptance.");
+    return service.acknowledgeNotice(desktopAudienceId, acknowledgement, assertCurrent, {
+      keepReviewFirst: true,
+    });
   });
   deps.handle("bots:create", async (_event, input: unknown) => {
     const parsed = parseBotCreateWithAccess(input);

@@ -5137,279 +5137,282 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   </div>
                 ) : null}
                 <Composer
-                // Keyed so the draft and attachments stay scoped to one chat. The
-                // route no longer remounts the pane, and Composer owns that text
-                // without a chatId reset of its own.
-                key={chatId}
-                ready={ready && !imageArtifactRecoveryPending && !imageArtifactRecoveryUnavailable}
-                readinessSettingsSection={
-                  !chatReadinessMessage && modelReadinessMessage ? "providers" : undefined
-                }
-                readinessMessage={
-                  imageArtifactRecoveryUnavailable
-                    ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
-                    : imageArtifactRecoveryPending
-                      ? "A visual artifact could not be recovered. Delete this chat to discard it before sending another message."
-                      : readinessMessage
-                }
-                hasMessages={hasMessages}
-                chatId={chatId}
-                initialText={draft?.initialText}
-                placeholder={
-                  deniedApprovalChatId === chatId && approvals.length === 0
-                    ? DENIED_APPROVAL_COMPOSER_PLACEHOLDER
-                    : undefined
-                }
-                onSend={(...args) => {
-                  setDeniedApprovalChatId(null);
-                  approvalStatus.clear();
-                  return handleSend(...args);
-                }}
-                freezeWhileSending={Boolean(draft)}
-                firstMessageSaving={draft?.sending === true}
-                firstSendStatus={
-                  worktreeSend?.view.status === "failed"
-                    ? "Choose how to continue above."
-                    : undefined
-                }
-                onQueue={
-                  draft
-                    ? undefined
-                    : (...args) => {
-                        setDeniedApprovalChatId(null);
-                        return queueMessage(...args);
-                      }
-                }
-                onSteer={
-                  draft || observedRunVisible
-                    ? undefined
-                    : (text, attachments, skillInvocation, options) => {
-                        setDeniedApprovalChatId(null);
-                        return steerMessage(text, attachments, skillInvocation, options);
-                      }
-                }
-                hasQueuedMessages={queuedState.messages.length > 0}
-                offerLive={liveChatReachable(chat.data)}
-                compactionHeld={queuedState.holdReason === "compaction"}
-                forkSummaryHold={
-                  forkSummary?.state === "pending" || forkSummary?.state === "failed"
-                    ? forkSummary.state
-                    : undefined
-                }
-                queuedMessages={
-                  <QueuedMessages
-                    key={chatId}
-                    queue={messageQueue}
-                    canSteer={canSteerQueued}
-                    onSteer={steerQueued}
-                    returnFocus={() => composerRef.current}
-                  />
-                }
-                onStop={() => {
-                  // Stop ends this response only. Queued follow-ups stay
-                  // visible, paused, so the user can resume or delete them.
-                  messageQueue.pause();
-                  if (handleStop()) stopRequestedRef.current = true;
-                }}
-                isGenerating={
-                  isGenerating || isStartingGeneration || Boolean(visibleDetachedProjection)
-                }
-                canStopGeneration={
-                  (canStopGeneration || Boolean(visibleDetachedProjection)) && !isStoppingGeneration
-                }
-                stoppingGeneration={isStoppingGeneration}
-                configurationBusy={thinkingSaving}
-                inputRef={composerRef}
-                workspace={effectiveWorkspace}
-                gitBranch={git.data?.isRepo ? git.data.branch : undefined}
-                gitDetached={git.data?.detached}
-                gitUnborn={git.data?.unborn}
-                gitStatus={git.data?.isRepo ? git.data : undefined}
-                onOpenFolder={openFolder}
-                onChangeApprovals={changeApprovals}
-                workspacePickerEnabled={isNewChat}
-                machinePicker={
-                  // A new chat may run on a paired Mac instead.
-                  isNewChat && newChatMachines.length > 0 ? (
-                    <RemoteMachinePicker
-                      machines={newChatMachines}
-                      selected="local"
-                      // Only a Git project can be cloned. A No workspace chat, a scratch
-                      // folder or any other folder outside a repository has none to offer.
-                      onAddProject={
-                        effectiveWorkspace?.folderPath &&
-                        !isNoWorkspace(effectiveWorkspace) &&
-                        git.data?.isRepo === true
-                          ? () => setCloningProject(true)
-                          : undefined
-                      }
-                      disabled={isGenerating || isStartingGeneration}
-                      onSelect={(machine) => {
-                        if (machine !== "local")
-                          void navigate({ to: "/host/$hostId/new", params: { hostId: machine } });
-                      }}
-                    />
-                  ) : undefined
-                }
-                workspaces={workspaces}
-                onSelectWorkspace={moveNewChatToWorkspace}
-                onCreateScratchWorkspace={createScratchWorkspace}
-                onChooseNoWorkspace={chooseNoWorkspace}
-                onOpenFolderAsWorkspace={openFolderForDraft}
-                workspaceMenuRequest={workspaceMenuRequest}
-                onCreateGitWorktree={createGitWorktree}
-                draftGit={draftGit}
-                onDraftNewWorktree={draftGit ? selectDraftNewWorktree : undefined}
-                onGitOperationBusyChange={environmentPanel.setGitOperationBusy}
-                gitOperationBusy={environmentPanel.gitOperationBusy}
-                workspaceChangeBlockedReason={
-                  documentAppendReconciliationRequired
-                    ? "Reload Aiden before changing this chat's workspace."
-                    : settingsBlockedReason
-                }
-                gitMutationBlockedReason={environmentPanel.gitMutationBlockedReason ?? undefined}
-                gitWorktreeDescription={
-                  isNewChat
-                    ? "Creates a separate workspace and moves this empty chat there. This checkout stays unchanged."
-                    : "Creates a separate workspace and opens a new chat. This conversation stays here."
-                }
-                visionSupported={visionSupported}
-                currentChatTitle={chat.data?.title}
-                latestAssistantResponse={latestAssistantResponse}
-                slashNavigationBlockedReason={settingsBlockedReason}
-                sideQuestionBlockedReason={sideQuestionBlockedReason}
-                slashSessionBlockedReason={
-                  documentAppendReconciliationRequired
-                    ? "Reload Aiden before copying this chat."
-                    : imageArtifactRecoveryUnavailable
-                      ? "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair."
+                  // Keyed so the draft and attachments stay scoped to one chat. The
+                  // route no longer remounts the pane, and Composer owns that text
+                  // without a chatId reset of its own.
+                  key={chatId}
+                  ready={
+                    ready && !imageArtifactRecoveryPending && !imageArtifactRecoveryUnavailable
+                  }
+                  readinessSettingsSection={
+                    !chatReadinessMessage && modelReadinessMessage ? "providers" : undefined
+                  }
+                  readinessMessage={
+                    imageArtifactRecoveryUnavailable
+                      ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
                       : imageArtifactRecoveryPending
-                        ? "Delete this chat to discard the unrecovered visual artifact before copying."
-                        : undefined
-                }
-                slashPaletteBlocked={Boolean(pending)}
-                slashActionBusy={isGenerating || isStartingGeneration}
-                onOpenSettings={(section) =>
-                  void navigate({
-                    to: "/settings",
-                    search: section ? { section } : {},
-                  })
-                }
-                onRenameChat={renameChat}
-                onOpenReview={() => environmentPanel.openReview("changes")}
-                sessionChat={draft ? undefined : (chat.data ?? undefined)}
-                authenticatedProviders={authenticatedProviders}
-                onCloneChat={() => copyChat()}
-                onForkChat={(messageId, position) => forkFromMessage(messageId, position)}
-                onForkWithSummary={(messageId, position) =>
-                  setForkSummaryRequest({ messageId, position })
-                }
-                onExportChat={exportChat}
-                onCompactChat={draft ? undefined : compactChat}
-                onCancelCompact={draft ? undefined : () => chatsApi.cancelCompact(chatId)}
-                onLogoutProvider={logoutProvider}
-                thinkingControl={
-                  stopSetsEffort &&
-                  !localReasoningVisibilitySupported ? undefined : stopSetsEffort ? (
-                    reasoningVisibilityControl
-                  ) : googleThinkingSupported ? (
-                    <ThinkingControl
-                      level={ownLevelIn(googleThinkingLevels) ?? googleThinkingLevel}
-                      levels={googleThinkingLevels}
-                      canDisable={thinkingMetadata?.thinkingCanDisable !== false}
+                        ? "A visual artifact could not be recovered. Delete this chat to discard it before sending another message."
+                        : readinessMessage
+                  }
+                  hasMessages={hasMessages}
+                  chatId={chatId}
+                  initialText={draft?.initialText}
+                  placeholder={
+                    deniedApprovalChatId === chatId && approvals.length === 0
+                      ? DENIED_APPROVAL_COMPOSER_PLACEHOLDER
+                      : undefined
+                  }
+                  onSend={(...args) => {
+                    setDeniedApprovalChatId(null);
+                    approvalStatus.clear();
+                    return handleSend(...args);
+                  }}
+                  freezeWhileSending={Boolean(draft)}
+                  firstMessageSaving={draft?.sending === true}
+                  firstSendStatus={
+                    worktreeSend?.view.status === "failed"
+                      ? "Choose how to continue above."
+                      : undefined
+                  }
+                  onQueue={
+                    draft
+                      ? undefined
+                      : (...args) => {
+                          setDeniedApprovalChatId(null);
+                          return queueMessage(...args);
+                        }
+                  }
+                  onSteer={
+                    draft || observedRunVisible
+                      ? undefined
+                      : (text, attachments, skillInvocation, options) => {
+                          setDeniedApprovalChatId(null);
+                          return steerMessage(text, attachments, skillInvocation, options);
+                        }
+                  }
+                  hasQueuedMessages={queuedState.messages.length > 0}
+                  offerLive={liveChatReachable(chat.data)}
+                  compactionHeld={queuedState.holdReason === "compaction"}
+                  forkSummaryHold={
+                    forkSummary?.state === "pending" || forkSummary?.state === "failed"
+                      ? forkSummary.state
+                      : undefined
+                  }
+                  queuedMessages={
+                    <QueuedMessages
+                      key={chatId}
+                      queue={messageQueue}
+                      canSteer={canSteerQueued}
+                      onSteer={steerQueued}
+                      returnFocus={() => composerRef.current}
+                    />
+                  }
+                  onStop={() => {
+                    // Stop ends this response only. Queued follow-ups stay
+                    // visible, paused, so the user can resume or delete them.
+                    messageQueue.pause();
+                    if (handleStop()) stopRequestedRef.current = true;
+                  }}
+                  isGenerating={
+                    isGenerating || isStartingGeneration || Boolean(visibleDetachedProjection)
+                  }
+                  canStopGeneration={
+                    (canStopGeneration || Boolean(visibleDetachedProjection)) &&
+                    !isStoppingGeneration
+                  }
+                  stoppingGeneration={isStoppingGeneration}
+                  configurationBusy={thinkingSaving}
+                  inputRef={composerRef}
+                  workspace={effectiveWorkspace}
+                  gitBranch={git.data?.isRepo ? git.data.branch : undefined}
+                  gitDetached={git.data?.detached}
+                  gitUnborn={git.data?.unborn}
+                  gitStatus={git.data?.isRepo ? git.data : undefined}
+                  onOpenFolder={openFolder}
+                  onChangeApprovals={changeApprovals}
+                  workspacePickerEnabled={isNewChat}
+                  machinePicker={
+                    // A new chat may run on a paired Mac instead.
+                    isNewChat && newChatMachines.length > 0 ? (
+                      <RemoteMachinePicker
+                        machines={newChatMachines}
+                        selected="local"
+                        // Only a Git project can be cloned. A No workspace chat, a scratch
+                        // folder or any other folder outside a repository has none to offer.
+                        onAddProject={
+                          effectiveWorkspace?.folderPath &&
+                          !isNoWorkspace(effectiveWorkspace) &&
+                          git.data?.isRepo === true
+                            ? () => setCloningProject(true)
+                            : undefined
+                        }
+                        disabled={isGenerating || isStartingGeneration}
+                        onSelect={(machine) => {
+                          if (machine !== "local")
+                            void navigate({ to: "/host/$hostId/new", params: { hostId: machine } });
+                        }}
+                      />
+                    ) : undefined
+                  }
+                  workspaces={workspaces}
+                  onSelectWorkspace={moveNewChatToWorkspace}
+                  onCreateScratchWorkspace={createScratchWorkspace}
+                  onChooseNoWorkspace={chooseNoWorkspace}
+                  onOpenFolderAsWorkspace={openFolderForDraft}
+                  workspaceMenuRequest={workspaceMenuRequest}
+                  onCreateGitWorktree={createGitWorktree}
+                  draftGit={draftGit}
+                  onDraftNewWorktree={draftGit ? selectDraftNewWorktree : undefined}
+                  onGitOperationBusyChange={environmentPanel.setGitOperationBusy}
+                  gitOperationBusy={environmentPanel.gitOperationBusy}
+                  workspaceChangeBlockedReason={
+                    documentAppendReconciliationRequired
+                      ? "Reload Aiden before changing this chat's workspace."
+                      : settingsBlockedReason
+                  }
+                  gitMutationBlockedReason={environmentPanel.gitMutationBlockedReason ?? undefined}
+                  gitWorktreeDescription={
+                    isNewChat
+                      ? "Creates a separate workspace and moves this empty chat there. This checkout stays unchanged."
+                      : "Creates a separate workspace and opens a new chat. This conversation stays here."
+                  }
+                  visionSupported={visionSupported}
+                  currentChatTitle={chat.data?.title}
+                  latestAssistantResponse={latestAssistantResponse}
+                  slashNavigationBlockedReason={settingsBlockedReason}
+                  sideQuestionBlockedReason={sideQuestionBlockedReason}
+                  slashSessionBlockedReason={
+                    documentAppendReconciliationRequired
+                      ? "Reload Aiden before copying this chat."
+                      : imageArtifactRecoveryUnavailable
+                        ? "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair."
+                        : imageArtifactRecoveryPending
+                          ? "Delete this chat to discard the unrecovered visual artifact before copying."
+                          : undefined
+                  }
+                  slashPaletteBlocked={Boolean(pending)}
+                  slashActionBusy={isGenerating || isStartingGeneration}
+                  onOpenSettings={(section) =>
+                    void navigate({
+                      to: "/settings",
+                      search: section ? { section } : {},
+                    })
+                  }
+                  onRenameChat={renameChat}
+                  onOpenReview={() => environmentPanel.openReview("changes")}
+                  sessionChat={draft ? undefined : (chat.data ?? undefined)}
+                  authenticatedProviders={authenticatedProviders}
+                  onCloneChat={() => copyChat()}
+                  onForkChat={(messageId, position) => forkFromMessage(messageId, position)}
+                  onForkWithSummary={(messageId, position) =>
+                    setForkSummaryRequest({ messageId, position })
+                  }
+                  onExportChat={exportChat}
+                  onCompactChat={draft ? undefined : compactChat}
+                  onCancelCompact={draft ? undefined : () => chatsApi.cancelCompact(chatId)}
+                  onLogoutProvider={logoutProvider}
+                  thinkingControl={
+                    stopSetsEffort &&
+                    !localReasoningVisibilitySupported ? undefined : stopSetsEffort ? (
+                      reasoningVisibilityControl
+                    ) : googleThinkingSupported ? (
+                      <ThinkingControl
+                        level={ownLevelIn(googleThinkingLevels) ?? googleThinkingLevel}
+                        levels={googleThinkingLevels}
+                        canDisable={thinkingMetadata?.thinkingCanDisable !== false}
+                        disabled={modelChangeBlocked}
+                        disabledReason={thinkingDisabledReason}
+                        onChange={(level) => void changeGoogleThinking(level)}
+                      />
+                    ) : codexThinkingSupported ? (
+                      <ThinkingControl
+                        providerLabel="Codex"
+                        level={ownLevelIn(codexThinkingLevels) ?? codexThinkingLevel}
+                        levels={codexThinkingLevels}
+                        disabled={modelChangeBlocked}
+                        disabledReason={thinkingDisabledReason}
+                        onChange={(level) => void changeCodexThinking(level)}
+                      />
+                    ) : anthropicThinkingSupported ? (
+                      <ThinkingControl
+                        providerLabel="Claude"
+                        level={ownLevelIn(anthropicThinkingLevels) ?? anthropicThinkingLevel}
+                        levels={anthropicThinkingLevels}
+                        canDisable={thinkingMetadata?.thinkingCanDisable !== false}
+                        disabled={modelChangeBlocked}
+                        disabledReason={thinkingDisabledReason}
+                        onChange={(level) => void changeAnthropicThinking(level)}
+                      />
+                    ) : providerThinkingSupported ? (
+                      <ThinkingControl
+                        providerLabel={selectedProvider?.label ?? "Model"}
+                        level={ownLevelIn(providerThinkingLevels) ?? providerThinkingLevel}
+                        levels={providerThinkingLevels}
+                        canDisable={
+                          selectedProvider?.kind === "openai" &&
+                          customModelThinkingLevels(thinkingMetadata?.overrides)
+                            ? providerThinkingLevels.includes("off")
+                            : thinkingMetadata?.thinkingCanDisable !== false
+                        }
+                        disabled={modelChangeBlocked}
+                        disabledReason={thinkingDisabledReason}
+                        onChange={(level) => void changeProviderThinking(level)}
+                      />
+                    ) : localReasoningVisibilitySupported ? (
+                      reasoningVisibilityControl
+                    ) : undefined
+                  }
+                  contextMeter={
+                    draft || !showComposerContextUsage ? undefined : (
+                      <ContextMeter
+                        onViewDetails={() => environmentPanel.showTools("context")}
+                        pressure={contextPressure}
+                        compacting={contextCompactPending || timelineCompacting}
+                        recentlyCompacted={contextCompactedFlash}
+                      />
+                    )
+                  }
+                  onDraftChange={onDraftContextChange}
+                  contextHistoryPressure={
+                    draft
+                      ? undefined
+                      : contextHistory.chatId === chatId
+                        ? contextHistory.pressure
+                        : null
+                  }
+                  modelPicker={
+                    <AgentModelPopover
+                      providers={pickerProviders}
+                      providerId={providerId}
+                      model={model}
+                      thinkingLevel={selectionThinkingLevel}
+                      slider={agentSlider}
+                      settingsLoaded={settings.data !== undefined}
+                      seedThinkingLevel={turnThinkingLevel(selectionThinkingLevel, {
+                        google: { supported: googleThinkingSupported, level: googleThinkingLevel },
+                        codex: { supported: codexThinkingSupported, level: codexThinkingLevel },
+                        anthropic: {
+                          supported: anthropicThinkingSupported,
+                          level: anthropicThinkingLevel,
+                        },
+                        provider: {
+                          supported: providerThinkingSupported,
+                          level: providerThinkingLevel,
+                        },
+                      })}
+                      onChange={(nextProviderId, nextModel) => {
+                        if (!getChatDraft(chatId)?.sending) select(nextProviderId, nextModel);
+                      }}
+                      onSelectStop={(nextProviderId, nextModel, level) => {
+                        if (!getChatDraft(chatId)?.sending)
+                          select(nextProviderId, nextModel, level ?? null);
+                      }}
                       disabled={modelChangeBlocked}
-                      disabledReason={thinkingDisabledReason}
-                      onChange={(level) => void changeGoogleThinking(level)}
+                      settingsBlockedReason={settingsBlockedReason}
+                      hiddenModelsByProvider={settings.data?.hiddenModelsByProvider}
                     />
-                  ) : codexThinkingSupported ? (
-                    <ThinkingControl
-                      providerLabel="Codex"
-                      level={ownLevelIn(codexThinkingLevels) ?? codexThinkingLevel}
-                      levels={codexThinkingLevels}
-                      disabled={modelChangeBlocked}
-                      disabledReason={thinkingDisabledReason}
-                      onChange={(level) => void changeCodexThinking(level)}
-                    />
-                  ) : anthropicThinkingSupported ? (
-                    <ThinkingControl
-                      providerLabel="Claude"
-                      level={ownLevelIn(anthropicThinkingLevels) ?? anthropicThinkingLevel}
-                      levels={anthropicThinkingLevels}
-                      canDisable={thinkingMetadata?.thinkingCanDisable !== false}
-                      disabled={modelChangeBlocked}
-                      disabledReason={thinkingDisabledReason}
-                      onChange={(level) => void changeAnthropicThinking(level)}
-                    />
-                  ) : providerThinkingSupported ? (
-                    <ThinkingControl
-                      providerLabel={selectedProvider?.label ?? "Model"}
-                      level={ownLevelIn(providerThinkingLevels) ?? providerThinkingLevel}
-                      levels={providerThinkingLevels}
-                      canDisable={
-                        selectedProvider?.kind === "openai" &&
-                        customModelThinkingLevels(thinkingMetadata?.overrides)
-                          ? providerThinkingLevels.includes("off")
-                          : thinkingMetadata?.thinkingCanDisable !== false
-                      }
-                      disabled={modelChangeBlocked}
-                      disabledReason={thinkingDisabledReason}
-                      onChange={(level) => void changeProviderThinking(level)}
-                    />
-                  ) : localReasoningVisibilitySupported ? (
-                    reasoningVisibilityControl
-                  ) : undefined
-                }
-                contextMeter={
-                  draft || !showComposerContextUsage ? undefined : (
-                    <ContextMeter
-                      onViewDetails={() => environmentPanel.showTools("context")}
-                      pressure={contextPressure}
-                      compacting={contextCompactPending || timelineCompacting}
-                      recentlyCompacted={contextCompactedFlash}
-                    />
-                  )
-                }
-                onDraftChange={onDraftContextChange}
-                contextHistoryPressure={
-                  draft
-                    ? undefined
-                    : contextHistory.chatId === chatId
-                      ? contextHistory.pressure
-                      : null
-                }
-                modelPicker={
-                  <AgentModelPopover
-                    providers={pickerProviders}
-                    providerId={providerId}
-                    model={model}
-                    thinkingLevel={selectionThinkingLevel}
-                    slider={agentSlider}
-                    settingsLoaded={settings.data !== undefined}
-                    seedThinkingLevel={turnThinkingLevel(selectionThinkingLevel, {
-                      google: { supported: googleThinkingSupported, level: googleThinkingLevel },
-                      codex: { supported: codexThinkingSupported, level: codexThinkingLevel },
-                      anthropic: {
-                        supported: anthropicThinkingSupported,
-                        level: anthropicThinkingLevel,
-                      },
-                      provider: {
-                        supported: providerThinkingSupported,
-                        level: providerThinkingLevel,
-                      },
-                    })}
-                    onChange={(nextProviderId, nextModel) => {
-                      if (!getChatDraft(chatId)?.sending) select(nextProviderId, nextModel);
-                    }}
-                    onSelectStop={(nextProviderId, nextModel, level) => {
-                      if (!getChatDraft(chatId)?.sending)
-                        select(nextProviderId, nextModel, level ?? null);
-                    }}
-                    disabled={modelChangeBlocked}
-                    settingsBlockedReason={settingsBlockedReason}
-                    hiddenModelsByProvider={settings.data?.hiddenModelsByProvider}
-                  />
-                }
-              />
+                  }
+                />
               </>
             )}
           </ScrollAreaFooterStack>
