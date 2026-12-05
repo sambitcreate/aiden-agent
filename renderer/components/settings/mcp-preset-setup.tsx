@@ -15,8 +15,8 @@ import {
   Field,
   FieldSet,
   Input,
+  RadioChoiceCard,
   RadioGroup,
-  RadioGroupItem,
   Switch,
   Text,
   toast,
@@ -307,7 +307,9 @@ function HttpPresetSetupDialog({
     setEnabled(nextEnabled);
     setToggling(true);
     try {
-      await mcpApi.save({ ...build(), enabled: nextEnabled });
+      // Only the switch changes: an unsaved address edit (such as a hosting
+      // switch) waits for Save, so it cannot drop the key bound to the saved one.
+      await mcpApi.save({ ...server, enabled: nextEnabled });
       await refresh();
     } catch (error) {
       setEnabled(previous);
@@ -435,22 +437,13 @@ function HttpPresetSetupDialog({
                   description: selfHostedOption.selfHostedDescription,
                 },
               ].map((option) => (
-                <label
+                <RadioChoiceCard
                   key={option.value}
-                  className={`flex cursor-pointer items-start gap-3 rounded-lg p-3 transition-colors hover:bg-control-hover ${hosting === option.value ? "bg-control" : ""}`}
-                >
-                  <RadioGroupItem
-                    value={option.value}
-                    aria-label={option.label}
-                    className="mt-0.5 shrink-0"
-                  />
-                  <span className="flex flex-col gap-0.5">
-                    <Text>{option.label}</Text>
-                    <Text as="span" variant="small" color="secondary">
-                      {option.description}
-                    </Text>
-                  </span>
-                </label>
+                  value={option.value}
+                  title={option.label}
+                  description={option.description}
+                  radioProps={{ "aria-label": option.label }}
+                />
               ))}
             </RadioGroup>
           </Field>
@@ -555,7 +548,7 @@ function HttpPresetSetupDialog({
                 }
                 target="_blank"
                 rel="noreferrer"
-                className="w-fit rounded-control text-small text-tertiary underline decoration-separator underline-offset-2 hover:text-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
+                className="w-fit text-small text-tertiary underline decoration-separator underline-offset-2 hover:text-secondary"
               >
                 {isSelfHostedMode && selfHostedOption?.selfHostedKeyHelpLabel
                   ? selfHostedOption.selfHostedKeyHelpLabel

@@ -1159,31 +1159,6 @@ test("MCP presets leave out Mac app connectors, which the desktop app sets up", 
   assert.deepEqual(await api.mcpCommand(dir, ["remove", record.id]), { removed: record.id });
 });
 
-test("Umami Analytics preset supports Cloud defaults and optional self-hosted URLs in the CLI", async (t) => {
-  const dir = temporary(t);
-  const presets = await api.mcpCommand(dir, ["presets"]);
-  assert.ok(presets.some((preset) => preset.id === "umami"));
-
-  assert.deepEqual(await api.mcpCommand(dir, ["preset", "umami"]), { saved: "preset-umami" });
-  assert.equal((await api.mcpCommand(dir, ["list"]))[0]?.url, "https://cloud.umami.is/mcp");
-
-  assert.deepEqual(
-    await api.mcpCommand(dir, ["preset", "umami", "https://analytics.example.com"]),
-    { saved: "preset-umami" },
-  );
-  assert.equal((await api.mcpCommand(dir, ["list"]))[0]?.url, "https://analytics.example.com/mcp");
-
-  assert.deepEqual(await api.mcpCommand(dir, ["preset", "umami", "http://localhost:3000/mcp"]), {
-    saved: "preset-umami",
-  });
-  assert.equal((await api.mcpCommand(dir, ["list"]))[0]?.url, "http://localhost:3000/mcp");
-
-  await assert.rejects(
-    api.mcpCommand(dir, ["preset", "umami", "http://analytics.example.com/mcp"]),
-    /HTTPS server address/u,
-  );
-});
-
 test("provider import rejects invalid configuration without replacing the previous file", async (t) => {
   const dir = temporary(t),
     original = { providers: {} };

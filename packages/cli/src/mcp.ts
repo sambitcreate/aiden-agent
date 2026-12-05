@@ -516,7 +516,7 @@ async function deleteClientSecret(
 }
 
 export async function mcpCommand(agentDir: string, args: string[]) {
-  const [action = "list", value, location] = args,
+  const [action = "list", value] = args,
     store = storeFor(agentDir);
   await pruneRetiredMcpServers(agentDir);
   // A Mac app connector (iMCP) is set up in the desktop app, which finds and checks the app.
@@ -562,7 +562,7 @@ export async function mcpCommand(agentDir: string, args: string[]) {
     if (preset?.transport === "stdio")
       throw new Error(`Set up ${preset.name} in Settings → Connectors in Aiden Agent.`);
     const parsed = validateMcpServer(
-      preset ? serverFromPreset(preset, location) : JSON.parse(readFileSync(value, "utf8")),
+      preset ? serverFromPreset(preset) : JSON.parse(readFileSync(value, "utf8")),
     );
     if (isMacAppConnector(parsed))
       throw new Error("Set up Mac app connectors in Aiden Agent on your Mac.");
@@ -591,7 +591,7 @@ export async function mcpCommand(agentDir: string, args: string[]) {
     return { saved: server.id };
   }
   throw new Error(
-    "Usage: mcp list|presets|add <file>|preset <id> [url]|login <id>|logout <id>|remove <id>",
+    "Usage: mcp list|presets|add <file>|preset <id>|login <id>|logout <id>|remove <id>",
   );
 }
 

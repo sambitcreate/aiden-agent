@@ -2146,7 +2146,9 @@ test("switching a saved Umami Cloud connector to Self-hosted requires a key for 
     (entry) => entry.preset.id === "umami",
   )!;
   const savedCloud: McpServer = serverFromPreset(umamiState.preset);
-  renderPreset(umamiState, savedCloud, {});
+  const { calls } = renderPreset(umamiState, savedCloud, {
+    "mcp:save": (server: unknown) => server,
+  });
 
   const dialog = await screen.findByRole("dialog", { name: /Manage Umami Analytics/u });
   const save = within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement;
@@ -2157,6 +2159,13 @@ test("switching a saved Umami Cloud connector to Self-hosted requires a key for 
   fireEvent.change(urlInput, { target: { value: "https://analytics.example.com/umami/mcp" } });
   assert.equal(save.disabled, true, "old Cloud key cannot be reused for a self-hosted URL");
   assert.ok(within(dialog).getByText(/Enter the API key for this server address/u));
+
+  // The Status switch saves only itself: the unsaved self-hosted address waits
+  // for Save, so the key bound to the saved Cloud address is not dropped.
+  fireEvent.click(within(dialog).getByRole("switch", { name: "Enable Umami Analytics" }));
+  await waitFor(() => assert.equal(savedServers(calls).length, 1));
+  assert.equal(savedServers(calls)[0]?.url, "https://cloud.umami.is/mcp");
+  assert.equal(savedServers(calls)[0]?.enabled, false);
 
   // Switching back to Umami Cloud restores readiness for the saved Cloud key.
   fireEvent.click(within(dialog).getByRole("radio", { name: "Umami Cloud" }));
