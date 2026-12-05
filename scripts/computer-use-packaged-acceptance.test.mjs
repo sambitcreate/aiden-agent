@@ -681,7 +681,9 @@ test("two-window isolation check verifies decoy disk/live invariance and unmoved
   assert.equal(
     evaluateTwoWindowsIsolationCheck({
       ...baseArgs,
-      decoyLiveCaptureText: JSON.stringify({ elements: [{ value: "something completely unrelated" }] }),
+      decoyLiveCaptureText: JSON.stringify({
+        elements: [{ value: "something completely unrelated" }],
+      }),
     }).status,
     "failed",
   );
@@ -810,7 +812,8 @@ test("Stop cleanup check requires observed helper, explicit user Stop, and zero 
 test("denied permission check verifies refusal and zero disk or window changes", () => {
   const baseArgs = {
     metadata: sampleMetadata,
-    deniedResponseText: "The user declined Computer Use in this chat. Do not retry it unless the user asks again.",
+    deniedResponseText:
+      "The user declined Computer Use in this chat. Do not retry it unless the user asks again.",
     accessGranted: false,
     targetFileBefore: ACCEPTANCE_TARGET_INITIAL_TEXT,
     targetFileAfter: ACCEPTANCE_TARGET_INITIAL_TEXT,
@@ -931,7 +934,14 @@ test("real-desktop report evaluator fails closed on missing rows, invalid status
   assert.equal(missingOne.ok, false);
   assert.equal(missingOne.overallStatus, "failed");
   assert.deepEqual(missingOne.missingChecks, [REAL_DESKTOP_CHECK_IDS[3]]);
-  assert.match(renderRealDesktopReport({ schemaVersion: 1, ...sampleMetadata, checks: passingRows.slice(0, 3) }), /Missing required checks/u);
+  assert.match(
+    renderRealDesktopReport({
+      schemaVersion: 1,
+      ...sampleMetadata,
+      checks: passingRows.slice(0, 3),
+    }),
+    /Missing required checks/u,
+  );
 
   // Duplicate row fails closed.
   const duplicate = evaluateRealDesktopReport({
@@ -955,7 +965,9 @@ test("real-desktop report evaluator fails closed on missing rows, invalid status
   const versionDrift = evaluateRealDesktopReport({
     schemaVersion: 1,
     ...sampleMetadata,
-    checks: passingRows.map((row, index) => (index === 1 ? { ...row, driverVersion: "0.0.0" } : row)),
+    checks: passingRows.map((row, index) =>
+      index === 1 ? { ...row, driverVersion: "0.0.0" } : row,
+    ),
   });
   assert.equal(versionDrift.ok, false);
   assert.equal(versionDrift.overallStatus, "failed");
@@ -978,19 +990,39 @@ test("real-desktop report evaluator fails closed on missing rows, invalid status
   assert.equal(unsupportedEval.overallStatus, "unsupported");
   assert.equal(unsupportedEval.counts.unsupported, REAL_DESKTOP_CHECK_IDS.length);
   const rendered = renderRealDesktopReport(unsupported);
-  assert.match(rendered, new RegExp(CUA_DRIVER_ARTIFACT_PROVENANCE.version.replaceAll(".", "\\."), "u"));
+  assert.match(
+    rendered,
+    new RegExp(CUA_DRIVER_ARTIFACT_PROVENANCE.version.replaceAll(".", "\\."), "u"),
+  );
   assert.match(rendered, /Overall:\*\* unsupported/u);
 });
 
 test("error classifier separates unsupported hosts, environment problems, and product failures", () => {
-  assert.equal(classifyAcceptanceError(new Error("Computer Use requires macOS 14.4 or newer")), "unsupported");
+  assert.equal(
+    classifyAcceptanceError(new Error("Computer Use requires macOS 14.4 or newer")),
+    "unsupported",
+  );
   assert.equal(classifyAcceptanceError(new Error("Host platform is linux")), "unsupported");
-  assert.equal(classifyAcceptanceError(new Error("Quit every running Aiden window before starting")), "environment problem");
-  assert.equal(classifyAcceptanceError(new Error("permission_required: Accessibility")), "environment problem");
+  assert.equal(
+    classifyAcceptanceError(new Error("Quit every running Aiden window before starting")),
+    "environment problem",
+  );
+  assert.equal(
+    classifyAcceptanceError(new Error("permission_required: Accessibility")),
+    "environment problem",
+  );
   assert.equal(classifyAcceptanceError(new Error("Host mouse cursor moved by 24.0 px")), "failed");
   // Generic driver/product errors must stay "failed", never "unsupported" or "environment problem".
-  assert.equal(classifyAcceptanceError(new Error("cua-driver rejected unsupported action 'foo'")), "failed");
-  assert.equal(classifyAcceptanceError(new Error("Packaged Computer Use acceptance timed out after 15 minutes.")), "failed");
+  assert.equal(
+    classifyAcceptanceError(new Error("cua-driver rejected unsupported action 'foo'")),
+    "failed",
+  );
+  assert.equal(
+    classifyAcceptanceError(
+      new Error("Packaged Computer Use acceptance timed out after 15 minutes."),
+    ),
+    "failed",
+  );
 });
 
 test("run-level gate and evidence failures fold into check rows so the report never prints pass on a failed run", () => {
@@ -1018,7 +1050,10 @@ test("run-level gate and evidence failures fold into check rows so the report ne
   assert.equal(evaluated.ok, false);
   assert.equal(evaluated.overallStatus, "failed");
   assert.equal(folded.find((row) => row.id === "textedit_saves_marker").status, "failed");
-  assert.equal(folded.find((row) => row.id === "two_windows_isolation_and_cursor").status, "failed");
+  assert.equal(
+    folded.find((row) => row.id === "two_windows_isolation_and_cursor").status,
+    "failed",
+  );
   assert.doesNotMatch(renderRealDesktopReport(report), /Overall:\*\* pass/u);
 });
 
@@ -1051,11 +1086,17 @@ test("TextEdit live document text probe targets exact PID, retries startup readi
     /positive integer/u,
   );
   await assert.rejects(
-    readTextEditDocumentText(["Aiden CUA Target.txt"], { platform: "linux", exec: async () => ({ stdout: "{}" }) }),
+    readTextEditDocumentText(["Aiden CUA Target.txt"], {
+      platform: "linux",
+      exec: async () => ({ stdout: "{}" }),
+    }),
     /macOS-only/u,
   );
   await assert.rejects(
-    readTextEditDocumentText(["Aiden CUA Target.txt"], { platform: "darwin", exec: async () => ({ stdout: "not json" }) }),
+    readTextEditDocumentText(["Aiden CUA Target.txt"], {
+      platform: "darwin",
+      exec: async () => ({ stdout: "not json" }),
+    }),
     /parse live TextEdit document text/u,
   );
 
@@ -1286,7 +1327,10 @@ test("two-window and denied-chat loopback sequence samples cursor around backgro
     }
     await model.waitIssued;
     assert.deepEqual(sampled, ["before", "after"]);
-    assert.deepEqual(model.cursorSamples(), { before: { x: 300, y: 200 }, after: { x: 300, y: 200 } });
+    assert.deepEqual(model.cursorSamples(), {
+      before: { x: 300, y: 200 },
+      after: { x: 300, y: 200 },
+    });
     assert.deepEqual(model.decoy(), decoy);
     assert.equal(model.issuedCalls[8].action, "capture");
     assert.equal(model.issuedCalls[8].window_id, decoy.window_id);
@@ -1360,12 +1404,16 @@ test("TextEdit Automation probe allows full decision timeout, fails closed immed
   assert.equal(classifyAcceptanceError(caught), "environment problem");
   assert.equal(
     classifyAcceptanceError(
-      new Error("Expected exactly one unpacked Aiden macOS package, found 0. Pass an explicit .app path."),
+      new Error(
+        "Expected exactly one unpacked Aiden macOS package, found 0. Pass an explicit .app path.",
+      ),
     ),
     "environment problem",
   );
   assert.equal(
-    classifyAcceptanceError(new Error("EACCES: permission denied, mkdtemp '/tmp/aiden-cua-acceptance-xxx'")),
+    classifyAcceptanceError(
+      new Error("EACCES: permission denied, mkdtemp '/tmp/aiden-cua-acceptance-xxx'"),
+    ),
     "environment problem",
   );
 });
@@ -1485,13 +1533,21 @@ test("runAcceptance prints Automation notice before TextEdit probe and fails clo
     assert.ok(waitTimeoutSeen >= 60_000, `expected >= 60s Automation wait, got ${waitTimeoutSeen}`);
     const noticeIndex = events.indexOf("automationNotice");
     const probeIndex = events.indexOf("waitForTextEdit");
-    assert.ok(noticeIndex >= 0 && probeIndex > noticeIndex, "Automation notice must print before TextEdit probe");
+    assert.ok(
+      noticeIndex >= 0 && probeIndex > noticeIndex,
+      "Automation notice must print before TextEdit probe",
+    );
     assert.equal(run.invalidatedRoots.length, 2);
     assert.equal(run.cleanupCalls.length, 1);
     assert.equal(run.cleanupCalls[0].textEditProcess?.pid, 9001);
     assert.equal(run.cleanupCalls[0].appPath, null);
-    const reportPathMatch = run.errorLogs.join("\n").match(/\(report: ([^)]+real-desktop-report\.json)\)/u);
-    assert.ok(reportPathMatch, `expected truthful report path in stderr: ${run.errorLogs.join("\n")}`);
+    const reportPathMatch = run.errorLogs
+      .join("\n")
+      .match(/\(report: ([^)]+real-desktop-report\.json)\)/u);
+    assert.ok(
+      reportPathMatch,
+      `expected truthful report path in stderr: ${run.errorLogs.join("\n")}`,
+    );
     const retainedReport = JSON.parse(await readFile(reportPathMatch[1], "utf8"));
     const evaluated = evaluateRealDesktopReport(retainedReport);
     assert.equal(evaluated.overallStatus, "environment problem");
@@ -1528,7 +1584,9 @@ test("runAcceptance routes all supported-host preflight failures through report 
       expectedStatus: "environment problem",
       override: {
         checkNoRunningAiden: async () => {
-          throw new Error("Quit every running Aiden window before starting the isolated acceptance run.");
+          throw new Error(
+            "Quit every running Aiden window before starting the isolated acceptance run.",
+          );
         },
       },
     },

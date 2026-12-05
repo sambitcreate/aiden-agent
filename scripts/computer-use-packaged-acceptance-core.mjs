@@ -87,7 +87,11 @@ export function acceptanceDeniedToolCall(index) {
   return null;
 }
 
-export function openAiToolCallChunks(index, args, { model = ACCEPTANCE_MODEL, callPrefix = "aiden-cua-call" } = {}) {
+export function openAiToolCallChunks(
+  index,
+  args,
+  { model = ACCEPTANCE_MODEL, callPrefix = "aiden-cua-call" } = {},
+) {
   if (!args) return null;
   const common = {
     id: `chatcmpl-${callPrefix}-${index}`,
@@ -477,7 +481,12 @@ export function evaluateTextEditMarkerCheck({
     );
   }
   if (typeof targetFileText !== "string") {
-    return makeCheckRow(id, "failed", "The target TextEdit file could not be read from disk.", metadata);
+    return makeCheckRow(
+      id,
+      "failed",
+      "The target TextEdit file could not be read from disk.",
+      metadata,
+    );
   }
   const changed = targetFileText !== initialText;
   const hasMarker = targetFileText.includes(expectedMarker);
@@ -492,13 +501,11 @@ export function evaluateTextEditMarkerCheck({
       { changed, hasMarker, byteLength: Buffer.byteLength(targetFileText, "utf8") },
     );
   }
-  return makeCheckRow(
-    id,
-    "pass",
-    "TextEdit saved the expected marker text to disk.",
-    metadata,
-    { changed, hasMarker, byteLength: Buffer.byteLength(targetFileText, "utf8") },
-  );
+  return makeCheckRow(id, "pass", "TextEdit saved the expected marker text to disk.", metadata, {
+    changed,
+    hasMarker,
+    byteLength: Buffer.byteLength(targetFileText, "utf8"),
+  });
 }
 
 export function evaluateTwoWindowsIsolationCheck({
@@ -530,7 +537,10 @@ export function evaluateTwoWindowsIsolationCheck({
       "failed",
       "Expected two distinct TextEdit windows (target and decoy).",
       metadata,
-      { targetWindowId: targetWindow?.window_id ?? null, decoyWindowId: decoyWindow?.window_id ?? null },
+      {
+        targetWindowId: targetWindow?.window_id ?? null,
+        decoyWindowId: decoyWindow?.window_id ?? null,
+      },
     );
   }
   if (
@@ -697,7 +707,12 @@ export function evaluateStopCleanupCheck({
     "pass",
     "Stop reaped every packaged Computer Use helper while Aiden stayed alive, and none remained after quit.",
     metadata,
-    { observedHelperBeforeStop: true, observedUserStop: true, helpersAfterStopCount: 0, helpersAfterQuitCount: 0 },
+    {
+      observedHelperBeforeStop: true,
+      observedUserStop: true,
+      helpersAfterStopCount: 0,
+      helpersAfterQuitCount: 0,
+    },
   );
 }
 
@@ -888,7 +903,9 @@ export function applyRunGateFailuresToChecks(
   if (issuedCallCount !== expectedCallCount) {
     failuresByCheck
       .get("textedit_saves_marker")
-      .push(`Only ${issuedCallCount} of ${expectedCallCount} scripted Computer Use calls were issued.`);
+      .push(
+        `Only ${issuedCallCount} of ${expectedCallCount} scripted Computer Use calls were issued.`,
+      );
   }
   if (!gateEvidence?.globalEnabled || !gateEvidence?.accessGranted) {
     failuresByCheck
@@ -1065,7 +1082,10 @@ export function evaluateRealDesktopReport(report, requiredIds = REAL_DESKTOP_CHE
 export function renderRealDesktopReport(report, requiredIds = REAL_DESKTOP_CHECK_IDS) {
   const evaluation = evaluateRealDesktopReport(report, requiredIds);
   const rows = Array.isArray(report?.checks) ? report.checks : [];
-  const escapeCell = (value) => String(value ?? "").replaceAll("|", "\\|").replace(/[\r\n]/gu, " ");
+  const escapeCell = (value) =>
+    String(value ?? "")
+      .replaceAll("|", "\\|")
+      .replace(/[\r\n]/gu, " ");
   const lines = [
     "## Computer Use real-desktop acceptance",
     "",
@@ -1081,7 +1101,10 @@ export function renderRealDesktopReport(report, requiredIds = REAL_DESKTOP_CHECK
     ),
   ];
   if (evaluation.missingChecks.length > 0) {
-    lines.push("", `Missing required checks (never counted as pass): ${evaluation.missingChecks.join(", ")}`);
+    lines.push(
+      "",
+      `Missing required checks (never counted as pass): ${evaluation.missingChecks.join(", ")}`,
+    );
   }
   lines.push("");
   return lines.join("\n");
