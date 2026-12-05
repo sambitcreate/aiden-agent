@@ -185,7 +185,8 @@ function renderGate(
           lastSatisfiedStep: "provider",
           profileReady: true,
           providerReady: true,
-          selectedProviderId: typeof selectedProviderId === "string" ? selectedProviderId : undefined,
+          selectedProviderId:
+            typeof selectedProviderId === "string" ? selectedProviderId : undefined,
         };
       }
       return state;
@@ -224,7 +225,10 @@ function renderGate(
     "settings:previewAppearance": () => undefined,
     "settings:set": () => ({}),
     "workspaces:list": () => [],
-    "bots:getAccessNotice": () => ({ version: "bot-full-access-v1", requiresAcknowledgement: true }),
+    "bots:getAccessNotice": () => ({
+      version: "bot-full-access-v1",
+      requiresAcknowledgement: true,
+    }),
     "bots:acceptFirstBotAccess": () => ({
       requiresAcknowledgement: false,
       acceptedDecision: "continue_full",
@@ -522,9 +526,7 @@ test("Step 1 live appearance mode and theme presets update the live window and p
   );
   assert.ok(savedAppearances.some((entry) => entry.mode === "dark"));
   assert.ok(
-    savedAppearances.some(
-      (entry) => entry.light.preset === "moss" && entry.dark.preset === "moss",
-    ),
+    savedAppearances.some((entry) => entry.light.preset === "moss" && entry.dark.preset === "moss"),
   );
   assert.equal(channelCalls(calls, "providers:test").length, 0);
   assert.equal(channelCalls(calls, "providers:auth:start").length, 0);
@@ -977,9 +979,7 @@ test("Step 3 chooses optional folder, defaults to Auto (Recommended), scopes Nev
   ]);
   assert.equal(channelCalls(calls, "settings:set").length, 0);
   assert.deepEqual(openedWorkspaceIds, ["ws-picked"]);
-  assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), [
-    ["completed", "anthropic"],
-  ]);
+  assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), [["completed", "anthropic"]]);
   assert.equal(screen.queryByRole("region", { name: "Set up Aiden" }), null);
 });
 
@@ -1206,7 +1206,9 @@ test("the gate opens the workbench as soon as main says setup is finished, witho
     },
     { gate: true },
   );
-  assert.ok(document.querySelector("[data-onboarding-active='true'][data-onboarding-checking='true']"));
+  assert.ok(
+    document.querySelector("[data-onboarding-active='true'][data-onboarding-checking='true']"),
+  );
   assert.equal(hasOpenLayer(), true);
 
   await flush();
@@ -1292,7 +1294,10 @@ for (const [label, reread] of [
     await flush();
 
     assert.deepEqual(channelCalls(calls, "analytics:markNoticeShown"), [["ok"]]);
-    assert.equal(screen.queryByRole("region", { name: "Aiden now shares anonymous usage data" }), null);
+    assert.equal(
+      screen.queryByRole("region", { name: "Aiden now shares anonymous usage data" }),
+      null,
+    );
   });
 }
 
@@ -1500,11 +1505,7 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
     new RegExp(`data-onboarding-feature-count="${onboardingFeatures.length}"`, "u"),
   );
   for (const hero of onboardingFeatures.filter((feature) => feature.size === "hero")) {
-    assert.match(
-      tileMarkup(hero.id),
-      /^<article [^>]*class="[^"]*col-span-4 row-span-2/u,
-      hero.id,
-    );
+    assert.match(tileMarkup(hero.id), /^<article [^>]*class="[^"]*col-span-4 row-span-2/u, hero.id);
   }
   assert.equal(
     (galleryMarkup.match(/data-onboarding-feature-description=/gu) ?? []).length,
@@ -1575,10 +1576,7 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
   assert.match(featurePresentation, /reopen it with sanitized local history/u);
   assert.match(featurePresentation, /explicitly choose an image-understanding companion/u);
   assert.match(featurePresentation, /workspace agent show raster images inline/u);
-  assert.match(
-    featurePresentation,
-    /Your first Bot asks what you need and sets itself up\./u,
-  );
+  assert.match(featurePresentation, /Your first Bot asks what you need and sets itself up\./u);
   assert.match(
     featurePresentation,
     /Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up\./u,
@@ -1660,7 +1658,8 @@ test("the command palette tile draws the shortcuts of the platform it runs on", 
       ),
     );
   const mac = paletteText("darwin");
-  for (const label of ["⌘K", "⌘N", "⌘⇧F", "⌘J", "⌘,"]) assert.ok(mac.includes(label), `macOS ${label}`);
+  for (const label of ["⌘K", "⌘N", "⌘⇧F", "⌘J", "⌘,"])
+    assert.ok(mac.includes(label), `macOS ${label}`);
   const linux = paletteText("linux");
   for (const label of ["Ctrl+K", "Ctrl+N", "Ctrl+Shift+F", "Ctrl+J", "Ctrl+,"]) {
     assert.ok(linux.includes(label), `Linux ${label}`);
@@ -1721,7 +1720,11 @@ test("the Bot computers tile shows only where a Bot can have its own Linux compu
     visibleOnboardingFeatures(onboardingFeatures, host).map(({ id }) => id);
   const appleSilicon = tiles(hostPlatformCapabilities("darwin", "arm64"));
   assert.ok(appleSilicon.includes("botComputers"));
-  assert.equal(appleSilicon.indexOf("botComputers"), appleSilicon.indexOf("bots") + 1, "it follows Meet your Bots");
+  assert.equal(
+    appleSilicon.indexOf("botComputers"),
+    appleSilicon.indexOf("bots") + 1,
+    "it follows Meet your Bots",
+  );
   const tile = onboardingFeatures.find((feature) => feature.id === "botComputers");
   assert.ok(tile && typeof tile.description === "string");
   assert.match(tile.description, /Linux virtual machine \(Debian with XFCE\)/u);
@@ -1733,5 +1736,8 @@ test("the Bot computers tile shows only where a Bot can have its own Linux compu
   ] as const) {
     assert.equal(tiles(host).includes("botComputers"), false, name);
   }
-  assert.ok(tiles(hostPlatformCapabilities("linux", "x64")).includes("bots"), "Linux still meets its Bots");
+  assert.ok(
+    tiles(hostPlatformCapabilities("linux", "x64")).includes("bots"),
+    "Linux still meets its Bots",
+  );
 });

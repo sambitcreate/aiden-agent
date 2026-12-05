@@ -147,37 +147,56 @@ export function visibleOnboardingFeatures<
   T extends { id: string; description: string | ((computer: LocalComputerNoun) => string) },
 >(
   features: readonly T[],
-  capabilities: { computerUse: boolean; bots: boolean; botComputers: boolean; platform: string; designMode?: boolean; designLive?: boolean; mcpServer?: boolean; childChats?: boolean },
+  capabilities: {
+    computerUse: boolean;
+    bots: boolean;
+    botComputers: boolean;
+    platform: string;
+    designMode?: boolean;
+    designLive?: boolean;
+    mcpServer?: boolean;
+    childChats?: boolean;
+  },
 ): (T & { description: string })[] {
-  return features.filter((feature) =>
-    (capabilities.computerUse || feature.id !== "computerUse") &&
-    // Only AIDEN_DESIGN_MODE=0 turns design mode off.
-    (capabilities.designMode !== false || feature.id !== "designMode") &&
-    // Apps using Aiden exists only where the desktop can host the MCP server.
-    (capabilities.mcpServer === true || feature.id !== "otherApps") &&
-    // Chats start other chats only where the desktop can run them (Mac and Linux).
-    (capabilities.childChats === true || feature.id !== "chatsRunChats") &&
-    (capabilities.bots || feature.id !== "bots") &&
-    (capabilities.bots || feature.id !== "botOpenWork") &&
-    (capabilities.bots || feature.id !== "botRoutineModels") &&
-    (capabilities.bots || feature.id !== "botPeers") &&
-    (capabilities.bots || feature.id !== "botWatches") &&
-    // A Bot's own macOS VM needs Apple silicon, and a Bot to give it to.
-    ((capabilities.botComputers && capabilities.bots) || feature.id !== "botComputers"),
-  ).map((feature) => feature.id === "models"
-    ? { ...feature, description: onboardingModelDescription(capabilities.platform) }
-    : feature.id === "commands" && capabilities.platform === "linux"
-    ? { ...feature, description: "Use Ctrl-K or / for app commands, and $ to attach a reusable skill." }
-    : feature.id === "designMode" && (capabilities.designLive === false || capabilities.platform === "other")
-    ? {
-        ...feature,
-        description:
-          "Turn a chat into a design canvas with the Design button or /design. Arrange notes, shapes, flows, images, and static files beside your chat, and send comments back to Aiden.",
-      }
-    : {
-        ...feature,
-        description: typeof feature.description === "function"
-          ? feature.description(localComputerNoun(capabilities.platform))
-          : feature.description,
-      });
+  return features
+    .filter(
+      (feature) =>
+        (capabilities.computerUse || feature.id !== "computerUse") &&
+        // Only AIDEN_DESIGN_MODE=0 turns design mode off.
+        (capabilities.designMode !== false || feature.id !== "designMode") &&
+        // Apps using Aiden exists only where the desktop can host the MCP server.
+        (capabilities.mcpServer === true || feature.id !== "otherApps") &&
+        // Chats start other chats only where the desktop can run them (Mac and Linux).
+        (capabilities.childChats === true || feature.id !== "chatsRunChats") &&
+        (capabilities.bots || feature.id !== "bots") &&
+        (capabilities.bots || feature.id !== "botOpenWork") &&
+        (capabilities.bots || feature.id !== "botRoutineModels") &&
+        (capabilities.bots || feature.id !== "botPeers") &&
+        (capabilities.bots || feature.id !== "botWatches") &&
+        // A Bot's own macOS VM needs Apple silicon, and a Bot to give it to.
+        ((capabilities.botComputers && capabilities.bots) || feature.id !== "botComputers"),
+    )
+    .map((feature) =>
+      feature.id === "models"
+        ? { ...feature, description: onboardingModelDescription(capabilities.platform) }
+        : feature.id === "commands" && capabilities.platform === "linux"
+          ? {
+              ...feature,
+              description: "Use Ctrl-K or / for app commands, and $ to attach a reusable skill.",
+            }
+          : feature.id === "designMode" &&
+              (capabilities.designLive === false || capabilities.platform === "other")
+            ? {
+                ...feature,
+                description:
+                  "Turn a chat into a design canvas with the Design button or /design. Arrange notes, shapes, flows, images, and static files beside your chat, and send comments back to Aiden.",
+              }
+            : {
+                ...feature,
+                description:
+                  typeof feature.description === "function"
+                    ? feature.description(localComputerNoun(capabilities.platform))
+                    : feature.description,
+              },
+    );
 }

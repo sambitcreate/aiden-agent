@@ -8,10 +8,7 @@ import {
 import { useSplitViewSidebar } from "../components/ui";
 import { useWorkbenchWidth } from "../components/workbench-panel";
 import { useCommandHandler } from "../lib/command-system";
-import {
-  consumePendingDesignEntry,
-  DesignModeControlsContext,
-} from "../lib/design-mode";
+import { consumePendingDesignEntry, DesignModeControlsContext } from "../lib/design-mode";
 import {
   DESIGN_CHAT_WIDTH_BOUNDS,
   DESIGN_SPLIT_MIN_WIDTH,
@@ -73,13 +70,7 @@ const STACKED_DOCK_LANE = 128;
 /** Each chat's stacked pane, for this app session. */
 const stackedPaneByChat = new Map<string, DesignPane>();
 
-function renderDesignBanner({
-  onWiden,
-  onDismiss,
-}: {
-  onWiden(): void;
-  onDismiss(): void;
-}) {
+function renderDesignBanner({ onWiden, onDismiss }: { onWiden(): void; onDismiss(): void }) {
   return <DesignModeBanner onWiden={onWiden} onDismiss={onDismiss} />;
 }
 
@@ -508,5 +499,10 @@ function useDesignWindowPolicy(
   );
 
   const dismiss = React.useCallback(() => setDismissed(true), []);
-  return { bannerVisible: stacked && canWiden && !dismissed && !widenFailed, widen, dismiss, expand };
+  return {
+    bannerVisible: stacked && canWiden && !dismissed && !widenFailed,
+    widen,
+    dismiss,
+    expand,
+  };
 }

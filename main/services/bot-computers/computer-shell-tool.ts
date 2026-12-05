@@ -15,7 +15,12 @@ import { Type } from "typebox";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { quoteRemoteArg } from "../devices/ssh-device-script.js";
 import { boundedToolOutput } from "../tool-output-context.js";
-import { BOT_COMPUTER_UNATTENDED_WAIT_MS, botComputerUnattendedGaveUp, waitForBotWithin, type BotComputerGiveBackBudget } from "./control.js";
+import {
+  BOT_COMPUTER_UNATTENDED_WAIT_MS,
+  botComputerUnattendedGaveUp,
+  waitForBotWithin,
+  type BotComputerGiveBackBudget,
+} from "./control.js";
 import type { BotComputerToolState } from "./computer-tool.js";
 import {
   BOT_COMPUTER_LINUX_SHELL_USER,
@@ -47,7 +52,8 @@ export const BotComputerShellParameters = Type.Object(
     description: Type.Optional(
       Type.String({
         maxLength: 200,
-        description: 'A short present-tense description of what the command does, in 5-10 words, e.g. "Install the project\'s dependencies".',
+        description:
+          'A short present-tense description of what the command does, in 5-10 words, e.g. "Install the project\'s dependencies".',
       }),
     ),
   },
@@ -63,7 +69,9 @@ const LINUX_USER_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/u;
 const SAFE_BOT_DIR_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 
 /** Shell tool guidance. */
-export function botComputerShellToolDescription(shellUser: string = BOT_COMPUTER_LINUX_SHELL_USER): string {
+export function botComputerShellToolDescription(
+  shellUser: string = BOT_COMPUTER_LINUX_SHELL_USER,
+): string {
   return (
     "Run a shell command inside your computer (a Linux virtual machine), never on the person's Mac. " +
     `Use it to install and run tools there. Runs as the separate ${shellUser} user, without sudo privileges, for up to 120 seconds, with up to 64 KiB of output. ` +
@@ -115,20 +123,39 @@ export interface BotComputerShellTurn {
 }
 
 function textResult(value: string, isError = false): AgentToolResult<null> {
-  return { content: [{ type: "text", text: value }], details: null, ...(isError ? { isError: true } : {}) };
+  return {
+    content: [{ type: "text", text: value }],
+    details: null,
+    ...(isError ? { isError: true } : {}),
+  };
 }
 
 /** The guest command's result as the model reads it, `run_command`'s way. */
-export async function formatBotComputerShellResult(result: BotComputerGuestCommandResult): Promise<AgentToolResult<null>> {
+export async function formatBotComputerShellResult(
+  result: BotComputerGuestCommandResult,
+): Promise<AgentToolResult<null>> {
   const combined = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
-  const cut = result.truncated ? `\n[Output cut at ${BOT_COMPUTER_SHELL_OUTPUT_BYTES / 1024} KiB.]` : "";
+  const cut = result.truncated
+    ? `\n[Output cut at ${BOT_COMPUTER_SHELL_OUTPUT_BYTES / 1024} KiB.]`
+    : "";
   if (result.exitCode === 0 && !result.timedOut) {
-    return textResult(await boundedToolOutput(`${combined || "[no output]"}${cut}`, BOT_COMPUTER_SHELL_RESULT_CHARS));
+    return textResult(
+      await boundedToolOutput(
+        `${combined || "[no output]"}${cut}`,
+        BOT_COMPUTER_SHELL_RESULT_CHARS,
+      ),
+    );
   }
   const reason = result.timedOut
     ? `Command timed out after ${BOT_COMPUTER_SHELL_TIMEOUT_MS / 1000} seconds.`
     : `Command exited with error (code ${result.exitCode ?? "?"}).`;
-  return textResult(await boundedToolOutput(`${reason}${combined ? `\n${combined}` : ""}${cut}`, BOT_COMPUTER_SHELL_RESULT_CHARS), true);
+  return textResult(
+    await boundedToolOutput(
+      `${reason}${combined ? `\n${combined}` : ""}${cut}`,
+      BOT_COMPUTER_SHELL_RESULT_CHARS,
+    ),
+    true,
+  );
 }
 
 function combineAbortSignals(
@@ -170,7 +197,9 @@ export function createBotComputerShellTool(
   const reason: BotComputerStartReason = turn.routine ? "routine" : "tool";
   const giveBackBudget =
     (turn.unattended ?? turn.routine)
-      ? (turn.giveBackBudget ?? { remainingMs: deps.unattendedWaitMs ?? BOT_COMPUTER_UNATTENDED_WAIT_MS })
+      ? (turn.giveBackBudget ?? {
+          remainingMs: deps.unattendedWaitMs ?? BOT_COMPUTER_UNATTENDED_WAIT_MS,
+        })
       : undefined;
   return {
     name: BOT_COMPUTER_SHELL_TOOL_NAME,
@@ -182,7 +211,8 @@ export function createBotComputerShellTool(
       const command = typeof params?.command === "string" ? params.command : "";
       if (!command.trim()) return textResult("computer_shell needs a command.", true);
       const owner = (await deps.botName(botId).catch(() => undefined)) || "The Bot";
-      const progress = (line: string) => onUpdate?.({ content: [{ type: "text", text: line }], details: null });
+      const progress = (line: string) =>
+        onUpdate?.({ content: [{ type: "text", text: line }], details: null });
       const waitForGiveBack = async (): Promise<boolean> => {
         progress(`Waiting for the person to give ${owner}'s computer back.`);
         return waitForBotWithin(deps.control, botId, signal, giveBackBudget);
@@ -217,7 +247,11 @@ export function createBotComputerShellTool(
         const combined = combineAbortSignals(signal, leaseSignal);
         disposeCombined = combined.dispose;
         const effectiveSignal = combined.signal;
-        connection = await deps.host.ensureRunning(botId, { reason, signal: effectiveSignal, onProgress: progress });
+        connection = await deps.host.ensureRunning(botId, {
+          reason,
+          signal: effectiveSignal,
+          onProgress: progress,
+        });
         const remoteCommand = botComputerShellCommand(command, BOT_COMPUTER_LINUX_SHELL_USER, {
           botDir: botComputerWorkspaceDirName(botId),
         });
@@ -236,7 +270,10 @@ export function createBotComputerShellTool(
           const back = await waitForGiveBack();
           const stopped =
             "The person took over the computer, so Aiden stopped waiting for the command. It may have partly run, or still be running in the computer: check before running it again.";
-          return textResult(back ? stopped : `${stopped} ${botComputerUnattendedGaveUp(`${owner}'s`)}`, true);
+          return textResult(
+            back ? stopped : `${stopped} ${botComputerUnattendedGaveUp(`${owner}'s`)}`,
+            true,
+          );
         }
         if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : error;
         if (leaseSignal?.aborted) {
@@ -247,7 +284,10 @@ export function createBotComputerShellTool(
           return textResult(message, true);
         }
         if (error instanceof BotComputerError) return textResult(error.message, true);
-        return textResult(`Aiden couldn't run the command in ${owner}'s computer. Try again.`, true);
+        return textResult(
+          `Aiden couldn't run the command in ${owner}'s computer. Try again.`,
+          true,
+        );
       } finally {
         if (ranCommand && connection) {
           deps.state?.noteVmMutation?.(connection.vmName, botId);

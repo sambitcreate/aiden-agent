@@ -13,7 +13,8 @@ const RATE = 1_000; // A low rate keeps the fixtures small; the planner scales w
 /** Loud audio with silent gaps (in seconds) at the given offsets. */
 function speech(seconds: number, pauses: Array<[number, number]> = []): Float32Array {
   const samples = new Float32Array(seconds * RATE);
-  for (let index = 0; index < samples.length; index += 1) samples[index] = index % 2 === 0 ? 0.5 : -0.5;
+  for (let index = 0; index < samples.length; index += 1)
+    samples[index] = index % 2 === 0 ? 0.5 : -0.5;
   for (const [from, to] of pauses) samples.fill(0, from * RATE, to * RATE);
   return samples;
 }
@@ -21,7 +22,8 @@ function speech(seconds: number, pauses: Array<[number, number]> = []): Float32A
 function covers(chunks: Array<{ start: number; end: number }>, total: number) {
   assert.equal(chunks[0]!.start, 0);
   assert.equal(chunks[chunks.length - 1]!.end, total);
-  for (let index = 1; index < chunks.length; index += 1) assert.equal(chunks[index]!.start, chunks[index - 1]!.end);
+  for (let index = 1; index < chunks.length; index += 1)
+    assert.equal(chunks[index]!.start, chunks[index - 1]!.end);
 }
 
 test("a minute or less is one chunk, and silence-free audio is cut at the maximum length", () => {
@@ -31,12 +33,22 @@ test("a minute or less is one chunk, and silence-free audio is cut at the maximu
   covers(chunks, 200 * RATE);
   for (const chunk of chunks.slice(0, -1)) {
     const seconds = (chunk.end - chunk.start) / RATE;
-    assert.ok(seconds >= CLOUD_CHUNK_MIN_SECONDS && seconds <= CLOUD_CHUNK_MAX_SECONDS, `chunk of ${seconds} s`);
+    assert.ok(
+      seconds >= CLOUD_CHUNK_MIN_SECONDS && seconds <= CLOUD_CHUNK_MAX_SECONDS,
+      `chunk of ${seconds} s`,
+    );
   }
 });
 
 test("cuts land inside pauses between 45 and 90 seconds into each chunk", () => {
-  const chunks = planCloudChunks(speech(180, [[30, 31], [70, 71], [140, 141]]), RATE);
+  const chunks = planCloudChunks(
+    speech(180, [
+      [30, 31],
+      [70, 71],
+      [140, 141],
+    ]),
+    RATE,
+  );
   covers(chunks, 180 * RATE);
   // The pause at 30 s is too early; 70 s and then 140 s are the cuts.
   assert.equal(chunks.length, 3);
@@ -68,11 +80,18 @@ test("a rate-limited chunk is retried once; a second failure or a final error re
   const attempts: Array<[number, number]> = [];
   const text = await transcribeCloudChunks(2, async (index, attempt) => {
     attempts.push([index, attempt]);
-    if (index === 1 && attempt === 0) throw new Error("Transcription failed: 429 Too Many Requests");
+    if (index === 1 && attempt === 0)
+      throw new Error("Transcription failed: 429 Too Many Requests");
     return `t${index}`;
   });
   assert.equal(text, "t0 t1");
-  assert.deepEqual(attempts.filter(([index]) => index === 1), [[1, 0], [1, 1]]);
+  assert.deepEqual(
+    attempts.filter(([index]) => index === 1),
+    [
+      [1, 0],
+      [1, 1],
+    ],
+  );
 
   const started: number[] = [];
   await assert.rejects(
@@ -107,7 +126,9 @@ test("cancelling the caller's signal stops chunked transcription", async () => {
   const run = transcribeCloudChunks(
     3,
     (_index, _attempt, signal) =>
-      new Promise<string>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+      new Promise<string>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      ),
     { signal: controller.signal },
   );
   controller.abort(new DOMException("Cancelled", "AbortError"));
@@ -115,11 +136,24 @@ test("cancelling the caller's signal stops chunked transcription", async () => {
 });
 
 test("only rate limits, server errors and network failures are worth a retry", () => {
-  assert.equal(isRetryableCloudFailure(new Error("Transcription failed: 429 Too Many Requests")), true);
-  assert.equal(isRetryableCloudFailure(new Error("Error invoking remote method 'voice:transcribe': Error: Transcription failed: 502 Bad Gateway")), true);
+  assert.equal(
+    isRetryableCloudFailure(new Error("Transcription failed: 429 Too Many Requests")),
+    true,
+  );
+  assert.equal(
+    isRetryableCloudFailure(
+      new Error(
+        "Error invoking remote method 'voice:transcribe': Error: Transcription failed: 502 Bad Gateway",
+      ),
+    ),
+    true,
+  );
   assert.equal(isRetryableCloudFailure(new TypeError("fetch failed")), true);
   assert.equal(isRetryableCloudFailure(new Error("Transcription failed: 401 Unauthorized")), false);
-  assert.equal(isRetryableCloudFailure(new Error("Voice transcription timed out after 120 s.")), false);
+  assert.equal(
+    isRetryableCloudFailure(new Error("Voice transcription timed out after 120 s.")),
+    false,
+  );
   assert.equal(isRetryableCloudFailure(new DOMException("aborted", "AbortError")), false);
   assert.equal(isRetryableCloudFailure("fetch failed"), false);
 });

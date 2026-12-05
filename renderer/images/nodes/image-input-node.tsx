@@ -8,13 +8,29 @@ import { ImageNodeFrame } from "./node-frame";
 import { NodePorts } from "./node-ports";
 import { ResilientImage } from "../resilient-image";
 
-export function ImageInputNodeBody({ url, label, onChoose }: { url?: string; label: string; onChoose(): void }) {
+export function ImageInputNodeBody({
+  url,
+  label,
+  onChoose,
+}: {
+  url?: string;
+  label: string;
+  onChoose(): void;
+}) {
   return (
     <div className="image-node-body flex flex-col gap-2">
       {url ? (
-        <ResilientImage className="image-node-media" fallbackClassName="image-node-media" iconClassName="size-5" src={url} alt={label} />
+        <ResilientImage
+          className="image-node-media"
+          fallbackClassName="image-node-media"
+          iconClassName="size-5"
+          src={url}
+          alt={label}
+        />
       ) : (
-        <Text variant="small" color="secondary">No image chosen</Text>
+        <Text variant="small" color="secondary">
+          No image chosen
+        </Text>
       )}
       <Button size="small" variant="muted" className="nodrag shrink-0" onClick={onChoose}>
         {url ? "Replace Image…" : "Choose Image…"}

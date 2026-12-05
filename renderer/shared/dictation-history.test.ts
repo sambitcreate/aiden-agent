@@ -10,11 +10,17 @@ import {
 test("History defaults to seven days with recordings kept only for failures", () => {
   assert.deepEqual(resolveDictationHistoryPolicy({}), { retention: "7d", audio: "failed" });
   assert.deepEqual(
-    resolveDictationHistoryPolicy({ dictationHistoryRetention: "forever", dictationHistoryAudio: null }),
+    resolveDictationHistoryPolicy({
+      dictationHistoryRetention: "forever",
+      dictationHistoryAudio: null,
+    }),
     { retention: "7d", audio: "failed" },
   );
   assert.deepEqual(
-    resolveDictationHistoryPolicy({ dictationHistoryRetention: "off", dictationHistoryAudio: "all" }),
+    resolveDictationHistoryPolicy({
+      dictationHistoryRetention: "off",
+      dictationHistoryAudio: "all",
+    }),
     { retention: "off", audio: "all" },
   );
 });
@@ -26,8 +32,11 @@ test("retention windows are whole days and off has none", () => {
 });
 
 test("the pill sends a recording only when History is on and keeps that kind", () => {
-  const send = (retention: "off" | "7d", audio: "none" | "failed" | "all", outcome: "result" | "error") =>
-    shouldSendDictationAudio(dictationHistoryCapture({ retention, audio }), outcome);
+  const send = (
+    retention: "off" | "7d",
+    audio: "none" | "failed" | "all",
+    outcome: "result" | "error",
+  ) => shouldSendDictationAudio(dictationHistoryCapture({ retention, audio }), outcome);
   assert.equal(send("off", "all", "error"), false);
   assert.equal(send("off", "all", "result"), false);
   assert.equal(send("7d", "none", "error"), false);

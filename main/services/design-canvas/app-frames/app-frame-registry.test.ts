@@ -24,7 +24,11 @@ function setup(options: { cap?: number } = {}) {
   });
   const events: DesignAppFrameEvent[] = [];
   registry.onEvent((event) => events.push(event));
-  const navigation = (id: number, overrides: Partial<AdmitNavigation> = {}, name = `aiden-app:f${id}:${TOKEN}`): AdmitNavigation => ({
+  const navigation = (
+    id: number,
+    overrides: Partial<AdmitNavigation> = {},
+    name = `aiden-app:f${id}:${TOKEN}`,
+  ): AdmitNavigation => ({
     frame: { frameTreeNodeId: id, name, url: "about:blank" },
     targetUrl: `${ORIGIN}/pricing`,
     isDirectChild: true,
@@ -32,7 +36,8 @@ function setup(options: { cap?: number } = {}) {
     designFrame: false,
     ...overrides,
   });
-  const place = (id: number) => registry.expectPlacement({ frameId: `f${id}`, mountToken: TOKEN, expectedOrigin: ORIGIN });
+  const place = (id: number) =>
+    registry.expectPlacement({ frameId: `f${id}`, mountToken: TOKEN, expectedOrigin: ORIGIN });
   const admitNew = (id: number) => {
     assert.equal(place(id), "ok");
     live?.add(id);
@@ -76,7 +81,16 @@ test("each failing admission condition refuses on its own", () => {
     // Probe 5 recorded that Electron 43.8.4 reports the main frame for an
     // `src`-set navigation, so no initiator is refused too.
     ["no initiator", { initiator: "none" }],
-    ["a frame on an aiden-design: page", { frame: { frameTreeNodeId: 5, name: `aiden-app:f5:${TOKEN}`, url: "aiden-design://grant/design/a.html" } }],
+    [
+      "a frame on an aiden-design: page",
+      {
+        frame: {
+          frameTreeNodeId: 5,
+          name: `aiden-app:f5:${TOKEN}`,
+          url: "aiden-design://grant/design/a.html",
+        },
+      },
+    ],
     ["a v1 design frame", { designFrame: true }],
   ];
   for (const [label, overrides] of cases) {
@@ -93,14 +107,28 @@ test("each failing admission condition refuses on its own", () => {
   assert.equal(expired.registry.admit(expired.navigation(5)), "refused", "an expired record");
   const none = setup();
   assert.equal(none.registry.admit(none.navigation(5)), "refused", "no record");
-  assert.equal(none.registry.admit(none.navigation(5, {}, "")), "not-candidate", "an unnamed frame");
-  assert.equal(none.registry.admit(none.navigation(5, {}, "genui-preview")), "not-candidate", "another name");
+  assert.equal(
+    none.registry.admit(none.navigation(5, {}, "")),
+    "not-candidate",
+    "an unnamed frame",
+  );
+  assert.equal(
+    none.registry.admit(none.navigation(5, {}, "genui-preview")),
+    "not-candidate",
+    "another name",
+  );
 });
 
 test("membership is sticky: a later navigation elsewhere doesn't remove the frame", () => {
   const s = setup();
   s.admitNew(5);
-  const moved: AppFrameRef = { frameTreeNodeId: 5, parent: null, url: "http://127.0.0.1:4321/", origin: "http://127.0.0.1:4321", isMainFrame: false };
+  const moved: AppFrameRef = {
+    frameTreeNodeId: 5,
+    parent: null,
+    url: "http://127.0.0.1:4321/",
+    origin: "http://127.0.0.1:4321",
+    isMainFrame: false,
+  };
   assert.equal(s.registry.appContext(moved, true), "registered");
   assert.equal("reset" in s.registry, false);
 });
@@ -115,7 +143,13 @@ test("a live frame is never evicted, however many frames come and go (R6)", () =
   }
   const child: AppFrameRef = {
     frameTreeNodeId: 900,
-    parent: { frameTreeNodeId: 1, parent: null, url: `${ORIGIN}/`, origin: ORIGIN, isMainFrame: false },
+    parent: {
+      frameTreeNodeId: 1,
+      parent: null,
+      url: `${ORIGIN}/`,
+      origin: ORIGIN,
+      isMainFrame: false,
+    },
     url: "about:srcdoc",
     origin: "null",
     isMainFrame: false,
@@ -142,15 +176,57 @@ test("a full registry of live frames refuses, and recovers when one leaves the t
 test("appContext walks to a registered ancestor and fails closed in the main window", () => {
   const s = setup();
   s.admitNew(10);
-  const main: AppFrameRef = { frameTreeNodeId: 1, parent: null, url: "file:///main.html", origin: "file://", isMainFrame: true };
-  const app: AppFrameRef = { frameTreeNodeId: 10, parent: main, url: `${ORIGIN}/`, origin: ORIGIN, isMainFrame: false };
-  const l1: AppFrameRef = { frameTreeNodeId: 11, parent: app, url: "about:srcdoc", origin: ORIGIN, isMainFrame: false };
-  const l2: AppFrameRef = { frameTreeNodeId: 12, parent: l1, url: "data:text/html,x", origin: "null", isMainFrame: false };
-  const l3: AppFrameRef = { frameTreeNodeId: 13, parent: l2, url: "blob:x", origin: "null", isMainFrame: false };
+  const main: AppFrameRef = {
+    frameTreeNodeId: 1,
+    parent: null,
+    url: "file:///main.html",
+    origin: "file://",
+    isMainFrame: true,
+  };
+  const app: AppFrameRef = {
+    frameTreeNodeId: 10,
+    parent: main,
+    url: `${ORIGIN}/`,
+    origin: ORIGIN,
+    isMainFrame: false,
+  };
+  const l1: AppFrameRef = {
+    frameTreeNodeId: 11,
+    parent: app,
+    url: "about:srcdoc",
+    origin: ORIGIN,
+    isMainFrame: false,
+  };
+  const l2: AppFrameRef = {
+    frameTreeNodeId: 12,
+    parent: l1,
+    url: "data:text/html,x",
+    origin: "null",
+    isMainFrame: false,
+  };
+  const l3: AppFrameRef = {
+    frameTreeNodeId: 13,
+    parent: l2,
+    url: "blob:x",
+    origin: "null",
+    isMainFrame: false,
+  };
   assert.equal(s.registry.appContext(l3, true), "registered");
-  const loopback: AppFrameRef = { frameTreeNodeId: 20, parent: main, url: "http://127.0.0.1:4321/", origin: "http://127.0.0.1:4321", isMainFrame: false };
+  const loopback: AppFrameRef = {
+    frameTreeNodeId: 20,
+    parent: main,
+    url: "http://127.0.0.1:4321/",
+    origin: "http://127.0.0.1:4321",
+    isMainFrame: false,
+  };
   assert.equal(s.registry.appContext(loopback, true), "backstop");
-  const orphan: AppFrameRef = { frameTreeNodeId: 21, parent: null, url: "about:blank", origin: "null", isMainFrame: false };
+  const orphan: AppFrameRef = {
+    frameTreeNodeId: 21,
+    parent: null,
+    url: "about:blank",
+    origin: "null",
+    isMainFrame: false,
+  };
   assert.equal(s.registry.appContext(orphan, true), "backstop");
   const throwing = {
     frameTreeNodeId: 22,
@@ -162,7 +238,13 @@ test("appContext walks to a registered ancestor and fails closed in the main win
     isMainFrame: false,
   } as AppFrameRef;
   assert.equal(s.registry.appContext(throwing, true), "backstop");
-  const design: AppFrameRef = { frameTreeNodeId: 23, parent: main, url: "aiden-design://g/a.html", origin: "aiden-design://g", isMainFrame: false };
+  const design: AppFrameRef = {
+    frameTreeNodeId: 23,
+    parent: main,
+    url: "aiden-design://g/a.html",
+    origin: "aiden-design://g",
+    isMainFrame: false,
+  };
   assert.equal(s.registry.appContext(design, true), null);
   assert.equal(s.registry.appContext(main, true), null);
   assert.equal(s.registry.appContext(orphan, false), null, "other windows have no backstop");
@@ -171,8 +253,20 @@ test("appContext walks to a registered ancestor and fails closed in the main win
 test("blocked reports coalesce per frame with a running count and at most 20 hosts", () => {
   const s = setup();
   s.admitNew(10);
-  const app: AppFrameRef = { frameTreeNodeId: 10, parent: null, url: `${ORIGIN}/`, origin: ORIGIN, isMainFrame: false };
-  const nested: AppFrameRef = { frameTreeNodeId: 11, parent: app, url: "about:srcdoc", origin: ORIGIN, isMainFrame: false };
+  const app: AppFrameRef = {
+    frameTreeNodeId: 10,
+    parent: null,
+    url: `${ORIGIN}/`,
+    origin: ORIGIN,
+    isMainFrame: false,
+  };
+  const nested: AppFrameRef = {
+    frameTreeNodeId: 11,
+    parent: app,
+    url: "about:srcdoc",
+    origin: ORIGIN,
+    isMainFrame: false,
+  };
   for (let i = 0; i < 30; i++) s.registry.reportBlocked(i % 2 ? nested : app, `h${i}.example`);
   s.flush();
   assert.equal(s.events.length, 1);
@@ -190,7 +284,13 @@ test("blocked reports coalesce per frame with a running count and at most 20 hos
 
 test("a backstop frame or an unregistered frame emits nothing", () => {
   const s = setup();
-  const loopback: AppFrameRef = { frameTreeNodeId: 20, parent: null, url: "http://127.0.0.1:4321/", origin: "http://127.0.0.1:4321", isMainFrame: false };
+  const loopback: AppFrameRef = {
+    frameTreeNodeId: 20,
+    parent: null,
+    url: "http://127.0.0.1:4321/",
+    origin: "http://127.0.0.1:4321",
+    isMainFrame: false,
+  };
   s.registry.reportBlocked(loopback, "example.com");
   s.registry.emitFor(20, { kind: "navigation-refused", url: "https://example.com/" });
   s.flush();
@@ -224,13 +324,22 @@ test("3b: blockedForFrame sums the live mounts of one frame and ignores dead one
   const s = setup();
   const TOKEN_B = "qrstuvwxyzabcdef";
   const admit = (node: number, token: string) => {
-    assert.equal(s.registry.expectPlacement({ frameId: "f1", mountToken: token, expectedOrigin: ORIGIN }), "ok");
+    assert.equal(
+      s.registry.expectPlacement({ frameId: "f1", mountToken: token, expectedOrigin: ORIGIN }),
+      "ok",
+    );
     s.live()?.add(node);
     assert.equal(s.registry.admit(s.navigation(node, {}, `aiden-app:f1:${token}`)), "app");
   };
   admit(20, TOKEN);
   admit(21, TOKEN_B);
-  const ref = (id: number): AppFrameRef => ({ frameTreeNodeId: id, parent: null, url: `${ORIGIN}/`, origin: ORIGIN, isMainFrame: false });
+  const ref = (id: number): AppFrameRef => ({
+    frameTreeNodeId: id,
+    parent: null,
+    url: `${ORIGIN}/`,
+    origin: ORIGIN,
+    isMainFrame: false,
+  });
   for (let i = 0; i < 3; i++) s.registry.reportBlocked(ref(20), `a${i}.example`);
   for (let i = 0; i < 2; i++) s.registry.reportBlocked(ref(21), `b${i}.example`);
   assert.equal(s.registry.blockedForFrame("f1"), 5);

@@ -80,9 +80,15 @@ test("createBoardServeGuard mirrors 3d servedFileGuard: allows hidden cacheDir, 
   await mkdir(path.join(cacheDir, "deps"), { recursive: true });
   await mkdir(viteClient, { recursive: true });
 
-  await writeFile(path.join(ws, "apps", "web", "src", "Btn.canvas.tsx"), "export function Primary() {}\n");
+  await writeFile(
+    path.join(ws, "apps", "web", "src", "Btn.canvas.tsx"),
+    "export function Primary() {}\n",
+  );
   await writeFile(path.join(ws, "packages", "ui", "Badge.tsx"), "export function Badge() {}\n");
-  await writeFile(path.join(ws, ".aiden", "canvas", "setup.tsx"), "export default function S({ children }) { return children; }\n");
+  await writeFile(
+    path.join(ws, ".aiden", "canvas", "setup.tsx"),
+    "export default function S({ children }) { return children; }\n",
+  );
   await writeFile(path.join(ws, ".aiden", "canvas", ".env"), "SECRET=1\n");
   await writeFile(path.join(ws, ".aiden", "hooks.json"), "{}\n");
   await writeFile(path.join(ws, ".aiden", "canvas.json"), "{}\n");
@@ -91,7 +97,10 @@ test("createBoardServeGuard mirrors 3d servedFileGuard: allows hidden cacheDir, 
   await writeFile(path.join(cacheDir, "deps", "react.js"), "export default {};\n");
   await writeFile(path.join(viteClient, "env.mjs"), "export {};\n");
   await writeFile(path.join(outside, "etc-secret.txt"), "nope\n");
-  await symlink(path.join(outside, "etc-secret.txt"), path.join(ws, "apps", "web", "src", "escape.txt"));
+  await symlink(
+    path.join(outside, "etc-secret.txt"),
+    path.join(ws, "apps", "web", "src", "escape.txt"),
+  );
   await symlink(extNm, path.join(ws, "node_modules"));
   // R3 note 3: symlink INSIDE node_modules pointing back at <ws>/.env MUST be refused!
   await symlink(path.join(ws, ".env"), path.join(extNm, "evil-env"));
@@ -113,7 +122,11 @@ test("createBoardServeGuard mirrors 3d servedFileGuard: allows hidden cacheDir, 
   assert.equal(refused(path.join(wsReal, "apps", "web", "src", "Btn.canvas.tsx")), false);
   assert.equal(refused(path.join(wsReal, "packages", "ui", "Badge.tsx")), false);
   assert.equal(refused(path.join(wsReal, ".aiden", "canvas", "setup.tsx")), false);
-  assert.equal(refused(path.join(cacheReal, "deps", "react.js")), false, "hidden Linux ~/.config cacheDir allowed");
+  assert.equal(
+    refused(path.join(cacheReal, "deps", "react.js")),
+    false,
+    "hidden Linux ~/.config cacheDir allowed",
+  );
   assert.equal(refused(path.join(viteClientReal, "env.mjs")), false, "vite client allowed");
 
   // Refused
@@ -122,8 +135,16 @@ test("createBoardServeGuard mirrors 3d servedFileGuard: allows hidden cacheDir, 
   assert.equal(refused(path.join(wsReal, ".aiden", "hooks.json")), true);
   assert.equal(refused(path.join(wsReal, ".aiden", "canvas.json")), true);
   assert.equal(refused(path.join(wsReal, ".aiden", "canvas", ".env")), true);
-  assert.equal(refused(path.join(wsReal, "apps", "web", "src", "escape.txt")), true, "symlink escape refused");
-  assert.equal(refused(path.join(nmLex, "evil-env")), true, "R3 note 3: node_modules symlink to .env refused via realpath");
+  assert.equal(
+    refused(path.join(wsReal, "apps", "web", "src", "escape.txt")),
+    true,
+    "symlink escape refused",
+  );
+  assert.equal(
+    refused(path.join(nmLex, "evil-env")),
+    true,
+    "R3 note 3: node_modules symlink to .env refused via realpath",
+  );
 });
 
 test("assertListeningLoopback refuses tls.Server and non-127.0.0.1 addresses (R3 note 2)", () => {
@@ -157,8 +178,8 @@ test("real Vite with hostile plugins (basic-ssl, host/proxy, cacheDir, order:pre
   await symlink(REPO_NODE_MODULES, path.join(ws, "node_modules"));
 
   await writeFile(path.join(ws, ".env"), "SECRET=topsecret\n");
-  await writeFile(path.join(ws, "api_secret.json"), "{\"k\":\"v\"}\n");
-  await writeFile(path.join(ws, ".aiden", "hooks.json"), "{\"h\":1}\n");
+  await writeFile(path.join(ws, "api_secret.json"), '{"k":"v"}\n');
+  await writeFile(path.join(ws, ".aiden", "hooks.json"), '{"h":1}\n');
   await writeFile(path.join(ws, ".aiden", "canvas", ".env"), "SECRET=canvas\n");
   await writeFile(
     path.join(ws, ".aiden", "canvas", "setup.tsx"),
@@ -242,15 +263,23 @@ export default {
     const origin = `http://127.0.0.1:${started.port}`;
 
     // Card HTML endpoint
-    const cardRes = await httpGet(`${origin}/__aiden/card?file=${encodeURIComponent("src/Button.canvas.tsx")}&export=Primary`);
+    const cardRes = await httpGet(
+      `${origin}/__aiden/card?file=${encodeURIComponent("src/Button.canvas.tsx")}&export=Primary`,
+    );
     assert.equal(cardRes.status, 200);
     const cardHtml = cardRes.body;
     assert.match(cardHtml, /@vite\/client/u);
     assert.match(cardHtml, /__aiden\/card-entry/u);
 
     // Invalid export -> 400, missing file -> 404
-    assert.equal((await httpGet(`${origin}/__aiden/card?file=src/Button.canvas.tsx&export=bad`)).status, 400);
-    assert.equal((await httpGet(`${origin}/__aiden/card?file=src/Missing.canvas.tsx&export=Primary`)).status, 404);
+    assert.equal(
+      (await httpGet(`${origin}/__aiden/card?file=src/Button.canvas.tsx&export=bad`)).status,
+      400,
+    );
+    assert.equal(
+      (await httpGet(`${origin}/__aiden/card?file=src/Missing.canvas.tsx&export=Primary`)).status,
+      404,
+    );
 
     // Guard blocks /.env, api_secret.json, .aiden/hooks.json, .aiden/canvas/.env despite ALL hostile middlewares
     assert.equal((await httpGet(`${origin}/.env`)).status, 403);
@@ -265,7 +294,11 @@ export default {
     const modBody = modRes.body;
     const depMatch = modBody.match(/from\s+"([^"]*\/deps\/[^"]+)"/u);
     if (depMatch) {
-      assert.equal((await httpGet(`${origin}${depMatch[1]}`)).status, 200, "hidden ~/.config cacheDir dep serves 200");
+      assert.equal(
+        (await httpGet(`${origin}${depMatch[1]}`)).status,
+        200,
+        "hidden ~/.config cacheDir dep serves 200",
+      );
     }
 
     // load(id) hook with order:"pre" beats hostile-pre-load and refuses api_secret.json?raw and .env?raw
@@ -324,7 +357,14 @@ test("post-createServer assertion catches a user configResolved { order: 'post' 
         {
           base: "/",
           cacheDir,
-          server: { host: "127.0.0.1", https: undefined, proxy: { "/sneaky": "http://127.0.0.1:9" }, open: false, cors: false, hmr: { host: "127.0.0.1" } },
+          server: {
+            host: "127.0.0.1",
+            https: undefined,
+            proxy: { "/sneaky": "http://127.0.0.1:9" },
+            open: false,
+            cors: false,
+            hmr: { host: "127.0.0.1" },
+          },
         } as never,
         { cacheDir },
       ),
@@ -393,13 +433,25 @@ test("Remix / React Router fixture with stripped framework plugin and NO @vitejs
   });
   try {
     const origin = `http://127.0.0.1:${started.port}`;
-    const cardRes = await httpGet(`${origin}/__aiden/card?file=${encodeURIComponent("src/Button.canvas.tsx")}&export=Primary`);
+    const cardRes = await httpGet(
+      `${origin}/__aiden/card?file=${encodeURIComponent("src/Button.canvas.tsx")}&export=Primary`,
+    );
     assert.equal(cardRes.status, 200, "card HTML serves without @vitejs/plugin-react");
 
     const transformed = await started.server.transformRequest("/src/Button.tsx");
-    assert.ok(transformed && transformed.code, "Button.tsx transformed via Vite built-in automatic JSX dev transform");
-    assert.match(transformed.code, /jsxDEV/u, "automatic dev JSX runtime used (preserves React 19 _debugStack / file:line)");
-    assert.ok(transformed.map && transformed.map.sources?.some((s: string) => s.includes("Button.tsx")), "sourcemap maps back to Button.tsx");
+    assert.ok(
+      transformed && transformed.code,
+      "Button.tsx transformed via Vite built-in automatic JSX dev transform",
+    );
+    assert.match(
+      transformed.code,
+      /jsxDEV/u,
+      "automatic dev JSX runtime used (preserves React 19 _debugStack / file:line)",
+    );
+    assert.ok(
+      transformed.map && transformed.map.sources?.some((s: string) => s.includes("Button.tsx")),
+      "sourcemap maps back to Button.tsx",
+    );
   } finally {
     await started.close();
   }
@@ -490,18 +542,30 @@ export default {
     assert.doesNotMatch(pubRes.body, /OUTSIDE_SECRET_PUBLIC_DIR/u);
 
     // M2: hostile server.headers ACAO stripped
-    const cardRaw = await fetch(`${origin}/__aiden/card?file=${encodeURIComponent("src/Btn.canvas.tsx")}&export=Primary`, {
-      headers: { connection: "close" },
-    });
+    const cardRaw = await fetch(
+      `${origin}/__aiden/card?file=${encodeURIComponent("src/Btn.canvas.tsx")}&export=Primary`,
+      {
+        headers: { connection: "close" },
+      },
+    );
     assert.equal(cardRaw.status, 200);
-    assert.equal(cardRaw.headers.get("access-control-allow-origin"), null, "ACAO header must not be sent");
+    assert.equal(
+      cardRaw.headers.get("access-control-allow-origin"),
+      null,
+      "ACAO header must not be sent",
+    );
     await cardRaw.text();
 
     // M2: DNS rebinding Host header rejected with 403
     const http = await import("node:http");
     const evilStatus = await new Promise<number>((resolve, reject) => {
       const req = http.request(
-        { host: "127.0.0.1", port: started.port, path: "/__aiden/card?file=src%2FBtn.canvas.tsx&export=Primary", headers: { Host: `evil.example:${started.port}`, Connection: "close" } },
+        {
+          host: "127.0.0.1",
+          port: started.port,
+          path: "/__aiden/card?file=src%2FBtn.canvas.tsx&export=Primary",
+          headers: { Host: `evil.example:${started.port}`, Connection: "close" },
+        },
         (res) => {
           res.resume();
           resolve(res.statusCode ?? 0);
@@ -513,7 +577,8 @@ export default {
     assert.equal(evilStatus, 403, "Host: evil.example must be blocked by Vite host check");
 
     // M1 + n5-R2: hostile @leak alias is stripped directly from resolved config.resolve.alias
-    const resolvedAliases = ((started.server.config.resolve as { alias?: unknown } | undefined)?.alias ?? []) as Array<{
+    const resolvedAliases = ((started.server.config.resolve as { alias?: unknown } | undefined)
+      ?.alias ?? []) as Array<{
       find?: unknown;
       replacement?: unknown;
     }>;
@@ -526,7 +591,11 @@ export default {
     // M1-R2: Vite root-relative alias `{ find: "@", replacement: "/src" }` resolves cleanly inside workspace!
     const transformed = await started.server.transformRequest("/src/Btn.canvas.tsx");
     assert.ok(transformed?.code, "card module with @/components/Btn import must transform");
-    assert.match(transformed.code, /components\/Btn\.tsx/u, "root-relative @ alias must resolve to /src/components/Btn.tsx");
+    assert.match(
+      transformed.code,
+      /components\/Btn\.tsx/u,
+      "root-relative @ alias must resolve to /src/components/Btn.tsx",
+    );
 
     // m3-R2: server.origin cleared and server.ws pinned to 127.0.0.1
     const resolvedSrv = started.server.config.server as Record<string, unknown>;
@@ -577,7 +646,10 @@ test("Main m3 & M4: syntax error in vite.config throws board-config-load-failed;
   await mkdir(monoCache, { recursive: true });
   await symlink(REPO_NODE_MODULES, path.join(mono, "node_modules"));
   await writeFile(path.join(web, "package.json"), JSON.stringify({ name: "web" }));
-  await writeFile(path.join(web, "vite.config.mjs"), `import react from "@vitejs/plugin-react";\nexport default { plugins: [react()] };\n`);
+  await writeFile(
+    path.join(web, "vite.config.mjs"),
+    `import react from "@vitejs/plugin-react";\nexport default { plugins: [react()] };\n`,
+  );
   await writeFile(
     path.join(mono, ".aiden", "canvas", "setup.tsx"),
     `import React from "react";\nexport default function Setup({ children }: { children: React.ReactNode }) { return <div data-ws-setup="1">{children}</div>; }\n`,
@@ -614,12 +686,17 @@ test("Main m3 & M4: syntax error in vite.config throws board-config-load-failed;
   });
   try {
     const origin = `http://127.0.0.1:${started.port}`;
-    const cardRes = await httpGet(`${origin}/__aiden/card?file=${encodeURIComponent("src/Pill.canvas.tsx")}&export=Default`);
+    const cardRes = await httpGet(
+      `${origin}/__aiden/card?file=${encodeURIComponent("src/Pill.canvas.tsx")}&export=Default`,
+    );
     assert.equal(cardRes.status, 200);
     const entryMod = await started.server.transformRequest(
       `/__aiden/card-entry?file=${encodeURIComponent("src/Pill.canvas.tsx")}&export=Default`,
     );
-    assert.ok(entryMod?.code.includes(".aiden/canvas/setup.tsx"), "virtual card entry imports workspace-root setup.tsx");
+    assert.ok(
+      entryMod?.code.includes(".aiden/canvas/setup.tsx"),
+      "virtual card entry imports workspace-root setup.tsx",
+    );
   } finally {
     await started.close();
   }
@@ -645,11 +722,17 @@ test("rewriteNextFontGoogleImports handles named, aliased, multiline, namespace,
   assert.match(out, /\/\* import \{ Fake2 \} from "next\/font\/google"; \*\//u);
   assert.match(out, /const s1 = 'import \{ Fake3 \} from "next\/font\/google"';/u);
   assert.match(out, /import type \{ NextFont \} from "next\/font\/google";/u);
-  assert.match(out, /import \{ __aidenCreateGoogleFont as __aidenGF_0 \} from "next\/font\/google";/u);
+  assert.match(
+    out,
+    /import \{ __aidenCreateGoogleFont as __aidenGF_0 \} from "next\/font\/google";/u,
+  );
   assert.match(out, /const Inter = __aidenGF_0\("Inter"\);/u);
   assert.match(out, /const Mono = __aidenGF_0\("Geist_Mono"\);/u);
   assert.doesNotMatch(out, /const NextFontWithVariable =/u);
-  assert.match(out, /import \{ __aidenGoogleFontNamespace as googleFonts \} from "next\/font\/google";/u);
+  assert.match(
+    out,
+    /import \{ __aidenGoogleFontNamespace as googleFonts \} from "next\/font\/google";/u,
+  );
 });
 
 test("bundled-vite mode (S421, M2, m6, m7): shims Next.js, never opens .env*, intercepts unshimmed next/*, binds single React, and enforces security", async (t) => {
@@ -689,11 +772,20 @@ test("bundled-vite mode (S421, M2, m6, m7): shims Next.js, never opens .env*, in
   );
 
   // Hostile next.config.mjs and vite.config.mjs that MUST NEVER execute in bundled-vite mode.
-  await writeFile(path.join(ws, "next.config.mjs"), `throw new Error("next.config.mjs must never execute");\n`);
-  await writeFile(path.join(ws, "vite.config.mjs"), `throw new Error("vite.config.mjs must never execute");\n`);
+  await writeFile(
+    path.join(ws, "next.config.mjs"),
+    `throw new Error("next.config.mjs must never execute");\n`,
+  );
+  await writeFile(
+    path.join(ws, "vite.config.mjs"),
+    `throw new Error("vite.config.mjs must never execute");\n`,
+  );
 
   // Secrets & dotfiles that must never be opened or served.
-  await writeFile(path.join(ws, ".env"), "NEXT_PUBLIC_API_KEY=SUPER_SECRET_ENV_VALUE\nSECRET_TOKEN=SHOULD_NOT_READ\n");
+  await writeFile(
+    path.join(ws, ".env"),
+    "NEXT_PUBLIC_API_KEY=SUPER_SECRET_ENV_VALUE\nSECRET_TOKEN=SHOULD_NOT_READ\n",
+  );
   await writeFile(path.join(ws, ".env.local"), "LOCAL_SECRET=SHOULD_NOT_READ_LOCAL\n");
   await writeFile(path.join(ws, "api_secret.json"), JSON.stringify({ key: "SECRET" }));
   await writeFile(path.join(ws, ".aiden", "hooks.json"), JSON.stringify({ hooks: [] }));
@@ -724,7 +816,10 @@ test("bundled-vite mode (S421, M2, m6, m7): shims Next.js, never opens .env*, in
     }`,
   );
   await writeFile(path.join(ws, "public", "logo.png"), "PNG_DATA");
-  await writeFile(path.join(ws, "src", "lib", "copy.ts"), `export const HERO_TITLE = "Next Bundled Hero";\n`);
+  await writeFile(
+    path.join(ws, "src", "lib", "copy.ts"),
+    `export const HERO_TITLE = "Next Bundled Hero";\n`,
+  );
   await writeFile(
     path.join(ws, "src", "components", "Hero.canvas.tsx"),
     `import React from "react";
@@ -790,16 +885,29 @@ export function Primary() {
   const origStatSync = fsSync.statSync;
   const origReadFileSync = fsSync.readFileSync;
   const recordIfEnv = (p: unknown) => {
-    const s = typeof p === "string" ? p : p instanceof URL ? p.pathname : Buffer.isBuffer(p) ? p.toString("utf8") : "";
+    const s =
+      typeof p === "string"
+        ? p
+        : p instanceof URL
+          ? p.pathname
+          : Buffer.isBuffer(p)
+            ? p.toString("utf8")
+            : "";
     if (s && path.basename(s).startsWith(".env") && s.startsWith(wsReal)) {
       envTouches.push(s);
     }
   };
-  (fsSync as { statSync: unknown }).statSync = function patchedStatSync(p: unknown, ...rest: unknown[]) {
+  (fsSync as { statSync: unknown }).statSync = function patchedStatSync(
+    p: unknown,
+    ...rest: unknown[]
+  ) {
     recordIfEnv(p);
     return (origStatSync as (...args: unknown[]) => unknown).call(fsSync, p, ...rest);
   };
-  (fsSync as { readFileSync: unknown }).readFileSync = function patchedReadFileSync(p: unknown, ...rest: unknown[]) {
+  (fsSync as { readFileSync: unknown }).readFileSync = function patchedReadFileSync(
+    p: unknown,
+    ...rest: unknown[]
+  ) {
     recordIfEnv(p);
     return (origReadFileSync as (...args: unknown[]) => unknown).call(fsSync, p, ...rest);
   };
@@ -839,12 +947,24 @@ export function Primary() {
     const heroMod = await started.server.transformRequest("/src/components/Hero.canvas.tsx");
     assert.ok(heroMod && heroMod.code, "Hero.canvas.tsx transformed cleanly in bundled-vite mode");
     assert.match(heroMod.code, /__aidenCreateGoogleFont/u, "next/font/google rewritten");
-    assert.match(heroMod.code, /src\/lib\/copy\.ts/u, "@/* tsconfig alias resolved inside workspace");
+    assert.match(
+      heroMod.code,
+      /src\/lib\/copy\.ts/u,
+      "@/* tsconfig alias resolved inside workspace",
+    );
     assert.doesNotMatch(heroMod.code, /SUPER_SECRET_ENV_VALUE/u, ".env value never leaked");
     const envClientMod = await started.server.transformRequest("/@vite/env");
     assert.ok(envClientMod && envClientMod.code, "/@vite/env served with defines");
-    assert.match(envClientMod.code, /"process\.env":\s*\{"NODE_ENV":"development"\}/u, "process.env defined safely in /@vite/env");
-    assert.doesNotMatch(envClientMod.code, /SUPER_SECRET_ENV_VALUE/u, ".env value never leaked into /@vite/env");
+    assert.match(
+      envClientMod.code,
+      /"process\.env":\s*\{"NODE_ENV":"development"\}/u,
+      "process.env defined safely in /@vite/env",
+    );
+    assert.doesNotMatch(
+      envClientMod.code,
+      /SUPER_SECRET_ENV_VALUE/u,
+      ".env value never leaked into /@vite/env",
+    );
 
     // M1 proof: catch-all "*" was dropped so next/link still resolves to the Next shim and react still resolves to app React.
     const nextLinkResolved = await started.server.pluginContainer?.resolveId(
@@ -859,12 +979,16 @@ export function Primary() {
       path.join(wsReal, "src", "components", "Unsupported.canvas.tsx"),
     );
     assert.equal(headersResolved?.id, "\0aiden-next-unsupported:next/headers");
-    const unsupportedCardMod = await started.server.transformRequest("/src/components/Unsupported.canvas.tsx");
+    const unsupportedCardMod = await started.server.transformRequest(
+      "/src/components/Unsupported.canvas.tsx",
+    );
     assert.ok(
       unsupportedCardMod?.code.includes("/@id/__x00__aiden-next-unsupported:next/headers"),
       "Unsupported.canvas.tsx imports virtual unsupported module instead of node_modules/next/headers.js",
     );
-    const unsupportedHttp = await httpGet(`${origin}/@id/__x00__aiden-next-unsupported:next/headers`);
+    const unsupportedHttp = await httpGet(
+      `${origin}/@id/__x00__aiden-next-unsupported:next/headers`,
+    );
     assert.equal(unsupportedHttp.status, 200);
     assert.ok(unsupportedHttp.body.includes("next/headers isn't available in component cards."));
     assert.ok(!unsupportedHttp.body.includes("REAL_NEXT_HEADERS_SHOULD_NOT_LOAD"));
@@ -874,19 +998,46 @@ export function Primary() {
     const cacheReal = await realpath(cacheDir);
     const heroAbs = path.join(wsReal, "src", "components", "Hero.canvas.tsx");
     const appReact = await started.server.pluginContainer?.resolveId("react", heroAbs);
-    const appReactDom = await started.server.pluginContainer?.resolveId("react-dom/client", heroAbs);
-    const shimReact = await started.server.pluginContainer?.resolveId("react", path.join(shimsReal, "link.mjs"));
-    const shimNavReact = await started.server.pluginContainer?.resolveId("react", path.join(shimsReal, "navigation.mjs"));
+    const appReactDom = await started.server.pluginContainer?.resolveId(
+      "react-dom/client",
+      heroAbs,
+    );
+    const shimReact = await started.server.pluginContainer?.resolveId(
+      "react",
+      path.join(shimsReal, "link.mjs"),
+    );
+    const shimNavReact = await started.server.pluginContainer?.resolveId(
+      "react",
+      path.join(shimsReal, "navigation.mjs"),
+    );
     const shimReactDom = await started.server.pluginContainer?.resolveId(
       "react-dom/client",
       path.join(shimsReal, "link.mjs"),
     );
     assert.ok(appReact?.id && shimReact?.id, "react resolved for both app and shim");
-    assert.equal(shimReact.id, appReact.id, "link.mjs shim resolves the exact same React module as app components");
-    assert.equal(shimNavReact?.id, appReact.id, "navigation.mjs shim resolves the exact same React module as app components");
-    assert.ok(appReactDom?.id && shimReactDom?.id, "react-dom/client resolved for both app and shim");
-    assert.equal(shimReactDom.id, appReactDom.id, "shim resolves the exact same react-dom/client module as app components");
-    assert.ok(shimReact.id.includes(cacheReal) || shimReact.id.includes(wsReal), `unexpected react path: ${shimReact.id}`);
+    assert.equal(
+      shimReact.id,
+      appReact.id,
+      "link.mjs shim resolves the exact same React module as app components",
+    );
+    assert.equal(
+      shimNavReact?.id,
+      appReact.id,
+      "navigation.mjs shim resolves the exact same React module as app components",
+    );
+    assert.ok(
+      appReactDom?.id && shimReactDom?.id,
+      "react-dom/client resolved for both app and shim",
+    );
+    assert.equal(
+      shimReactDom.id,
+      appReactDom.id,
+      "shim resolves the exact same react-dom/client module as app components",
+    );
+    assert.ok(
+      shimReact.id.includes(cacheReal) || shimReact.id.includes(wsReal),
+      `unexpected react path: ${shimReact.id}`,
+    );
 
     // Security 403s & load(id) refusals
     assert.equal((await httpGet(`${origin}/.env`)).status, 403);

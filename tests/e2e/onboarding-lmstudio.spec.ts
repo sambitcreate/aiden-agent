@@ -15,7 +15,9 @@ import {
 
 const DEFAULT_LM_STUDIO_BASE_URL = "http://127.0.0.1:1234/v1";
 
-test("Capability Studio explains Calendar watches on supported desktop hosts", async ({ aiden }) => {
+test("Capability Studio explains Calendar watches on supported desktop hosts", async ({
+  aiden,
+}) => {
   const { page } = aiden;
   const studio = await openCapabilityStudio(page);
   const tile = studio.getByRole("article", {
@@ -34,7 +36,10 @@ test("Capability Studio explains Calendar watches on supported desktop hosts", a
   await page.mouse.move(1, 1);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await tile.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: test.info().outputPath("calendar-watch-tour.png"), fullPage: true });
+  await page.screenshot({
+    path: test.info().outputPath("calendar-watch-tour.png"),
+    fullPage: true,
+  });
 });
 
 function record(value: unknown, label: string): Record<string, unknown> {
@@ -74,7 +79,9 @@ async function persistedProviderState(aiden: AidenE2e) {
 test.describe("fresh portable config", () => {
   test.use({ portableConfigSeed: "empty" });
 
-  test("onboarding expands inline API-key setup for Google without opening a secondary modal", async ({ aiden }) => {
+  test("onboarding expands inline API-key setup for Google without opening a secondary modal", async ({
+    aiden,
+  }) => {
     const onboarding = aiden.page.locator('section[aria-label="Set up Aiden"]');
     await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
     await onboarding.getByRole("button", { name: /^Continue/u }).click();
@@ -135,7 +142,10 @@ test.describe("fresh portable config", () => {
     await expect(page.locator('section[aria-label="Set up Aiden"]')).toHaveCount(0);
     await expect(
       page.getByRole("button", {
-        name: new RegExp(`^Selected model: ${E2E_MODEL_DISPLAY_NAME}(, .+ on the Agent Slider)?\\. Choose a model\\.$`, "u"),
+        name: new RegExp(
+          `^Selected model: ${E2E_MODEL_DISPLAY_NAME}(, .+ on the Agent Slider)?\\. Choose a model\\.$`,
+          "u",
+        ),
       }),
     ).toBeVisible();
     const afterRelaunch = await persistedProviderState(aiden);
@@ -200,7 +210,10 @@ test("onboarding preserves an existing keyless LM Studio profile across a full r
   await expect(page.locator('section[aria-label="Set up Aiden"]')).toHaveCount(0);
   await expect(
     page.getByRole("button", {
-      name: new RegExp(`^Selected model: ${E2E_MODEL_DISPLAY_NAME}(, .+ on the Agent Slider)?\\. Choose a model\\.$`, "u"),
+      name: new RegExp(
+        `^Selected model: ${E2E_MODEL_DISPLAY_NAME}(, .+ on the Agent Slider)?\\. Choose a model\\.$`,
+        "u",
+      ),
     }),
   ).toBeVisible();
   await expect

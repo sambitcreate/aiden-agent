@@ -2,7 +2,9 @@ import { expect, finishLmStudioOnboarding, test } from "./fixtures";
 
 test.use({ workspaceSeed: true });
 
-test("a helper row in the chat card opens that helper's chat in the side panel", async ({ aiden }) => {
+test("a helper row in the chat card opens that helper's chat in the side panel", async ({
+  aiden,
+}) => {
   const { page, lmStudio } = aiden;
   await finishLmStudioOnboarding(page);
   const composer = page.locator("textarea").first();
@@ -27,7 +29,9 @@ test("a helper row in the chat card opens that helper's chat in the side panel",
   await page.getByRole("button", { name: "Send message" }).click();
   child.push("Reading the notes folder now.");
 
-  const row = page.locator("[data-subagent-group]").getByRole("button", { name: /^Open Read the notes\./u });
+  const row = page
+    .locator("[data-subagent-group]")
+    .getByRole("button", { name: /^Open Read the notes\./u });
   await expect(row).toBeVisible();
   await row.click();
 
@@ -43,7 +47,9 @@ test("a helper row in the chat card opens that helper's chat in the side panel",
 
   // Expand fills the main pane and hides the composer; Esc returns to the main chat.
   await helperChat.getByRole("button", { name: "Expand" }).click();
-  const expanded = page.locator('[data-subagent-helper-chat][data-subagent-helper-expanded="true"]');
+  const expanded = page.locator(
+    '[data-subagent-helper-chat][data-subagent-helper-expanded="true"]',
+  );
   await expect(expanded).toBeVisible();
   await expect(page.getByRole("button", { name: "Send message" })).toHaveCount(0);
   // While the main pane shows the helper, the side panel says where it went,
@@ -89,9 +95,14 @@ test("a helper row in the chat card opens that helper's chat in the side panel",
   const nextChild = lmStudio.enqueueStreamedReply!(nextTask);
   const followUp = lmStudio.enqueueToolScenario!({
     prompt: question,
-    calls: [{ name: "subagent", arguments: {
-      tasks: [{ role: "scout", label: "Read the notes", task: nextTask, previousRunId: runId }],
-    } }],
+    calls: [
+      {
+        name: "subagent",
+        arguments: {
+          tasks: [{ role: "scout", label: "Read the notes", task: nextTask, previousRunId: runId }],
+        },
+      },
+    ],
     finalText: "The same scout answered the follow-up.",
   });
   await composer.fill(question);
@@ -101,14 +112,24 @@ test("a helper row in the chat card opens that helper's chat in the side panel",
   await expect(page.getByText("The same scout answered the follow-up.")).toBeVisible();
   expect(followUp.results).toHaveLength(1);
   expect(JSON.stringify(followUp.results)).toContain("I inspected the earlier notes.");
-  expect(lmStudio.requests.some(({ body }) => {
-    const messages = (body as { messages?: Array<{ role: string; content: unknown }> } | null)?.messages;
-    return messages?.some((m) => m.role === "user" && JSON.stringify(m.content).includes(nextTask)) &&
-      messages.some((m) => m.role === "assistant" && JSON.stringify(m.content).includes("The notes are fine."));
-  })).toBe(true);
+  expect(
+    lmStudio.requests.some(({ body }) => {
+      const messages = (body as { messages?: Array<{ role: string; content: unknown }> } | null)
+        ?.messages;
+      return (
+        messages?.some((m) => m.role === "user" && JSON.stringify(m.content).includes(nextTask)) &&
+        messages.some(
+          (m) =>
+            m.role === "assistant" && JSON.stringify(m.content).includes("The notes are fine."),
+        )
+      );
+    }),
+  ).toBe(true);
 });
 
-test("the parent answers a steer while a scout works, then receives the scout's actual report", async ({ aiden }) => {
+test("the parent answers a steer while a scout works, then receives the scout's actual report", async ({
+  aiden,
+}) => {
   const { page, lmStudio } = aiden;
   await finishLmStudioOnboarding(page);
   const composer = page.locator("textarea").first();
@@ -121,10 +142,19 @@ test("the parent answers a steer while a scout works, then receives the scout's 
   lmStudio.enqueueToolScenario!({
     // Steering the parent while its scouts work needs a turn that waits on
     // them; workspace chats run new helpers in the background by default.
-    prompt, calls: [{ name: "subagent", arguments: { execution: "foreground", tasks: [
-      { role: "scout", label: "Notes index", task: fastTask },
-      { role: "scout", label: "Build notes", task },
-    ] } }],
+    prompt,
+    calls: [
+      {
+        name: "subagent",
+        arguments: {
+          execution: "foreground",
+          tasks: [
+            { role: "scout", label: "Notes index", task: fastTask },
+            { role: "scout", label: "Build notes", task },
+          ],
+        },
+      },
+    ],
     finalText: "The original turn settled.",
   });
   const status = lmStudio.enqueueStreamedReply!(steer);
@@ -134,9 +164,19 @@ test("the parent answers a steer while a scout works, then receives the scout's 
   await composer.press("Enter");
   fastScout.push("The notes index lists three appendices.");
   fastScout.finish();
-  await expect.poll(() => lmStudio.requests.some(({ body }) => JSON.stringify(body).includes(task) &&
-    JSON.stringify(body).includes("read_file") && !JSON.stringify(body).includes(prompt))).toBe(true);
-  const indexCard = page.locator("[data-subagent-group] li").filter({ has: page.getByRole("button", { name: /^Open Notes index\./u }) });
+  await expect
+    .poll(() =>
+      lmStudio.requests.some(
+        ({ body }) =>
+          JSON.stringify(body).includes(task) &&
+          JSON.stringify(body).includes("read_file") &&
+          !JSON.stringify(body).includes(prompt),
+      ),
+    )
+    .toBe(true);
+  const indexCard = page
+    .locator("[data-subagent-group] li")
+    .filter({ has: page.getByRole("button", { name: /^Open Notes index\./u }) });
   await indexCard.locator("summary").click();
   await expect(indexCard).toContainText("The notes index lists three appendices.");
   await expect(page.getByRole("button", { name: /^Open Build notes\./u })).toBeVisible();
@@ -152,8 +192,10 @@ test("the parent answers a steer while a scout works, then receives the scout's 
   child.finish();
   await expect(page.getByText(finalText)).toBeVisible();
   const guidedToolOutputs = lmStudio.requests.flatMap(({ body }) => {
-    const messages = (body as { messages?: Array<{ role: string; content: unknown }> } | null)?.messages ?? [];
-    if (!messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes(steer))) return [];
+    const messages =
+      (body as { messages?: Array<{ role: string; content: unknown }> } | null)?.messages ?? [];
+    if (!messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes(steer)))
+      return [];
     return messages.filter((m) => m.role === "tool").map((m) => m.content);
   });
   expect(JSON.stringify(guidedToolOutputs)).toContain(finding);

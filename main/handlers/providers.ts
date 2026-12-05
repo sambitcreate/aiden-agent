@@ -6,7 +6,11 @@ import { parseCompactionModelOverrides } from "../../renderer/shared/compaction.
 
 import { handleIpc, ipcMain, logger } from "../platform.js";
 import { hostPlatformCapabilities } from "../services/host-platform-capabilities.js";
-import { activeLinuxDictationHoldShortcut, bindLinuxDictationHoldShortcut, disableLinuxDictationHoldShortcut } from "../services/shortcut.js";
+import {
+  activeLinuxDictationHoldShortcut,
+  bindLinuxDictationHoldShortcut,
+  disableLinuxDictationHoldShortcut,
+} from "../services/shortcut.js";
 import { DictationHoldSettingsTransaction } from "../services/dictation-hold-settings.js";
 import { configStore } from "../services/config-store.js";
 import { canUseStoredProviderKey } from "../services/provider-key-policy.js";
@@ -23,7 +27,10 @@ import { providerRegistry } from "../services/provider-registry.js";
 import { projectPiCatalogRefreshErrors } from "../services/pi-catalog-refresh.js";
 import { isCustomProviderId } from "../services/custom-provider-id.js";
 import { GOOGLE_PROVIDER_ID, parseGoogleThinkingSelection } from "../services/google-provider.js";
-import { ANTHROPIC_PROVIDER_ID, parseAnthropicThinkingSelection } from "../services/anthropic-provider.js";
+import {
+  ANTHROPIC_PROVIDER_ID,
+  parseAnthropicThinkingSelection,
+} from "../services/anthropic-provider.js";
 import {
   assertMutableProviderId,
   forwardCodexProviderStatusChanges,
@@ -43,7 +50,10 @@ import {
 } from "../services/provider-credential-rotation-core.js";
 import { listConfiguredProviders } from "../services/provider-list-main.js";
 import { revealFutureProviderModelsOnce } from "../services/model-visibility-migration.js";
-import { mcpProviderKeySharingIds, setMcpProviderKeySharing } from "../services/mcp-provider-auth.js";
+import {
+  mcpProviderKeySharingIds,
+  setMcpProviderKeySharing,
+} from "../services/mcp-provider-auth.js";
 import { registerProviderKeySharingHandler } from "./mcp-provider-auth.js";
 import { invalidateBotRuntimeInventoryAuthority } from "../services/bot-runtime-inventory-lease.js";
 import { modelsDevCacheRuntime, modelsDevCacheStatus } from "../services/models-dev-cache.js";
@@ -70,8 +80,9 @@ import { reportApprovalModeChanged } from "../services/approval-gate/approval-an
 import { spending } from "../services/spending-main.js";
 import { usageLimits } from "../services/usage-limit-main.js";
 
-
-const parseProvider = createProviderPayloadParser({ persistableArtwork: persistableProviderArtwork });
+const parseProvider = createProviderPayloadParser({
+  persistableArtwork: persistableProviderArtwork,
+});
 
 async function connectionKey(
   provider: StoredProvider,
@@ -293,10 +304,8 @@ export function registerProviderHandlers(): void {
     "settings:setGoogleThinking",
     async (_event, modelIdValue: unknown, levelValue: unknown) => {
       await providerRegistry.ensureBuiltinCatalogs();
-      const selection = parseGoogleThinkingSelection(
-        modelIdValue,
-        levelValue,
-        (modelId) => providerRegistry.getBuiltinModel(GOOGLE_PROVIDER_ID, modelId),
+      const selection = parseGoogleThinkingSelection(modelIdValue, levelValue, (modelId) =>
+        providerRegistry.getBuiltinModel(GOOGLE_PROVIDER_ID, modelId),
       );
       return configStore.setGoogleThinkingLevel(selection.modelId, selection.level);
     },
@@ -311,8 +320,10 @@ export function registerProviderHandlers(): void {
   ipcMain.handle(
     "settings:setCompactionModelBudget",
     async (_event, modelKeyValue: unknown, budgetValue: unknown) => {
-      if (typeof modelKeyValue !== "string") throw new Error("Choose an exact provider/model for the compaction budget.");
-      if (budgetValue === null || budgetValue === undefined) return configStore.setCompactionModelBudget(modelKeyValue, undefined);
+      if (typeof modelKeyValue !== "string")
+        throw new Error("Choose an exact provider/model for the compaction budget.");
+      if (budgetValue === null || budgetValue === undefined)
+        return configStore.setCompactionModelBudget(modelKeyValue, undefined);
       const parsed = parseCompactionModelOverrides({ [modelKeyValue]: budgetValue });
       return configStore.setCompactionModelBudget(modelKeyValue, parsed[modelKeyValue]);
     },
@@ -321,10 +332,8 @@ export function registerProviderHandlers(): void {
     "settings:setAnthropicThinking",
     async (_event, modelIdValue: unknown, levelValue: unknown) => {
       await providerRegistry.ensureBuiltinCatalogs();
-      const selection = parseAnthropicThinkingSelection(
-        modelIdValue,
-        levelValue,
-        (modelId) => providerRegistry.getBuiltinModel(ANTHROPIC_PROVIDER_ID, modelId),
+      const selection = parseAnthropicThinkingSelection(modelIdValue, levelValue, (modelId) =>
+        providerRegistry.getBuiltinModel(ANTHROPIC_PROVIDER_ID, modelId),
       );
       return configStore.setAnthropicThinkingLevel(selection.modelId, selection.level);
     },
@@ -340,7 +349,8 @@ export function registerProviderHandlers(): void {
       await providerRegistry.ensureBuiltinCatalogs();
       const builtin = providerRegistry.builtinProvider(providerId);
       const custom = builtin ? undefined : await configStore.getProvider(providerId);
-      const levels = builtin?.modelMetadata?.[modelId]?.thinkingLevels ??
+      const levels =
+        builtin?.modelMetadata?.[modelId]?.thinkingLevels ??
         (custom?.kind === "openai" && custom.models.includes(modelId)
           ? customModelThinkingLevels(custom.modelMetadata?.[modelId]?.overrides)
           : undefined);
@@ -415,7 +425,9 @@ export function registerProviderHandlers(): void {
   );
   ipcMain.handle("settings:set", async (_event, patch: unknown) => {
     const { settings: next, approvalModeChanged } = parseSettingsPatch(patch, process.platform);
-    const approvalModeBefore = approvalModeChanged ? (await configStore.getSettings()).approvalMode : undefined;
+    const approvalModeBefore = approvalModeChanged
+      ? (await configStore.getSettings()).approvalMode
+      : undefined;
     const pendingWorkspaceToken =
       next.lastWorkspaceId !== undefined
         ? pendingLastWorkspace.beginWrite(next.lastWorkspaceId)
@@ -425,9 +437,12 @@ export function registerProviderHandlers(): void {
     }
     let saved: import("../services/types.js").AppSettings;
     try {
-      saved = process.platform === "linux" && next.dictationHoldToTalk !== undefined
-        ? await linuxHoldSettings.apply(next.dictationHoldToTalk, (isCurrent) => configStore.setSettings(next, isCurrent))
-        : await configStore.setSettings(next);
+      saved =
+        process.platform === "linux" && next.dictationHoldToTalk !== undefined
+          ? await linuxHoldSettings.apply(next.dictationHoldToTalk, (isCurrent) =>
+              configStore.setSettings(next, isCurrent),
+            )
+          : await configStore.setSettings(next);
     } finally {
       if (pendingWorkspaceToken !== undefined) {
         pendingLastWorkspace.settleWrite(pendingWorkspaceToken);
@@ -435,16 +450,22 @@ export function registerProviderHandlers(): void {
     }
     await applySettingsEffects(saved, next);
     if (next.quickChatKeepOpenOnBlur !== undefined) syncQuickChatSettings(saved);
-    if ((next.botBubblesEnabled !== undefined || next.botBubblesFloatOverApps !== undefined) && hostPlatformCapabilities().bots) {
+    if (
+      (next.botBubblesEnabled !== undefined || next.botBubblesFloatOverApps !== undefined) &&
+      hostPlatformCapabilities().bots
+    ) {
       // Loaded on demand: the bubble service pulls in the Bot application service.
       void import("../services/bot-bubbles/bot-bubbles-main.js")
         .then(({ botBubbleService }) => botBubbleService().syncSettings(saved))
-        .catch((error: unknown) => logger.warn("bot-bubbles", "Could not apply the Bot bubble settings.", error));
+        .catch((error: unknown) =>
+          logger.warn("bot-bubbles", "Could not apply the Bot bubble settings.", error),
+        );
     }
     if (next.quickChatDefaultPersistence !== undefined) {
       ipcMain.broadcast("settings:controls-changed", {});
     }
-    if (approvalModeChanged) reportApprovalModeChanged("global", approvalModeBefore, saved.approvalMode);
+    if (approvalModeChanged)
+      reportApprovalModeChanged("global", approvalModeBefore, saved.approvalMode);
     if (next.spendingLimits !== undefined) spending.settingsChanged();
     if (next.usageLimitWaitHours !== undefined) void usageLimits.waitSettingChanged();
     return saved;

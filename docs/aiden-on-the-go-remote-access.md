@@ -180,7 +180,7 @@ A new Workspace chat in a Git repository shows a **New worktree** chip beside th
 
 ## Scheduled tasks on iPhone
 
-On iPhone, **Scheduled** mirrors Desktop's two-path creation workflow. The primary **Ask Aiden** path (available from the top *"Describe it in your own words"* card, the `+` menu, and empty-state starter suggestions) opens a new no-workspace ("Just chat") conversation prefilled with `"Let’s start a scheduled task"` and focuses the composer without auto-sending so you can describe or refine the task before sending. **Set up manually** (**Set up with controls**) opens the themed manual task form with friendly repeat presets (minutes, hourly, daily, weekdays, weekly, monthly, or custom cron), timezone, next-run preview, and a mandatory **Review task** confirmation before saving.
+On iPhone, **Scheduled** mirrors Desktop's two-path creation workflow. The primary **Ask Aiden** path (available from the top _"Describe it in your own words"_ card, the `+` menu, and empty-state starter suggestions) opens a new no-workspace ("Just chat") conversation prefilled with `"Let’s start a scheduled task"` and focuses the composer without auto-sending so you can describe or refine the task before sending. **Set up manually** (**Set up with controls**) opens the themed manual task form with friendly repeat presets (minutes, hourly, daily, weekdays, weekly, monthly, or custom cron), timezone, next-run preview, and a mandatory **Review task** confirmation before saving.
 
 ## Pictures in a reply
 

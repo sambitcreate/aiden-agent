@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -62,8 +70,14 @@ interface Call {
   stdinFile?: string;
 }
 
-function guest(calls: Call[], answer: (call: Call, index: number) => BotComputerGuestCommandResult = () => result(0)) {
-  return async (command: string, options: { stdin?: string; stdinFile?: string; timeoutMs: number }) => {
+function guest(
+  calls: Call[],
+  answer: (call: Call, index: number) => BotComputerGuestCommandResult = () => result(0),
+) {
+  return async (
+    command: string,
+    options: { stdin?: string; stdinFile?: string; timeoutMs: number },
+  ) => {
     const call = { command, stdin: options.stdin, stdinFile: options.stdinFile };
     calls.push(call);
     if (calls.length === 1) return result(0, "noise\naiden-guest-driver 1000 /home/aiden\n");
@@ -71,10 +85,14 @@ function guest(calls: Call[], answer: (call: Call, index: number) => BotComputer
   };
 }
 
-function context(calls: Call[], overrides: Partial<GuestDriverInstallContext> = {}): GuestDriverInstallContext {
+function context(
+  calls: Call[],
+  overrides: Partial<GuestDriverInstallContext> = {},
+): GuestDriverInstallContext {
   return {
     guestSsh: guest(calls),
-    driverPath: "/Applications/Aiden Agent.app/Contents/Resources/bot-computers/cua-driver-linux-arm64/cua-driver",
+    driverPath:
+      "/Applications/Aiden Agent.app/Contents/Resources/bot-computers/cua-driver-linux-arm64/cua-driver",
     pin: LINUX_GUEST_DRIVER_PIN,
     ...overrides,
   };
@@ -83,8 +101,11 @@ function context(calls: Call[], overrides: Partial<GuestDriverInstallContext> = 
 test("install locates /home, streams the vendored Linux arm64 binary, verifies via sha256sum, and installs a systemd user unit", async (t) => {
   const calls: Call[] = [];
   const steps: string[] = [];
-  const notice = "/Applications/Aiden Agent.app/Contents/Helpers/CuaDriver.app/Contents/Resources/LICENSE.cua-driver.md";
-  const location = await installGuestDriver(context(calls, { noticePath: notice }), { onStep: (step) => steps.push(step) });
+  const notice =
+    "/Applications/Aiden Agent.app/Contents/Helpers/CuaDriver.app/Contents/Resources/LICENSE.cua-driver.md";
+  const location = await installGuestDriver(context(calls, { noticePath: notice }), {
+    onStep: (step) => steps.push(step),
+  });
 
   assert.deepEqual(location, LOCATION);
   assert.deepEqual(steps, ["locate", "copy", "verify", "notice", "agent", "wait_for_socket"]);
@@ -106,17 +127,26 @@ test("install locates /home, streams the vendored Linux arm64 binary, verifies v
 });
 
 test("a failed guest check stops the install before notice or systemd unit, and cancellation stops before the next step", async () => {
-  const notice = "/Applications/Aiden Agent.app/Contents/Helpers/CuaDriver.app/Contents/Resources/LICENSE.cua-driver.md";
+  const notice =
+    "/Applications/Aiden Agent.app/Contents/Helpers/CuaDriver.app/Contents/Resources/LICENSE.cua-driver.md";
   const refused: Call[] = [];
   await assert.rejects(
     installGuestDriver(
-      context(refused, { noticePath: notice, guestSsh: guest(refused, (_call, index) => result(index === 2 ? 70 : 0)) }),
+      context(refused, {
+        noticePath: notice,
+        guestSsh: guest(refused, (_call, index) => result(index === 2 ? 70 : 0)),
+      }),
     ),
     (error: unknown) =>
-      error instanceof BotComputerError && error.code === "start_failed" && /didn't match Aiden's pinned release/u.test(error.message),
+      error instanceof BotComputerError &&
+      error.code === "start_failed" &&
+      /didn't match Aiden's pinned release/u.test(error.message),
   );
   assert.equal(refused.length, 3);
-  assert.equal(refused.some((call) => call.stdinFile === notice), false);
+  assert.equal(
+    refused.some((call) => call.stdinFile === notice),
+    false,
+  );
 
   const abort = new AbortController();
   const cancelled: Call[] = [];
@@ -155,7 +185,10 @@ test("guest location accepts plain homes under /home and rejects /Users, /root, 
 
 test("systemd user unit uses absolute paths, DISPLAY=:0, bus env, and keeps telemetry off", () => {
   const unit = guestDriverSystemdUnit(LOCATION);
-  assert.match(unit, /^ConditionPathExists=\/home\/aiden\/\.local\/share\/aiden\/cua-driver\.enabled$/mu);
+  assert.match(
+    unit,
+    /^ConditionPathExists=\/home\/aiden\/\.local\/share\/aiden\/cua-driver\.enabled$/mu,
+  );
   assert.match(unit, /^After=graphical-session\.target$/mu);
   assert.match(unit, /^WorkingDirectory=\/home\/aiden$/mu);
   assert.match(unit, /^Environment="HOME=\/home\/aiden"$/mu);
@@ -174,25 +207,29 @@ test("systemd user unit uses absolute paths, DISPLAY=:0, bus env, and keeps tele
   assert.match(guestDriverRestartScript(LOCATION), /systemctl --user restart cua-driver\.service/u);
 });
 
-test("verify script rejects mismatched SHA-256 and places matching binary without codesign", { skip: !hasSha256sum }, (t) => {
-  const home = tempHome(t);
-  writeFileSync(path.join(home, GUEST_DRIVER_STAGING), "wrong bytes");
-  const rejected = sh(guestDriverVerifyScript(LINUX_GUEST_DRIVER_PIN), home);
-  assert.equal(rejected.status, 70);
-  assert.equal(existsSync(path.join(home, GUEST_DRIVER_STAGING)), false);
-  assert.equal(existsSync(path.join(home, GUEST_DRIVER_BINARY)), false);
+test(
+  "verify script rejects mismatched SHA-256 and places matching binary without codesign",
+  { skip: !hasSha256sum },
+  (t) => {
+    const home = tempHome(t);
+    writeFileSync(path.join(home, GUEST_DRIVER_STAGING), "wrong bytes");
+    const rejected = sh(guestDriverVerifyScript(LINUX_GUEST_DRIVER_PIN), home);
+    assert.equal(rejected.status, 70);
+    assert.equal(existsSync(path.join(home, GUEST_DRIVER_STAGING)), false);
+    assert.equal(existsSync(path.join(home, GUEST_DRIVER_BINARY)), false);
 
-  const bytes = "#!/bin/sh\necho ok\n";
-  writeFileSync(path.join(home, GUEST_DRIVER_STAGING), bytes);
-  const matchingPin: GuestDriverPin = {
-    version: LINUX_GUEST_DRIVER_PIN.version,
-    binarySha256: createHash("sha256").update(bytes).digest("hex"),
-  };
-  const accepted = sh(guestDriverVerifyScript(matchingPin), home);
-  assert.equal(accepted.status, 0, accepted.stderr);
-  assert.equal(existsSync(path.join(home, GUEST_DRIVER_STAGING)), false);
-  assert.equal(readFileSync(path.join(home, GUEST_DRIVER_BINARY), "utf8"), bytes);
-});
+    const bytes = "#!/bin/sh\necho ok\n";
+    writeFileSync(path.join(home, GUEST_DRIVER_STAGING), bytes);
+    const matchingPin: GuestDriverPin = {
+      version: LINUX_GUEST_DRIVER_PIN.version,
+      binarySha256: createHash("sha256").update(bytes).digest("hex"),
+    };
+    const accepted = sh(guestDriverVerifyScript(matchingPin), home);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(existsSync(path.join(home, GUEST_DRIVER_STAGING)), false);
+    assert.equal(readFileSync(path.join(home, GUEST_DRIVER_BINARY), "utf8"), bytes);
+  },
+);
 
 test("bridge, wait, and suspend manage the enabled file, clean environment, and dead socket", async (t) => {
   const home = tempHome(t);
@@ -208,11 +245,22 @@ test("bridge, wait, and suspend manage the enabled file, clean environment, and 
   const waited = sh(guestDriverWaitScript(location, 1), home);
   assert.equal(waited.status, 0, waited.stderr);
 
-  const run = sh(guestDriverBridgeScript(location, 1), home, undefined, { AIDEN_SECRET: "provider-key" });
+  const run = sh(guestDriverBridgeScript(location, 1), home, undefined, {
+    AIDEN_SECRET: "provider-key",
+  });
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, new RegExp(`^ARGS mcp --embedded --socket ${socket.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "mu"));
+  assert.match(
+    run.stdout,
+    new RegExp(
+      `^ARGS mcp --embedded --socket ${socket.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`,
+      "mu",
+    ),
+  );
   assert.match(run.stdout, /^DISPLAY=:0$/mu);
-  assert.match(run.stdout, new RegExp(`^XAUTHORITY=${home.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/\\.Xauthority$`, "mu"));
+  assert.match(
+    run.stdout,
+    new RegExp(`^XAUTHORITY=${home.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/\\.Xauthority$`, "mu"),
+  );
   assert.match(run.stdout, /^CUA_DRIVER_RS_TELEMETRY_ENABLED=0$/mu);
   assert.doesNotMatch(run.stdout, /AIDEN_SECRET|provider-key/u);
   assert.equal(existsSync(path.join(home, GUEST_DRIVER_ENABLED_FILE)), true);

@@ -65,10 +65,7 @@ function mountStrip({
           botComputers: platform === "darwin" && botsCapability,
         }}
       >
-        <OnboardingGetStartedStrip
-          onOpenFolder={onOpenFolder}
-          onOpenBotChat={onOpenBotChat}
-        />
+        <OnboardingGetStartedStrip onOpenFolder={onOpenFolder} onOpenBotChat={onOpenBotChat} />
       </AppCapabilitiesProvider>
     </QueryClientProvider>,
   );
@@ -165,7 +162,11 @@ test("Try a Bot opens BotTemplatesDialog and creating or opening a template clos
   await waitFor(() => assert.deepEqual(openedBots, ["bot-meal"]));
   assert.equal(calls.filter((call) => call.channel === "bots:createFromPreset").length, 1);
   await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Meal Planner" }), null));
-  assert.notEqual(document.activeElement, trigger, "trigger returnFocus must not steal focus from the Bot composer");
+  assert.notEqual(
+    document.activeElement,
+    trigger,
+    "trigger returnFocus must not steal focus from the Bot composer",
+  );
 });
 
 test("BotTemplatesDialog opened from Try a Bot deduplicates rapid Create bot clicks and stays open on failure so the user can retry", async () => {
@@ -209,9 +210,7 @@ test("BotTemplatesDialog opened from Try a Bot deduplicates rapid Create bot cli
   fireEvent.click(within(detail).getByRole("button", { name: "Create bot" }));
   await waitFor(() => assert.deepEqual(openedBots, ["bot-meal"]));
   assert.equal(calls.filter((call) => call.channel === "bots:createFromPreset").length, 2);
-  await waitFor(() =>
-    assert.equal(screen.queryByRole("dialog", { name: "Meal Planner" }), null),
-  );
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Meal Planner" }), null));
 });
 
 test("dismissing Get started hides all mounted strips immediately and reopening onboarding from About restores them", async () => {
@@ -264,7 +263,9 @@ test("dismissing Get started hides all mounted strips immediately and reopening 
   act(() => {
     resetGetStartedDismissed();
   });
-  await waitFor(() => assert.equal(screen.getAllByRole("region", { name: "Get started" }).length, 2));
+  await waitFor(() =>
+    assert.equal(screen.getAllByRole("region", { name: "Get started" }).length, 2),
+  );
 });
 
 test("confirming Reset & restart in AboutSettings clears get started dismissal before restarting", async () => {

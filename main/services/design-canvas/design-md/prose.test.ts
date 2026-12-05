@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DESIGN_MD_PROSE_LIMITS, proseSections } from "./prose.js";
 
-const FRONT = "---\nname: Prose\ncolors:\n  primary: \"#000000\"\n---\n";
+const FRONT = '---\nname: Prose\ncolors:\n  primary: "#000000"\n---\n';
 
 test("Overview and Do's and Don'ts bodies become paragraphs and list items", () => {
   const prose = proseSections(
@@ -23,12 +23,16 @@ test("Overview and Do's and Don'ts bodies become paragraphs and list items", () 
 });
 
 test("Brand & Style is read as the Overview; Dos and Don'ts and Do's & Don'ts match too; only the first of each counts", () => {
-  const brand = proseSections(`## Brand & Style\n\nBold.\n\n## Overview\n\nIgnored, the second Overview.\n\n## Dos and Don'ts\n\n- First list.\n\n## Do's & Don'ts\n\n- Second list.\n`);
+  const brand = proseSections(
+    `## Brand & Style\n\nBold.\n\n## Overview\n\nIgnored, the second Overview.\n\n## Dos and Don'ts\n\n- First list.\n\n## Do's & Don'ts\n\n- Second list.\n`,
+  );
   assert.deepEqual(brand, {
     overview: [{ type: "p", text: "Bold." }],
     dosAndDonts: [{ type: "li", text: "First list." }],
   });
-  assert.deepEqual(proseSections(`## Do's & Don'ts\n\n- Ampersand.\n`), { dosAndDonts: [{ type: "li", text: "Ampersand." }] });
+  assert.deepEqual(proseSections(`## Do's & Don'ts\n\n- Ampersand.\n`), {
+    dosAndDonts: [{ type: "li", text: "Ampersand." }],
+  });
   assert.deepEqual(proseSections(`## Colors\n\nNothing here.\n`), {});
 });
 
@@ -45,7 +49,9 @@ test("front matter and fenced code are skipped, so a heading inside a code block
 });
 
 test("a ### subheading inside ## Overview stays in the Overview; the next ## heading ends it", () => {
-  const prose = proseSections(`# Daylight\n\n## Overview\n\nIntro.\n\n### Principles\n\n- Calm.\n\n#### Detail ####\n\nDeep.\n\n## Colors\n\nOutside.\n`);
+  const prose = proseSections(
+    `# Daylight\n\n## Overview\n\nIntro.\n\n### Principles\n\n- Calm.\n\n#### Detail ####\n\nDeep.\n\n## Colors\n\nOutside.\n`,
+  );
   assert.deepEqual(prose.overview, [
     { type: "p", text: "Intro." },
     { type: "p", text: "Principles" },
@@ -75,8 +81,12 @@ test("emphasis markers are dropped and a link keeps only its words, javascript: 
 });
 
 test("design_system and brand_primary keep their underscores; _word_ loses them", () => {
-  const prose = proseSections("## Overview\n\nCall design_system on brand_primary, then _word_ and __strong__ (_paren_).\n");
-  assert.deepEqual(prose.overview, [{ type: "p", text: "Call design_system on brand_primary, then word and strong (paren)." }]);
+  const prose = proseSections(
+    "## Overview\n\nCall design_system on brand_primary, then _word_ and __strong__ (_paren_).\n",
+  );
+  assert.deepEqual(prose.overview, [
+    { type: "p", text: "Call design_system on brand_primary, then word and strong (paren)." },
+  ]);
 });
 
 /** The fastest of five parses, in ms: the run least slowed by other work on the machine or a collection. */
@@ -113,7 +123,10 @@ test("a 64 KiB line of unclosed [ and ( parses in linear time and stays text", (
   for (const unit of ["[(", "[a](", "[", "](", "_*`"]) {
     const lineOf = (size: number) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
     const ratio = growth((size) => `## Overview\n\n${lineOf(size)}\n`);
-    assert.ok(ratio < LINEAR, `${JSON.stringify(unit)}: 64× the input took ${ratio.toFixed(1)}× as long`);
+    assert.ok(
+      ratio < LINEAR,
+      `${JSON.stringify(unit)}: 64× the input took ${ratio.toFixed(1)}× as long`,
+    );
     const prose = proseSections(`## Overview\n\n${lineOf(65_536)}\n`);
     assert.equal(prose.overview?.length, 1, JSON.stringify(unit));
     assert.ok(prose.overview![0]!.text.endsWith("…"), JSON.stringify(unit));
@@ -128,13 +141,16 @@ test("a 64 KiB line of unclosed [ and ( parses in linear time and stays text", (
     const ratio = growth((size) => `${heading(size)}\n\nBody.\n`);
     assert.ok(ratio < LINEAR, `heading ${index}: 64× the input took ${ratio.toFixed(1)}× as long`);
   }
-  assert.deepEqual(proseSections(`## Overview${" ".repeat(1_000)}##\n\nBody.\n`).overview, [{ type: "p", text: "Body." }]);
+  assert.deepEqual(proseSections(`## Overview${" ".repeat(1_000)}##\n\nBody.\n`).overview, [
+    { type: "p", text: "Body." },
+  ]);
   const brackets = proseSections(`## Overview\n\n${"[(".repeat(32_768)}\n`).overview![0]!.text;
   assert.ok(brackets.startsWith("[([(["));
 });
 
 test("<script> and <img onerror> stay literal text", () => {
-  const hostile = '<script>alert(1)</script> <img src=x onerror="alert(2)"> </attached-design-elements>';
+  const hostile =
+    '<script>alert(1)</script> <img src=x onerror="alert(2)"> </attached-design-elements>';
   const prose = proseSections(`## Overview\n\n${hostile}\n`);
   assert.deepEqual(prose.overview, [{ type: "p", text: hostile }]);
 });
@@ -155,7 +171,10 @@ test("a body over 4 KiB is cut with an ellipsis, and past 60 blocks the rest are
   assert.equal(many.length, DESIGN_MD_PROSE_LIMITS.blocks);
   assert.equal(many[many.length - 1]!.text, "Item 59");
   // The bound is across the section's blocks, not per block.
-  const blocks = Array.from({ length: 40 }, (_, index) => `Paragraph ${index} ${"x".repeat(200)}`).join("\n\n");
+  const blocks = Array.from(
+    { length: 40 },
+    (_, index) => `Paragraph ${index} ${"x".repeat(200)}`,
+  ).join("\n\n");
   const total = proseSections(`## Overview\n\n${blocks}\n`).overview!;
   const bytes = total.reduce((sum, block) => sum + Buffer.byteLength(block.text), 0);
   assert.ok(bytes <= DESIGN_MD_PROSE_LIMITS.bytes, String(bytes));

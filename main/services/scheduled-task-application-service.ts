@@ -33,9 +33,18 @@ export interface ScheduledTaskApplicationDependencies {
       input: ScheduledTaskInput,
       options?: { expectedUpdatedAt?: number; signal?: AbortSignal },
     ): Promise<ScheduledTask>;
-    remove(id: string, options?: { signal?: AbortSignal; expectedUpdatedAt?: number }): Promise<void>;
-    pause(id: string, options?: { signal?: AbortSignal; expectedUpdatedAt?: number }): Promise<ScheduledTask>;
-    resume(id: string, options?: { signal?: AbortSignal; expectedUpdatedAt?: number }): Promise<ScheduledTask>;
+    remove(
+      id: string,
+      options?: { signal?: AbortSignal; expectedUpdatedAt?: number },
+    ): Promise<void>;
+    pause(
+      id: string,
+      options?: { signal?: AbortSignal; expectedUpdatedAt?: number },
+    ): Promise<ScheduledTask>;
+    resume(
+      id: string,
+      options?: { signal?: AbortSignal; expectedUpdatedAt?: number },
+    ): Promise<ScheduledTask>;
     runNow(
       id: string,
       options?: { signal?: AbortSignal; runId?: string; expectedUpdatedAt?: number },
@@ -88,9 +97,7 @@ export function scheduledTaskRevision(task: ScheduledTask): string {
 }
 
 export function scheduledSettingsRevision(settings: object): string {
-  return `rev_${createHash("sha256")
-    .update(JSON.stringify(settings))
-    .digest("base64url")}`;
+  return `rev_${createHash("sha256").update(JSON.stringify(settings)).digest("base64url")}`;
 }
 
 function expectedTaskRevision(task: ScheduledTask, expected?: string): number | undefined {
@@ -131,7 +138,9 @@ export function createScheduledTaskApplicationService(
     });
     return {
       selection,
-      label: binding ? `${script} · ${scriptLocationLabel(binding)}` : `${script} · Review required`,
+      label: binding
+        ? `${script} · ${scriptLocationLabel(binding)}`
+        : `${script} · Review required`,
     };
   };
   const prepareScript = async (script: string, workspaceId?: string) => {
@@ -146,7 +155,10 @@ export function createScheduledTaskApplicationService(
     );
   };
 
-  const validateInput = async (input: ScheduledTaskInput, scriptName: string | undefined): Promise<void> => {
+  const validateInput = async (
+    input: ScheduledTaskInput,
+    scriptName: string | undefined,
+  ): Promise<void> => {
     if (input.workspaceId) {
       const workspace = await dependencies.getWorkspace(input.workspaceId);
       if (!workspace) throw new Error(`Workspace ${input.workspaceId} not found.`);
@@ -155,10 +167,7 @@ export function createScheduledTaskApplicationService(
       }
     }
     if ((input.mcpServerIds?.length ?? 0) > 0) {
-      dependencies.validateMcpSelection(
-        await dependencies.listMcpServers(),
-        input.mcpServerIds!,
-      );
+      dependencies.validateMcpSelection(await dependencies.listMcpServers(), input.mcpServerIds!);
     }
     if (scriptName !== undefined) {
       const workspace = input.workspaceId
@@ -188,7 +197,8 @@ export function createScheduledTaskApplicationService(
   ): Promise<ScheduledTask> => {
     input = structuredClone(input);
     const existing = input.id ? await get(input.id) : undefined;
-    const effectiveTrigger = input.trigger === null ? undefined : input.trigger ?? existing?.trigger;
+    const effectiveTrigger =
+      input.trigger === null ? undefined : (input.trigger ?? existing?.trigger);
     const scriptName = scheduledTaskScriptName({
       mode: input.mode,
       script: input.script,
@@ -196,7 +206,9 @@ export function createScheduledTaskApplicationService(
     });
     await validateInput(input, scriptName);
     if (scriptName !== undefined) {
-      const selected = input.scriptSelection ? scriptSelections.get(input.scriptSelection) : undefined;
+      const selected = input.scriptSelection
+        ? scriptSelections.get(input.scriptSelection)
+        : undefined;
       if (
         !selected?.binding ||
         selected.expiresAt <= Date.now() ||
@@ -205,8 +217,14 @@ export function createScheduledTaskApplicationService(
       ) {
         throw new Error(SCRIPT_REVIEW_REQUIRED);
       }
-      const workspace = input.workspaceId ? await dependencies.getWorkspace(input.workspaceId) : undefined;
-      await assertScheduledScriptBinding(selected.binding, workspace ? workspace.folderPath : null, scriptName);
+      const workspace = input.workspaceId
+        ? await dependencies.getWorkspace(input.workspaceId)
+        : undefined;
+      await assertScheduledScriptBinding(
+        selected.binding,
+        workspace ? workspace.folderPath : null,
+        scriptName,
+      );
       input.scriptBinding = structuredClone(selected.binding);
       delete input.scriptSelection;
     } else {
@@ -289,13 +307,16 @@ export function createScheduledTaskApplicationService(
     save,
     remove: (id: string, revision?: string, signal?: AbortSignal) =>
       mutateExisting(id, revision, (expectedUpdatedAt) =>
-        dependencies.service.remove(id, { signal, expectedUpdatedAt })),
+        dependencies.service.remove(id, { signal, expectedUpdatedAt }),
+      ),
     pause: (id: string, revision?: string, signal?: AbortSignal) =>
       mutateExisting(id, revision, (expectedUpdatedAt) =>
-        dependencies.service.pause(id, { signal, expectedUpdatedAt })),
+        dependencies.service.pause(id, { signal, expectedUpdatedAt }),
+      ),
     resume: (id: string, revision?: string, signal?: AbortSignal) =>
       mutateExisting(id, revision, (expectedUpdatedAt) =>
-        dependencies.service.resume(id, { signal, expectedUpdatedAt })),
+        dependencies.service.resume(id, { signal, expectedUpdatedAt }),
+      ),
     /** "Use its own chat": later runs post into the task's own chat instead of the chat that made it. */
     useOwnChat: (id: string, revision?: string) =>
       mutateExisting(
@@ -328,9 +349,10 @@ export function createScheduledTaskApplicationService(
       return dependencies.listScripts({ workspaceRoot: workspace?.folderPath });
     },
     // Servers switched off for the model cannot be chosen for a schedule.
-    mcpServers: async () => (await dependencies.listMcpServers())
-      .filter((server) => server.enabled && mcpServerOffersTools(server))
-      .map((server) => ({ id: server.id, name: server.name })),
+    mcpServers: async () =>
+      (await dependencies.listMcpServers())
+        .filter((server) => server.enabled && mcpServerOffersTools(server))
+        .map((server) => ({ id: server.id, name: server.name })),
     settings,
     updateSettings,
     isRunning: (id: string) => dependencies.service.isRunning(id),

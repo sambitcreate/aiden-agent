@@ -26,7 +26,11 @@ import {
   gitResolveWorktreeBase,
   gitRollbackOwnedWorktree,
 } from "./git.js";
-import { checkCreateCapacity, checkSnapshotCapacity, checkWorktreeAllocation } from "./managed-worktree-capacity.js";
+import {
+  checkCreateCapacity,
+  checkSnapshotCapacity,
+  checkWorktreeAllocation,
+} from "./managed-worktree-capacity.js";
 import { provisionWorktreeIncludedFiles } from "./managed-worktree-provisioner.js";
 import { closeWorkspaceFollowThrough } from "./follow-through/follow-through-main.js";
 import { lazyLlmLifecycleClient } from "./llm-turn-gates-main.js";
@@ -52,44 +56,49 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
   localBranchNames: gitLocalBranchNames,
   rollbackOwnedWorktree: gitRollbackOwnedWorktree,
   rollbackWorktree: gitRollbackWorktree,
-  deleteManagedWorktree: (managed, signal, lifecycle) => gitDeleteManagedWorktree(
-    managed.repositoryPath,
-    managed.worktreePath,
-    managed.branch,
-    managed.createdFromHead,
-    signal,
-    managed.worktreeGitDir,
-    managed.ownershipToken,
-    managed.worktreeDevice,
-    managed.worktreeInode,
-    lifecycle,
-  ),
-  managedWorktreeDeletionPending: (managed) => gitManagedWorktreeDeletionPending(
-    managed.worktreePath,
-    managed.worktreeGitDir!,
-    managed.ownershipToken!,
-  ),
-  managedWorktreeRegistered: (managed) => gitManagedWorktreeRegistered(
-    managed.repositoryPath,
-    managed.worktreePath,
-    managed.branch,
-    managed.worktreeGitDir,
-    managed.ownershipToken,
-  ),
-  managedWorktreeUsable: (managed) => gitManagedWorktreeUsable(
-    managed.repositoryPath,
-    managed.worktreePath,
-    managed.branch,
-    managed.worktreeGitDir,
-    managed.ownershipToken,
-    managed.worktreeDevice,
-    managed.worktreeInode,
-  ),
-  finalizeManagedWorktreeDeletion: (managed) => gitFinalizeManagedWorktreeDeletion(
-    managed.worktreePath,
-    managed.worktreeGitDir!,
-    managed.ownershipToken!,
-  ),
+  deleteManagedWorktree: (managed, signal, lifecycle) =>
+    gitDeleteManagedWorktree(
+      managed.repositoryPath,
+      managed.worktreePath,
+      managed.branch,
+      managed.createdFromHead,
+      signal,
+      managed.worktreeGitDir,
+      managed.ownershipToken,
+      managed.worktreeDevice,
+      managed.worktreeInode,
+      lifecycle,
+    ),
+  managedWorktreeDeletionPending: (managed) =>
+    gitManagedWorktreeDeletionPending(
+      managed.worktreePath,
+      managed.worktreeGitDir!,
+      managed.ownershipToken!,
+    ),
+  managedWorktreeRegistered: (managed) =>
+    gitManagedWorktreeRegistered(
+      managed.repositoryPath,
+      managed.worktreePath,
+      managed.branch,
+      managed.worktreeGitDir,
+      managed.ownershipToken,
+    ),
+  managedWorktreeUsable: (managed) =>
+    gitManagedWorktreeUsable(
+      managed.repositoryPath,
+      managed.worktreePath,
+      managed.branch,
+      managed.worktreeGitDir,
+      managed.ownershipToken,
+      managed.worktreeDevice,
+      managed.worktreeInode,
+    ),
+  finalizeManagedWorktreeDeletion: (managed) =>
+    gitFinalizeManagedWorktreeDeletion(
+      managed.worktreePath,
+      managed.worktreeGitDir!,
+      managed.ownershipToken!,
+    ),
   checkoutBytes: gitManagedWorktreeCheckoutBytes,
   checkWorktreeAllocation,
   checkCreateCapacity: async (root, estimatedBytes) => {
@@ -110,17 +119,18 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
   captureWorktreeSnapshot: gitCaptureManagedWorktreeSnapshot,
   deleteSnapshotRef: (repositoryPath, snapshotId, expectedCommit) =>
     gitDeleteManagedWorktreeSnapshotRef(repositoryPath, snapshotId, expectedCommit),
-  restoreDeletedCheckout: (managed, root, workspaceSubpath, commit, signal) => gitRestoreDeletedManagedWorktreeCheckout(
-    managed.repositoryPath,
-    root,
-    managed.worktreePath,
-    managed.branch,
-    managed.worktreeGitDir!,
-    managed.ownershipToken!,
-    workspaceSubpath,
-    commit,
-    signal,
-  ),
+  restoreDeletedCheckout: (managed, root, workspaceSubpath, commit, signal) =>
+    gitRestoreDeletedManagedWorktreeCheckout(
+      managed.repositoryPath,
+      root,
+      managed.worktreePath,
+      managed.branch,
+      managed.worktreeGitDir!,
+      managed.ownershipToken!,
+      workspaceSubpath,
+      commit,
+      signal,
+    ),
   workspacePathExists: async (worktreePath) => {
     try {
       await fs.stat(worktreePath);
@@ -150,7 +160,8 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
     if (loaded) await loaded.closeForWorkspaceAndWait(workspaceId);
   },
   closeWorkspaceGitWatcher: (workspaceId) => workspaceGitWatcher.close(workspaceId),
-  cancelWorkspaceGeneration: (workspaceId) => lazyLlmLifecycleClient.cancelWorkspaceAndSettle(workspaceId),
+  cancelWorkspaceGeneration: (workspaceId) =>
+    lazyLlmLifecycleClient.cancelWorkspaceAndSettle(workspaceId),
   cancelWorkspaceSchedules: (workspaceId) => scheduleService.cancelWorkspace(workspaceId),
   resumeWorkspaceSchedules: (workspaceId) => scheduleService.resumeWorkspace(workspaceId),
   createWorkspaceId: defaultWorkspaceId,

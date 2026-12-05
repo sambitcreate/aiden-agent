@@ -33,7 +33,8 @@ export interface DeviceHandlerDeps {
 }
 
 function requireId(value: unknown, label: string): string {
-  if (typeof value !== "string" || !DEVICE_ID_PATTERN.test(value)) throw new Error(`A valid ${label} is required.`);
+  if (typeof value !== "string" || !DEVICE_ID_PATTERN.test(value))
+    throw new Error(`A valid ${label} is required.`);
   return value;
 }
 
@@ -52,7 +53,12 @@ function requireChatId(value: unknown): string {
 }
 
 function requireConsentKind(value: unknown): DeviceConsentKind {
-  if (value !== "streaming" && value !== "agentAccess" && value !== "peerSharing" && value !== "mobileSharing") {
+  if (
+    value !== "streaming" &&
+    value !== "agentAccess" &&
+    value !== "peerSharing" &&
+    value !== "mobileSharing"
+  ) {
     throw new Error("Unknown simulator consent.");
   }
   return value;
@@ -67,7 +73,10 @@ export function registerDeviceHandlersWith(deps: DeviceHandlerDeps): void {
     unsubscribeState ??= service.onState((state) => subscribers.broadcast("devices:state", state));
     // An agent's device_open floats the device over its chat or shows its tab.
     unsubscribeReveal ??= service.onReveal((chatId, target) =>
-      subscribers.broadcast("devices:reveal", target ? { chatId, hostId: target.hostId, deviceId: target.deviceId } : { chatId }),
+      subscribers.broadcast(
+        "devices:reveal",
+        target ? { chatId, hostId: target.hostId, deviceId: target.deviceId } : { chatId },
+      ),
     );
     subscribers.add(owner);
   };
@@ -187,7 +196,8 @@ export function registerDeviceHandlersWith(deps: DeviceHandlerDeps): void {
     "devices:update-tool",
     guarded(async (service, owner, [input]) => {
       const request = requireRecord(input);
-      if (request.tool !== "hub" && request.tool !== "agent") throw new Error("Unknown simulator helper.");
+      if (request.tool !== "hub" && request.tool !== "agent")
+        throw new Error("Unknown simulator helper.");
       subscribe(owner, service);
       return service.updateTool({ hostId: requireHostId(request.hostId), tool: request.tool });
     }),

@@ -24,15 +24,19 @@ export const MAIN_WINDOW_INITIAL_JS_BUDGET = Object.freeze({ raw: 2_735_000, gzi
 const TAG = /<(script|link)\b[^>]*>/giu;
 const REMOTE_URL = /^[a-z][a-z0-9+.-]*:/iu;
 const JS_FILE = /\.(?:m?js|cjs)$/iu;
-const attribute = (tag, name) => tag.match(new RegExp(`\\s${name}\\s*=\\s*["']([^"']+)["']`, "iu"))?.[1];
+const attribute = (tag, name) =>
+  tag.match(new RegExp(`\\s${name}\\s*=\\s*["']([^"']+)["']`, "iu"))?.[1];
 
 /** Lists the scripts an HTML entry loads eagerly: module scripts and modulepreloads. */
 export function initialScripts(html) {
   const scripts = [];
   for (const [tag, element] of html.matchAll(TAG)) {
-    const source = element.toLowerCase() === "script"
-      ? attribute(tag, "src")
-      : attribute(tag, "rel")?.toLowerCase() === "modulepreload" ? attribute(tag, "href") : undefined;
+    const source =
+      element.toLowerCase() === "script"
+        ? attribute(tag, "src")
+        : attribute(tag, "rel")?.toLowerCase() === "modulepreload"
+          ? attribute(tag, "href")
+          : undefined;
     if (source && !REMOTE_URL.test(source) && !scripts.includes(source)) scripts.push(source);
   }
   return scripts;
@@ -52,7 +56,11 @@ function isFunctionBoundary(node) {
   // Unwrap parenthesized IIFEs such as `(() => { ... })()`.
   let current = node;
   while (current.parent && ts.isParenthesizedExpression(current.parent)) current = current.parent;
-  return !(current.parent && ts.isCallExpression(current.parent) && current.parent.expression === current);
+  return !(
+    current.parent &&
+    ts.isCallExpression(current.parent) &&
+    current.parent.expression === current
+  );
 }
 
 function stringElements(arrayLiteral) {
@@ -98,7 +106,10 @@ function collectMapDepsTables(sourceFile) {
       if (ts.isArrayLiteralExpression(declaration.initializer)) {
         const items = stringElements(declaration.initializer);
         if (items.length > 0) tables.set(declaration.name.text, items);
-      } else if (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer)) {
+      } else if (
+        ts.isArrowFunction(declaration.initializer) ||
+        ts.isFunctionExpression(declaration.initializer)
+      ) {
         const items = findAssignedArray(declaration.initializer);
         if (items) tables.set(declaration.name.text, items);
       }
@@ -130,7 +141,13 @@ function collectDynamicImportsInLoader(loaderNode, out) {
  * `__vite__mapDeps` lists. Dynamic imports inside lazy callbacks are ignored.
  */
 function unconditionalModuleDependencies(sourceText, filePath) {
-  const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
   const mapDepsTables = collectMapDepsTables(sourceFile);
   const specifiers = [];
 
@@ -180,10 +197,7 @@ function unconditionalModuleDependencies(sourceText, filePath) {
         ts.isStringLiteralLike(node.arguments[0])
       ) {
         specifiers.push(node.arguments[0].text);
-      } else if (
-        ts.isIdentifier(node.expression) &&
-        mapDepsTables.has(node.expression.text)
-      ) {
+      } else if (ts.isIdentifier(node.expression) && mapDepsTables.has(node.expression.text)) {
         resolveDepsArgument(node);
       } else if (
         node.arguments.length >= 2 &&
@@ -226,7 +240,12 @@ export async function measureInitialJavaScript(htmlPath) {
     if (!specifier || REMOTE_URL.test(specifier)) return;
     const cleaned = cleanSpecifierPath(specifier);
     if (!cleaned || !JS_FILE.test(cleaned)) return;
-    if (baseDir !== htmlDir && !cleaned.startsWith("./") && !cleaned.startsWith("../") && !cleaned.startsWith("/")) {
+    if (
+      baseDir !== htmlDir &&
+      !cleaned.startsWith("./") &&
+      !cleaned.startsWith("../") &&
+      !cleaned.startsWith("/")
+    ) {
       return;
     }
     const resolved = cleaned.startsWith("/")
@@ -265,8 +284,10 @@ export function budgetViolations(measurement, budget = MAIN_WINDOW_INITIAL_JS_BU
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const htmlPath = path.join(repositoryRoot, "build", "renderer", "main-window.html");
   const measurement = await measureInitialJavaScript(htmlPath);
-  if (measurement.files.length === 0) throw new Error(`${htmlPath} loads no scripts; run npm run build first.`);
-  for (const file of measurement.files) console.log(`${file.source}: ${file.raw} B raw, ${file.gzip} B gzip`);
+  if (measurement.files.length === 0)
+    throw new Error(`${htmlPath} loads no scripts; run npm run build first.`);
+  for (const file of measurement.files)
+    console.log(`${file.source}: ${file.raw} B raw, ${file.gzip} B gzip`);
   console.log(`Main window initial JS: ${measurement.raw} B raw, ${measurement.gzip} B gzip`);
   const violations = budgetViolations(measurement);
   if (violations.length > 0) {

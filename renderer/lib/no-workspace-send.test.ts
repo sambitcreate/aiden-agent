@@ -21,7 +21,8 @@ function api(chatsByWorkspace: Record<string, string[]>) {
   let created = 0;
   return {
     created: () => created,
-    listChats: async (workspaceId: string) => (chatsByWorkspace[workspaceId] ?? []).map((id) => ({ id })),
+    listChats: async (workspaceId: string) =>
+      (chatsByWorkspace[workspaceId] ?? []).map((id) => ({ id })),
     createNoWorkspace: async () => ({ id: `fresh-${++created}` }),
   };
 }
@@ -35,7 +36,11 @@ test("a No workspace draft keeps an unused hidden folder and never makes another
 test("a draft in a hidden folder that already holds a chat is saved in a fresh folder", async () => {
   const fake = api({ default: ["older-chat"] });
   assert.equal(await noWorkspaceFolderForFirstSend(fake, "default"), "fresh-1");
-  assert.equal(await noWorkspaceFolderForFirstSend(fake, "default"), "fresh-2", "every send gets its own");
+  assert.equal(
+    await noWorkspaceFolderForFirstSend(fake, "default"),
+    "fresh-2",
+    "every send gets its own",
+  );
 });
 
 const record = (id: string, createdAt: number, noWorkspace?: true): Workspace => ({
@@ -52,15 +57,24 @@ test("the Chats group is represented by the default home, else the oldest hidden
   assert.equal(noWorkspaceHome([project]), undefined);
   assert.equal(noWorkspaceHome([project, record("b", 9, true), record("a", 5, true)])?.id, "a");
   assert.equal(noWorkspaceHome([record("a", 5, true), record("default", 7, true)])?.id, "default");
-  assert.deepEqual(workspaceChoices([project, record("a", 5, true)]).map((entry) => entry.id), ["project"]);
+  assert.deepEqual(
+    workspaceChoices([project, record("a", 5, true)]).map((entry) => entry.id),
+    ["project"],
+  );
 });
 
 test("indexed group resolution preserves pass-through and first-match duplicate-id rules", () => {
   const onlyProjects = [record("project-a", 1), record("project-b", 2)];
-  const resolveWithoutHome = resolveSidebarGroupWorkspaceId(onlyProjects, indexWorkspacesById(onlyProjects));
+  const resolveWithoutHome = resolveSidebarGroupWorkspaceId(
+    onlyProjects,
+    indexWorkspacesById(onlyProjects),
+  );
   for (const workspaceId of ["project-a", "project-b", "unregistered"]) {
     assert.equal(resolveWithoutHome(workspaceId), workspaceId);
-    assert.equal(resolveWithoutHome(workspaceId), sidebarGroupWorkspaceId(workspaceId, onlyProjects));
+    assert.equal(
+      resolveWithoutHome(workspaceId),
+      sidebarGroupWorkspaceId(workspaceId, onlyProjects),
+    );
   }
 
   const withDuplicates = [
@@ -74,8 +88,19 @@ test("indexed group resolution preserves pass-through and first-match duplicate-
   ];
   const byId = indexWorkspacesById(withDuplicates);
   const resolveGroup = resolveSidebarGroupWorkspaceId(withDuplicates, byId);
-  for (const workspaceId of ["project", "hidden-home", "hidden-other", "dup-project-first", "dup-hidden-first", "missing"]) {
-    assert.equal(resolveGroup(workspaceId), sidebarGroupWorkspaceId(workspaceId, withDuplicates), workspaceId);
+  for (const workspaceId of [
+    "project",
+    "hidden-home",
+    "hidden-other",
+    "dup-project-first",
+    "dup-hidden-first",
+    "missing",
+  ]) {
+    assert.equal(
+      resolveGroup(workspaceId),
+      sidebarGroupWorkspaceId(workspaceId, withDuplicates),
+      workspaceId,
+    );
   }
   assert.equal(resolveGroup("dup-project-first"), "dup-project-first");
   assert.equal(resolveGroup("dup-hidden-first"), "hidden-home");
@@ -111,7 +136,9 @@ test("localInboxEntries and indexed draft grouping match linear scans with O(N +
     record("project-1", 2),
     record("dup-id", 3),
     record("dup-id", 4, true),
-    ...Array.from({ length: workspaceCount - 4 }, (_, index) => record(`hidden-${index}`, index + 10, true)),
+    ...Array.from({ length: workspaceCount - 4 }, (_, index) =>
+      record(`hidden-${index}`, index + 10, true),
+    ),
   ];
   const trackedWorkspaces = rawWorkspaces.map(instrumentedWorkspace);
 
@@ -119,13 +146,18 @@ test("localInboxEntries and indexed draft grouping match linear scans with O(N +
     const id = `chat-${index}`;
     const createdAt = 1_000 + index;
     const updatedAt = 2_000 + index;
-    if (index === 0) return { id, title: id, workspaceId: ASSISTANT_WORKSPACE_ID, createdAt, updatedAt };
+    if (index === 0)
+      return { id, title: id, workspaceId: ASSISTANT_WORKSPACE_ID, createdAt, updatedAt };
     if (index === 1) return { id, title: id, workspaceId: undefined, createdAt, updatedAt };
-    if (index === 2) return { id, title: id, workspaceId: DEFAULT_CHAT_WORKSPACE_ID, createdAt, updatedAt };
-    if (index === 3) return { id, title: id, workspaceId: "project-0", botId: "bot-1", createdAt, updatedAt };
-    if (index === 4) return { id, title: id, workspaceId: "removed-workspace", createdAt, updatedAt };
+    if (index === 2)
+      return { id, title: id, workspaceId: DEFAULT_CHAT_WORKSPACE_ID, createdAt, updatedAt };
+    if (index === 3)
+      return { id, title: id, workspaceId: "project-0", botId: "bot-1", createdAt, updatedAt };
+    if (index === 4)
+      return { id, title: id, workspaceId: "removed-workspace", createdAt, updatedAt };
     if (index === 5) return { id, title: id, workspaceId: "dup-id", createdAt, updatedAt };
-    if (index % 50 === 0) return { id, title: id, workspaceId: `project-${index % 2}`, createdAt, updatedAt };
+    if (index % 50 === 0)
+      return { id, title: id, workspaceId: `project-${index % 2}`, createdAt, updatedAt };
     return {
       id,
       title: id,
@@ -152,8 +184,18 @@ test("localInboxEntries and indexed draft grouping match linear scans with O(N +
 
   // Verify exact output equivalence against single-lookup localInboxProject(chat, rawWorkspaces) on a slice covering every branch and tail workspace.
   const verificationIndices = new Set<number>([
-    0, 1, 2, 3, 4, 5, 50, 51, 100,
-    chatCount - 3, chatCount - 2, chatCount - 1,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    50,
+    51,
+    100,
+    chatCount - 3,
+    chatCount - 2,
+    chatCount - 1,
   ]);
   const sampleChats = chats.filter((_, index) => verificationIndices.has(index));
   const sampleEntries = localInboxEntries({
@@ -172,7 +214,11 @@ test("localInboxEntries and indexed draft grouping match linear scans with O(N +
     sampleEntries.map((entry) => [entry.title, entry.project]),
     expectedSample,
   );
-  assert.equal(entries.length, chatCount - 2, "only the Bot chat and removed-workspace chat are excluded");
+  assert.equal(
+    entries.length,
+    chatCount - 2,
+    "only the Bot chat and removed-workspace chat are excluded",
+  );
 
   const drafts: ChatMeta[] = Array.from({ length: draftCount }, (_, index) => ({
     id: `draft-${index}`,
@@ -237,7 +283,10 @@ function draftMover(drafts: TestDraft[], createNoWorkspace?: () => Promise<{ id:
   };
 }
 
-const draft = (id: string, workspaceId: string, sending = false): TestDraft => ({ chat: { id, workspaceId }, sending });
+const draft = (id: string, workspaceId: string, sending = false): TestDraft => ({
+  chat: { id, workspaceId },
+  sending,
+});
 
 test("deleting a No workspace chat moves drafts aimed at its released folder to the Chats home", async () => {
   const before = new Set(["default", "hidden-a"]);
@@ -245,11 +294,19 @@ test("deleting a No workspace chat moves drafts aimed at its released folder to 
   const released = releasedNoWorkspaceIds(before, after);
   assert.deepEqual([...released], ["hidden-a"]);
 
-  const drafts = [draft("fork-of-deleted", "hidden-a"), draft("project-draft", "project"), draft("saving", "hidden-a", true)];
+  const drafts = [
+    draft("fork-of-deleted", "hidden-a"),
+    draft("project-draft", "project"),
+    draft("saving", "hidden-a", true),
+  ];
   const mover = draftMover(drafts);
   const home = await rehomeStrandedNoWorkspaceDrafts(mover.api, drafts, released, after);
   assert.equal(home, "default");
-  assert.deepEqual(mover.moves, { "fork-of-deleted": "default" }, "other drafts and a saving draft stay put");
+  assert.deepEqual(
+    mover.moves,
+    { "fork-of-deleted": "default" },
+    "other drafts and a saving draft stay put",
+  );
   assert.equal(mover.created(), 0);
 });
 
@@ -258,7 +315,10 @@ test("a stranded draft gets a new hidden folder when no Chats home is left", asy
   const released = releasedNoWorkspaceIds(new Set(["hidden-a"]), after);
   const drafts = [draft("d", "hidden-a")];
   const mover = draftMover(drafts);
-  assert.equal(await rehomeStrandedNoWorkspaceDrafts(mover.api, drafts, released, after), "fresh-1");
+  assert.equal(
+    await rehomeStrandedNoWorkspaceDrafts(mover.api, drafts, released, after),
+    "fresh-1",
+  );
   assert.deepEqual(mover.moves, { d: "fresh-1" });
 });
 
@@ -267,7 +327,10 @@ test("releasing a folder no draft uses makes nothing new", async () => {
   const drafts = [draft("d", "project")];
   const mover = draftMover(drafts);
   const released = releasedNoWorkspaceIds(new Set(["hidden-a"]), after);
-  assert.equal(await rehomeStrandedNoWorkspaceDrafts(mover.api, drafts, released, after), undefined);
+  assert.equal(
+    await rehomeStrandedNoWorkspaceDrafts(mover.api, drafts, released, after),
+    undefined,
+  );
   assert.equal(mover.created(), 0);
 });
 

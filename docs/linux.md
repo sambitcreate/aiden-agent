@@ -44,7 +44,7 @@ prints the platform decision without network access.
 You can also download the package for your architecture manually from
 [GitHub Releases](https://github.com/sambitcreate/aiden-agent/releases):
 
-Debian, Ubuntu, Linux Mint, Pop!_OS, and related distributions:
+Debian, Ubuntu, Linux Mint, Pop!\_OS, and related distributions:
 
 ```sh
 sudo apt install ./Aiden-Agent-*-linux.deb
@@ -236,11 +236,11 @@ After a dictation, Aiden puts the transcript on the clipboard and sends the
 paste keys with the first keystroke tool that works. It looks for the tools in
 the directories on `PATH` (never through a shell) and tries them in this order:
 
-| Session | Tools, in order | Install |
-| --- | --- | --- |
-| X11 | `xdotool`, then `ydotool` | `sudo apt install xdotool` |
-| Wayland (Sway, Hyprland, other wlroots) | `wtype`, then `dotool`, then `ydotool` | `sudo apt install wtype` |
-| GNOME or KDE on Wayland | `dotool`, then `ydotool` | `dotool` or `ydotool` (below) |
+| Session                                 | Tools, in order                        | Install                       |
+| --------------------------------------- | -------------------------------------- | ----------------------------- |
+| X11                                     | `xdotool`, then `ydotool`              | `sudo apt install xdotool`    |
+| Wayland (Sway, Hyprland, other wlroots) | `wtype`, then `dotool`, then `ydotool` | `sudo apt install wtype`      |
+| GNOME or KDE on Wayland                 | `dotool`, then `ydotool`               | `dotool` or `ydotool` (below) |
 
 GNOME (Mutter) and KDE (KWin) on Wayland do not offer the virtual-keyboard
 protocol `wtype` needs, so only the tools that type through the kernel's

@@ -42,10 +42,7 @@ import {
   sanitizeSubagentText,
 } from "../../../renderer/shared/subagent-safe-text.js";
 import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
-import {
-  buildSubagentNoticeCard,
-  buildSubagentNoticeText,
-} from "./background-subagent-notices.js";
+import { buildSubagentNoticeCard, buildSubagentNoticeText } from "./background-subagent-notices.js";
 import { createBackgroundRetryResumeAdapter } from "./background-retry-resume-v2.js";
 import { createSubagentBackgroundBridge } from "./subagent-background-bridge.js";
 import { createForegroundSubagentPersistenceV2 } from "./subagent-foreground-persistence-v2.js";
@@ -226,7 +223,10 @@ function makeMemoryV2Storage(): {
   };
 }
 
-function makeAssistantMessage(text: string, stopReason: AssistantMessage["stopReason"] = "stop"): AssistantMessage {
+function makeAssistantMessage(
+  text: string,
+  stopReason: AssistantMessage["stopReason"] = "stop",
+): AssistantMessage {
   return {
     role: "assistant",
     content: [{ type: "text", text }],
@@ -278,10 +278,7 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
       subagentStructuredOutputEnabled({ [SUBAGENT_STRUCTURED_OUTPUT_FEATURE_FLAG]: "0" }),
       false,
     );
-    assert.equal(
-      subagentStructuredOutputEnabled({ [SUBAGENT_V2_FEATURE_FLAG]: "0" }),
-      false,
-    );
+    assert.equal(subagentStructuredOutputEnabled({ [SUBAGENT_V2_FEATURE_FLAG]: "0" }), false);
 
     // Caller mutation after parseSubagentToolRequest must NOT swap the validated schema.
     const mutableSchema: Record<string, unknown> = structuredClone(VERDICT_SCHEMA);
@@ -376,12 +373,19 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     assert.throws(() => validateAndFreezeSubagentOutputSchema(proxied), /proxy/iu);
 
     assert.throws(
-      () => validateAndFreezeSubagentOutputSchema({ type: "number", maximum: Number.POSITIVE_INFINITY }),
+      () =>
+        validateAndFreezeSubagentOutputSchema({
+          type: "number",
+          maximum: Number.POSITIVE_INFINITY,
+        }),
       /NaN or Infinity/iu,
     );
 
     const protoKeySchema = JSON.parse('{"type":"object","__proto__":{"polluted":true}}');
-    assert.throws(() => validateAndFreezeSubagentOutputSchema(protoKeySchema), /reserved property/iu);
+    assert.throws(
+      () => validateAndFreezeSubagentOutputSchema(protoKeySchema),
+      /reserved property/iu,
+    );
 
     // Rollback env flag fails closed at parseSubagentToolRequest.
     const previous = process.env[SUBAGENT_STRUCTURED_OUTPUT_FEATURE_FLAG];
@@ -441,12 +445,12 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     assert.equal(collector.submit({ result: cyc }).ok, false);
     assert.equal(collector.submit({ result: { status: "ok", data: { n: 1n } } }).ok, false);
     assert.equal(collector.submit({ result: { status: "ok", data: { fn: () => {} } } }).ok, false);
-    assert.equal(collector.submit({ result: { status: "ok", data: { sym: Symbol("x") } } }).ok, false);
-    assert.equal(collector.submit({ result: { status: "ok", data: { n: Number.NaN } } }).ok, false);
     assert.equal(
-      collector.submit({ result: new Proxy({ status: "ok", data: {} }, {}) }).ok,
+      collector.submit({ result: { status: "ok", data: { sym: Symbol("x") } } }).ok,
       false,
     );
+    assert.equal(collector.submit({ result: { status: "ok", data: { n: Number.NaN } } }).ok, false);
+    assert.equal(collector.submit({ result: new Proxy({ status: "ok", data: {} }, {}) }).ok, false);
     const getterVal = { status: "ok", data: {} };
     Object.defineProperty(getterVal.data, "trap", {
       enumerable: true,
@@ -495,7 +499,10 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     };
     assert.equal(redacted.status, "ok");
     assert.equal(redacted.data.api_key, "[REDACTED CREDENTIAL]");
-    assert.doesNotMatch(JSON.stringify(redacted), /super-literal-secret|eyJhbGci|ghp_12345|MIIEvQIB/u);
+    assert.doesNotMatch(
+      JSON.stringify(redacted),
+      /super-literal-secret|eyJhbGci|ghp_12345|MIIEvQIB/u,
+    );
     assert.equal(redacted.data.nested[0]!.bidi, "safetextclean");
     // Input object was not mutated.
     assert.equal(originalPayload.data.api_key, "super-literal-secret-999");
@@ -528,7 +535,9 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     });
     // Each {"api_key":"a"} is 15 bytes raw, expanding to {"api_key":"[REDACTED CREDENTIAL]"} (35 bytes) after redaction.
     const items = Array.from({ length: 2_500 }, () => ({ api_key: "a" }));
-    assert.ok(Buffer.byteLength(JSON.stringify({ items }), "utf8") < SUBAGENT_STRUCTURED_OUTPUT_MAX_BYTES);
+    assert.ok(
+      Buffer.byteLength(JSON.stringify({ items }), "utf8") < SUBAGENT_STRUCTURED_OUTPUT_MAX_BYTES,
+    );
     const expanded = capCollector.submit({ result: { items } });
     assert.equal(expanded.ok, false);
     assert.match(expanded.error ?? "", /64 KiB/iu);
@@ -622,7 +631,10 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
       emit({ type: "message_end", message: makeAssistantMessage("Plain summary.") } as AgentEvent);
       return { kind: "completed" };
     });
-    assert.equal(plain.observedTools.some((t) => t.name === SUBMIT_RESULT_TOOL_NAME), false);
+    assert.equal(
+      plain.observedTools.some((t) => t.name === SUBMIT_RESULT_TOOL_NAME),
+      false,
+    );
     assert.equal(plain.result.status, "completed");
     assert.equal(plain.result.structuredOutputStatus, undefined);
 
@@ -701,7 +713,12 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
         // Even if a stale model tries to call submit_result during reporting turn, both
         // beforeToolCall AND submit_result.execute block it.
         const gate = await beforeToolCall?.({
-          toolCall: { type: "toolCall", id: "call-r", name: SUBMIT_RESULT_TOOL_NAME, arguments: {} },
+          toolCall: {
+            type: "toolCall",
+            id: "call-r",
+            name: SUBMIT_RESULT_TOOL_NAME,
+            arguments: {},
+          },
           args: { result: { verdict: "approve", issues: [] } },
           assistantMessage: makeAssistantMessage(""),
           context: { messages: [], tools },
@@ -735,23 +752,26 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     });
     assert.equal(cancelledAfterSubmit.result.status, "interrupted");
     assert.equal(cancelledAfterSubmit.result.structuredOutput, undefined);
-    assert.equal(cancelledAfterSubmit.result.outputSchemaDigest, subagentOutputSchemaDigest(VERDICT_SCHEMA));
+    assert.equal(
+      cancelledAfterSubmit.result.outputSchemaDigest,
+      subagentOutputSchemaDigest(VERDICT_SCHEMA),
+    );
   });
 
   it("projects fenced JSON under SECURITY BOUNDARY with fair budgeting, rejects Bot/depth-2 outputSchema, and keeps prompt declarations cache-stable", async () => {
     // Tool declaration prompt-cache stability: default omits outputSchema; static flag declares it.
-    const defaultToolA = createSubagentTool(
-      { execute: async () => "ok" },
-      [{ serverId: "a", tools: ["read"] }],
-    );
-    const defaultToolB = createSubagentTool(
-      { execute: async () => "ok" },
-      [{ serverId: "b", tools: ["write"] }],
-    );
+    const defaultToolA = createSubagentTool({ execute: async () => "ok" }, [
+      { serverId: "a", tools: ["read"] },
+    ]);
+    const defaultToolB = createSubagentTool({ execute: async () => "ok" }, [
+      { serverId: "b", tools: ["write"] },
+    ]);
     assert.equal(defaultToolA.description, defaultToolB.description);
     assert.deepEqual(defaultToolA.parameters, defaultToolB.parameters);
     const defaultTaskProps = (
-      defaultToolA.parameters as { properties: { tasks: { items: { properties: Record<string, unknown> } } } }
+      defaultToolA.parameters as {
+        properties: { tasks: { items: { properties: Record<string, unknown> } } };
+      }
     ).properties.tasks.items.properties;
     assert.equal("outputSchema" in defaultTaskProps, false);
 
@@ -766,7 +786,9 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
       { structuredOutputDeclared: true },
     );
     const structuredTaskProps = (
-      structuredTool.parameters as { properties: { tasks: { items: { properties: Record<string, unknown> } } } }
+      structuredTool.parameters as {
+        properties: { tasks: { items: { properties: Record<string, unknown> } } };
+      }
     ).properties.tasks.items.properties;
     assert.equal("outputSchema" in structuredTaskProps, true);
     assert.match(structuredTool.description, /outputSchema/u);
@@ -789,7 +811,9 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     await assert.rejects(
       () =>
         botSupervisor.execute({
-          tasks: [{ role: "scout", label: "Bot Scout", task: "Check", outputSchema: VERDICT_SCHEMA }],
+          tasks: [
+            { role: "scout", label: "Bot Scout", task: "Check", outputSchema: VERDICT_SCHEMA },
+          ],
         }),
       /unavailable/iu,
     );
@@ -1119,7 +1143,13 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     // formatBackgroundStructuredReport omits cleanly rather than slicing >8k JSON mid-object.
     const oversizedReport = formatBackgroundStructuredReport(
       "Summary.",
-      { verdict: "approve", issues: Array.from({ length: 200 }, (_, i) => ({ file: `f${i}.ts`, message: "m".repeat(60) })) },
+      {
+        verdict: "approve",
+        issues: Array.from({ length: 200 }, (_, i) => ({
+          file: `f${i}.ts`,
+          message: "m".repeat(60),
+        })),
+      },
       8_000,
     );
     assert.equal(oversizedReport.reportTruncated, true);
@@ -1419,7 +1449,10 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     const reportJsonMatch = completed.terminalReport.match(
       /Verified structured output \(JSON\):\n([^\n]+)$/u,
     );
-    assert.ok(reportJsonMatch?.[1], `Expected intact JSON in terminalReport: ${completed.terminalReport}`);
+    assert.ok(
+      reportJsonMatch?.[1],
+      `Expected intact JSON in terminalReport: ${completed.terminalReport}`,
+    );
     const parsedReport = JSON.parse(reportJsonMatch[1]) as {
       secret: string;
       token: string;
@@ -1449,16 +1482,21 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     await bgRuntime.shutdown(1_000);
 
     // 2. Negative security tests: sibling secrets and non-exact placeholders are NEVER bypassed.
-    const siblingLeak = '{"secret":"[REDACTED CREDENTIAL]","api_key":"sk-ant-real-12345678901234567890"}';
+    const siblingLeak =
+      '{"secret":"[REDACTED CREDENTIAL]","api_key":"sk-ant-real-12345678901234567890"}';
     const sanitizedSibling = sanitizeSubagentText(siblingLeak);
     assert.doesNotMatch(sanitizedSibling, /sk-ant-real-12345678901234567890/u);
-    assert.doesNotMatch(sanitizeSubagentSnapshotText(siblingLeak), /sk-ant-real-12345678901234567890/u);
+    assert.doesNotMatch(
+      sanitizeSubagentSnapshotText(siblingLeak),
+      /sk-ant-real-12345678901234567890/u,
+    );
 
     const tailLeak = '{"secret":"[REDACTED CREDENTIAL] leaked-secret-tail","verdict":"approve"}';
     assert.doesNotMatch(sanitizeSubagentText(tailLeak), /leaked-secret-tail/u);
     assert.doesNotMatch(sanitizeSubagentSnapshotText(tailLeak), /leaked-secret-tail/u);
 
-    const mixedArrayLeak = '{"api_key":["[REDACTED CREDENTIAL]","live-secret-987654321"],"verdict":"approve"}';
+    const mixedArrayLeak =
+      '{"api_key":["[REDACTED CREDENTIAL]","live-secret-987654321"],"verdict":"approve"}';
     assert.doesNotMatch(sanitizeSubagentText(mixedArrayLeak), /live-secret-987654321/u);
     assert.doesNotMatch(sanitizeSubagentSnapshotText(mixedArrayLeak), /live-secret-987654321/u);
 
@@ -1502,7 +1540,11 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
 
     // 3. Expanding redactions in summary never push formatted background report over 8,000 chars or clip JSON.
     const expandingPayload = { verdict: "approve", summary: "x".repeat(7_912) };
-    const formatted = formatBackgroundStructuredReport("api_key=1234\n/a/0\n/a/1", expandingPayload, 8_000);
+    const formatted = formatBackgroundStructuredReport(
+      "api_key=1234\n/a/0\n/a/1",
+      expandingPayload,
+      8_000,
+    );
     assert.ok(formatted.report.length <= 8_000);
     const projected = projectBackgroundTerminalReportV2(formatted.report);
     assert.ok(projected.terminalReport);
@@ -1511,8 +1553,14 @@ describe("Slice B1: ReDoS-safe structured output (outputSchema + submit_result)"
     const projectedJsonMatch = projected.terminalReport.match(
       /Verified structured output \(JSON\):\n([^\n]+)$/u,
     );
-    assert.ok(projectedJsonMatch?.[1], `Expected unclipped JSON after projection: ${projected.terminalReport}`);
-    const parsedProjected = JSON.parse(projectedJsonMatch[1]) as { verdict: string; summary: string };
+    assert.ok(
+      projectedJsonMatch?.[1],
+      `Expected unclipped JSON after projection: ${projected.terminalReport}`,
+    );
+    const parsedProjected = JSON.parse(projectedJsonMatch[1]) as {
+      verdict: string;
+      summary: string;
+    };
     assert.equal(parsedProjected.verdict, "approve");
     assert.equal(parsedProjected.summary.length, 7_912);
 

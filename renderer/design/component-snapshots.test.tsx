@@ -75,7 +75,13 @@ test("selectOffLiveComponentTargets respects zoom floor, area sort, M1 screen up
   const cache = new FrameSnapshotCache(2);
   const runKey = boardRunKeyFor(runningBoard())!;
   const keyFor = (w: number, h: number) =>
-    componentSnapshotKey({ boardRunKey: runKey, saveGen: 0, viewport: { width: w, height: h }, appScheme: "light", dark: false });
+    componentSnapshotKey({
+      boardRunKey: runKey,
+      saveGen: 0,
+      viewport: { width: w, height: h },
+      appScheme: "light",
+      dark: false,
+    });
 
   // Populate cache: 'screen-card' has a screen capture (M1: must STILL be targeted!),
   // 'done-card' has an offscreen capture (must be skipped).
@@ -109,13 +115,25 @@ test("selectOffLiveComponentTargets respects zoom floor, area sort, M1 screen up
   };
 
   // Zoom < 0.25 -> empty
-  assert.deepEqual(selectOffLiveComponentTargets({ ...common, viewport: { x: 0, y: 0, zoom: 0.24 } }), []);
+  assert.deepEqual(
+    selectOffLiveComponentTargets({ ...common, viewport: { x: 0, y: 0, zoom: 0.24 } }),
+    [],
+  );
   // Hidden or disabled -> empty
-  assert.deepEqual(selectOffLiveComponentTargets({ ...common, viewport: { x: 0, y: 0, zoom: 1 }, hidden: true }), []);
-  assert.deepEqual(selectOffLiveComponentTargets({ ...common, viewport: { x: 0, y: 0, zoom: 1 }, enabled: false }), []);
+  assert.deepEqual(
+    selectOffLiveComponentTargets({ ...common, viewport: { x: 0, y: 0, zoom: 1 }, hidden: true }),
+    [],
+  );
+  assert.deepEqual(
+    selectOffLiveComponentTargets({ ...common, viewport: { x: 0, y: 0, zoom: 1 }, enabled: false }),
+    [],
+  );
 
   // Zoom >= 0.25 -> sorted by area desc, includes screen-card (M1), excludes done/live/hidden/offscreen/skipped
-  const targets = selectOffLiveComponentTargets({ ...common, viewport: { x: 0, y: 0, zoom: 0.25 } });
+  const targets = selectOffLiveComponentTargets({
+    ...common,
+    viewport: { x: 0, y: 0, zoom: 0.25 },
+  });
   assert.deepEqual(
     targets.map((t) => t.frameId),
     ["large-card", "screen-card", "small-card"],
@@ -123,7 +141,11 @@ test("selectOffLiveComponentTargets respects zoom floor, area sort, M1 screen up
 
   // m9: peek during selection must NOT have promoted 'screen-card' above 'done-card' in LRU!
   cache.set("evictor", "k", "data:evictor", undefined, "offscreen");
-  assert.equal(cache.peek("screen-card", keyFor(260, 140)), undefined, "oldest entry evicted because peek did not touch LRU");
+  assert.equal(
+    cache.peek("screen-card", keyFor(260, 140)),
+    undefined,
+    "oldest entry evicted because peek did not touch LRU",
+  );
   assert.equal(cache.peek("done-card", keyFor(260, 140))?.dataUrl, "data:offscreen");
 
   // R2-m1: previously captured offscreen card whose cache entry was replaced by a lower-res "screen" capture
@@ -153,7 +175,9 @@ test("selectOffLiveComponentTargets respects zoom floor, area sort, M1 screen up
   );
 
   // Batch cap (24)
-  const many = Array.from({ length: 30 }, (_, i) => card(`c-${i}`, { x: i * 10, y: 0, w: 100, h: 100 }));
+  const many = Array.from({ length: 30 }, (_, i) =>
+    card(`c-${i}`, { x: i * 10, y: 0, w: 100, h: 100 }),
+  );
   const capped = selectOffLiveComponentTargets({
     ...common,
     frames: many,
@@ -167,7 +191,11 @@ test("selectOffLiveComponentTargets respects zoom floor, area sort, M1 screen up
 test("M2: module-level boardSaveGenerations keeps counting while canvas is unmounted", () => {
   installBotTestIpc();
   const emitSave = (appRoot = ".") => {
-    emitBotTestNotification(DESIGN_APP_SAVED_CHANNEL, { workspaceId: "ws-1", appRoot, elapsedMs: 12 });
+    emitBotTestNotification(DESIGN_APP_SAVED_CHANNEL, {
+      workspaceId: "ws-1",
+      appRoot,
+      elapsedMs: 12,
+    });
   };
 
   let seenGen = -1;
@@ -186,7 +214,11 @@ test("M2: module-level boardSaveGenerations keeps counting while canvas is unmou
   first.unmount();
   emitSave(".");
   render(<Probe />);
-  assert.equal(seenGen, 2, "remounted canvas must read monotonic saveGen including saves while unmounted");
+  assert.equal(
+    seenGen,
+    2,
+    "remounted canvas must read monotonic saveGen including saves while unmounted",
+  );
 });
 
 test("M3 + R2-n2: save burst settles 850 ms trailing and identical-bytes recapture triggers 1 bounded recheck", async (t) => {
@@ -592,7 +624,11 @@ test("R2-n1 + M4 + n4: separate cancel/timeout retry counters continue batch to 
     appScheme: "light",
     dark: false,
   });
-  assert.equal(skippedCheck("a", keyA), true, "a is marked skipped after exceeding timeout retry budget");
+  assert.equal(
+    skippedCheck("a", keyA),
+    true,
+    "a is marked skipped after exceeding timeout retry budget",
+  );
 });
 
 test("M4: promoting a card to live or unmounting cancels in-flight capture locally without retrying", async (t) => {
@@ -737,7 +773,11 @@ test("R1-M1: cache eviction under tight budget does not loop offscreen captures 
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
     });
   }
-  assert.equal(captured.length, 3, "evicted card must not trigger a recapture loop while its key is unchanged");
+  assert.equal(
+    captured.length,
+    3,
+    "evicted card must not trigger a recapture loop while its key is unchanged",
+  );
 
   // Once the key changes (e.g. a file save), cards re-target cleanly (3 more captures, then settle again).
   await act(async () => {

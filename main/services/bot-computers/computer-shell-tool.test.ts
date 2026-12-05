@@ -60,7 +60,9 @@ function harness(
       },
       control,
       botName: async () => "Ada",
-      ...(options.unattendedWaitMs === undefined ? {} : { unattendedWaitMs: options.unattendedWaitMs }),
+      ...(options.unattendedWaitMs === undefined
+        ? {}
+        : { unattendedWaitMs: options.unattendedWaitMs }),
     },
     {
       routine: options.routine === true,
@@ -68,11 +70,16 @@ function harness(
     },
   );
   const run = (command: string, signal?: AbortSignal) =>
-    tool.execute("call", { command, description: "List the home folder" }, signal) as Promise<AgentToolResult<null>>;
+    tool.execute("call", { command, description: "List the home folder" }, signal) as Promise<
+      AgentToolResult<null>
+    >;
   return { tool, control, calls, reasons, touches: () => touches, run };
 }
 
-const ok = (stdout: string, extra: Partial<BotComputerGuestCommandResult> = {}): BotComputerGuestCommandResult => ({
+const ok = (
+  stdout: string,
+  extra: Partial<BotComputerGuestCommandResult> = {},
+): BotComputerGuestCommandResult => ({
   exitCode: 0,
   stdout,
   stderr: "",
@@ -90,7 +97,10 @@ test("a command runs in the Bot's computer within 120 seconds and 64 KiB", async
   const result = await h.run("ls ~");
   assert.equal(result.isError, undefined);
   assert.equal(textOf(result), "Desktop\nShared\n\nwarning: slow disk");
-  assert.equal(h.calls[0]?.command, botComputerShellCommand("ls ~", BOT_COMPUTER_LINUX_SHELL_USER, { botDir: "ada" }));
+  assert.equal(
+    h.calls[0]?.command,
+    botComputerShellCommand("ls ~", BOT_COMPUTER_LINUX_SHELL_USER, { botDir: "ada" }),
+  );
   assert.equal(h.calls[0]?.timeoutMs, 120_000);
   assert.equal(h.calls[0]?.maxOutputBytes, 64 * 1024);
   assert.deepEqual(h.reasons, ["tool"]);
@@ -99,17 +109,28 @@ test("a command runs in the Bot's computer within 120 seconds and 64 KiB", async
 });
 
 test("a timeout, a failure and cut output each say so", async () => {
-  const timedOut = await harness(async () => ok("partial", { exitCode: 142, timedOut: true })).run("sleep 999");
+  const timedOut = await harness(async () => ok("partial", { exitCode: 142, timedOut: true })).run(
+    "sleep 999",
+  );
   assert.equal(timedOut.isError, true);
   assert.equal(textOf(timedOut), "Command timed out after 120 seconds.\npartial");
 
-  const failed = await harness(async () => ({ ...ok(""), exitCode: 2, stderr: "ls: nope: No such file" })).run("ls nope");
+  const failed = await harness(async () => ({
+    ...ok(""),
+    exitCode: 2,
+    stderr: "ls: nope: No such file",
+  })).run("ls nope");
   assert.equal(failed.isError, true);
   assert.equal(textOf(failed), "Command exited with error (code 2).\nls: nope: No such file");
 
-  const cut = await harness(async () => ok("x".repeat(100), { truncated: true })).run("yes | head -c 1000000");
+  const cut = await harness(async () => ok("x".repeat(100), { truncated: true })).run(
+    "yes | head -c 1000000",
+  );
   assert.equal(cut.isError, undefined, "the command itself finished");
-  assert.match(textOf(cut), new RegExp(`\\[Output cut at ${BOT_COMPUTER_SHELL_OUTPUT_BYTES / 1024} KiB\\.\\]$`, "u"));
+  assert.match(
+    textOf(cut),
+    new RegExp(`\\[Output cut at ${BOT_COMPUTER_SHELL_OUTPUT_BYTES / 1024} KiB\\.\\]$`, "u"),
+  );
 });
 
 test("long output keeps its start and end for the model", async () => {
@@ -124,7 +145,9 @@ test("long output keeps its start and end for the model", async () => {
 test("Take over stops a running command; the call reports it after Give back", async () => {
   const h = harness(
     (call) =>
-      new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal?.reason), { once: true })),
+      new Promise((_, reject) =>
+        call.signal?.addEventListener("abort", () => reject(call.signal?.reason), { once: true }),
+      ),
   );
   let settled = false;
   const pending = h.run("brew install ffmpeg").finally(() => {
@@ -139,7 +162,10 @@ test("Take over stops a running command; the call reports it after Give back", a
   const result = await pending;
   assert.equal(result.isError, true);
   // Without a terminal the guest side keeps running, so the Bot must check before a rerun.
-  assert.match(textOf(result), /took over the computer.*still be running.*check before running it again/u);
+  assert.match(
+    textOf(result),
+    /took over the computer.*still be running.*check before running it again/u,
+  );
 });
 
 test("while the person has the computer a command waits, then runs after Give back", async () => {
@@ -179,7 +205,10 @@ test("on a routine or Telegram turn, a command waits for the person only so long
 
     // Taken over in the middle of a command: the call says it may still be running, and gives up too.
     const running = harness(
-      (call) => new Promise((_, reject) => call.signal?.addEventListener("abort", () => reject(call.signal?.reason), { once: true })),
+      (call) =>
+        new Promise((_, reject) =>
+          call.signal?.addEventListener("abort", () => reject(call.signal?.reason), { once: true }),
+        ),
       { ...turn, unattendedWaitMs: 40 },
     );
     const pending = running.run("brew install ffmpeg");
@@ -192,7 +221,11 @@ test("on a routine or Telegram turn, a command waits for the person only so long
       }),
     ]);
     clearTimeout(timer);
-    assert.notEqual(interrupted, "still waiting", `${JSON.stringify(turn)}: a command the person interrupted`);
+    assert.notEqual(
+      interrupted,
+      "still waiting",
+      `${JSON.stringify(turn)}: a command the person interrupted`,
+    );
     if (interrupted === "still waiting") continue;
     assert.equal(interrupted.isError, true);
     assert.match(textOf(interrupted), /still be running.*still using Ada's computer/su);
@@ -212,20 +245,47 @@ test("Linux computer_shell runs commands as the separate aiden-bot user and desc
   const tricky = "printf '%s\\n' 'a'\"b\" && false || echo ok";
   const result = await h.run(tricky);
   assert.equal(result.isError, undefined);
-  assert.equal(h.calls[0]?.command, botComputerShellCommand(tricky, BOT_COMPUTER_LINUX_SHELL_USER, { botDir: "ada" }));
-  assert.match(h.calls[0]!.command, /^cd \/ && exec \/usr\/bin\/sudo -n -H -u 'aiden-bot' -- \/bin\/sh -c /u);
+  assert.equal(
+    h.calls[0]?.command,
+    botComputerShellCommand(tricky, BOT_COMPUTER_LINUX_SHELL_USER, { botDir: "ada" }),
+  );
+  assert.match(
+    h.calls[0]!.command,
+    /^cd \/ && exec \/usr\/bin\/sudo -n -H -u 'aiden-bot' -- \/bin\/sh -c /u,
+  );
 
   // Quoting keeps shell metacharacters intact inside the inner /bin/sh -c argument.
-  const inspectArgv = h.calls[0]!.command.replace(/^cd \/ && exec \/usr\/bin\/sudo /u, "printf '%s\\0' ");
-  const argv = execFileSync("/bin/sh", ["-c", inspectArgv], { encoding: "utf8" }).split("\0").slice(0, -1);
-  assert.deepEqual(argv.slice(0, 6), ["-n", "-H", "-u", BOT_COMPUTER_LINUX_SHELL_USER, "--", "/bin/sh"]);
+  const inspectArgv = h.calls[0]!.command.replace(
+    /^cd \/ && exec \/usr\/bin\/sudo /u,
+    "printf '%s\\0' ",
+  );
+  const argv = execFileSync("/bin/sh", ["-c", inspectArgv], { encoding: "utf8" })
+    .split("\0")
+    .slice(0, -1);
+  assert.deepEqual(argv.slice(0, 6), [
+    "-n",
+    "-H",
+    "-u",
+    BOT_COMPUTER_LINUX_SHELL_USER,
+    "--",
+    "/bin/sh",
+  ]);
   assert.equal(argv[6], "-c");
-  assert.equal(argv[7], `d="$HOME/bots/ada"; mkdir -p "$d" 2>/dev/null; cd "$d" 2>/dev/null || cd "$HOME" || exit 1\n${tricky}`);
+  assert.equal(
+    argv[7],
+    `d="$HOME/bots/ada"; mkdir -p "$d" 2>/dev/null; cd "$d" 2>/dev/null || cd "$HOME" || exit 1\n${tricky}`,
+  );
 
   // Reject invalid usernames and unsafe workspace directory names fail-closed.
   assert.throws(() => botComputerShellCommand("id", "aiden-bot; id"), /invalid/iu);
-  assert.throws(() => botComputerShellCommand("id", BOT_COMPUTER_LINUX_SHELL_USER, { botDir: "../escape" }), /invalid/iu);
-  assert.throws(() => botComputerShellCommand("id", BOT_COMPUTER_LINUX_SHELL_USER, { botDir: "a;rm -rf /" }), /invalid/iu);
+  assert.throws(
+    () => botComputerShellCommand("id", BOT_COMPUTER_LINUX_SHELL_USER, { botDir: "../escape" }),
+    /invalid/iu,
+  );
+  assert.throws(
+    () => botComputerShellCommand("id", BOT_COMPUTER_LINUX_SHELL_USER, { botDir: "a;rm -rf /" }),
+    /invalid/iu,
+  );
 });
 
 test("computer_shell acquires and releases the host FIFO lease around command execution", async () => {
@@ -258,7 +318,13 @@ test("computer_shell acquires and releases the host FIFO lease around command ex
   );
   const result = (await tool.execute("call-1", { command: "pwd" })) as AgentToolResult<null>;
   assert.equal(textOf(result), "done");
-  assert.deepEqual(events, ["acquire:ada", "ensureRunning", "runGuestCommand", "release:ada", "touch"]);
+  assert.deepEqual(events, [
+    "acquire:ada",
+    "ensureRunning",
+    "runGuestCommand",
+    "release:ada",
+    "touch",
+  ]);
 });
 
 test("waiting for human Give back releases the FIFO lease so unattended Bots time out cleanly, and reassignment cancels the wait", async () => {
@@ -295,7 +361,11 @@ test("waiting for human Give back releases the FIFO lease so unattended Bots tim
     },
     touch: () => undefined,
   };
-  const adaTool = createBotComputerShellTool("ada", { host, control, botName: async () => "Ada" }, { routine: false });
+  const adaTool = createBotComputerShellTool(
+    "ada",
+    { host, control, botName: async () => "Ada" },
+    { routine: false },
+  );
   const benTool = createBotComputerShellTool(
     "ben",
     { host, control, botName: async () => "Ben", unattendedWaitMs: 40 },
@@ -303,7 +373,9 @@ test("waiting for human Give back releases the FIFO lease so unattended Bots tim
   );
 
   // Ada starts running, then person takes over mid-command: Ada releases the FIFO lease while waiting.
-  const adaRun = adaTool.execute("ada-1", { command: "sleep 30" }) as Promise<AgentToolResult<null>>;
+  const adaRun = adaTool.execute("ada-1", { command: "sleep 30" }) as Promise<
+    AgentToolResult<null>
+  >;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(active, "ada");
   control.takeOver("ada", "viewer");
@@ -334,7 +406,9 @@ test("waiting for human Give back releases the FIFO lease so unattended Bots tim
   // Reassigning/forgetting Ada while she waits for Give back rejects the wait and never runs the command.
   const beforeCalls = ranCommands;
   control.takeOver("ada", "viewer");
-  const reassignedWait = adaTool.execute("ada-2", { command: "echo must-not-run" }) as Promise<AgentToolResult<null>>;
+  const reassignedWait = adaTool.execute("ada-2", { command: "echo must-not-run" }) as Promise<
+    AgentToolResult<null>
+  >;
   await new Promise((resolve) => setImmediate(resolve));
   control.forget("ada");
   const reassignedResult = await reassignedWait;
@@ -362,7 +436,9 @@ test("computer_shell marks co-tenant captures stale via state.noteVmMutation and
           runSignal = opts.signal;
           if (command.includes("block")) {
             return await new Promise<BotComputerGuestCommandResult>((_resolve, reject) => {
-              opts.signal?.addEventListener("abort", () => reject(opts.signal?.reason), { once: true });
+              opts.signal?.addEventListener("abort", () => reject(opts.signal?.reason), {
+                once: true,
+              });
             });
           }
           return ok("ok");
@@ -385,10 +461,14 @@ test("computer_shell marks co-tenant captures stale via state.noteVmMutation and
   assert.deepEqual(mutated, [{ vmName: "aiden-vm-shared", botId: "ben" }]);
 
   // Revoking the active lease signal aborts the in-flight command and returns an error tool result.
-  const pending = tool.execute("shell-revoke", { command: "block" }) as Promise<AgentToolResult<null>>;
+  const pending = tool.execute("shell-revoke", { command: "block" }) as Promise<
+    AgentToolResult<null>
+  >;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(runSignal?.aborted, false);
-  leaseAbort.abort(new BotComputerError("cancelled", "The Bot was reassigned to another computer."));
+  leaseAbort.abort(
+    new BotComputerError("cancelled", "The Bot was reassigned to another computer."),
+  );
   const revoked = await pending;
   assert.equal(runSignal?.aborted, true);
   assert.equal(revoked.isError, true);

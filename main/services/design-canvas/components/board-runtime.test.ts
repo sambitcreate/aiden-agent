@@ -4,7 +4,17 @@
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -46,7 +56,12 @@ function appStub(overrides: Partial<DetectedApp> = {}): DetectedApp {
     scripts: ["dev"],
     usesReact: true,
     installed: true,
-    packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+    packageManager: {
+      name: "npm",
+      source: "lockfile",
+      lockfile: "package-lock.json",
+      lockfileLevelsUp: 0,
+    },
     ...overrides,
   };
 }
@@ -59,10 +74,16 @@ test("isViteFamilyApp requires Vite-family framework + vite.config.* (or mock: t
 
   // Without vite.config.*, even remix / tanstack-start / vite are refused (classic remix / vinxi start)
   assert.equal(await isViteFamilyApp(ws, appStub({ framework: "remix" })), "not-supported");
-  assert.equal(await isViteFamilyApp(ws, appStub({ framework: "tanstack-start" })), "not-supported");
+  assert.equal(
+    await isViteFamilyApp(ws, appStub({ framework: "tanstack-start" })),
+    "not-supported",
+  );
   assert.equal(await isViteFamilyApp(ws, appStub({ framework: "remix-3" })), "not-supported");
   assert.equal(await isViteFamilyApp(ws, appStub({ framework: "next" })), "not-supported");
-  assert.equal(await isViteFamilyApp(ws, appStub({ framework: "create-react-app" })), "not-supported");
+  assert.equal(
+    await isViteFamilyApp(ws, appStub({ framework: "create-react-app" })),
+    "not-supported",
+  );
   assert.equal(await isViteFamilyApp(ws, appStub({ framework: "gatsby" })), "not-supported");
   // Non-React app returns not-react
   assert.equal(await isViteFamilyApp(ws, appStub({ usesReact: false })), "not-react");
@@ -71,7 +92,13 @@ test("isViteFamilyApp requires Vite-family framework + vite.config.* (or mock: t
 
   // With vite.config.ts present, eligible frameworks pass while next/remix-3 stay refused
   await writeFile(path.join(ws, "vite.config.ts"), "export default {};\n");
-  for (const fw of ["vite", "tanstack-router", "react-router", "remix", "tanstack-start"] as const) {
+  for (const fw of [
+    "vite",
+    "tanstack-router",
+    "react-router",
+    "remix",
+    "tanstack-start",
+  ] as const) {
     assert.equal(await isViteFamilyApp(ws, appStub({ framework: fw })), "ok", fw);
   }
   assert.equal(await isViteFamilyApp(ws, appStub({ framework: "next" })), "not-supported");
@@ -86,15 +113,28 @@ test("resolves vite & react upward stopping at workspaceReal; accepts symlinked 
     await rm(external, { recursive: true, force: true });
   });
 
-  const makePkgs = async (nmDir: string, viteVer = "8.3.5", reactVer = "19.2.7", enginesNode = "^20.19.0 || >=22.12.0") => {
+  const makePkgs = async (
+    nmDir: string,
+    viteVer = "8.3.5",
+    reactVer = "19.2.7",
+    enginesNode = "^20.19.0 || >=22.12.0",
+  ) => {
     await mkdir(path.join(nmDir, "vite", "dist", "node"), { recursive: true });
     await mkdir(path.join(nmDir, "react"), { recursive: true });
     await writeFile(
       path.join(nmDir, "vite", "package.json"),
-      JSON.stringify({ name: "vite", version: viteVer, main: "dist/node/index.js", engines: { node: enginesNode } }),
+      JSON.stringify({
+        name: "vite",
+        version: viteVer,
+        main: "dist/node/index.js",
+        engines: { node: enginesNode },
+      }),
     );
     await writeFile(path.join(nmDir, "vite", "dist", "node", "index.js"), "export {};\n");
-    await writeFile(path.join(nmDir, "react", "package.json"), JSON.stringify({ name: "react", version: reactVer }));
+    await writeFile(
+      path.join(nmDir, "react", "package.json"),
+      JSON.stringify({ name: "react", version: reactVer }),
+    );
   };
 
   // Hoisted ONLY above workspace -> refused with not-installed + open-repo-root hint
@@ -104,7 +144,11 @@ test("resolves vite & react upward stopping at workspaceReal; accepts symlinked 
   await writeFile(path.join(ws, "vite.config.ts"), "export default {};\n");
 
   const nodeDeps = {
-    resolveNode: async () => ({ ok: true as const, node: "/usr/local/bin/node", version: "22.23.4" }),
+    resolveNode: async () => ({
+      ok: true as const,
+      node: "/usr/local/bin/node",
+      version: "22.23.4",
+    }),
   };
 
   const aboveRes = await resolveBoardRuntime(ws, appStub({ root: "." }), nodeDeps);
@@ -130,34 +174,65 @@ test("enforces Vite 5-8, React >= 18, and Node engines.node without requiring a 
   await writeFile(path.join(ws, "vite.config.ts"), "export default {};\n");
   await mkdir(path.join(ws, "node_modules", "vite", "dist", "node"), { recursive: true });
   await mkdir(path.join(ws, "node_modules", "react"), { recursive: true });
-  await writeFile(path.join(ws, "node_modules", "vite", "dist", "node", "index.js"), "export {};\n");
+  await writeFile(
+    path.join(ws, "node_modules", "vite", "dist", "node", "index.js"),
+    "export {};\n",
+  );
 
-  const writeVers = async (viteVer: string, reactVer: string, enginesNode = "^20.19.0 || >=22.12.0") => {
+  const writeVers = async (
+    viteVer: string,
+    reactVer: string,
+    enginesNode = "^20.19.0 || >=22.12.0",
+  ) => {
     await writeFile(
       path.join(ws, "node_modules", "vite", "package.json"),
-      JSON.stringify({ name: "vite", version: viteVer, main: "dist/node/index.js", engines: { node: enginesNode } }),
+      JSON.stringify({
+        name: "vite",
+        version: viteVer,
+        main: "dist/node/index.js",
+        engines: { node: enginesNode },
+      }),
     );
-    await writeFile(path.join(ws, "node_modules", "react", "package.json"), JSON.stringify({ name: "react", version: reactVer }));
+    await writeFile(
+      path.join(ws, "node_modules", "react", "package.json"),
+      JSON.stringify({ name: "react", version: reactVer }),
+    );
   };
 
-  const okNode = { resolveNode: async () => ({ ok: true as const, node: "/bin/node", version: "22.23.4" }) };
+  const okNode = {
+    resolveNode: async () => ({ ok: true as const, node: "/bin/node", version: "22.23.4" }),
+  };
   // Even with a missing/conflicting package manager, board runtime uses Node alone (m-C)
   const pnpmApp = appStub({
     packageManager: { name: null, source: "none", lockfileLevelsUp: 0, conflict: ["npm", "pnpm"] },
   });
 
   await writeVers("4.5.3", "19.2.7");
-  assert.deepEqual(await resolveBoardRuntime(ws, pnpmApp, okNode), { ok: false, problem: "board-vite-unsupported", found: "4.5.3" });
+  assert.deepEqual(await resolveBoardRuntime(ws, pnpmApp, okNode), {
+    ok: false,
+    problem: "board-vite-unsupported",
+    found: "4.5.3",
+  });
 
   await writeVers("9.0.0", "19.2.7");
-  assert.deepEqual(await resolveBoardRuntime(ws, pnpmApp, okNode), { ok: false, problem: "board-vite-unsupported", found: "9.0.0" });
+  assert.deepEqual(await resolveBoardRuntime(ws, pnpmApp, okNode), {
+    ok: false,
+    problem: "board-vite-unsupported",
+    found: "9.0.0",
+  });
 
   await writeVers("8.3.5", "17.0.2");
-  assert.deepEqual(await resolveBoardRuntime(ws, pnpmApp, okNode), { ok: false, problem: "board-react-unsupported", found: "17.0.2" });
+  assert.deepEqual(await resolveBoardRuntime(ws, pnpmApp, okNode), {
+    ok: false,
+    problem: "board-react-unsupported",
+    found: "17.0.2",
+  });
 
   await writeVers("8.3.5", "19.2.7", "^20.19.0 || >=22.12.0");
   // Node 22.10.0 fails Vite 8's >=22.12.0 -> node-too-old
-  const oldNode = { resolveNode: async () => ({ ok: true as const, node: "/bin/node", version: "22.10.0" }) };
+  const oldNode = {
+    resolveNode: async () => ({ ok: true as const, node: "/bin/node", version: "22.10.0" }),
+  };
   assert.deepEqual(await resolveBoardRuntime(ws, pnpmApp, oldNode), {
     ok: false,
     problem: "node-too-old",
@@ -166,8 +241,13 @@ test("enforces Vite 5-8, React >= 18, and Node engines.node without requiring a 
   });
 
   // Missing node -> node-missing
-  const noNode = { resolveNode: async () => ({ ok: false as const, problem: "node-missing" as const }) };
-  assert.deepEqual(await resolveBoardRuntime(ws, pnpmApp, noNode), { ok: false, problem: "node-missing" });
+  const noNode = {
+    resolveNode: async () => ({ ok: false as const, problem: "node-missing" as const }),
+  };
+  assert.deepEqual(await resolveBoardRuntime(ws, pnpmApp, noNode), {
+    ok: false,
+    problem: "node-missing",
+  });
 
   // Valid Vite 5..8 + React 18+ + Node 22.23.4 passes even on conflicting/pnpm workspace
   for (const v of ["5.4.19", "6.3.5", "7.0.6", "8.3.5"]) {
@@ -183,8 +263,18 @@ test("enforces Vite 5-8, React >= 18, and Node engines.node without requiring a 
 
 test("resolveBoardRunnerPath picks app.asar.unpacked when packaged and build/main when unpackaged", () => {
   assert.equal(
-    resolveBoardRunnerPath({ isPackaged: true, resourcesPath: "/Applications/Aiden.app/Contents/Resources", appPath: "/ignored" }),
-    path.join("/Applications/Aiden.app/Contents/Resources", "app.asar.unpacked", "build", "main", "design-board-runner.mjs"),
+    resolveBoardRunnerPath({
+      isPackaged: true,
+      resourcesPath: "/Applications/Aiden.app/Contents/Resources",
+      appPath: "/ignored",
+    }),
+    path.join(
+      "/Applications/Aiden.app/Contents/Resources",
+      "app.asar.unpacked",
+      "build",
+      "main",
+      "design-board-runner.mjs",
+    ),
   );
   assert.equal(
     resolveBoardRunnerPath({ isPackaged: false, resourcesPath: "/ignored", appPath: "/repo" }),
@@ -202,16 +292,31 @@ test("Main m1: AIDEN_E2E_DESIGN_NODE_MISSING is honored unpackaged and ignored w
   await mkdir(path.join(ws, "node_modules", "react"), { recursive: true });
   await writeFile(
     path.join(ws, "node_modules", "vite", "package.json"),
-    JSON.stringify({ name: "vite", version: "8.3.5", main: "dist/node/index.js", engines: { node: ">=20.0.0" } }),
+    JSON.stringify({
+      name: "vite",
+      version: "8.3.5",
+      main: "dist/node/index.js",
+      engines: { node: ">=20.0.0" },
+    }),
   );
-  await writeFile(path.join(ws, "node_modules", "vite", "dist", "node", "index.js"), "export {};\n");
-  await writeFile(path.join(ws, "node_modules", "react", "package.json"), JSON.stringify({ name: "react", version: "19.2.7" }));
+  await writeFile(
+    path.join(ws, "node_modules", "vite", "dist", "node", "index.js"),
+    "export {};\n",
+  );
+  await writeFile(
+    path.join(ws, "node_modules", "react", "package.json"),
+    JSON.stringify({ name: "react", version: "19.2.7" }),
+  );
 
   const envWithHook = { ...process.env, AIDEN_E2E_DESIGN_NODE_MISSING: "1" };
-  const unpackaged = await resolveBoardRuntime(ws, appStub(), { runtime: { isPackaged: false, env: envWithHook } });
+  const unpackaged = await resolveBoardRuntime(ws, appStub(), {
+    runtime: { isPackaged: false, env: envWithHook },
+  });
   assert.deepEqual(unpackaged, { ok: false, problem: "node-missing" });
 
-  const packaged = await resolveBoardRuntime(ws, appStub(), { runtime: { isPackaged: true, env: envWithHook } });
+  const packaged = await resolveBoardRuntime(ws, appStub(), {
+    runtime: { isPackaged: true, env: envWithHook },
+  });
   assert.equal(packaged.ok, true, "packaged build must ignore AIDEN_E2E_DESIGN_NODE_MISSING");
 });
 
@@ -226,10 +331,19 @@ test("6b resolveBoardAppSupport & resolveBoardRuntime support Next.js with confi
   await mkdir(userData, { recursive: true });
 
   assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "next" })), "bundled-vite");
-  assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "create-react-app" })), "not-supported");
+  assert.equal(
+    await resolveBoardAppSupport(ws, appStub({ framework: "create-react-app" })),
+    "not-supported",
+  );
   assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "gatsby" })), "not-supported");
-  assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "remix-3" })), "not-supported");
-  assert.equal(await resolveBoardAppSupport(ws, appStub({ framework: "next", usesReact: false })), "not-react");
+  assert.equal(
+    await resolveBoardAppSupport(ws, appStub({ framework: "remix-3" })),
+    "not-supported",
+  );
+  assert.equal(
+    await resolveBoardAppSupport(ws, appStub({ framework: "next", usesReact: false })),
+    "not-react",
+  );
 
   const missing = await resolveBoardRuntime(ws, appStub({ framework: "next" }), {
     userDataDir: userData,
@@ -240,8 +354,14 @@ test("6b resolveBoardAppSupport & resolveBoardRuntime support Next.js with confi
 
   await mkdir(path.join(ws, "node_modules", "react"), { recursive: true });
   await mkdir(path.join(ws, "node_modules", "react-dom"), { recursive: true });
-  await writeFile(path.join(ws, "node_modules", "react", "package.json"), JSON.stringify({ name: "react", version: "17.0.2" }));
-  await writeFile(path.join(ws, "node_modules", "react-dom", "package.json"), JSON.stringify({ name: "react-dom", version: "17.0.2" }));
+  await writeFile(
+    path.join(ws, "node_modules", "react", "package.json"),
+    JSON.stringify({ name: "react", version: "17.0.2" }),
+  );
+  await writeFile(
+    path.join(ws, "node_modules", "react-dom", "package.json"),
+    JSON.stringify({ name: "react-dom", version: "17.0.2" }),
+  );
   const oldReact = await resolveBoardRuntime(ws, appStub({ framework: "next" }), {
     userDataDir: userData,
     runnerDir: REPO_RUNNER_DIR,
@@ -249,8 +369,14 @@ test("6b resolveBoardAppSupport & resolveBoardRuntime support Next.js with confi
   });
   assert.deepEqual(oldReact, { ok: false, problem: "board-react-unsupported", found: "17.0.2" });
 
-  await writeFile(path.join(ws, "node_modules", "react", "package.json"), JSON.stringify({ name: "react", version: "19.0.0" }));
-  await writeFile(path.join(ws, "node_modules", "react-dom", "package.json"), JSON.stringify({ name: "react-dom", version: "19.0.0" }));
+  await writeFile(
+    path.join(ws, "node_modules", "react", "package.json"),
+    JSON.stringify({ name: "react", version: "19.0.0" }),
+  );
+  await writeFile(
+    path.join(ws, "node_modules", "react-dom", "package.json"),
+    JSON.stringify({ name: "react-dom", version: "19.0.0" }),
+  );
   const oldNode = await resolveBoardRuntime(ws, appStub({ framework: "next" }), {
     userDataDir: userData,
     runnerDir: REPO_RUNNER_DIR,
@@ -296,11 +422,17 @@ test("6b M3 & m10: e2eDesignBoardNodeModules ignored when packaged; isBundledRun
   assert.ok(spec.enginesNode && spec.enginesNode.includes("22.12.0"));
 
   assert.equal(
-    e2eDesignBoardNodeModules({ isPackaged: true, env: { AIDEN_E2E_DESIGN_BOARD_NODE_MODULES: REPO_NODE_MODULES } }),
+    e2eDesignBoardNodeModules({
+      isPackaged: true,
+      env: { AIDEN_E2E_DESIGN_BOARD_NODE_MODULES: REPO_NODE_MODULES },
+    }),
     undefined,
   );
   assert.equal(
-    e2eDesignBoardNodeModules({ isPackaged: false, env: { AIDEN_E2E_DESIGN_BOARD_NODE_MODULES: REPO_NODE_MODULES } }),
+    e2eDesignBoardNodeModules({
+      isPackaged: false,
+      env: { AIDEN_E2E_DESIGN_BOARD_NODE_MODULES: REPO_NODE_MODULES },
+    }),
     REPO_NODE_MODULES,
   );
 
@@ -315,24 +447,44 @@ test("6b M3 & m10: e2eDesignBoardNodeModules ignored when packaged; isBundledRun
   assert.equal(e2eRes.ok, true);
   if (e2eRes.ok) {
     assert.equal(e2eRes.runtimeDir, bundledRuntimeDir(userData, spec.lockHash, { e2e: true }));
-    const unpackagedCheck = await isBundledRuntimeReady(e2eRes.runtimeDir, spec, { isPackaged: false });
+    const unpackagedCheck = await isBundledRuntimeReady(e2eRes.runtimeDir, spec, {
+      isPackaged: false,
+    });
     assert.equal(unpackagedCheck.ready, true);
-    const packagedCheck = await isBundledRuntimeReady(e2eRes.runtimeDir, spec, { isPackaged: true });
-    assert.equal(packagedCheck.ready, false, "packaged build must refuse e2e stamp & symlinked node_modules");
+    const packagedCheck = await isBundledRuntimeReady(e2eRes.runtimeDir, spec, {
+      isPackaged: true,
+    });
+    assert.equal(
+      packagedCheck.ready,
+      false,
+      "packaged build must refuse e2e stamp & symlinked node_modules",
+    );
   }
 
   const realRt = bundledRuntimeDir(userData, spec.lockHash);
   await mkdir(path.join(realRt, "node_modules", "vite", "dist", "node"), { recursive: true });
-  await mkdir(path.join(realRt, "node_modules", "@vitejs", "plugin-react", "dist"), { recursive: true });
-  await writeFile(path.join(realRt, "node_modules", "vite", "dist", "node", "index.js"), "export {};\n");
-  await writeFile(path.join(realRt, "node_modules", "@vitejs", "plugin-react", "dist", "index.js"), "export default () => [];\n");
+  await mkdir(path.join(realRt, "node_modules", "@vitejs", "plugin-react", "dist"), {
+    recursive: true,
+  });
+  await writeFile(
+    path.join(realRt, "node_modules", "vite", "dist", "node", "index.js"),
+    "export {};\n",
+  );
+  await writeFile(
+    path.join(realRt, "node_modules", "@vitejs", "plugin-react", "dist", "index.js"),
+    "export default () => [];\n",
+  );
   await writeFile(
     path.join(realRt, "node_modules", "vite", "package.json"),
     JSON.stringify({ name: "vite", version: spec.viteVersion, main: "dist/node/index.js" }),
   );
   await writeFile(
     path.join(realRt, "node_modules", "@vitejs", "plugin-react", "package.json"),
-    JSON.stringify({ name: "@vitejs/plugin-react", version: spec.pluginReactVersion, main: "dist/index.js" }),
+    JSON.stringify({
+      name: "@vitejs/plugin-react",
+      version: spec.pluginReactVersion,
+      main: "dist/index.js",
+    }),
   );
   await writeFile(
     path.join(realRt, ".aiden-runtime-complete.json"),
@@ -357,16 +509,28 @@ test("6b M4 & m-r2-3: shared install isolates waiter abort, kills child when all
 
   const materializeFakePackages = async (cwd: string) => {
     await mkdir(path.join(cwd, "node_modules", "vite", "dist", "node"), { recursive: true });
-    await mkdir(path.join(cwd, "node_modules", "@vitejs", "plugin-react", "dist"), { recursive: true });
-    await writeFile(path.join(cwd, "node_modules", "vite", "dist", "node", "index.js"), "export {};\n");
-    await writeFile(path.join(cwd, "node_modules", "@vitejs", "plugin-react", "dist", "index.js"), "export default () => [];\n");
+    await mkdir(path.join(cwd, "node_modules", "@vitejs", "plugin-react", "dist"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(cwd, "node_modules", "vite", "dist", "node", "index.js"),
+      "export {};\n",
+    );
+    await writeFile(
+      path.join(cwd, "node_modules", "@vitejs", "plugin-react", "dist", "index.js"),
+      "export default () => [];\n",
+    );
     await writeFile(
       path.join(cwd, "node_modules", "vite", "package.json"),
       JSON.stringify({ name: "vite", version: spec.viteVersion, main: "dist/node/index.js" }),
     );
     await writeFile(
       path.join(cwd, "node_modules", "@vitejs", "plugin-react", "package.json"),
-      JSON.stringify({ name: "@vitejs/plugin-react", version: spec.pluginReactVersion, main: "dist/index.js" }),
+      JSON.stringify({
+        name: "@vitejs/plugin-react",
+        version: spec.pluginReactVersion,
+        main: "dist/index.js",
+      }),
     );
   };
 
@@ -522,8 +686,14 @@ test("6b M5, n-r2-2, n-r2-4: safe no-follow pruning preserves symlink sentinels,
   const inUseHash = "2222222222222222";
   const oldE2eDir = path.join(rtRoot, `${oldHash}-e2e`);
   const inUseDir = path.join(rtRoot, inUseHash);
-  const deadTmpDir = path.join(rtRoot, `.tmp-${oldHash}-999999-11111111-2222-3333-4444-555555555555`);
-  const liveTmpDir = path.join(rtRoot, `.tmp-${oldHash}-${process.pid}-11111111-2222-3333-4444-666666666666`);
+  const deadTmpDir = path.join(
+    rtRoot,
+    `.tmp-${oldHash}-999999-11111111-2222-3333-4444-555555555555`,
+  );
+  const liveTmpDir = path.join(
+    rtRoot,
+    `.tmp-${oldHash}-${process.pid}-11111111-2222-3333-4444-666666666666`,
+  );
   const oldStaleDir = path.join(rtRoot, `.tmp-stale-11111111-2222-3333-4444-777777777777`);
   const oldPruneDir = path.join(rtRoot, `.tmp-prune-11111111-2222-3333-4444-888888888888`);
   const customKeep = path.join(rtRoot, "unrelated-user-folder");
@@ -554,7 +724,11 @@ test("6b M5, n-r2-2, n-r2-4: safe no-follow pruning preserves symlink sentinels,
   assert.equal(installed.ok, true);
 
   assert.equal(existsSync(oldE2eDir), false, "superseded old runtime dir pruned");
-  assert.equal(existsSync(sentinelFile), true, "sentinel file behind symlinked node_modules MUST survive intact");
+  assert.equal(
+    existsSync(sentinelFile),
+    true,
+    "sentinel file behind symlinked node_modules MUST survive intact",
+  );
   assert.equal(existsSync(inUseDir), true, "inUseHash runtime dir preserved");
   assert.equal(existsSync(deadTmpDir), false, "old dead-PID .tmp-* pruned");
   assert.equal(existsSync(liveTmpDir), true, "live-PID .tmp-* preserved");
@@ -576,7 +750,10 @@ test("6b M5, n-r2-2, n-r2-4: safe no-follow pruning preserves symlink sentinels,
   assert.equal(collision.ok, false, "fresh unstamped finalDir must not be clobbered");
   assert.equal(existsSync(path.join(freshFinal, "in-progress.txt")), true);
   const remaining = await readdir(bundledRuntimeRoot(udFresh));
-  assert.equal(remaining.some((n) => n.startsWith(".tmp-")), false);
+  assert.equal(
+    remaining.some((n) => n.startsWith(".tmp-")),
+    false,
+  );
 
   await symlink(sentinelDir, path.join(rtRoot, "3333333333333333"));
   await pruneBundledBoardRuntimes({ userDataDir: udPrune, keepDirName: `${spec.lockHash}-e2e` });

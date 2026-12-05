@@ -3,7 +3,10 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { NO_WORKSPACE_MOVE_TARGET, parseAttachToWorkspaceRequest } from "../../renderer/shared/chat-attach-workspace.js";
+import {
+  NO_WORKSPACE_MOVE_TARGET,
+  parseAttachToWorkspaceRequest,
+} from "../../renderer/shared/chat-attach-workspace.js";
 import { parseChatFirstMessage } from "../handlers/chat-first-message-params.js";
 import { createChatStore } from "./chat-store-core.js";
 import { createChatApplicationService } from "./chat-application-service.js";
@@ -49,13 +52,17 @@ test("parseAttachToWorkspaceRequest accepts valid inputs and rejects malformed f
     }),
     { chatId: "chat-1", targetWorkspaceId: "ws-1", fileAction: "copy" },
   );
-  assert.deepEqual(
-    parseAttachToWorkspaceRequest({ chatId: "chat-1", targetWorkspaceId: "ws-1" }),
-    { chatId: "chat-1", targetWorkspaceId: "ws-1" },
-  );
+  assert.deepEqual(parseAttachToWorkspaceRequest({ chatId: "chat-1", targetWorkspaceId: "ws-1" }), {
+    chatId: "chat-1",
+    targetWorkspaceId: "ws-1",
+  });
   assert.throws(() => parseAttachToWorkspaceRequest({ chatId: "", targetWorkspaceId: "ws-1" }));
   assert.throws(() =>
-    parseAttachToWorkspaceRequest({ chatId: "chat-1", targetWorkspaceId: "ws-1", fileAction: "delete" }),
+    parseAttachToWorkspaceRequest({
+      chatId: "chat-1",
+      targetWorkspaceId: "ws-1",
+      fileAction: "delete",
+    }),
   );
   assert.throws(() =>
     parseAttachToWorkspaceRequest({ chatId: "chat-1", targetWorkspaceId: "ws-1", extra: true }),
@@ -65,9 +72,15 @@ test("parseAttachToWorkspaceRequest accepts valid inputs and rejects malformed f
     toNoWorkspace: true,
   });
   // A fresh No workspace folder has nowhere to copy files from, and one target only.
-  assert.throws(() => parseAttachToWorkspaceRequest({ chatId: "chat-1", toNoWorkspace: true, fileAction: "copy" }));
   assert.throws(() =>
-    parseAttachToWorkspaceRequest({ chatId: "chat-1", toNoWorkspace: true, targetWorkspaceId: "ws-1" }),
+    parseAttachToWorkspaceRequest({ chatId: "chat-1", toNoWorkspace: true, fileAction: "copy" }),
+  );
+  assert.throws(() =>
+    parseAttachToWorkspaceRequest({
+      chatId: "chat-1",
+      toNoWorkspace: true,
+      targetWorkspaceId: "ws-1",
+    }),
   );
   assert.throws(() => parseAttachToWorkspaceRequest({ chatId: "chat-1", toNoWorkspace: false }));
 });
@@ -89,7 +102,12 @@ test("parseChatFirstMessage parses ephemeral flag and rejects ephemeral + worktr
       workspaceId: "default",
       turnId: "turn-1",
       ephemeral: true,
-      worktree: { sourceWorkspaceId: "default", baseRef: "main", fromOrigin: false, idempotencyKey: draftId },
+      worktree: {
+        sourceWorkspaceId: "default",
+        baseRef: "main",
+        fromOrigin: false,
+        idempotencyKey: draftId,
+      },
       message: { role: "user", content: "Quick question" },
     }),
   );
@@ -102,7 +120,7 @@ test("inspectScratchFolderFiles lists regular files and skips symlinks, .git, an
     await fs.mkdir(path.join(scratch, ".git"), { recursive: true });
     await fs.mkdir(path.join(scratch, ".aiden"), { recursive: true });
     await fs.writeFile(path.join(scratch, "notes.md"), "hello");
-    await fs.writeFile(path.join(scratch, "sub", "data.json"), "{\"ok\":true}");
+    await fs.writeFile(path.join(scratch, "sub", "data.json"), '{"ok":true}');
     await fs.writeFile(path.join(scratch, ".DS_Store"), "junk");
     await fs.writeFile(path.join(scratch, ".git", "config"), "ignored");
     await fs.writeFile(path.join(scratch, ".aiden", "hooks.json"), "ignored");
@@ -115,7 +133,7 @@ test("inspectScratchFolderFiles lists regular files and skips symlinks, .git, an
       result.entries.map((entry) => entry.relativePath),
       ["notes.md", "sub/data.json"],
     );
-    assert.equal(result.totalBytes, Buffer.byteLength("hello") + Buffer.byteLength("{\"ok\":true}"));
+    assert.equal(result.totalBytes, Buffer.byteLength("hello") + Buffer.byteLength('{"ok":true}'));
 
     const missing = await inspectScratchFolderFiles(path.join(dir, "does-not-exist"));
     assert.equal(missing.hasFiles, false);
@@ -206,7 +224,11 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
     ]);
 
     let busy = false;
-    const recordedBoundaries: Array<{ chatId: string; targetWorkspaceId: string; copiedPaths?: readonly string[] }> = [];
+    const recordedBoundaries: Array<{
+      chatId: string;
+      targetWorkspaceId: string;
+      copiedPaths?: readonly string[];
+    }> = [];
     const revokedDesign: string[] = [];
     const releasedContext: string[] = [];
     const invalidatedWorkspaceContext: string[] = [];
@@ -265,7 +287,10 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
       designCanvasCarry: {
         carry: async (input) => {
           // The hidden workspace (and its canvas) must still be there to read.
-          carried.push({ ...input, hiddenReleased: releasedWorkspaces.includes(input.fromWorkspaceId) });
+          carried.push({
+            ...input,
+            hiddenReleased: releasedWorkspaces.includes(input.fromWorkspaceId),
+          });
           return "carried";
         },
       },
@@ -309,8 +334,14 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
     assert.equal(created.ephemeral, true);
 
     // Ephemeral chat is in raw list() (so GC keeps its journal) but hidden from listRegular().
-    assert.equal((await chatStore.list()).some((m) => m.id === chatId), true);
-    assert.equal((await chatStore.listRegular()).some((m) => m.id === chatId), false);
+    assert.equal(
+      (await chatStore.list()).some((m) => m.id === chatId),
+      true,
+    );
+    assert.equal(
+      (await chatStore.listRegular()).some((m) => m.id === chatId),
+      false,
+    );
 
     // Busy chat refuses attach.
     busy = true;
@@ -323,7 +354,10 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
     // Inspect finds scratch file.
     const inspected = await service.inspectAttachFiles(chatId);
     assert.equal(inspected.hasFiles, true);
-    assert.deepEqual(inspected.entries.map((e) => e.relativePath), ["plan.md"]);
+    assert.deepEqual(
+      inspected.entries.map((e) => e.relativePath),
+      ["plan.md"],
+    );
 
     // Omitting fileAction when scratch files exist must reject without mutating chat or trashing scratch files.
     await assert.rejects(
@@ -336,7 +370,10 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
     assert.deepEqual(releasedWorkspaces, []);
 
     // Attach in-place with owner + fileAction: "copy" (verifies zero self-deadlock on cancelAndSettle).
-    const attached = await service.attachToWorkspace(chatId, "ws-project", { fileAction: "copy", owner });
+    const attached = await service.attachToWorkspace(chatId, "ws-project", {
+      fileAction: "copy",
+      owner,
+    });
     assert.equal(attached.chat.workspaceId, "ws-project");
     assert.equal(attached.chat.ephemeral, undefined);
     assert.equal(attached.oldWorkspaceId, "nows-1");
@@ -346,7 +383,10 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
 
     // Now visible in listRegular under ws-project, with all caches/boundaries updated
     // and destructive releaseChatContext (spending wipe) NOT called on attach.
-    assert.equal((await chatStore.listRegular("ws-project")).some((m) => m.id === chatId), true);
+    assert.equal(
+      (await chatStore.listRegular("ws-project")).some((m) => m.id === chatId),
+      true,
+    );
     assert.deepEqual(recordedBoundaries, [
       { chatId, targetWorkspaceId: "ws-project", copiedPaths: ["plan.md"] },
     ]);
@@ -376,7 +416,10 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
     await chatStore.create({ id: orphanId, workspaceId: "nows-1", ephemeral: true });
     const promoted = await service.promoteEphemeral(savedId);
     assert.equal(promoted.ephemeral, undefined);
-    assert.equal((await chatStore.listRegular()).some((m) => m.id === savedId), true);
+    assert.equal(
+      (await chatStore.listRegular()).some((m) => m.id === savedId),
+      true,
+    );
 
     const swept = await service.sweepOrphanedEphemeralChats();
     assert.equal(swept, 1);
@@ -421,20 +464,38 @@ test("recordPiWorkspaceAttachedBoundary survives both normal context and skill-f
       entries.push({ type: "custom", id, parentId, seq, timestamp: Date.now(), customType, data });
       return id;
     },
-    async appendCompaction() { throw new Error("unused"); },
-    async appendBranchSummary() { throw new Error("unused"); },
-    async importBranch() { throw new Error("unused"); },
-    async getBranch() { return [...entries]; },
-    async getEntries() { return [...entries]; },
+    async appendCompaction() {
+      throw new Error("unused");
+    },
+    async appendBranchSummary() {
+      throw new Error("unused");
+    },
+    async importBranch() {
+      throw new Error("unused");
+    },
+    async getBranch() {
+      return [...entries];
+    },
+    async getEntries() {
+      return [...entries];
+    },
     async buildContext(given) {
       const branch = given ?? entries;
       const messages = branch.filter((e) => e.type === "message").map((e) => e.message);
       return { messages, thinkingLevel: "off", model: null, activeToolNames: null };
     },
-    async getLeafId() { return entries.length > 0 ? entries[entries.length - 1]!.id : null; },
-    async getMetadata() { return { id: "chat-1", createdAt: 1 }; },
-    async moveTo() { return undefined; },
-    withEntryProjectors() { return session; },
+    async getLeafId() {
+      return entries.length > 0 ? entries[entries.length - 1]!.id : null;
+    },
+    async getMetadata() {
+      return { id: "chat-1", createdAt: 1 };
+    },
+    async moveTo() {
+      return undefined;
+    },
+    withEntryProjectors() {
+      return session;
+    },
   };
 
   // Chronological placement: attach after u1, then add u2 and u3 -> skill-free keeps note after u1 (NOT after u3).
@@ -454,7 +515,11 @@ test("recordPiWorkspaceAttachedBoundary survives both normal context and skill-f
   assert.match(normalText, /My Repo/);
   assert.match(normalText, /notes\.md/);
 
-  const dummyModel = { id: "m", api: "openai-completions", provider: "openai" } as unknown as Model<Api>;
+  const dummyModel = {
+    id: "m",
+    api: "openai-completions",
+    provider: "openai",
+  } as unknown as Model<Api>;
   const projected = await projectVisibleHistoryWithoutSkills(
     session,
     [
@@ -497,7 +562,9 @@ test("recordPiWorkspaceAttachedBoundary survives both normal context and skill-f
     ],
     dummyModel,
   );
-  const laterTexts = (await laterProjected.buildContext()).messages.map((message) => JSON.stringify(message));
+  const laterTexts = (await laterProjected.buildContext()).messages.map((message) =>
+    JSON.stringify(message),
+  );
   const restored = laterTexts.filter((text) => text.includes("/tmp/my-repo-restored"));
   const privateFolder = laterTexts.filter((text) => text.includes("/tmp/chat-folders/calm-moon"));
   assert.equal(restored.length, 1);
@@ -595,7 +662,10 @@ test("legacy shared No-workspace folder refuses copying sibling chats' files and
           return "carried";
         },
       },
-      designCanvasCleanup: createDesignChatCleanup({ store: canvases, views: new DesignCanvasViews() }),
+      designCanvasCleanup: createDesignChatCleanup({
+        store: canvases,
+        views: new DesignCanvasViews(),
+      }),
       assertManagedWorktreeAdmission: async () => undefined,
       logError: () => undefined,
     });
@@ -605,12 +675,29 @@ test("legacy shared No-workspace folder refuses copying sibling chats' files and
     await chatStore.create({ id: chatA, workspaceId: "nows-legacy" });
     await chatStore.create({ id: chatB, workspaceId: "nows-legacy" });
     // The shared canvas: chat A's own empty page and its artifact, chat B on Page 1.
-    await canvases.update("nows-legacy", (current): DesignCanvas => ({
-      ...current,
-      pages: [...current.pages, { id: "page-a", name: "A", namedFor: chatA }],
-      chatPages: { [chatA]: "page-a", [chatB]: "page-1" },
-      frames: [{ id: "art-a", kind: "artifact", mediaId: "m", chatId: chatA, title: "art", x: 0, y: 0, w: 100, h: 100, pageId: "page-1", createdBy: "aiden" }],
-    }));
+    await canvases.update(
+      "nows-legacy",
+      (current): DesignCanvas => ({
+        ...current,
+        pages: [...current.pages, { id: "page-a", name: "A", namedFor: chatA }],
+        chatPages: { [chatA]: "page-a", [chatB]: "page-1" },
+        frames: [
+          {
+            id: "art-a",
+            kind: "artifact",
+            mediaId: "m",
+            chatId: chatA,
+            title: "art",
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+            pageId: "page-1",
+            createdBy: "aiden",
+          },
+        ],
+      }),
+    );
 
     // Must not list sibling chats' files for carry-over or trash.
     const inspected = await service.inspectAttachFiles(chatA);
@@ -636,7 +723,11 @@ test("legacy shared No-workspace folder refuses copying sibling chats' files and
     assert.deepEqual(carried, []);
     const shared = await canvases.get("nows-legacy");
     assert.deepEqual(shared.chatPages, { [chatB]: "page-1" });
-    assert.deepEqual(shared.pages.map((page) => page.id), ["page-1"], "chat A's empty page goes");
+    assert.deepEqual(
+      shared.pages.map((page) => page.id),
+      ["page-1"],
+      "chat A's empty page goes",
+    );
     assert.deepEqual(shared.frames, []);
   });
 });
@@ -647,20 +738,38 @@ test("a canvas that cannot come along does not stop the attach, and the result s
     const projectDir = path.join(dir, "project");
     await fs.mkdir(projectDir, { recursive: true });
     const workspaces: Record<string, Workspace> = {
-      "ws-project": { id: "ws-project", name: "Project", folderPath: projectDir, permission: "ask", createdAt: 1, updatedAt: 1 },
+      "ws-project": {
+        id: "ws-project",
+        name: "Project",
+        folderPath: projectDir,
+        permission: "ask",
+        createdAt: 1,
+        updatedAt: 1,
+      },
     };
     for (const hidden of ["nows-large", "nows-broken", "nows-trash"]) {
       const folderPath = path.join(dir, hidden);
       await fs.mkdir(folderPath, { recursive: true });
       await fs.writeFile(path.join(folderPath, `${hidden}.md`), "draft");
-      workspaces[hidden] = { id: hidden, name: "No workspace", folderPath, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 };
+      workspaces[hidden] = {
+        id: hidden,
+        name: "No workspace",
+        folderPath,
+        permission: "ask",
+        noWorkspace: true,
+        createdAt: 1,
+        updatedAt: 1,
+      };
     }
     const chatStore = createChatStore(async () => {
       await fs.mkdir(storeDir, { recursive: true });
       return storeDir;
     });
     const logged: string[] = [];
-    const carriedFrom: Array<{ from: string; copied: ReadonlyArray<{ from: string; to: string }> }> = [];
+    const carriedFrom: Array<{
+      from: string;
+      copied: ReadonlyArray<{ from: string; to: string }>;
+    }> = [];
     const service = createChatApplicationService({
       chatStore,
       configStore: { getWorkspace: async (id) => workspaces[id] ?? null },
@@ -726,7 +835,9 @@ test("a canvas that cannot come along does not stop the attach, and the result s
     // come along, with no copied files for page frames to follow.
     const trashed = "99999999-9999-4999-8999-999999999999";
     await chatStore.create({ id: trashed, workspaceId: "nows-trash" });
-    const viaTrash = await service.attachToWorkspace(trashed, "ws-project", { fileAction: "trash" });
+    const viaTrash = await service.attachToWorkspace(trashed, "ws-project", {
+      fileAction: "trash",
+    });
     assert.equal(viaTrash.chat.workspaceId, "ws-project");
     assert.deepEqual(carriedFrom[carriedFrom.length - 1], { from: "nows-trash", copied: [] });
     assert.equal(viaTrash.canvasCarried, undefined);
@@ -747,12 +858,37 @@ test("a project chat moves with its history to another workspace or a fresh No w
       return storeDir;
     });
     const workspaces = new Map<string, Workspace>([
-      ["ws-old", { id: "ws-old", name: "Old", folderPath: oldProjectDir, permission: "ask", createdAt: 1, updatedAt: 1 }],
-      ["ws-other", { id: "ws-other", name: "Other", folderPath: otherProjectDir, permission: "ask", createdAt: 1, updatedAt: 1 }],
+      [
+        "ws-old",
+        {
+          id: "ws-old",
+          name: "Old",
+          folderPath: oldProjectDir,
+          permission: "ask",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      [
+        "ws-other",
+        {
+          id: "ws-other",
+          name: "Other",
+          folderPath: otherProjectDir,
+          permission: "ask",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
     ]);
     let noWorkspaceCount = 0;
     let failSave = false;
-    const boundaries: Array<{ chatId: string; targetWorkspaceId: string; from?: string; toPrivateFolder?: boolean }> = [];
+    const boundaries: Array<{
+      chatId: string;
+      targetWorkspaceId: string;
+      from?: string;
+      toPrivateFolder?: boolean;
+    }> = [];
     const unboundTasks: string[] = [];
     const released: string[] = [];
     const memory: string[] = [];
@@ -760,7 +896,9 @@ test("a project chat moves with its history to another workspace or a fresh No w
     const service = createChatApplicationService({
       chatStore: {
         ...chatStore,
-        attachChatToWorkspace: async (...args: Parameters<typeof chatStore.attachChatToWorkspace>) => {
+        attachChatToWorkspace: async (
+          ...args: Parameters<typeof chatStore.attachChatToWorkspace>
+        ) => {
           if (failSave) throw new Error("disk full");
           return chatStore.attachChatToWorkspace(...args);
         },
@@ -831,7 +969,9 @@ test("a project chat moves with its history to another workspace or a fresh No w
       },
       memoryStore: {
         deleteSourceChat: async (id, scope) => {
-          memory.push(`facts-and-index:${id}@${scope ? `${scope.kind}/${scope.id}` : "every scope"}`);
+          memory.push(
+            `facts-and-index:${id}@${scope ? `${scope.kind}/${scope.id}` : "every scope"}`,
+          );
           return 0;
         },
         deleteSourceChatDocuments: async (id) => {
@@ -863,12 +1003,18 @@ test("a project chat moves with its history to another workspace or a fresh No w
     });
 
     // Scratch-file choices belong to No workspace chats only.
-    await assert.rejects(() => service.attachToWorkspace(chatId, "ws-other", { fileAction: "copy" }), /carry files/u);
+    await assert.rejects(
+      () => service.attachToWorkspace(chatId, "ws-other", { fileAction: "copy" }),
+      /carry files/u,
+    );
 
     // Project to project: the conversation moves, the files do not.
     const moved = await service.attachToWorkspace(chatId, "ws-other");
     assert.equal(moved.chat.workspaceId, "ws-other");
-    assert.deepEqual(moved.chat.messages.map((message) => message.content), ["Refactor the parser"]);
+    assert.deepEqual(
+      moved.chat.messages.map((message) => message.content),
+      ["Refactor the parser"],
+    );
     assert.deepEqual(moved.copiedPaths, []);
     assert.equal(await fs.readFile(path.join(oldProjectDir, "notes.md"), "utf8"), "stays here");
     await assert.rejects(() => fs.lstat(path.join(otherProjectDir, "notes.md")));
@@ -877,7 +1023,10 @@ test("a project chat moves with its history to another workspace or a fresh No w
 
     // A failed move to No workspace lets go of the folder it made.
     failSave = true;
-    await assert.rejects(() => service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET), /disk full/u);
+    await assert.rejects(
+      () => service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET),
+      /disk full/u,
+    );
     failSave = false;
     assert.deepEqual(released, ["nows-1 (still reserved)"]);
     assert.equal(reserved.has("nows-1"), false);
@@ -887,7 +1036,10 @@ test("a project chat moves with its history to another workspace or a fresh No w
     const private2 = await service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET);
     assert.equal(private2.chat.workspaceId, "nows-2");
     assert.deepEqual(released, ["nows-1 (still reserved)"]);
-    await assert.rejects(() => service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET), /already in No workspace/u);
+    await assert.rejects(
+      () => service.attachToWorkspace(chatId, NO_WORKSPACE_MOVE_TARGET),
+      /already in No workspace/u,
+    );
 
     // Back to a project: only the facts it saved in the shared No workspace
     // memory go, never the ones it saved in ws-old or ws-other.
@@ -916,18 +1068,49 @@ test("a project chat moves with its history to another workspace or a fresh No w
 
 test("filterRemoteVisibleWorkspaces performs at most one chat-store scan across many No-workspace entries", async () => {
   const workspaces: Workspace[] = [
-    { id: "default", name: "No workspace", folderPath: "/tmp/d", permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 },
-    { id: "ws-real", name: "Real", folderPath: "/tmp/r", permission: "ask", createdAt: 1, updatedAt: 1 },
+    {
+      id: "default",
+      name: "No workspace",
+      folderPath: "/tmp/d",
+      permission: "ask",
+      noWorkspace: true,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: "ws-real",
+      name: "Real",
+      folderPath: "/tmp/r",
+      permission: "ask",
+      createdAt: 1,
+      updatedAt: 1,
+    },
   ];
   const chats: Array<{ workspaceId: string; ephemeral?: true }> = [];
   for (let i = 0; i < 40; i += 1) {
     const id = `nows-ephem-${i}`;
-    workspaces.push({ id, name: "No workspace", folderPath: `/tmp/${id}`, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 });
+    workspaces.push({
+      id,
+      name: "No workspace",
+      folderPath: `/tmp/${id}`,
+      permission: "ask",
+      noWorkspace: true,
+      createdAt: 1,
+      updatedAt: 1,
+    });
     chats.push({ workspaceId: id, ephemeral: true });
   }
   for (let i = 0; i < 10; i += 1) {
     const id = `nows-saved-${i}`;
-    workspaces.push({ id, name: "No workspace", folderPath: `/tmp/${id}`, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 });
+    workspaces.push({
+      id,
+      name: "No workspace",
+      folderPath: `/tmp/${id}`,
+      permission: "ask",
+      noWorkspace: true,
+      createdAt: 1,
+      updatedAt: 1,
+    });
     chats.push({ workspaceId: id });
   }
 
@@ -938,47 +1121,80 @@ test("filterRemoteVisibleWorkspaces performs at most one chat-store scan across 
   });
   assert.equal(listCalls, 1, "must scan chatStore at most once regardless of No-workspace count");
   assert.equal(visible.length, 12); // default + ws-real + 10 saved
-  assert.equal(visible.some((w) => w.id.startsWith("nows-ephem-")), false);
+  assert.equal(
+    visible.some((w) => w.id.startsWith("nows-ephem-")),
+    false,
+  );
 
   // Zero scans when only regular/default workspaces exist.
   let zeroCalls = 0;
-  const realOnly = await filterRemoteVisibleWorkspaces(
-    workspaces.slice(0, 2),
-    async () => {
-      zeroCalls += 1;
-      return [];
-    },
-  );
+  const realOnly = await filterRemoteVisibleWorkspaces(workspaces.slice(0, 2), async () => {
+    zeroCalls += 1;
+    return [];
+  });
   assert.equal(zeroCalls, 0);
   assert.equal(realOnly.length, 2);
 });
 
 test("AidenRemoteWorkspaceService hides ephemeral-only hidden workspaces from list, get, update, and remove", async () => {
   const list: Workspace[] = [
-    { id: "ws-1", name: "App", folderPath: "/tmp/app", permission: "ask", createdAt: 1, updatedAt: 1 },
-    { id: "nows-ephemeral", name: "No workspace", folderPath: "/tmp/nows-e", permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 },
+    {
+      id: "ws-1",
+      name: "App",
+      folderPath: "/tmp/app",
+      permission: "ask",
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: "nows-ephemeral",
+      name: "No workspace",
+      folderPath: "/tmp/nows-e",
+      permission: "ask",
+      noWorkspace: true,
+      createdAt: 1,
+      updatedAt: 1,
+    },
   ];
   const remote = new AidenRemoteWorkspaceService({
     application: {
       list: async () => list,
       get: async (id) => list.find((w) => w.id === id) ?? null,
-      create: async () => { throw new Error("unused"); },
-      createScratch: async () => { throw new Error("unused"); },
-      createFromFolder: async () => { throw new Error("unused"); },
-      update: async () => { throw new Error("unused"); },
+      create: async () => {
+        throw new Error("unused");
+      },
+      createScratch: async () => {
+        throw new Error("unused");
+      },
+      createFromFolder: async () => {
+        throw new Error("unused");
+      },
+      update: async () => {
+        throw new Error("unused");
+      },
       remove: async () => undefined,
     },
     browser: {
-      consumeSelection: () => { throw new Error("unused"); },
-      revalidateConsumedSelection: async () => { throw new Error("unused"); },
+      consumeSelection: () => {
+        throw new Error("unused");
+      },
+      revalidateConsumedSelection: async () => {
+        throw new Error("unused");
+      },
     },
     isWorkspaceHidden: (workspace) => workspace.id === "nows-ephemeral",
   });
 
   const listed = await remote.list();
-  assert.deepEqual(listed.workspaces.map((w) => w.id), ["ws-1"]);
+  assert.deepEqual(
+    listed.workspaces.map((w) => w.id),
+    ["ws-1"],
+  );
   await assert.rejects(() => remote.get("nows-ephemeral"), /no longer exists/u);
-  await assert.rejects(() => remote.update("nows-ephemeral", "rev_1", { name: "X" }), /no longer exists/u);
+  await assert.rejects(
+    () => remote.update("nows-ephemeral", "rev_1", { name: "X" }),
+    /no longer exists/u,
+  );
   await assert.rejects(() => remote.remove("nows-ephemeral", "rev_1"), /no longer exists/u);
   assert.equal((await remote.get("ws-1")).id, "ws-1");
 });
@@ -1014,8 +1230,23 @@ test("shutdown waits for an admitted attach paused before canvas carry and persi
     }));
 
     const workspaces: Record<string, Workspace> = {
-      "ws-project": { id: "ws-project", name: "Project", folderPath: projectDir, permission: "ask", createdAt: 1, updatedAt: 1 },
-      "nows-attach": { id: "nows-attach", name: "No workspace", folderPath: scratchDir, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 },
+      "ws-project": {
+        id: "ws-project",
+        name: "Project",
+        folderPath: projectDir,
+        permission: "ask",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      "nows-attach": {
+        id: "nows-attach",
+        name: "No workspace",
+        folderPath: scratchDir,
+        permission: "ask",
+        noWorkspace: true,
+        createdAt: 1,
+        updatedAt: 1,
+      },
     };
 
     let enteredPreDesignStep!: () => void;
@@ -1108,7 +1339,11 @@ test("shutdown waits for an admitted attach paused before canvas carry and persi
     assert.equal(loadCalls, 0, "design-canvas module has not started loading yet");
 
     // Shutdown begins while the admitted attach is still ahead of loader.run().
-    assert.equal(loader.beginShutdown(), true, "beginShutdown must observe the admitted service operation");
+    assert.equal(
+      loader.beginShutdown(),
+      true,
+      "beginShutdown must observe the admitted service operation",
+    );
     let shutdownDone = false;
     const shutdownPromise = loader.flushForShutdown({ drainBudgetMs: 1_000 }).then((flushed) => {
       shutdownDone = true;
@@ -1116,7 +1351,11 @@ test("shutdown waits for an admitted attach paused before canvas carry and persi
     });
     await Promise.resolve();
     await Promise.resolve();
-    assert.equal(shutdownDone, false, "shutdown must not finish before the admitted attach completes");
+    assert.equal(
+      shutdownDone,
+      false,
+      "shutdown must not finish before the admitted attach completes",
+    );
 
     // Releasing the pre-Design step lets attach reach carry -> loader.run(), load views, and persist them.
     releasePreDesignStep();
@@ -1143,8 +1382,23 @@ test("attachToWorkspace registers tracking synchronously so beginShutdown observ
     await fs.mkdir(scratchDir, { recursive: true });
 
     const workspaces: Record<string, Workspace> = {
-      "ws-project": { id: "ws-project", name: "Project", folderPath: projectDir, permission: "ask", createdAt: 1, updatedAt: 1 },
-      "nows-sync": { id: "nows-sync", name: "No workspace", folderPath: scratchDir, permission: "ask", noWorkspace: true, createdAt: 1, updatedAt: 1 },
+      "ws-project": {
+        id: "ws-project",
+        name: "Project",
+        folderPath: projectDir,
+        permission: "ask",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      "nows-sync": {
+        id: "nows-sync",
+        name: "No workspace",
+        folderPath: scratchDir,
+        permission: "ask",
+        noWorkspace: true,
+        createdAt: 1,
+        updatedAt: 1,
+      },
     };
 
     let loadCalls = 0;

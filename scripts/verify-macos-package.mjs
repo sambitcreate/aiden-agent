@@ -3,7 +3,17 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -187,8 +197,7 @@ const SUBAGENT_FILE_MUTATOR_EXECUTABLE = "aiden-subagent-file-mutator";
 const SUBAGENT_SHELL_RUNNER_EXECUTABLE = "aiden-subagent-shell-runner";
 const FOUNDATION_MODELS_HELPER_APP = "Aiden Foundation Models Helper.app";
 const FOUNDATION_MODELS_HELPER_EXECUTABLE = "aiden-foundation-models-helper";
-const FOUNDATION_MODELS_HELPER_BUNDLE_ID =
-  "com.sambitcreate.aiden-agent.foundation-models-helper";
+const FOUNDATION_MODELS_HELPER_BUNDLE_ID = "com.sambitcreate.aiden-agent.foundation-models-helper";
 const REQUIRED_UNIVERSAL_ARCHITECTURES = Object.freeze(["arm64", "x86_64"]);
 const ELECTRON_HELPER_SUFFIXES = Object.freeze(["", " (GPU)", " (Plugin)", " (Renderer)"]);
 
@@ -241,7 +250,10 @@ export async function verifyPackagedDesignAppTemplate(resourcesDirectory) {
   const template = path.join(resourcesDirectory, "design-app-template");
   for (const name of PACKAGED_DESIGN_APP_TEMPLATE_FILES) {
     const info = await assertRegularFile(path.join(template, ...name.split("/"))).catch(() => null);
-    if (!info) throw new Error(`Packaged design app template file must be a regular non-symlinked file: ${name}`);
+    if (!info)
+      throw new Error(
+        `Packaged design app template file must be a regular non-symlinked file: ${name}`,
+      );
     if (info.size === 0) throw new Error(`Packaged design app template file is empty: ${name}`);
   }
   const npmrc = await readFile(path.join(template, ".npmrc"), "utf8");
@@ -250,11 +262,15 @@ export async function verifyPackagedDesignAppTemplate(resourcesDirectory) {
   }
   let marker;
   try {
-    marker = JSON.parse(await readFile(path.join(template, "package.json"), "utf8"))?.aiden?.designApp;
+    marker = JSON.parse(await readFile(path.join(template, "package.json"), "utf8"))?.aiden
+      ?.designApp;
   } catch {
     throw new Error("Packaged design app template package.json must be valid JSON.");
   }
-  if (marker !== 1) throw new Error('Packaged design app template package.json must carry "aiden": {"designApp": 1}.');
+  if (marker !== 1)
+    throw new Error(
+      'Packaged design app template package.json must carry "aiden": {"designApp": 1}.',
+    );
 }
 
 /** The bundled Next.js component board runner's zero-network shims (design mode v2 Phase 6b, S421). */
@@ -287,9 +303,15 @@ export const PACKAGED_DESIGN_BOARD_RUNNER_RESOURCE_FILES = Object.freeze([
 export async function verifyPackagedDesignBoardRunnerResources(resourcesDirectory) {
   const runnerDir = path.join(resourcesDirectory, "design-board-runner");
   for (const name of PACKAGED_DESIGN_BOARD_RUNNER_RESOURCE_FILES) {
-    const info = await assertRegularFile(path.join(runnerDir, ...name.split("/"))).catch(() => null);
-    if (!info) throw new Error(`Packaged design board runner resource file must be a regular non-symlinked file: ${name}`);
-    if (info.size === 0) throw new Error(`Packaged design board runner resource file is empty: ${name}`);
+    const info = await assertRegularFile(path.join(runnerDir, ...name.split("/"))).catch(
+      () => null,
+    );
+    if (!info)
+      throw new Error(
+        `Packaged design board runner resource file must be a regular non-symlinked file: ${name}`,
+      );
+    if (info.size === 0)
+      throw new Error(`Packaged design board runner resource file is empty: ${name}`);
   }
   const npmrc = await readFile(path.join(runnerDir, ".npmrc"), "utf8");
   if (!npmrc.split(/\r?\n/u).some((line) => line.trim() === "ignore-scripts=true")) {
@@ -302,14 +324,20 @@ export async function verifyPackagedDesignBoardRunnerResources(resourcesDirector
     throw new Error("Packaged design board runner package.json must be valid JSON.");
   }
   if (pkg?.aiden?.designBoardRunner !== 1) {
-    throw new Error('Packaged design board runner package.json must carry "aiden": {"designBoardRunner": 1}.');
+    throw new Error(
+      'Packaged design board runner package.json must carry "aiden": {"designBoardRunner": 1}.',
+    );
   }
   if (pkg?.name !== "aiden-design-board-runner") {
-    throw new Error('Packaged design board runner package.json must set "name": "aiden-design-board-runner".');
+    throw new Error(
+      'Packaged design board runner package.json must set "name": "aiden-design-board-runner".',
+    );
   }
   const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
   if (deps.vite !== "8.3.5" || deps["@vitejs/plugin-react"] !== "6.0.3") {
-    throw new Error("Packaged design board runner package.json must pin exact vite 8.3.5 and @vitejs/plugin-react 6.0.3.");
+    throw new Error(
+      "Packaged design board runner package.json must pin exact vite 8.3.5 and @vitejs/plugin-react 6.0.3.",
+    );
   }
   if ("react" in deps || "react-dom" in deps) {
     throw new Error("Packaged design board runner package.json must not pin react or react-dom.");
@@ -323,7 +351,10 @@ export async function verifyPackagedDesignBoardRunnerResources(resourcesDirector
         maxBuffer: 256 * 1024,
       });
     } catch (error) {
-      const detail = typeof error?.stderr === "string" ? error.stderr.trim().slice(-2_000) : String(error?.message ?? error);
+      const detail =
+        typeof error?.stderr === "string"
+          ? error.stderr.trim().slice(-2_000)
+          : String(error?.message ?? error);
       throw new Error(`Packaged design board runner shim failed node --check (${shim}): ${detail}`);
     }
   }
@@ -359,8 +390,10 @@ const PACKAGE_ROOT_MANIFEST = /\/node_modules\/((?:@[^/]+\/)?[^/]+)\/package\.js
 export function productionLockfilePackages(lockfile) {
   const packages = new Set();
   for (const [key, metadata] of Object.entries(lockfile?.packages ?? {})) {
-    if (!key.includes("node_modules/") || metadata?.dev === true || metadata?.link === true) continue;
-    const name = metadata.name ?? key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
+    if (!key.includes("node_modules/") || metadata?.dev === true || metadata?.link === true)
+      continue;
+    const name =
+      metadata.name ?? key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
     packages.add(`${name}@${metadata.version}`);
   }
   return packages;
@@ -380,7 +413,8 @@ export function assertSlimPackagedEntries(entries, { manifests = [], productionP
     const entry = raw.replaceAll("\\", "/");
     if (entry.endsWith(".map")) problems.push(`source map ${entry}`);
     else if (/\.d\.[cm]?ts$/u.test(entry)) problems.push(`type declaration ${entry}`);
-    else if (/\/node_modules\/(?:esbuild|@esbuild\/[^/]+)(?:\/|$)/u.test(entry)) problems.push(`esbuild toolchain ${entry}`);
+    else if (/\/node_modules\/(?:esbuild|@esbuild\/[^/]+)(?:\/|$)/u.test(entry))
+      problems.push(`esbuild toolchain ${entry}`);
   }
   if (productionPackages) {
     for (const { entry, name, version } of manifests) {
@@ -467,9 +501,7 @@ function inspectPackagedMainModule(entryPath, source) {
     );
   }
   if (comments.some((comment) => /^[#@]\s*sourceMappingURL=/u.test(comment.value))) {
-    throw new Error(
-      `Packaged main-process module must not reference a source map: ${entryPath}`,
-    );
+    throw new Error(`Packaged main-process module must not reference a source map: ${entryPath}`);
   }
   const relativeSpecifiers = new Set();
   walkAcornAst(ast, (node) => {
@@ -514,9 +546,7 @@ export async function verifyPackagedMainBundle(appAsar) {
     if (error?.code !== "ENOENT") throw error;
   }
 
-  const mainJsEntries = rawEntries.filter((entry) =>
-    /^\/build\/main\/[^/]+\.js$/u.test(entry),
-  );
+  const mainJsEntries = rawEntries.filter((entry) => /^\/build\/main\/[^/]+\.js$/u.test(entry));
   const mainJsSet = new Set(mainJsEntries);
 
   for (const normalizedEntry of mainJsEntries) {
@@ -788,7 +818,9 @@ export async function verifyPackagedDesignMdLinter(appAsar) {
       "files" in entry ||
       "link" in entry
     ) {
-      throw new Error(`Packaged DESIGN.md linter entry must be a bounded packed regular file: ${name}`);
+      throw new Error(
+        `Packaged DESIGN.md linter entry must be a bounded packed regular file: ${name}`,
+      );
     }
   }
   const entries = listPackage(appAsar, { isPack: false }).map((entry) =>
@@ -798,9 +830,15 @@ export async function verifyPackagedDesignMdLinter(appAsar) {
   const cliOnly = new Set(DESIGN_MD_ONLY_DEPENDENCIES);
   const trimmed = [
     ...TRIMMED_DESIGN_MD_ENTRIES.filter((entry) => shipped.has(entry)),
-    ...entries.filter((entry) => entry.startsWith(`${PACKAGED_DESIGN_MD_PACKAGE}/node_modules/`)).slice(0, 5),
     ...entries
-      .filter((entry) => [...entry.matchAll(/(?:^|\/)node_modules\/([^/]+)(?=\/)/gu)].some((match) => cliOnly.has(match[1])))
+      .filter((entry) => entry.startsWith(`${PACKAGED_DESIGN_MD_PACKAGE}/node_modules/`))
+      .slice(0, 5),
+    ...entries
+      .filter((entry) =>
+        [...entry.matchAll(/(?:^|\/)node_modules\/([^/]+)(?=\/)/gu)].some((match) =>
+          cliOnly.has(match[1]),
+        ),
+      )
       .slice(0, 5),
   ];
   if (trimmed.length > 0) {
@@ -810,10 +848,16 @@ export async function verifyPackagedDesignMdLinter(appAsar) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-design-md-linter-probe-"));
   try {
     const linterPrefix = `${PACKAGED_DESIGN_MD_PACKAGE}/dist/linter/`;
-    for (const name of [`${PACKAGED_DESIGN_MD_PACKAGE}/package.json`, ...entries.filter((entry) => entry.startsWith(linterPrefix))]) {
+    for (const name of [
+      `${PACKAGED_DESIGN_MD_PACKAGE}/package.json`,
+      ...entries.filter((entry) => entry.startsWith(linterPrefix)),
+    ]) {
       const entry = statFile(appAsar, name, false);
       if (!entry || "files" in entry || "link" in entry) continue;
-      const target = path.join(directory, ...name.slice(PACKAGED_DESIGN_MD_PACKAGE.length + 1).split("/"));
+      const target = path.join(
+        directory,
+        ...name.slice(PACKAGED_DESIGN_MD_PACKAGE.length + 1).split("/"),
+      );
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, extractFile(appAsar, name, false));
     }
@@ -821,12 +865,20 @@ export async function verifyPackagedDesignMdLinter(appAsar) {
     try {
       const { stdout } = await executeFile(
         process.execPath,
-        ["--input-type=module", "-e", DESIGN_MD_LINT_PROBE, pathToFileURL(path.join(directory, "dist", "linter", "index.js")).href],
+        [
+          "--input-type=module",
+          "-e",
+          DESIGN_MD_LINT_PROBE,
+          pathToFileURL(path.join(directory, "dist", "linter", "index.js")).href,
+        ],
         { cwd: directory, env: {}, timeout: 30_000, maxBuffer: 256 * 1024 },
       );
       report = JSON.parse(stdout);
     } catch (error) {
-      const detail = typeof error?.stderr === "string" && error.stderr.trim() ? error.stderr.trim().slice(-2_000) : String(error?.message ?? error);
+      const detail =
+        typeof error?.stderr === "string" && error.stderr.trim()
+          ? error.stderr.trim().slice(-2_000)
+          : String(error?.message ?? error);
       throw new Error(`Packaged DESIGN.md linter could not lint a fixture: ${detail}`);
     }
     // The fixture has no typography, so the rules must warn about it, and nothing else.
@@ -837,7 +889,9 @@ export async function verifyPackagedDesignMdLinter(appAsar) {
       !report.rules.includes("missing-typography") ||
       JSON.stringify(report.sections) !== JSON.stringify(["Overview"])
     ) {
-      throw new Error(`Packaged DESIGN.md linter could not lint a fixture: unexpected report ${JSON.stringify(report).slice(0, 500)}`);
+      throw new Error(
+        `Packaged DESIGN.md linter could not lint a fixture: unexpected report ${JSON.stringify(report).slice(0, 500)}`,
+      );
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -846,7 +900,19 @@ export async function verifyPackagedDesignMdLinter(appAsar) {
 
 /** Extracts real ESM static/dynamic import specifiers while ignoring string/template/comment contents. */
 const REGEX_PRECEDING_WORDS = new Set([
-  "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "yield", "await", "else", "do",
+  "return",
+  "case",
+  "throw",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do",
 ]);
 
 const PAREN_REGEX_KEYWORDS = new Set(["if", "while", "for", "with"]);
@@ -858,14 +924,22 @@ export function findBareExternalImports(source) {
   let lastWord = "";
   let canStartRegex = true;
   const parenStack = [];
-  const isWord = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+  const isWord = (c) =>
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
   const readString = (quote) => {
     const start = i + 1;
     i += 1;
     while (i < len) {
       const c = source.charCodeAt(i);
-      if (c === 92) { i += 2; continue; }
-      if (c === quote) { const val = source.slice(start, i); i += 1; return val; }
+      if (c === 92) {
+        i += 2;
+        continue;
+      }
+      if (c === quote) {
+        const val = source.slice(start, i);
+        i += 1;
+        return val;
+      }
       i += 1;
     }
     return null;
@@ -875,10 +949,21 @@ export function findBareExternalImports(source) {
     let inClass = false;
     while (i < len) {
       const rc = source.charCodeAt(i);
-      if (rc === 92) { i += 2; continue; }
+      if (rc === 92) {
+        i += 2;
+        continue;
+      }
       if (rc === 10 || rc === 13) break;
-      if (rc === 91) { inClass = true; i += 1; continue; }
-      if (rc === 93) { inClass = false; i += 1; continue; }
+      if (rc === 91) {
+        inClass = true;
+        i += 1;
+        continue;
+      }
+      if (rc === 93) {
+        inClass = false;
+        i += 1;
+        continue;
+      }
       if (rc === 47 && !inClass) {
         i += 1;
         while (i < len && isWord(source.charCodeAt(i))) i += 1;
@@ -888,11 +973,15 @@ export function findBareExternalImports(source) {
     }
   };
   const checkSpec = (spec) => {
-    if (spec && !spec.startsWith("node:") && !spec.startsWith(".") && !spec.startsWith("/")) bare.push(spec);
+    if (spec && !spec.startsWith("node:") && !spec.startsWith(".") && !spec.startsWith("/"))
+      bare.push(spec);
   };
   while (i < len) {
     const c = source.charCodeAt(i);
-    if (c === 32 || c === 9 || c === 10 || c === 13) { i += 1; continue; }
+    if (c === 32 || c === 9 || c === 10 || c === 13) {
+      i += 1;
+      continue;
+    }
     if (c === 47 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
       i += 2;
       while (i < len && source.charCodeAt(i) !== 10) i += 1;
@@ -917,7 +1006,10 @@ export function findBareExternalImports(source) {
         const frame = stack[stack.length - 1];
         const tc = source.charCodeAt(i);
         if (frame.braceDepth === 0) {
-          if (tc === 92) { i += 2; continue; }
+          if (tc === 92) {
+            i += 2;
+            continue;
+          }
           if (tc === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
             frame.braceDepth = 1;
             frame.canStartRegex = true;
@@ -926,11 +1018,23 @@ export function findBareExternalImports(source) {
             i += 2;
             continue;
           }
-          if (tc === 96) { stack.pop(); i += 1; continue; }
+          if (tc === 96) {
+            stack.pop();
+            i += 1;
+            continue;
+          }
           i += 1;
         } else {
-          if (tc === 32 || tc === 9 || tc === 10 || tc === 13) { i += 1; continue; }
-          if (tc === 34 || tc === 39) { readString(tc); frame.lastWord = ""; frame.canStartRegex = false; continue; }
+          if (tc === 32 || tc === 9 || tc === 10 || tc === 13) {
+            i += 1;
+            continue;
+          }
+          if (tc === 34 || tc === 39) {
+            readString(tc);
+            frame.lastWord = "";
+            frame.canStartRegex = false;
+            continue;
+          }
           if (tc === 96) {
             stack.push({ braceDepth: 0, canStartRegex: true, lastWord: "", parenStack: [] });
             frame.lastWord = "";
@@ -969,13 +1073,26 @@ export function findBareExternalImports(source) {
             continue;
           }
           if (tc === 41) {
-            frame.canStartRegex = frame.parenStack.length > 0 ? Boolean(frame.parenStack.pop()) : false;
+            frame.canStartRegex =
+              frame.parenStack.length > 0 ? Boolean(frame.parenStack.pop()) : false;
             frame.lastWord = "";
             i += 1;
             continue;
           }
-          if (tc === 123) { frame.braceDepth += 1; frame.lastWord = ""; frame.canStartRegex = true; i += 1; continue; }
-          if (tc === 125) { frame.braceDepth -= 1; frame.lastWord = ""; frame.canStartRegex = false; i += 1; continue; }
+          if (tc === 123) {
+            frame.braceDepth += 1;
+            frame.lastWord = "";
+            frame.canStartRegex = true;
+            i += 1;
+            continue;
+          }
+          if (tc === 125) {
+            frame.braceDepth -= 1;
+            frame.lastWord = "";
+            frame.canStartRegex = false;
+            i += 1;
+            continue;
+          }
           frame.lastWord = "";
           frame.canStartRegex = tc !== 93;
           i += 1;
@@ -1004,7 +1121,11 @@ export function findBareExternalImports(source) {
         // Dynamic import("...")
         parenStack.push(false);
         i += 1;
-        while (i < len && (source.charCodeAt(i) === 32 || source.charCodeAt(i) === 9 || source.charCodeAt(i) === 10)) i += 1;
+        while (
+          i < len &&
+          (source.charCodeAt(i) === 32 || source.charCodeAt(i) === 9 || source.charCodeAt(i) === 10)
+        )
+          i += 1;
         if (i < len && (source.charCodeAt(i) === 34 || source.charCodeAt(i) === 39)) {
           checkSpec(readString(source.charCodeAt(i)));
         }
@@ -1054,7 +1175,9 @@ export async function verifyPackagedDesignBoardRunner(appAsar) {
     "files" in entry ||
     "link" in entry
   ) {
-    throw new Error(`Packaged design board runner must be a bounded ASAR-unpacked regular file: ${PACKAGED_DESIGN_BOARD_RUNNER_ENTRY}`);
+    throw new Error(
+      `Packaged design board runner must be a bounded ASAR-unpacked regular file: ${PACKAGED_DESIGN_BOARD_RUNNER_ENTRY}`,
+    );
   }
   const unpackedFile = path.join(`${appAsar}.unpacked`, PACKAGED_DESIGN_BOARD_RUNNER_ENTRY);
   const info = await assertRegularFile(unpackedFile);
@@ -1064,7 +1187,9 @@ export async function verifyPackagedDesignBoardRunner(appAsar) {
   const source = await readFile(unpackedFile, "utf8");
   const bare = findBareExternalImports(source);
   if (bare.length > 0) {
-    throw new Error(`Packaged design board runner must not import bare external packages: ${bare[0]}`);
+    throw new Error(
+      `Packaged design board runner must not import bare external packages: ${bare[0]}`,
+    );
   }
   try {
     await executeFile(process.execPath, ["--check", unpackedFile], {
@@ -1073,7 +1198,10 @@ export async function verifyPackagedDesignBoardRunner(appAsar) {
       maxBuffer: 256 * 1024,
     });
   } catch (error) {
-    const detail = typeof error?.stderr === "string" ? error.stderr.trim().slice(-2_000) : String(error?.message ?? error);
+    const detail =
+      typeof error?.stderr === "string"
+        ? error.stderr.trim().slice(-2_000)
+        : String(error?.message ?? error);
     throw new Error(`Packaged design board runner failed node --check: ${detail}`);
   }
 }
@@ -1504,12 +1632,18 @@ export async function verifyPackagedLume(
   await verifyReviewedResource(paths.outerLicenseNotice, reviewedLicense);
 
   const bundle = await lstat(paths.lumeApp);
-  if (!bundle.isDirectory() || bundle.isSymbolicLink() || (await realpath(paths.lumeApp)) !== paths.lumeApp) {
+  if (
+    !bundle.isDirectory() ||
+    bundle.isSymbolicLink() ||
+    (await realpath(paths.lumeApp)) !== paths.lumeApp
+  ) {
     throw new Error(`Expected a regular non-symlinked lume.app: ${paths.lumeApp}`);
   }
   const tree = (await collectComputerUseHelperTree(paths.lumeApp)).sort();
   if (JSON.stringify(tree) !== JSON.stringify([...LUME_APP_TREE])) {
-    throw new Error(`The packaged lume.app tree differs from the pinned release: ${tree.join(", ")}`);
+    throw new Error(
+      `The packaged lume.app tree differs from the pinned release: ${tree.join(", ")}`,
+    );
   }
   const binary = await assertRegularFile(paths.binary);
   assertComputerUseExecutableMode(binary.mode, paths.binary);
@@ -1526,7 +1660,9 @@ export async function verifyPackagedLume(
   if (profile.size === 0) throw new Error("The packaged Lume provisioning profile is empty.");
 
   const plistValue = async (key) =>
-    (await runCommand("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", paths.infoPlist])).stdout.trim();
+    (
+      await runCommand("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", paths.infoPlist])
+    ).stdout.trim();
   if ((await plistValue("CFBundleIdentifier")) !== LUME_ARTIFACT_PROVENANCE.bundleIdentifier) {
     throw new Error(`Unexpected Lume bundle identifier in ${paths.infoPlist}`);
   }
@@ -1579,13 +1715,19 @@ export async function verifyPackagedLinuxGuestDriver(
 ) {
   const paths = packagedLinuxGuestDriverPaths(appPath);
   const dirInfo = await lstat(paths.dir);
-  if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink() || (await realpath(paths.dir)) !== paths.dir) {
+  if (
+    !dirInfo.isDirectory() ||
+    dirInfo.isSymbolicLink() ||
+    (await realpath(paths.dir)) !== paths.dir
+  ) {
     throw new Error(`Expected a regular non-symlinked Linux guest driver directory: ${paths.dir}`);
   }
   const driverInfo = await assertRegularFile(paths.driver);
   await assertRegularFile(paths.provenance);
 
-  assertCuaDriverLinuxArm64ArtifactProvenance(JSON.parse(await readFile(reviewedProvenance, "utf8")));
+  assertCuaDriverLinuxArm64ArtifactProvenance(
+    JSON.parse(await readFile(reviewedProvenance, "utf8")),
+  );
   await verifyReviewedResource(paths.provenance, reviewedProvenance);
 
   if (driverInfo.size !== expectedBytes) {
@@ -1598,7 +1740,9 @@ export async function verifyPackagedLinuxGuestDriver(
     const header = Buffer.alloc(20);
     const { bytesRead } = await handle.read(header, 0, header.length, 0);
     if (!isElfAarch64Header(header.subarray(0, bytesRead))) {
-      throw new Error(`Packaged Linux arm64 cua-driver is not an ELF aarch64 binary: ${paths.driver}`);
+      throw new Error(
+        `Packaged Linux arm64 cua-driver is not an ELF aarch64 binary: ${paths.driver}`,
+      );
     }
   } finally {
     await handle.close();
@@ -1623,11 +1767,7 @@ export async function verifyMacPackage(appPath) {
     "Helpers",
     FOUNDATION_MODELS_HELPER_APP,
   );
-  const foundationModelsInfoPlist = path.join(
-    foundationModelsHelper,
-    "Contents",
-    "Info.plist",
-  );
+  const foundationModelsInfoPlist = path.join(foundationModelsHelper, "Contents", "Info.plist");
   const foundationModelsExecutable = path.join(
     foundationModelsHelper,
     "Contents",
@@ -1744,11 +1884,11 @@ export async function verifyMacPackage(appPath) {
     (await readInfoPlistValue(foundationModelsInfoPlist, "CFBundleExecutable")) !==
     FOUNDATION_MODELS_HELPER_EXECUTABLE
   ) {
-    throw new Error(`Unexpected Foundation Models helper executable in ${foundationModelsInfoPlist}`);
+    throw new Error(
+      `Unexpected Foundation Models helper executable in ${foundationModelsInfoPlist}`,
+    );
   }
-  if (
-    (await readInfoPlistValue(foundationModelsInfoPlist, "LSMinimumSystemVersion")) !== "26.0"
-  ) {
+  if ((await readInfoPlistValue(foundationModelsInfoPlist, "LSMinimumSystemVersion")) !== "26.0") {
     throw new Error(
       `Unexpected Foundation Models helper minimum system version in ${foundationModelsInfoPlist}`,
     );

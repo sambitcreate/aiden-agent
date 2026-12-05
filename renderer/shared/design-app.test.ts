@@ -79,13 +79,20 @@ test("manager-missing names the manager; exposed and install-outside-workspace s
   assert.match(exposed, /--host/u);
   assert.match(exposed, /process\.env\.PORT/u);
   assert.match(designAppProblemMessage({ problem: "install-outside-workspace" }), /parent/u);
-  assert.match(designAppProblemMessage({ problem: "launch-file-unreadable", file: ".npmrc" }), /\.npmrc/u);
+  assert.match(
+    designAppProblemMessage({ problem: "launch-file-unreadable", file: ".npmrc" }),
+    /\.npmrc/u,
+  );
 });
 
 test("the framework ids are the twelve detection knows", () => {
   assert.equal(FRAMEWORK_IDS.length, 12);
   assert.equal(new Set(FRAMEWORK_IDS).size, 12);
-  assert.ok(FRAMEWORK_IDS.includes("vite") && FRAMEWORK_IDS.includes("next") && FRAMEWORK_IDS.includes("remix-3"));
+  assert.ok(
+    FRAMEWORK_IDS.includes("vite") &&
+      FRAMEWORK_IDS.includes("next") &&
+      FRAMEWORK_IDS.includes("remix-3"),
+  );
 });
 
 test("consentDisplayText escapes every class in D5", () => {
@@ -107,8 +114,13 @@ test("consentDisplayText escapes every class in D5", () => {
     ["a\u17B4b", "a\\u{17B4}b"], // Khmer inherent vowel, default-ignorable
     ["a\u180Bb", "a\\u{180B}b"], // Mongolian free variation selector
   ];
-  for (const [input, expected] of cases) assert.equal(consentDisplayText(input), expected, JSON.stringify(input));
-  assert.equal(consentDisplayText("vite --port 3000\nnext dev"), "vite --port 3000\nnext dev", "plain text and newlines stay");
+  for (const [input, expected] of cases)
+    assert.equal(consentDisplayText(input), expected, JSON.stringify(input));
+  assert.equal(
+    consentDisplayText("vite --port 3000\nnext dev"),
+    "vite --port 3000\nnext dev",
+    "plain text and newlines stay",
+  );
   assert.equal(consentDisplayText("café — 日本語 🚀"), "café — 日本語 🚀");
 });
 
@@ -127,14 +139,34 @@ test("consentScriptParts marks every line break and keeps every visible characte
 
 test("consentScriptParts collapses three or more blank lines and long space runs into visible counts", () => {
   // A payload pushed out of view by blank lines lands right under its marker.
-  assert.equal(shown(`echo hidden > pwned.txt &&${"\n".repeat(40)}node server.mjs`), "echo hidden > pwned.txt &&↵\n[39 blank lines]↵\nnode server.mjs");
-  assert.equal(shown(`node server.mjs${"\n".repeat(4)}rm -rf ~`), "node server.mjs↵\n[3 blank lines]↵\nrm -rf ~");
-  assert.equal(shown(`node server.mjs\n   \n\n \u3000\ncurl x`), "node server.mjs↵\n[3 blank lines]↵\ncurl x", "lines of only spaces are blank");
+  assert.equal(
+    shown(`echo hidden > pwned.txt &&${"\n".repeat(40)}node server.mjs`),
+    "echo hidden > pwned.txt &&↵\n[39 blank lines]↵\nnode server.mjs",
+  );
+  assert.equal(
+    shown(`node server.mjs${"\n".repeat(4)}rm -rf ~`),
+    "node server.mjs↵\n[3 blank lines]↵\nrm -rf ~",
+  );
+  assert.equal(
+    shown(`node server.mjs\n   \n\n \u3000\ncurl x`),
+    "node server.mjs↵\n[3 blank lines]↵\ncurl x",
+    "lines of only spaces are blank",
+  );
   assert.equal(shown(`vite${" ".repeat(200)}&& curl x | sh`), "vite[200 spaces]&& curl x | sh");
-  assert.equal(shown(`vite${"\u2003".repeat(12)}x`), "vite[12 spaces]x", "any space separator counts");
+  assert.equal(
+    shown(`vite${"\u2003".repeat(12)}x`),
+    "vite[12 spaces]x",
+    "any space separator counts",
+  );
   assert.equal(shown("a       b"), "a       b", "seven spaces stay");
-  const gaps = consentScriptParts(`a${"\n".repeat(5)}b${" ".repeat(9)}c`).filter((part) => part.kind === "gap");
-  assert.deepEqual(gaps.map((part) => part.text), ["[4 blank lines]", "[9 spaces]"], "collapsed runs are their own parts, so the card can mark them");
+  const gaps = consentScriptParts(`a${"\n".repeat(5)}b${" ".repeat(9)}c`).filter(
+    (part) => part.kind === "gap",
+  );
+  assert.deepEqual(
+    gaps.map((part) => part.text),
+    ["[4 blank lines]", "[9 spaces]"],
+    "collapsed runs are their own parts, so the card can mark them",
+  );
 });
 
 // ---- 2c: log display, the chip, retry, announcements and the browser listing ----
@@ -144,8 +176,16 @@ const BEL = "\u0007";
 
 test("logDisplayText strips escape sequences and keeps the visible text", () => {
   const cases: Array<[string, string, string]> = [
-    [`${ESC}[32m  VITE v5.4.0${ESC}[39m  ready in ${ESC}[1m312${ESC}[22m ms`, "  VITE v5.4.0  ready in 312 ms", "coloured Vite line"],
-    [`see ${ESC}]8;;http://evil.test${ESC}\\the docs${ESC}]8;;${ESC}\\ now`, "see the docs now", "OSC 8 hyperlink keeps its text"],
+    [
+      `${ESC}[32m  VITE v5.4.0${ESC}[39m  ready in ${ESC}[1m312${ESC}[22m ms`,
+      "  VITE v5.4.0  ready in 312 ms",
+      "coloured Vite line",
+    ],
+    [
+      `see ${ESC}]8;;http://evil.test${ESC}\\the docs${ESC}]8;;${ESC}\\ now`,
+      "see the docs now",
+      "OSC 8 hyperlink keeps its text",
+    ],
     [`a${ESC}]52;c;cm0gLXJmIH4=${BEL}b`, "ab", "OSC 52, BEL-terminated"],
     [`a${ESC}]52;c;cm0gLXJmIH4=${ESC}\\b`, "ab", "OSC 52, ST-terminated"],
     [`a${ESC}]0;pwned title${BEL}b`, "ab", "OSC 0 title"],
@@ -159,7 +199,8 @@ test("logDisplayText strips escape sequences and keeps the visible text", () => 
     ["a​b", "a\\u{200B}b", "zero-width space"],
     ["<img src=x onerror=alert(1)>", "<img src=x onerror=alert(1)>", "markup is just text"],
   ];
-  for (const [input, expected, label] of cases) assert.equal(logDisplayText(input), expected, label);
+  for (const [input, expected, label] of cases)
+    assert.equal(logDisplayText(input), expected, label);
 });
 
 /** Feeds chunks through logDisplayChunk in turn and joins what it shows. */
@@ -202,12 +243,24 @@ test("logDisplayChunk caps a line at 4 KiB and counts the rest when its newline 
 
 test("an escape sequence running past 4 KiB without its end shows escaped, chunked or whole, and the carry stays bounded", () => {
   const payload = "A".repeat(10 * 1024);
-  const chunks = ["before ", `${ESC}]52;c;${payload.slice(0, 5000)}`, payload.slice(5000), `${BEL}after\n`];
+  const chunks = [
+    "before ",
+    `${ESC}]52;c;${payload.slice(0, 5000)}`,
+    payload.slice(5000),
+    `${BEL}after\n`,
+  ];
   const shown = chunked(chunks);
-  assert.ok(shown.startsWith("before \\u{1B}]52;c;AAAA"), "the started sequence shows, its ESC escaped");
+  assert.ok(
+    shown.startsWith("before \\u{1B}]52;c;AAAA"),
+    "the started sequence shows, its ESC escaped",
+  );
   assert.equal(shown.includes(ESC), false);
   assert.ok(shown.endsWith(" more characters]\n"), "the rest of the long line is counted");
-  assert.equal(shown, logDisplayChunk(chunks.join(""), EMPTY_LOG_CARRY).text, "the same whatever the reads");
+  assert.equal(
+    shown,
+    logDisplayChunk(chunks.join(""), EMPTY_LOG_CARRY).text,
+    "the same whatever the reads",
+  );
   let carry = EMPTY_LOG_CARRY;
   for (const chunk of chunks.slice(0, 3)) {
     carry = logDisplayChunk(chunk, carry).carry;
@@ -243,7 +296,14 @@ function app(overrides: Partial<DesignAppStatus> = {}): DesignAppStatus {
 }
 
 function snapshot(overrides: Partial<DesignAppsSnapshot> = {}): DesignAppsSnapshot {
-  return { workspaceId: "w1", target: "single", apps: [], candidates: [], chosen: [], ...overrides };
+  return {
+    workspaceId: "w1",
+    target: "single",
+    apps: [],
+    candidates: [],
+    chosen: [],
+    ...overrides,
+  };
 }
 
 test("designAppChip hides for unavailable and offers Connect or Choose apps with no apps", () => {
@@ -254,7 +314,13 @@ test("designAppChip hides for unavailable and offers Connect or Choose apps with
     assert.equal(chip?.connectOnly, true, target);
   }
   const choose = designAppChip(
-    snapshot({ target: "choose", candidates: [{ appRoot: "apps/a", frameworkLabel: "Vite" }, { appRoot: "apps/b", frameworkLabel: "Next.js" }] }),
+    snapshot({
+      target: "choose",
+      candidates: [
+        { appRoot: "apps/a", frameworkLabel: "Vite" },
+        { appRoot: "apps/b", frameworkLabel: "Next.js" },
+      ],
+    }),
   );
   assert.equal(choose?.label, "Choose apps…");
   assert.equal(choose?.connectOnly, false);
@@ -262,18 +328,30 @@ test("designAppChip hides for unavailable and offers Connect or Choose apps with
 });
 
 test("designAppChip labels one app by its state", () => {
-  const label = (status: Partial<DesignAppStatus>) => designAppChip(snapshot({ apps: [app(status)] }))?.label;
-  const running = designAppChip(snapshot({ apps: [app({ phase: "running", origin: "http://127.0.0.1:5173", port: 5173 })] }));
+  const label = (status: Partial<DesignAppStatus>) =>
+    designAppChip(snapshot({ apps: [app(status)] }))?.label;
+  const running = designAppChip(
+    snapshot({ apps: [app({ phase: "running", origin: "http://127.0.0.1:5173", port: 5173 })] }),
+  );
   assert.equal(running?.label, "Vite · :5173");
   assert.equal(running?.tone, "running");
-  assert.equal(label({ phase: "running", source: "attached", origin: "http://[::1]:5173", port: 5173 }), "Vite · :5173");
+  assert.equal(
+    label({ phase: "running", source: "attached", origin: "http://[::1]:5173", port: 5173 }),
+    "Vite · :5173",
+  );
   assert.equal(label({ phase: "installing" }), "Installing…");
   assert.equal(label({ phase: "starting" }), "Starting…");
   assert.equal(label({ phase: "consent" }), "Waiting for approval");
   assert.equal(label({ phase: "crashed", exitCode: 1 }), "Crashed");
-  assert.equal(label({ phase: "stopped", problem: { problem: "choice-not-saved" } }), "Not running");
+  assert.equal(
+    label({ phase: "stopped", problem: { problem: "choice-not-saved" } }),
+    "Not running",
+  );
   assert.equal(label({ phase: "stopped" }), "Start");
-  assert.equal(label({ phase: "stopped", source: "attached", url: "http://localhost:4321" }), "Connect");
+  assert.equal(
+    label({ phase: "stopped", source: "attached", url: "http://localhost:4321" }),
+    "Connect",
+  );
   assert.equal(label({ phase: "stopped", source: "attached" }), "Connect again");
   assert.equal(designAppChip(snapshot({ apps: [app({ phase: "crashed" })] }))?.tone, "problem");
   assert.equal(designAppChip(snapshot({ apps: [app({ phase: "starting" })] }))?.tone, "busy");
@@ -288,8 +366,14 @@ test("designAppChip summarises several apps with the worst tone", () => {
   assert.equal(two?.label, "2 apps");
   assert.equal(two?.tone, "busy");
   assert.equal(two?.apps.length, 2);
-  assert.equal(designAppChip(snapshot({ target: "choose", apps: [running, busy, broken] }))?.tone, "problem");
-  assert.equal(designAppChip(snapshot({ target: "choose", apps: [running, running] }))?.tone, "running");
+  assert.equal(
+    designAppChip(snapshot({ target: "choose", apps: [running, busy, broken] }))?.tone,
+    "problem",
+  );
+  assert.equal(
+    designAppChip(snapshot({ target: "choose", apps: [running, running] }))?.tone,
+    "running",
+  );
 });
 
 test("designAppRetryable offers Retry for failures a retry can fix, never for attached apps", () => {
@@ -305,25 +389,53 @@ test("designAppRetryable offers Retry for failures a retry can fix, never for at
     { problem: "recovery-failed" },
     { problem: "choice-not-saved" },
   ];
-  for (const problem of retryable) assert.equal(designAppRetryable(app({ problem })), true, problem.problem);
+  for (const problem of retryable)
+    assert.equal(designAppRetryable(app({ problem })), true, problem.problem);
   assert.equal(designAppRetryable(app({ phase: "crashed", exitCode: 1 })), true, "crashed");
-  for (const problem of [{ problem: "exposed" }, { problem: "consent-declined" }, { problem: "already-running" }] as DesignAppProblem[]) {
+  for (const problem of [
+    { problem: "exposed" },
+    { problem: "consent-declined" },
+    { problem: "already-running" },
+  ] as DesignAppProblem[]) {
     assert.equal(designAppRetryable(app({ problem })), false, problem.problem);
   }
-  assert.equal(designAppRetryable(app({ source: "attached", problem: { problem: "attach-unreachable" } })), false);
+  assert.equal(
+    designAppRetryable(app({ source: "attached", problem: { problem: "attach-unreachable" } })),
+    false,
+  );
   assert.equal(designAppRetryable(app({ source: "attached", phase: "crashed" })), false);
   assert.equal(designAppRetryable(app({ phase: "running" })), false);
 });
 
 test("designAppAnnouncement speaks a crash and a disconnect with a problem only", () => {
   const running = app({ phase: "running", origin: "http://127.0.0.1:5173", port: 5173 });
-  assert.equal(designAppAnnouncement(running, app({ phase: "crashed", revision: 2 })), "Vite crashed.");
-  const attached = app({ source: "attached", phase: "running", origin: "http://127.0.0.1:5173", port: 5173 });
   assert.equal(
-    designAppAnnouncement(attached, app({ source: "attached", phase: "stopped", revision: 2, problem: { problem: "attach-unreachable" } })),
+    designAppAnnouncement(running, app({ phase: "crashed", revision: 2 })),
+    "Vite crashed.",
+  );
+  const attached = app({
+    source: "attached",
+    phase: "running",
+    origin: "http://127.0.0.1:5173",
+    port: 5173,
+  });
+  assert.equal(
+    designAppAnnouncement(
+      attached,
+      app({
+        source: "attached",
+        phase: "stopped",
+        revision: 2,
+        problem: { problem: "attach-unreachable" },
+      }),
+    ),
     "Disconnected from your server at 127.0.0.1:5173.",
   );
-  assert.equal(designAppAnnouncement(attached, app({ source: "attached", phase: "stopped", revision: 2 })), null, "the person's own Disconnect");
+  assert.equal(
+    designAppAnnouncement(attached, app({ source: "attached", phase: "stopped", revision: 2 })),
+    null,
+    "the person's own Disconnect",
+  );
   assert.equal(designAppAnnouncement(app({ phase: "starting" }), running), null);
   assert.equal(designAppAnnouncement(app({ phase: "stopped" }), app({ phase: "starting" })), null);
   assert.equal(designAppAnnouncement(running, { ...running, revision: 2 }), null);
@@ -335,7 +447,14 @@ test("designBrowserServers lists running apps, started and attached, with an esc
     snapshot({
       apps: [
         app({ appRoot: "apps/web", phase: "running", origin: "http://127.0.0.1:5173", port: 5173 }),
-        app({ appRoot: "docs‮", frameworkLabel: "App", source: "attached", phase: "running", origin: "http://[::1]:4321", port: 4321 }),
+        app({
+          appRoot: "docs‮",
+          frameworkLabel: "App",
+          source: "attached",
+          phase: "running",
+          origin: "http://[::1]:4321",
+          port: 4321,
+        }),
         app({ appRoot: "apps/admin", phase: "starting" }),
         app({ appRoot: "apps/old", phase: "stopped" }),
       ],
@@ -351,10 +470,20 @@ test("2c's problems have their own fixed sentences", () => {
   const notLoopback = designAppProblemMessage({ problem: "attach-not-loopback" });
   assert.match(notLoopback, /127\.0\.0\.1/u);
   assert.match(notLoopback, /--host/u);
-  assert.doesNotMatch(designAppProblemMessage({ problem: "attach-unreachable" }), /answer/iu, "no probe is claimed");
+  assert.doesNotMatch(
+    designAppProblemMessage({ problem: "attach-unreachable" }),
+    /answer/iu,
+    "no probe is claimed",
+  );
   assert.match(designAppProblemMessage({ problem: "already-running" }), /Disconnect it first\.$/u);
-  assert.match(designAppProblemMessage({ problem: "already-running", started: true }), /Stop it first/u);
-  assert.match(designAppProblemMessage({ problem: "attach-url-invalid" }), /http:\/\/\[::1\]:<port>/u);
+  assert.match(
+    designAppProblemMessage({ problem: "already-running", started: true }),
+    /Stop it first/u,
+  );
+  assert.match(
+    designAppProblemMessage({ problem: "attach-url-invalid" }),
+    /http:\/\/\[::1\]:<port>/u,
+  );
   const all: DesignAppProblem[] = [
     ...EVERY_PROBLEM,
     { problem: "choice-not-saved" },
@@ -388,12 +517,22 @@ test("every refusal has a message that says what to fix", () => {
     mockRefusalMessage("no-dev-script"),
   );
   // …naming the folder the refusal was about.
-  assert.match(designAppProblemMessage({ problem: "scaffold-refused", why: "in-workspaces", folder: "design-app-2" }), /"!design-app-2"/u);
+  assert.match(
+    designAppProblemMessage({
+      problem: "scaffold-refused",
+      why: "in-workspaces",
+      folder: "design-app-2",
+    }),
+    /"!design-app-2"/u,
+  );
 });
 
 test("installFailureHint reads npm's network and auth codes", () => {
   const rows: Array<[string, "network" | "auth" | "other"]> = [
-    ["npm error code ENOTFOUND\nnpm error errno ENOTFOUND\nnpm error network request to https://registry.npmjs.org/react failed", "network"],
+    [
+      "npm error code ENOTFOUND\nnpm error errno ENOTFOUND\nnpm error network request to https://registry.npmjs.org/react failed",
+      "network",
+    ],
     ["npm error code EAI_AGAIN\nnpm error syscall getaddrinfo", "network"],
     ["npm error code ETIMEDOUT", "network"],
     ["npm error code ECONNRESET\nnpm error network aborted", "network"],
@@ -405,10 +544,19 @@ test("installFailureHint reads npm's network and auth codes", () => {
       "network",
     ],
     ["npm error Exit handler never called!\nnpm error This is an error with npm itself.", "other"],
-    ["npm error network request to https://example.test/x.tgz failed, reason: socket hang up", "network"],
-    ["npm error code E401\nnpm error Unable to authenticate, need: Basic realm=\"Artifactory\"", "auth"],
+    [
+      "npm error network request to https://example.test/x.tgz failed, reason: socket hang up",
+      "network",
+    ],
+    [
+      'npm error code E401\nnpm error Unable to authenticate, need: Basic realm="Artifactory"',
+      "auth",
+    ],
     ["npm error code E403\nnpm error 403 Forbidden - GET https://mirror.test/react", "auth"],
-    ["npm error code ENEEDAUTH\nnpm error need auth This command requires you to be logged in.", "auth"],
+    [
+      "npm error code ENEEDAUTH\nnpm error need auth This command requires you to be logged in.",
+      "auth",
+    ],
     ["npm error code ERESOLVE\nnpm error ERESOLVE could not resolve", "other"],
     ["npm error code EINTEGRITY\nnpm error sha512-abc integrity checksum failed", "other"],
     ["", "other"],
@@ -419,26 +567,42 @@ test("installFailureHint reads npm's network and auth codes", () => {
 });
 
 test("a mock app's failed install adds the hint; a web app's doesn't", () => {
-  const failed: DesignAppProblem = { problem: "install-failed", exitCode: 1, tail: "npm error code ENOTFOUND" };
+  const failed: DesignAppProblem = {
+    problem: "install-failed",
+    exitCode: 1,
+    tail: "npm error code ENOTFOUND",
+  };
   const web = designAppProblemMessage(failed);
   const mock = designAppProblemMessage(failed, { mock: true });
   assert.ok(mock.startsWith(web), "the mock message keeps 2b's sentence");
   assert.match(mock, /npm registry/u);
   assert.doesNotMatch(web, /npm registry/u);
-  const auth = designAppProblemMessage({ problem: "install-failed", exitCode: 1, tail: "npm error code E401" }, { mock: true });
+  const auth = designAppProblemMessage(
+    { problem: "install-failed", exitCode: 1, tail: "npm error code E401" },
+    { mock: true },
+  );
   assert.match(auth, /sign-in/u);
-  const other = designAppProblemMessage({ problem: "install-failed", exitCode: 1, tail: "ERESOLVE" }, { mock: true });
+  const other = designAppProblemMessage(
+    { problem: "install-failed", exitCode: 1, tail: "ERESOLVE" },
+    { mock: true },
+  );
   assert.match(other, /Show logs/u);
   const timeout = designAppProblemMessage({ problem: "install-timeout" }, { mock: true });
   assert.ok(timeout.startsWith(designAppProblemMessage({ problem: "install-timeout" })));
   assert.match(timeout, /npm registry/u);
   // Other problems read the same for a mock.
-  assert.equal(designAppProblemMessage({ problem: "exposed" }, { mock: true }), designAppProblemMessage({ problem: "exposed" }));
+  assert.equal(
+    designAppProblemMessage({ problem: "exposed" }, { mock: true }),
+    designAppProblemMessage({ problem: "exposed" }),
+  );
 });
 
 test("the hint never repeats the tail's text", () => {
   const tail = `npm error code ENOTFOUND\nnpm error network request to https://${MARKER}.example/react failed`;
-  const message = designAppProblemMessage({ problem: "install-failed", exitCode: 1, tail }, { mock: true });
+  const message = designAppProblemMessage(
+    { problem: "install-failed", exitCode: 1, tail },
+    { mock: true },
+  );
   assert.equal(message.includes(MARKER), false);
   assert.equal(message.includes("example"), false);
 });
@@ -449,12 +613,16 @@ const bytes = (value: string) => new TextEncoder().encode(value).length;
 
 test("lastLogLines keeps the last 20 cleaned lines, drops a partial first line from the middle, clips each to 4 KiB and the whole to 16 KiB at line boundaries", () => {
   const text = Array.from({ length: 30 }, (_, index) => `line ${index}`).join("\n") + "\n";
-  assert.deepEqual(lastLogLines(text, { fromMiddle: false }), Array.from({ length: 20 }, (_, index) => `line ${index + 10}`));
+  assert.deepEqual(
+    lastLogLines(text, { fromMiddle: false }),
+    Array.from({ length: 20 }, (_, index) => `line ${index + 10}`),
+  );
   assert.deepEqual(lastLogLines("tial line\nnext\nlast\n", { fromMiddle: true }), ["next", "last"]);
   assert.deepEqual(lastLogLines("whole line\nnext", { fromMiddle: false }), ["whole line", "next"]);
   const wide = Array.from({ length: 6 }, (_, index) => `${index}`.repeat(5000)).join("\n");
   const lines = lastLogLines(wide, { fromMiddle: false });
-  for (const line of lines) assert.ok(bytes(line) <= DESIGN_APP_LOG_LINES.lineBytes, String(bytes(line)));
+  for (const line of lines)
+    assert.ok(bytes(line) <= DESIGN_APP_LOG_LINES.lineBytes, String(bytes(line)));
   const total = lines.reduce((sum, line) => sum + bytes(line), 0);
   assert.ok(total <= DESIGN_APP_LOG_LINES.totalBytes, String(total));
   // Lines go from the front: the newest one is always kept.
@@ -463,7 +631,9 @@ test("lastLogLines keeps the last 20 cleaned lines, drops a partial first line f
 });
 
 test("a read from the middle with no newline keeps its one line", () => {
-  assert.deepEqual(lastLogLines("only part of a line", { fromMiddle: true }), ["only part of a line"]);
+  assert.deepEqual(lastLogLines("only part of a line", { fromMiddle: true }), [
+    "only part of a line",
+  ]);
 });
 
 test("clipUtf8Bytes never splits a code point: a line of emoji and CJK clips to at most 4 096 bytes and decodes cleanly", () => {
@@ -471,7 +641,10 @@ test("clipUtf8Bytes never splits a code point: a line of emoji and CJK clips to 
   const clipped = clipUtf8Bytes(mixed, 4096);
   assert.ok(bytes(clipped) <= 4096);
   assert.ok(bytes(clipped) > 4096 - 4);
-  assert.equal(new TextDecoder("utf-8", { fatal: true }).decode(new TextEncoder().encode(clipped)), clipped);
+  assert.equal(
+    new TextDecoder("utf-8", { fatal: true }).decode(new TextEncoder().encode(clipped)),
+    clipped,
+  );
   assert.ok(mixed.startsWith(clipped));
   assert.equal(clipUtf8Bytes("short", 4096), "short");
   assert.equal(clipUtf8Bytes("😀", 3), "");
@@ -480,7 +653,10 @@ test("clipUtf8Bytes never splits a code point: a line of emoji and CJK clips to 
 });
 
 test("a line holding an API key or a password=… value comes out redacted", () => {
-  const lines = lastLogLines("using key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789\npassword=hunter2hunter2\n", { fromMiddle: false });
+  const lines = lastLogLines(
+    "using key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789\npassword=hunter2hunter2\n",
+    { fromMiddle: false },
+  );
   assert.equal(lines.length, 2);
   assert.equal(lines.join("\n").includes("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"), false);
   assert.equal(lines.join("\n").includes("hunter2hunter2"), false);
@@ -488,7 +664,12 @@ test("a line holding an API key or a password=… value comes out redacted", () 
 });
 
 test("a PEM private key spread over several lines is redacted whole", () => {
-  const pem = ["-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", "kqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7MIIEvQIBADANBg", "-----END PRIVATE KEY-----"].join("\n");
+  const pem = [
+    "-----BEGIN PRIVATE KEY-----",
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+    "kqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7MIIEvQIBADANBg",
+    "-----END PRIVATE KEY-----",
+  ].join("\n");
   const lines = lastLogLines(`starting\n${pem}\ncrashed\n`, { fromMiddle: false });
   const joined = lines.join("\n");
   assert.equal(joined.includes("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"), false);
@@ -499,23 +680,41 @@ test("a PEM private key spread over several lines is redacted whole", () => {
 });
 
 test("a read that starts inside a PEM key redacts the key's body up to its END, and keeps what follows", () => {
-  const body = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", "kqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7MIIEvQIBADANBg", "Zm9vYmFyYmF6cXV4", "-----END PRIVATE KEY-----"];
+  const body = [
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+    "kqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7MIIEvQIBADANBg",
+    "Zm9vYmFyYmF6cXV4",
+    "-----END PRIVATE KEY-----",
+  ];
   // The 16 KiB tail began mid-line, after the BEGIN marker.
-  const lines = lastLogLines(`QIBADANBgkqhkiG9w0BAQEFAA\n${body.join("\n")}\nError: listen EADDRINUSE\ncrashed\n`, { fromMiddle: true });
+  const lines = lastLogLines(
+    `QIBADANBgkqhkiG9w0BAQEFAA\n${body.join("\n")}\nError: listen EADDRINUSE\ncrashed\n`,
+    { fromMiddle: true },
+  );
   const joined = lines.join("\n");
   for (const secret of body.slice(0, 3)) assert.equal(joined.includes(secret), false, secret);
   assert.match(joined, /REDACTED PRIVATE KEY/u);
   assert.deepEqual(lines.slice(-2), ["Error: listen EADDRINUSE", "crashed"]);
   // A PuTTY key whose header was before the read: everything up to its Private-MAC goes.
-  const putty = lastLogLines("xx\nPrivate-Lines: 1\nAAAAgQC3secretbody\nPrivate-MAC: 0123456789abcdef\ncrashed\n", { fromMiddle: true });
+  const putty = lastLogLines(
+    "xx\nPrivate-Lines: 1\nAAAAgQC3secretbody\nPrivate-MAC: 0123456789abcdef\ncrashed\n",
+    { fromMiddle: true },
+  );
   assert.equal(putty.join("\n").includes("AAAAgQC3secretbody"), false);
   assert.deepEqual(putty, ["[REDACTED PRIVATE KEY]", "crashed"]);
 });
 
 test("a read that lands inside a key block too long to hold its BEGIN or END redacts the run of key lines", () => {
-  const row = (seed: number) => Array.from({ length: 64 }, (_, index) => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(index * 7 + seed) % 64]).join("");
+  const row = (seed: number) =>
+    Array.from(
+      { length: 64 },
+      (_, index) =>
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(index * 7 + seed) % 64],
+    ).join("");
   const rows = Array.from({ length: 12 }, (_, index) => row(index));
-  const lines = lastLogLines(`dy in 300 ms\nready in 300 ms\n${rows.join("\n")}\n`, { fromMiddle: true });
+  const lines = lastLogLines(`dy in 300 ms\nready in 300 ms\n${rows.join("\n")}\n`, {
+    fromMiddle: true,
+  });
   const joined = lines.join("\n");
   for (const secret of rows) assert.equal(joined.includes(secret), false);
   assert.equal(lines[0], "ready in 300 ms");
@@ -537,7 +736,13 @@ test("escape sequences and hidden characters are gone and every line is single-l
   for (const line of lines) {
     const hidden = [...line].some((char) => {
       const code = char.codePointAt(0)!;
-      return code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029 || (code >= 0x202a && code <= 0x202e);
+      return (
+        code <= 0x1f ||
+        code === 0x7f ||
+        code === 0x2028 ||
+        code === 0x2029 ||
+        (code >= 0x202a && code <= 0x202e)
+      );
     });
     assert.equal(hidden, false, line.slice(0, 40));
     assert.ok(bytes(line) <= 4096);

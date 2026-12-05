@@ -4,9 +4,9 @@ A workspace chat can delegate up to four `scout`, `planner`, `reviewer`, or `imp
 
 ## What each role may do
 
-| Role defaults when capabilities are omitted | Full workspace access | Ask workspace access | None |
-| --- | --- | --- | --- |
-| Scout, planner, reviewer: read/search | Read/search | Read/search | No workspace tools |
+| Role defaults when capabilities are omitted | Full workspace access                                          | Ask workspace access                                                               | None                    |
+| ------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------- |
+| Scout, planner, reviewer: read/search       | Read/search                                                    | Read/search                                                                        | No workspace tools      |
 | Implementer: read/search, write/edit, shell | Writes and shell run under this child run without another card | One write grant and one separate shell grant per child run, requested on first use | No write or shell tools |
 
 A scout, planner or reviewer can also edit a file when you ask. Aiden requests workspace write access for that task and shows the exact change for approval. A file-edit request can leave shell access off. A follow-up goes through the current workspace permissions again.
@@ -32,6 +32,7 @@ Clicking a helper (a row in the chat card, the tray's helper chat button, or the
 ## Cross-turn background controls and notifications
 
 Once a turn finishes while its background helpers are still working:
+
 - The saved transcript card reads **Working in the background** until all helpers in that batch settle, and updates live across all windows viewing the chat (hydrating immediately via `subagents:list` on chat open or window reload).
 - The floating composer pill stays latched with **Hide background subagents** (when nothing needs your attention) and **Stop all** in its tray while the parent chat is idle.
 - The sidebar chat row shows a subtle **Working** indicator while background helpers remain active on an idle chat, clearing automatically once they finish or are stopped.

@@ -28,13 +28,20 @@ const GROUP_INSET = { x: 32, y: 48 } as const;
 export const clampSize = (value: number, kind?: DesignFrameKind, axis?: "w" | "h") =>
   Math.min(
     DESIGN_CANVAS_LIMITS.maxSize,
-    Math.max(kind ? (axis ? designMinBox(kind)[axis] : designMinSize(kind)) : DESIGN_CANVAS_LIMITS.minSize, Math.round(value)),
+    Math.max(
+      kind ? (axis ? designMinBox(kind)[axis] : designMinSize(kind)) : DESIGN_CANVAS_LIMITS.minSize,
+      Math.round(value),
+    ),
   );
 export const clampCoord = (value: number) =>
-  Math.min(DESIGN_CANVAS_LIMITS.maxCoord, Math.max(-DESIGN_CANVAS_LIMITS.maxCoord, Math.round(value)));
+  Math.min(
+    DESIGN_CANVAS_LIMITS.maxCoord,
+    Math.max(-DESIGN_CANVAS_LIMITS.maxCoord, Math.round(value)),
+  );
 
 /** A frame to place; it goes on `pageId`, or on the first page when that page is gone. */
-export type PlaceFrameInput = Omit<DesignFrame, "id" | "x" | "y"> & Partial<Pick<DesignFrame, "x" | "y">>;
+export type PlaceFrameInput = Omit<DesignFrame, "id" | "x" | "y"> &
+  Partial<Pick<DesignFrame, "x" | "y">>;
 
 /**
  * Adds a frame. Without a position it goes 64 px right of the last frame in
@@ -53,7 +60,10 @@ export function placeFrame(
   const h = clampSize(frame.h, frame.kind, "h");
   const pageId = viewPageId(doc, frame);
   const onPage = doc.frames.filter((entry) => entry.pageId === pageId);
-  if (doc.frames.length >= DESIGN_CANVAS_LIMITS.frames || onPage.length >= DESIGN_CANVAS_LIMITS.framesPerPage) {
+  if (
+    doc.frames.length >= DESIGN_CANVAS_LIMITS.frames ||
+    onPage.length >= DESIGN_CANVAS_LIMITS.framesPerPage
+  ) {
     return { error: "limit" };
   }
   const group =
@@ -71,7 +81,11 @@ export function placeFrame(
       : { x: group.x + GROUP_INSET.x, y: group.y + GROUP_INSET.y };
     // An artboard keeps the width the person drew, so what would run past its
     // right edge starts a new row inside it, below everything already there.
-    if (last && group.kind === "frame" && position.x + w > group.x + group.w - GROUP_PADDING.right) {
+    if (
+      last &&
+      group.kind === "frame" &&
+      position.x + w > group.x + group.w - GROUP_PADDING.right
+    ) {
       position = {
         x: group.x + GROUP_INSET.x,
         y: Math.max(...members.map((entry) => entry.y + entry.h)) + DESIGN_FRAME_GAP,
@@ -80,7 +94,10 @@ export function placeFrame(
   } else {
     const ungrouped = onPage.filter((entry) => entry.groupId === undefined);
     const overlaps = (entry: DesignFrame, box: { x: number; y: number; w: number; h: number }) =>
-      entry.x < box.x + box.w && box.x < entry.x + entry.w && entry.y < box.y + box.h && box.y < entry.y + entry.h;
+      entry.x < box.x + box.w &&
+      box.x < entry.x + entry.w &&
+      entry.y < box.y + box.h &&
+      box.y < entry.y + entry.h;
     const inView = ungrouped.filter((entry) => overlaps(entry, view));
     const last = inView[inView.length - 1];
     position = last
@@ -88,7 +105,10 @@ export function placeFrame(
       : { x: view.x + (view.w - w) / 2, y: view.y + (view.h - h) / 2 };
     // A frame already there (an earlier one that ran past the view) pushes the
     // new one further right, so frames added in a row never stack.
-    for (let blocker = ungrouped.find((entry) => overlaps(entry, { ...position, w, h })); blocker; ) {
+    for (
+      let blocker = ungrouped.find((entry) => overlaps(entry, { ...position, w, h }));
+      blocker;
+    ) {
       position = { x: blocker.x + blocker.w + DESIGN_FRAME_GAP, y: position.y };
       blocker = ungrouped.find((entry) => overlaps(entry, { ...position, w, h }));
     }
@@ -157,8 +177,12 @@ export function refitGroups(doc: DesignCanvas, ids: Iterable<string | undefined>
       w: clampSize(Math.max(group.x + group.w, fit.x + fit.w) - x, group.kind),
       h: clampSize(Math.max(group.y + group.h, fit.y + fit.h) - y, group.kind),
     };
-    if (held.x === group.x && held.y === group.y && held.w === group.w && held.h === group.h) continue;
-    next = syncConnectors({ ...next, frames: next.frames.map((entry) => (entry.id === id ? { ...entry, ...held } : entry)) });
+    if (held.x === group.x && held.y === group.y && held.w === group.w && held.h === group.h)
+      continue;
+    next = syncConnectors({
+      ...next,
+      frames: next.frames.map((entry) => (entry.id === id ? { ...entry, ...held } : entry)),
+    });
   }
   return next;
 }
@@ -171,7 +195,9 @@ export function refitGroups(doc: DesignCanvas, ids: Iterable<string | undefined>
 export function fitGroupToMembers(doc: DesignCanvas, groupId: string): DesignCanvas {
   const group = doc.frames.find((entry) => entry.id === groupId && isDesignContainer(entry.kind));
   if (!group) return doc;
-  const members = doc.frames.filter((entry) => entry.groupId === groupId && entry.pageId === group.pageId);
+  const members = doc.frames.filter(
+    (entry) => entry.groupId === groupId && entry.pageId === group.pageId,
+  );
   if (members.length === 0) return doc;
   const left = Math.min(...members.map((entry) => entry.x)) - GROUP_PADDING.left;
   const top = Math.min(...members.map((entry) => entry.y)) - GROUP_PADDING.top;
@@ -183,7 +209,8 @@ export function fitGroupToMembers(doc: DesignCanvas, groupId: string): DesignCan
     w: clampSize(right - left, group.kind),
     h: clampSize(bottom - top, group.kind),
   };
-  if (next.x === group.x && next.y === group.y && next.w === group.w && next.h === group.h) return doc;
+  if (next.x === group.x && next.y === group.y && next.w === group.w && next.h === group.h)
+    return doc;
   return syncConnectors({
     ...doc,
     frames: doc.frames.map((entry) => (entry.id === groupId ? { ...entry, ...next } : entry)),
@@ -194,7 +221,8 @@ export function fitGroupToMembers(doc: DesignCanvas, groupId: string): DesignCan
 export type DesignBeside = "right" | "left" | "below" | "above";
 
 type Box = { x: number; y: number; w: number; h: number };
-const overlapsBox = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const overlapsBox = (a: Box, b: Box) =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
 /**
  * Where a box of `size` goes beside `anchor`: 64 px off the chosen side,
@@ -246,7 +274,9 @@ export function copyFrames(
 ): { doc: DesignCanvas; copies: Map<string, string>; existing: string[] } | null {
   const chosen = new Set(ids);
   const groupIds = new Set(
-    doc.frames.filter((frame) => chosen.has(frame.id) && isDesignContainer(frame.kind)).map((frame) => frame.id),
+    doc.frames
+      .filter((frame) => chosen.has(frame.id) && isDesignContainer(frame.kind))
+      .map((frame) => frame.id),
   );
   const reached = doc.frames.filter(
     (frame) => chosen.has(frame.id) || (frame.groupId !== undefined && groupIds.has(frame.groupId)),
@@ -266,18 +296,30 @@ export function copyFrames(
   ];
   const copies = new Map<string, string>();
   for (const frame of ordered) copies.set(frame.id, newId());
-  const lockedGroups = new Set(doc.frames.filter((frame) => frame.locked && isDesignContainer(frame.kind)).map((frame) => frame.id));
+  const lockedGroups = new Set(
+    doc.frames
+      .filter((frame) => frame.locked && isDesignContainer(frame.kind))
+      .map((frame) => frame.id),
+  );
   const added: DesignFrame[] = [];
   for (const frame of ordered) {
     // A copy joins its group's copy, or the group itself, but never a locked group it was not copied with.
-    const groupId = frame.groupId && (copies.get(frame.groupId) ?? (lockedGroups.has(frame.groupId) ? undefined : frame.groupId));
+    const groupId =
+      frame.groupId &&
+      (copies.get(frame.groupId) ?? (lockedGroups.has(frame.groupId) ? undefined : frame.groupId));
     const ends = frame.ends?.map((end): DesignConnectorEnd => {
       const target = end.frameId !== undefined ? copies.get(end.frameId) : undefined;
       if (target) return { ...end, frameId: target };
       return { x: clampCoord(end.x + dx), y: clampCoord(end.y + dy) };
     }) as DesignFrame["ends"];
     // A copy is a new frame the person hasn't measured (4c, S195) or approved Ready for Dev (H7).
-    const { locked, groupId: _groupId, measures: _measures, readyForDev: _readyForDev, ...unlocked } = frame;
+    const {
+      locked,
+      groupId: _groupId,
+      measures: _measures,
+      readyForDev: _readyForDev,
+      ...unlocked
+    } = frame;
     added.push({
       ...unlocked,
       ...(locked && options.keepGroupLock && isDesignContainer(frame.kind) ? { locked } : {}),

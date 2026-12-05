@@ -4,7 +4,23 @@ import * as React from "react";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { returnFocus } from "./focus-return";
-import { AlertDialog, Dialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, TooltipProvider } from "../components/ui";
+import {
+  AlertDialog,
+  Dialog,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  TooltipProvider,
+} from "../components/ui";
 import { Tooltip } from "../components/ui-primitives";
 
 afterEach(() => {
@@ -43,9 +59,22 @@ test("returnFocus skips removed, hidden, inert, aria-hidden and disabled candida
   const target = button("Target");
   const later = button("Later");
 
-  const landed = returnFocus([null, removed, hiddenAttribute, insideUndisplayed, insideInert, insideAriaHidden, disabled, () => target, later], {
-    region: null,
-  });
+  const landed = returnFocus(
+    [
+      null,
+      removed,
+      hiddenAttribute,
+      insideUndisplayed,
+      insideInert,
+      insideAriaHidden,
+      disabled,
+      () => target,
+      later,
+    ],
+    {
+      region: null,
+    },
+  );
 
   assert.equal(landed, target);
   assert.equal(document.activeElement, target);
@@ -121,7 +150,9 @@ test("a tooltip opens when its trigger is focused, but not when focus is put bac
   );
   const trigger = screen.getByRole("button", { name: "Terminal" });
   act(() => trigger.focus());
-  await waitFor(() => assert.notEqual(screen.queryByRole("tooltip"), null, "keyboard focus shows the hint"));
+  await waitFor(() =>
+    assert.notEqual(screen.queryByRole("tooltip"), null, "keyboard focus shows the hint"),
+  );
   act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
   await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
 
@@ -144,7 +175,13 @@ function DialogWithVanishingOpener() {
           Delete chat
         </button>
       ) : null}
-      <Dialog open={open} onOpenChange={setOpen} title="Delete chat" confirmLabel="Delete" onConfirm={() => setRowShown(false)}>
+      <Dialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Delete chat"
+        confirmLabel="Delete"
+        onConfirm={() => setRowShown(false)}
+      >
         <p>The chat goes away.</p>
       </Dialog>
     </>
@@ -161,7 +198,9 @@ test("a Dialog whose opener was removed while open returns focus to the message 
   await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Delete chat" }), null));
   fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
   await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
-  await waitFor(() => assert.equal(document.activeElement, screen.getByRole("textbox", { name: "Message" })));
+  await waitFor(() =>
+    assert.equal(document.activeElement, screen.getByRole("textbox", { name: "Message" })),
+  );
 });
 
 /**
@@ -198,7 +237,9 @@ function withDialogAnimations(): () => void {
 }
 
 function finishExitAnimations(): void {
-  for (const part of document.querySelectorAll('[data-slot="dialog-content"], [data-slot="dialog-overlay"]')) {
+  for (const part of document.querySelectorAll(
+    '[data-slot="dialog-content"], [data-slot="dialog-overlay"]',
+  )) {
     const event = new Event("animationend", { bubbles: true });
     Object.defineProperty(event, "animationName", { value: "aiden-out" });
     part.dispatchEvent(event);
@@ -206,8 +247,23 @@ function finishExitAnimations(): void {
 }
 
 for (const [kind, Shown] of [
-  ["Dialog", ({ open }: { open: boolean }) => <Dialog open={open} onOpenChange={() => undefined} title="Rename chat" description="Pick a name." />],
-  ["AlertDialog", ({ open }: { open: boolean }) => <AlertDialog open={open} onOpenChange={() => undefined} title="Rename chat" />],
+  [
+    "Dialog",
+    ({ open }: { open: boolean }) => (
+      <Dialog
+        open={open}
+        onOpenChange={() => undefined}
+        title="Rename chat"
+        description="Pick a name."
+      />
+    ),
+  ],
+  [
+    "AlertDialog",
+    ({ open }: { open: boolean }) => (
+      <AlertDialog open={open} onOpenChange={() => undefined} title="Rename chat" />
+    ),
+  ],
 ] as const) {
   test(`a closing ${kind} stays on screen until its exit animation ends`, async () => {
     const restore = withDialogAnimations();
@@ -218,7 +274,10 @@ for (const [kind, Shown] of [
       const closing = document.querySelector('[data-slot="dialog-content"]');
       assert.ok(closing, "the dialog is still mounted while it animates out");
       assert.equal(closing.getAttribute("data-state"), "closed");
-      assert.equal(document.querySelector('[data-slot="dialog-overlay"]')?.getAttribute("data-state"), "closed");
+      assert.equal(
+        document.querySelector('[data-slot="dialog-overlay"]')?.getAttribute("data-state"),
+        "closed",
+      );
       await act(async () => finishExitAnimations());
       assert.equal(document.querySelector('[data-slot="dialog-content"]'), null);
       assert.equal(document.querySelector('[data-slot="dialog-overlay"]'), null);
@@ -254,7 +313,11 @@ function Harness({ onSelectItem }: { onSelectItem?: (show: () => void) => void }
       <DropdownMenu>
         <DropdownMenuTrigger>Live app</DropdownMenuTrigger>
         <DropdownMenuContent>
-          <DropdownMenuItem onSelect={() => (onSelectItem ? onSelectItem(() => setCard(true)) : setCard(true))}>Add design app…</DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => (onSelectItem ? onSelectItem(() => setCard(true)) : setCard(true))}
+          >
+            Add design app…
+          </DropdownMenuItem>
           <DropdownMenuItem>Plain</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setDialog(true)}>Open dialog</DropdownMenuItem>
         </DropdownMenuContent>
@@ -285,7 +348,11 @@ test("a card that opens after its item is chosen, before the menu's return-focus
   // As Add design app… raises the scaffold card: after the item is chosen, while the menu closes.
   render(<Harness onSelectItem={(show) => queueMicrotask(show)} />);
   await chooseMenuItem("Add design app…");
-  assert.equal(focused(), "Not now", "the card keeps focus; Enter presses Not now, not the menu's button");
+  assert.equal(
+    focused(),
+    "Not now",
+    "the card keeps focus; Enter presses Not now, not the menu's button",
+  );
 });
 
 test("a plain item and Escape return focus to the menu's button", async () => {
@@ -295,7 +362,9 @@ test("a plain item and Escape return focus to the menu's button", async () => {
   fireEvent.keyDown(trigger, { key: "Enter" });
   await screen.findByRole("menu");
   act(() => {
-    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
   });
   await waitFor(() => assert.equal(screen.queryByRole("menu"), null));
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
@@ -316,4 +385,69 @@ test("an item that opens a dialog leaves focus in the dialog", async () => {
   await chooseMenuItem("Open dialog");
   const dialog = screen.getByRole("dialog");
   assert.equal(dialog.contains(document.activeElement), true, `focus is on ${focused()}`);
+});
+
+test("PopoverContent and SelectContent keep focus on an outside control that took focus while closing", async () => {
+  function OverlayFocusHarness() {
+    const [popoverOpen, setPopoverOpen] = React.useState(false);
+    const [choice, setChoice] = React.useState("low");
+    const saveRef = React.useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+          <PopoverTrigger>Primary model</PopoverTrigger>
+          <PopoverContent aria-label="Choose model">
+            <button
+              type="button"
+              onClick={() => {
+                setPopoverOpen(false);
+                queueMicrotask(() => saveRef.current?.focus());
+              }}
+            >
+              Reasoner
+            </button>
+          </PopoverContent>
+        </Popover>
+        <Select
+          value={choice}
+          onValueChange={(next) => {
+            setChoice(next);
+            queueMicrotask(() => saveRef.current?.focus());
+          }}
+        >
+          <SelectTrigger aria-label="Thinking">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="low">Low</SelectItem>
+            <SelectItem value="high">High</SelectItem>
+          </SelectContent>
+        </Select>
+        <button ref={saveRef} type="button">
+          Save model
+        </button>
+      </>
+    );
+  }
+
+  render(<OverlayFocusHarness />);
+  const popoverTrigger = screen.getByRole("button", { name: "Primary model" });
+  popoverTrigger.focus();
+  fireEvent.click(popoverTrigger);
+  const modelOption = await screen.findByRole("button", { name: "Reasoner" });
+  await act(async () => {
+    fireEvent.click(modelOption);
+  });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(focused(), "Save model", "PopoverContent leaves focus on Save model");
+
+  const selectTrigger = screen.getByRole("combobox", { name: "Thinking" });
+  selectTrigger.focus();
+  fireEvent.click(selectTrigger);
+  const highOption = await screen.findByRole("option", { name: "High" });
+  await act(async () => {
+    fireEvent.click(highOption);
+  });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(focused(), "Save model", "SelectContent leaves focus on Save model");
 });

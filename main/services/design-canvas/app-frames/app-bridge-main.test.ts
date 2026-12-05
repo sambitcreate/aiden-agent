@@ -13,7 +13,12 @@ const ORIGIN = "http://127.0.0.1:5173";
 class FakeFrame extends EventEmitter {
   readonly calls: Array<{ code: string; userGesture: boolean | undefined }> = [];
   result: unknown = Promise.resolve(undefined);
-  constructor(readonly frameTreeNodeId: number, public origin: string, readonly processId = 1, readonly routingId = frameTreeNodeId) {
+  constructor(
+    readonly frameTreeNodeId: number,
+    public origin: string,
+    readonly processId = 1,
+    readonly routingId = frameTreeNodeId,
+  ) {
     super();
   }
   executeJavaScript(code: string, userGesture?: boolean): unknown {
@@ -43,9 +48,19 @@ function setup(options: { enabled?: boolean; members?: number[]; appOrigins?: st
     return frame;
   };
   const created = (frame: FakeFrame) => contents.emit("frame-created", {}, { frame });
-  const finished = (frame: FakeFrame, isMainFrame = false) => contents.emit("did-frame-finish-load", {}, isMainFrame, frame.processId, frame.routingId);
+  const finished = (frame: FakeFrame, isMainFrame = false) =>
+    contents.emit("did-frame-finish-load", {}, isMainFrame, frame.processId, frame.routingId);
   const navigated = (frame: FakeFrame, isMainFrame = false, code = 200) =>
-    contents.emit("did-frame-navigate", {}, `${frame.origin}/`, code, "", isMainFrame, frame.processId, frame.routingId);
+    contents.emit(
+      "did-frame-navigate",
+      {},
+      `${frame.origin}/`,
+      code,
+      "",
+      isMainFrame,
+      frame.processId,
+      frame.routingId,
+    );
   return { contents, add, created, finished, navigated, remove, members, appOrigins };
 }
 
@@ -79,7 +94,11 @@ test("after a full navigation, the next dom-ready injects again with the new doc
   frame.emit("dom-ready");
   s.navigated(frame);
   frame.emit("dom-ready");
-  assert.deepEqual(frame.nonces(), ["nonce-1", "nonce-2"], "a reload is bridged before its load event");
+  assert.deepEqual(
+    frame.nonces(),
+    ["nonce-1", "nonce-2"],
+    "a reload is bridged before its load event",
+  );
   s.remove();
   s.navigated(frame);
   frame.emit("dom-ready");
@@ -102,7 +121,8 @@ test("a nested frame, a frame on another origin, and file, genui, backstop or ma
   s.created(main);
   main.emit("dom-ready");
   s.finished(main, true);
-  for (const frame of [nested, moved, design, genui, backstop, main]) assert.equal(frame.calls.length, 0, String(frame.frameTreeNodeId));
+  for (const frame of [nested, moved, design, genui, backstop, main])
+    assert.equal(frame.calls.length, 0, String(frame.frameTreeNodeId));
 });
 
 test("a rejected executeJavaScript is swallowed, and a thenable result is never awaited", async () => {
@@ -138,7 +158,8 @@ test("each window gets its own injection, and with live apps off nothing is list
   assert.equal(after.calls.length, 0, "removed");
 
   const off = setup({ enabled: false });
-  for (const event of ["frame-created", "did-frame-finish-load", "did-frame-navigate"]) assert.equal(off.contents.listenerCount(event), 0, event);
+  for (const event of ["frame-created", "did-frame-finish-load", "did-frame-navigate"])
+    assert.equal(off.contents.listenerCount(event), 0, event);
 });
 
 // Phase 4b (S169, N1): an HTTP error document is never bridged.

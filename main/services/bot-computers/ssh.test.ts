@@ -44,7 +44,11 @@ test("system ssh ignores user config and agents and trusts only the pinned host 
   assert.deepEqual(args.slice(0, 2), ["-F", "/dev/null"]);
   assert.equal(args[args.indexOf("-i") + 1], paths.privateKey);
   const set = options(args);
-  assert.equal(set.get("UserKnownHostsFile"), `"${paths.knownHosts}"`, "quoted: userData has a space");
+  assert.equal(
+    set.get("UserKnownHostsFile"),
+    `"${paths.knownHosts}"`,
+    "quoted: userData has a space",
+  );
   assert.equal(set.get("GlobalKnownHostsFile"), "/dev/null");
   assert.equal(set.get("StrictHostKeyChecking"), "yes");
   assert.equal(set.get("HostKeyAlias"), BOT_COMPUTER_HOST_KEY_ALIAS);
@@ -54,11 +58,17 @@ test("system ssh ignores user config and agents and trusts only the pinned host 
   assert.equal(set.get("ClearAllForwardings"), "yes");
   assert.equal(set.get("IdentitiesOnly"), "yes");
   assert.deepEqual(args.slice(-2), ["--", "192.168.64.7"]);
-  assert.throws(() => guestSshArgs({ host: "evil.example -oProxyCommand=x", user: "lume" }, paths), BotComputerError);
+  assert.throws(
+    () => guestSshArgs({ host: "evil.example -oProxyCommand=x", user: "lume" }, paths),
+    BotComputerError,
+  );
 });
 
 test("the ssh environment drops the agent socket", () => {
-  const env = guestSshEnvironment({ SSH_AUTH_SOCK: "/tmp/agent", HOME: "/Users/person", LANG: "C", PATH: "/opt/bin" }, path.join(root, "home"));
+  const env = guestSshEnvironment(
+    { SSH_AUTH_SOCK: "/tmp/agent", HOME: "/Users/person", LANG: "C", PATH: "/opt/bin" },
+    path.join(root, "home"),
+  );
   assert.equal(env.SSH_AUTH_SOCK, undefined);
   assert.equal(env.HOME, path.join(root, "home"));
   assert.equal(env.PATH, "/usr/bin:/bin:/usr/sbin:/sbin");
@@ -70,17 +80,31 @@ test("the remote side runs under a perl alarm and survives hostile quoting", () 
   const remote = guestRemoteCommand(command, 2_500);
   assert.match(remote, /^perl -e 'alarm 3; exec @ARGV' \/bin\/sh -c '/u);
   // A POSIX shell (what sshd runs the command with) must hand sh the command unchanged.
-  const echoed = execFileSync("/bin/sh", ["-c", remote.replace(/^perl -e '[^']*' \/bin\/sh -c /u, "printf %s ")]).toString();
+  const echoed = execFileSync("/bin/sh", [
+    "-c",
+    remote.replace(/^perl -e '[^']*' \/bin\/sh -c /u, "printf %s "),
+  ]).toString();
   assert.equal(echoed, command);
 });
 
 test("a guest command passes secrets on stdin, bounds output, and reports the remote alarm as a timeout", async () => {
   const calls: { command: string; args: readonly string[]; options: BoundedProcessOptions }[] = [];
-  const run = async (command: string, args: readonly string[], runOptions: BoundedProcessOptions): Promise<BoundedProcessResult> => {
+  const run = async (
+    command: string,
+    args: readonly string[],
+    runOptions: BoundedProcessOptions,
+  ): Promise<BoundedProcessResult> => {
     calls.push({ command, args, options: runOptions });
     // The guest's alarm ends the command once its time is up.
     await new Promise((resolve) => setTimeout(resolve, 60));
-    return { exitCode: 142, signal: null, stdout: "partial", stderr: "", truncated: true, timedOut: false };
+    return {
+      exitCode: 142,
+      signal: null,
+      stdout: "partial",
+      stderr: "",
+      truncated: true,
+      timedOut: false,
+    };
   };
   const result = await runGuestCommand(
     { host: "192.168.64.7", user: "lume" },
@@ -88,27 +112,56 @@ test("a guest command passes secrets on stdin, bounds output, and reports the re
     { timeoutMs: 40, maxOutputBytes: 64, stdin: "secret\n" },
     { paths, env: { PATH: "/usr/bin" }, run },
   );
-  assert.deepEqual(result, { exitCode: 142, stdout: "partial", stderr: "", truncated: true, timedOut: true });
+  assert.deepEqual(result, {
+    exitCode: 142,
+    stdout: "partial",
+    stderr: "",
+    truncated: true,
+    timedOut: true,
+  });
   const [call] = calls;
   assert.equal(call?.command, "/usr/bin/ssh");
   assert.equal(call?.options.stdin, "secret\n");
   assert.equal(call?.options.maxStdoutBytes, 64);
   assert.equal(call?.options.overflow, "truncate");
-  assert.equal(call?.args.some((arg) => arg.includes("secret")), false);
+  assert.equal(
+    call?.args.some((arg) => arg.includes("secret")),
+    false,
+  );
   await assert.rejects(
-    runGuestCommand({ host: "192.168.64.7", user: "lume" }, "true", { timeoutMs: 0, maxOutputBytes: 64 }, { paths, env: {}, run }),
+    runGuestCommand(
+      { host: "192.168.64.7", user: "lume" },
+      "true",
+      { timeoutMs: 0, maxOutputBytes: 64 },
+      { paths, env: {}, run },
+    ),
     BotComputerError,
   );
 });
 
 test("whether a guest command timed out comes from Aiden's own clock, whatever exit status ssh reports", async () => {
   const target = { host: "192.168.64.7", user: "lume" } as const;
-  const ending = (afterMs: number, exitCode: number | null) => async (): Promise<BoundedProcessResult> => {
-    await new Promise((resolve) => setTimeout(resolve, afterMs));
-    return { exitCode, signal: exitCode === null ? "SIGALRM" : null, stdout: "", stderr: "", truncated: false, timedOut: false };
-  };
+  const ending =
+    (afterMs: number, exitCode: number | null) => async (): Promise<BoundedProcessResult> => {
+      await new Promise((resolve) => setTimeout(resolve, afterMs));
+      return {
+        exitCode,
+        signal: exitCode === null ? "SIGALRM" : null,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+        timedOut: false,
+      };
+    };
   const timedOut = async (afterMs: number, exitCode: number | null) =>
-    (await runGuestCommand(target, "sleep 100", { timeoutMs: 40, maxOutputBytes: 64 }, { paths, env: {}, run: ending(afterMs, exitCode) })).timedOut;
+    (
+      await runGuestCommand(
+        target,
+        "sleep 100",
+        { timeoutMs: 40, maxOutputBytes: 64 },
+        { paths, env: {}, run: ending(afterMs, exitCode) },
+      )
+    ).timedOut;
   // The alarm's SIGALRM can surface as OpenSSH's 255 (the login shell exec'd perl) or as no exit status.
   assert.equal(await timedOut(60, 255), true);
   assert.equal(await timedOut(60, null), true);
@@ -162,27 +215,45 @@ test("scanGuestHostKey extracts and validates an ed25519 key from ssh-keyscan an
     },
   });
   assert.equal(scanned, KEY);
-  assert.deepEqual(seen, [{ command: "/usr/bin/ssh-keyscan", args: ["-t", "ed25519", "-T", "10", "192.168.64.22"] }]);
+  assert.deepEqual(seen, [
+    { command: "/usr/bin/ssh-keyscan", args: ["-t", "ed25519", "-T", "10", "192.168.64.22"] },
+  ]);
 
   await assert.rejects(
-    scanGuestHostKey("evil.example", { env: {}, run: async () => ({ exitCode: 0, signal: null, stdout: "", stderr: "", truncated: false, timedOut: false }) }),
+    scanGuestHostKey("evil.example", {
+      env: {},
+      run: async () => ({
+        exitCode: 0,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+        timedOut: false,
+      }),
+    }),
     (error: unknown) => error instanceof BotComputerError && error.code === "invalid",
   );
   await assert.rejects(
     scanGuestHostKey("192.168.64.22", {
       env: {},
-      run: async () => ({ exitCode: 0, signal: null, stdout: "192.168.64.22 ssh-rsa AAAA\n", stderr: "", truncated: false, timedOut: false }),
+      run: async () => ({
+        exitCode: 0,
+        signal: null,
+        stdout: "192.168.64.22 ssh-rsa AAAA\n",
+        stderr: "",
+        truncated: false,
+        timedOut: false,
+      }),
     }),
     (error: unknown) => error instanceof BotComputerError && error.code === "start_failed",
   );
 });
 
 test("guestSshTunnelArgs keeps every SSH hardening option, disables GatewayPorts, and forwards only on 127.0.0.1", () => {
-  const args = guestSshTunnelArgs(
-    { host: "192.168.64.9", user: "lume" },
-    paths,
-    { localPort: 59123, remoteSocket: "/home/lume/.local/share/aiden/vnc.sock" },
-  );
+  const args = guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, {
+    localPort: 59123,
+    remoteSocket: "/home/lume/.local/share/aiden/vnc.sock",
+  });
   assert.ok(args.includes("StrictHostKeyChecking=yes"));
   assert.ok(args.includes(`HostKeyAlias=${BOT_COMPUTER_HOST_KEY_ALIAS}`));
   assert.ok(args.includes("IdentitiesOnly=yes"));
@@ -193,19 +264,34 @@ test("guestSshTunnelArgs keeps every SSH hardening option, disables GatewayPorts
   assert.ok(args.includes("GatewayPorts=no"));
   assert.ok(args.includes("ExitOnForwardFailure=yes"));
   assert.ok(args.includes("-N"));
-  assert.equal(args[args.indexOf("-L") + 1], "127.0.0.1:59123:/home/lume/.local/share/aiden/vnc.sock");
+  assert.equal(
+    args[args.indexOf("-L") + 1],
+    "127.0.0.1:59123:/home/lume/.local/share/aiden/vnc.sock",
+  );
   assert.equal(args.includes("ClearAllForwardings=yes"), false);
 
   assert.throws(
-    () => guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, { localPort: 0, remoteSocket: "/tmp/vnc.sock" }),
+    () =>
+      guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, {
+        localPort: 0,
+        remoteSocket: "/tmp/vnc.sock",
+      }),
     BotComputerError,
   );
   assert.throws(
-    () => guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, { localPort: 5900, remoteSocket: "relative.sock" }),
+    () =>
+      guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, {
+        localPort: 5900,
+        remoteSocket: "relative.sock",
+      }),
     BotComputerError,
   );
   assert.throws(
-    () => guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, { localPort: 5900, remoteSocket: "/tmp/bad:path" }),
+    () =>
+      guestSshTunnelArgs({ host: "192.168.64.9", user: "lume" }, paths, {
+        localPort: 5900,
+        remoteSocket: "/tmp/bad:path",
+      }),
     BotComputerError,
   );
 });
@@ -215,25 +301,43 @@ test("openGuestVncTunnel releases its loopback port when the tunnel can't be bui
   const env = guestSshEnvironment({}, paths.home);
   // Building the ssh arguments refuses a target that isn't an IP address.
   await assert.rejects(
-    openGuestVncTunnel({ host: "not-an-ip", user: "lume" }, "/home/lume/.local/share/aiden/vnc.sock", { timeoutMs: 200 }, { paths, env }),
+    openGuestVncTunnel(
+      { host: "not-an-ip", user: "lume" },
+      "/home/lume/.local/share/aiden/vnc.sock",
+      { timeoutMs: 200 },
+      { paths, env },
+    ),
     /not an IP address/u,
   );
-  assert.deepEqual([...aidenLoopbackPorts.snapshot()], before, "a refused target leaves no port registered");
+  assert.deepEqual(
+    [...aidenLoopbackPorts.snapshot()],
+    before,
+    "a refused target leaves no port registered",
+  );
   // Spawning ssh throws synchronously (e.g. EMFILE).
   let spawned = 0;
   await assert.rejects(
-    openGuestVncTunnel({ host: "192.168.64.9", user: "lume" }, "/home/lume/.local/share/aiden/vnc.sock", { timeoutMs: 200 }, {
-      paths,
-      env,
-      spawnImpl: (() => {
-        spawned += 1;
-        throw Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" });
-      }) as unknown as typeof import("node:child_process").spawn,
-    }),
+    openGuestVncTunnel(
+      { host: "192.168.64.9", user: "lume" },
+      "/home/lume/.local/share/aiden/vnc.sock",
+      { timeoutMs: 200 },
+      {
+        paths,
+        env,
+        spawnImpl: (() => {
+          spawned += 1;
+          throw Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" });
+        }) as unknown as typeof import("node:child_process").spawn,
+      },
+    ),
     /EMFILE/u,
   );
   assert.equal(spawned, 1);
-  assert.deepEqual([...aidenLoopbackPorts.snapshot()], before, "a failed spawn leaves no port registered");
+  assert.deepEqual(
+    [...aidenLoopbackPorts.snapshot()],
+    before,
+    "a failed spawn leaves no port registered",
+  );
 });
 
 test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopback) and terminates cleanly on close", async () => {
@@ -266,8 +370,16 @@ test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopbac
   try {
     assert.equal(tunnel.host, "127.0.0.1");
     assert.ok(tunnel.port > 0);
-    assert.equal(await vncReachableBeyondLoopback(tunnel.port), false, "loopback SSH tunnel is never reachable beyond loopback");
-    assert.equal(aidenLoopbackPorts.has(tunnel.port), true, "the open tunnel's port is registered as Aiden's own");
+    assert.equal(
+      await vncReachableBeyondLoopback(tunnel.port),
+      false,
+      "loopback SSH tunnel is never reachable beyond loopback",
+    );
+    assert.equal(
+      aidenLoopbackPorts.has(tunnel.port),
+      true,
+      "the open tunnel's port is registered as Aiden's own",
+    );
   } finally {
     await tunnel.close();
   }
@@ -304,7 +416,11 @@ test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopbac
     ),
     /tunnel/iu,
   );
-  assert.equal(aidenLoopbackPorts.snapshot().size, 0, "a tunnel that never opened leaves no port registered");
+  assert.equal(
+    aidenLoopbackPorts.snapshot().size,
+    0,
+    "a tunnel that never opened leaves no port registered",
+  );
 
   // A pre-auth loopback RFB impostor listening before SSH emits AIDEN_TUNNEL_READY is rejected.
   const impostorSsh = path.join(dir, "impostor-ssh.mjs");
@@ -354,7 +470,11 @@ test("openGuestVncTunnel binds only 127.0.0.1 (passing vncReachableBeyondLoopbac
   process.kill(droppedPid, "SIGKILL");
   await exited;
   assert.equal(unexpectedExits, 1, "unexpected post-start SSH child exit notifies owner once");
-  assert.equal(aidenLoopbackPorts.has(droppedTunnel.port), false, "a tunnel whose ssh exited releases its port");
+  assert.equal(
+    aidenLoopbackPorts.has(droppedTunnel.port),
+    false,
+    "a tunnel whose ssh exited releases its port",
+  );
   await droppedTunnel.close();
   assert.equal(unexpectedExits, 1);
 

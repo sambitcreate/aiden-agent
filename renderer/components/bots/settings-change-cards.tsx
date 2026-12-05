@@ -29,9 +29,15 @@ import {
 import { cn } from "../../lib/ui-utils";
 
 /** What the receipt reads, from its status. */
-export function settingsReceiptText(change: BotSettingsChangeEntryData, status: "pending" | BotSettingsChangeStatus): string {
+export function settingsReceiptText(
+  change: BotSettingsChangeEntryData,
+  status: "pending" | BotSettingsChangeStatus,
+): string {
   const label = botSettingsReceiptLabel(change.fields);
-  const detail = change.fields.includes("instructions") && change.fields.length === 1 ? "" : ` · ${change.lines.join(", ")}`;
+  const detail =
+    change.fields.includes("instructions") && change.fields.length === 1
+      ? ""
+      : ` · ${change.lines.join(", ")}`;
   if (status === "restored") return `${label}${detail} · Restored`;
   if (status === "undo_refused") return `${label}${detail} · Changed again since, so not undone`;
   return `${label}${detail}`;
@@ -52,7 +58,7 @@ export function SettingsChangeReceipt({
 }) {
   const [busy, setBusy] = React.useState(false);
   const [answered, setAnswered] = React.useState<BotSettingsChangeStatus | null>(null);
-  const settled = status !== "pending" ? status : answered ?? "pending";
+  const settled = status !== "pending" ? status : (answered ?? "pending");
   return (
     <ReceiptLine
       icon={<SlidersHorizontal />}
@@ -67,7 +73,9 @@ export function SettingsChangeReceipt({
                 disabled: busy,
                 onClick: () => {
                   setBusy(true);
-                  void onUndo().then(setAnswered, () => undefined).finally(() => setBusy(false));
+                  void onUndo()
+                    .then(setAnswered, () => undefined)
+                    .finally(() => setBusy(false));
                 },
               },
             ]
@@ -121,7 +129,9 @@ function resolveHeldComputerTarget(
     .filter((id) => id !== botId)
     .map((id) => botNames?.get(id) ?? "another Bot");
   const text = formatBotSettingsComputerLine(target, () =>
-    otherNames.length > 0 ? `${matched.name} (already used by ${otherNames.join(", ")})` : matched.name,
+    otherNames.length > 0
+      ? `${matched.name} (already used by ${otherNames.join(", ")})`
+      : matched.name,
   );
   const sharedWarning =
     matched.kind === "shared" || otherNames.length > 0
@@ -158,7 +168,9 @@ export function HeldSettingsCard({
   const respond = (decision: "apply" | "dismiss") => {
     if (busy) return;
     setBusy(decision);
-    void onRespond(decision).catch(() => undefined).finally(() => setBusy(null));
+    void onRespond(decision)
+      .catch(() => undefined)
+      .finally(() => setBusy(null));
   };
   const computerTarget =
     change.computer ??
@@ -166,16 +178,22 @@ export function HeldSettingsCard({
       ? change.lines.map(targetFromLegacyComputerLine).find((target) => target !== undefined)
       : undefined);
   const needsComputersLoaded = Boolean(
-    change.fields.includes("computer") && computerTarget !== undefined && computerTarget.kind !== "new",
+    change.fields.includes("computer") &&
+    computerTarget !== undefined &&
+    computerTarget.kind !== "new",
   );
   const waitingForComputers = needsComputersLoaded && computers === undefined;
   const resolvedComputer = computerTarget
     ? resolveHeldComputerTarget(computerTarget, botId, computers, botNames)
     : undefined;
-  const nonComputerOther = change.lines.filter((line) => line !== "Instructions" && !line.startsWith("Computer: "));
+  const nonComputerOther = change.lines.filter(
+    (line) => line !== "Instructions" && !line.startsWith("Computer: "),
+  );
   const other = change.lines
     .filter((line) => line !== "Instructions")
-    .map((line) => (line.startsWith("Computer: ") && resolvedComputer ? resolvedComputer.text : line));
+    .map((line) =>
+      line.startsWith("Computer: ") && resolvedComputer ? resolvedComputer.text : line,
+    );
   const sharedWarning = resolvedComputer?.sharedWarning;
   return (
     <BotNoticeCard
@@ -185,11 +203,21 @@ export function HeldSettingsCard({
       elevated
       actions={
         <>
-          <Button variant="transparent" size="small" disabled={busy !== null} onClick={() => respond("dismiss")}>
+          <Button
+            variant="transparent"
+            size="small"
+            disabled={busy !== null}
+            onClick={() => respond("dismiss")}
+          >
             Dismiss
           </Button>
           {onEdit && change.instructions !== undefined ? (
-            <Button variant="filled" size="small" disabled={busy !== null} onClick={() => onEdit(change.instructions!)}>
+            <Button
+              variant="filled"
+              size="small"
+              disabled={busy !== null}
+              onClick={() => onEdit(change.instructions!)}
+            >
               Edit
             </Button>
           ) : null}
@@ -233,14 +261,21 @@ export function HeldSettingsCard({
           <Text as="p" variant="small" color="secondary">
             Apply replaces {botName}&apos;s instructions with this text.
           </Text>
-          <ProposedInstructions proposed={change.instructions} previous={currentInstructions ?? change.previousInstructions} />
+          <ProposedInstructions
+            proposed={change.instructions}
+            previous={currentInstructions ?? change.previousInstructions}
+          />
         </>
       ) : null}
     </BotNoticeCard>
   );
 }
 
-function heldReasonText(botName: string, reason: BotSettingsHeldReason, fields: readonly BotSettingsField[]): string {
+function heldReasonText(
+  botName: string,
+  reason: BotSettingsHeldReason,
+  fields: readonly BotSettingsField[],
+): string {
   switch (reason) {
     case "not_owner":
       return `${botName} asked to change its settings in a run you didn't start.`;
@@ -266,9 +301,10 @@ function heldReasonText(botName: string, reason: BotSettingsHeldReason, fields: 
  * can't be read, as they were when proposed), added and removed lines are marked.
  */
 function ProposedInstructions({ proposed, previous }: { proposed: string; previous?: string }) {
-  const lines = previous === undefined
-    ? proposed.split(/\r?\n/u).map((text) => ({ kind: "same" as const, text }))
-    : botInstructionsDiff(previous, proposed);
+  const lines =
+    previous === undefined
+      ? proposed.split(/\r?\n/u).map((text) => ({ kind: "same" as const, text }))
+      : botInstructionsDiff(previous, proposed);
   const marked = lines.some((line) => line.kind !== "same");
   return (
     <div

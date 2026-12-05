@@ -7,25 +7,40 @@ import { createHash } from "node:crypto";
 import type { McpLiveStatus, McpToolSummary } from "../../renderer/shared/mcp-status.js";
 import { connectorToolEffect, declaredReadOnlyHint } from "./approval-gate/tool-classes.js";
 
-export type { McpLiveState, McpLiveStatus, McpToolSummary } from "../../renderer/shared/mcp-status.js";
+export type {
+  McpLiveState,
+  McpLiveStatus,
+  McpToolSummary,
+} from "../../renderer/shared/mcp-status.js";
 
 /** Bounds of the per-server tool list kept for Settings (never pushed). */
-export const MCP_TOOL_SUMMARY_LIMITS = Object.freeze({ count: 512, nameChars: 256, titleChars: 128 });
+export const MCP_TOOL_SUMMARY_LIMITS = Object.freeze({
+  count: 512,
+  nameChars: 256,
+  titleChars: 128,
+});
 
 /** The inventory fields Settings reads: a name, an optional title and the server's read-only hint. */
 type InventoryTool = { name: string; title?: string; annotations?: unknown };
 
 function toolSummaries(tools: readonly InventoryTool[]): McpToolSummary[] {
   return tools.slice(0, MCP_TOOL_SUMMARY_LIMITS.count).flatMap(({ name, title, annotations }) => {
-    if (typeof name !== "string" || !name || name.length > MCP_TOOL_SUMMARY_LIMITS.nameChars) return [];
-    const shown = typeof title === "string" ? title.replace(/\s+/gu, " ").trim().slice(0, MCP_TOOL_SUMMARY_LIMITS.titleChars) : "";
+    if (typeof name !== "string" || !name || name.length > MCP_TOOL_SUMMARY_LIMITS.nameChars)
+      return [];
+    const shown =
+      typeof title === "string"
+        ? title.replace(/\s+/gu, " ").trim().slice(0, MCP_TOOL_SUMMARY_LIMITS.titleChars)
+        : "";
     // Settings groups a tool as a read only when the server says so and Aiden's own
     // classifier agrees: a declared read never relaxes a write name (`delete_repo`).
     const declared = declaredReadOnlyHint(annotations);
-    const readOnly = declared.readOnlyHint === undefined
-      ? undefined
-      : declared.readOnlyHint && connectorToolEffect(name, declared) === "read";
-    return [{ name, ...(shown ? { title: shown } : {}), ...(readOnly === undefined ? {} : { readOnly }) }];
+    const readOnly =
+      declared.readOnlyHint === undefined
+        ? undefined
+        : declared.readOnlyHint && connectorToolEffect(name, declared) === "read";
+    return [
+      { name, ...(shown ? { title: shown } : {}), ...(readOnly === undefined ? {} : { readOnly }) },
+    ];
   });
 }
 
@@ -45,7 +60,9 @@ function toolsRevision(tools: readonly McpToolSummary[]): string {
 }
 
 /** The last known inventory fields, carried across connection-state changes. */
-function inventoryFields(previous: McpLiveStatus | undefined): Pick<McpLiveStatus, "toolCount" | "toolsRevision" | "resources"> {
+function inventoryFields(
+  previous: McpLiveStatus | undefined,
+): Pick<McpLiveStatus, "toolCount" | "toolsRevision" | "resources"> {
   return {
     ...(previous?.toolCount === undefined ? {} : { toolCount: previous.toolCount }),
     ...(previous?.toolsRevision === undefined ? {} : { toolsRevision: previous.toolsRevision }),
@@ -106,7 +123,10 @@ export class McpLiveStatusRegistry {
     });
   }
 
-  inventory(serverId: string, inventory: { toolCount: number; resources: boolean; tools?: readonly InventoryTool[] }): void {
+  inventory(
+    serverId: string,
+    inventory: { toolCount: number; resources: boolean; tools?: readonly InventoryTool[] },
+  ): void {
     if (inventory.tools) this.toolLists.set(serverId, toolSummaries(inventory.tools));
     const tools = this.toolLists.get(serverId);
     this.publish({
@@ -201,7 +221,11 @@ export const mcpLiveStatus = new McpLiveStatusRegistry();
 /** Connection-cache observer for the desktop manager's long-lived clients. */
 export function recordMcpConnectionLifecycle(
   serverId: string,
-  event: { type: "connecting" } | { type: "connected" } | { type: "failed"; error: unknown } | { type: "closed" },
+  event:
+    | { type: "connecting" }
+    | { type: "connected" }
+    | { type: "failed"; error: unknown }
+    | { type: "closed" },
   registry: McpLiveStatusRegistry = mcpLiveStatus,
 ): void {
   if (event.type === "connecting") registry.connecting(serverId);

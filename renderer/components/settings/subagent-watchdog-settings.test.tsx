@@ -105,7 +105,8 @@ function renderWatchdogSettings(
   return {
     view,
     ipc: {
-      callsTo: (channel: string) => calls.filter((entry) => entry.channel === channel).map((entry) => entry.args),
+      callsTo: (channel: string) =>
+        calls.filter((entry) => entry.channel === channel).map((entry) => entry.args),
     },
   };
 }

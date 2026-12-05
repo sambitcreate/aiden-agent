@@ -41,7 +41,8 @@ export function parseChatStartedByV1(value: unknown): ChatStartedByV1 | undefine
   const record = value as Record<string, unknown>;
   if (record.version !== 1) return undefined;
   if (typeof record.chatId !== "string" || !SAFE_CHAT_ID.test(record.chatId)) return undefined;
-  if (typeof record.at !== "number" || !Number.isSafeInteger(record.at) || record.at < 0) return undefined;
+  if (typeof record.at !== "number" || !Number.isSafeInteger(record.at) || record.at < 0)
+    return undefined;
   if (record.kind === "chat" && hasExactly(record, ["version", "kind", "chatId", "at"])) {
     return { version: 1, kind: "chat", chatId: record.chatId, at: record.at };
   }

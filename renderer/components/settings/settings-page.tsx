@@ -1,10 +1,18 @@
 import * as React from "react";
-import { settingsTabFor, settingsTabLabel, type SettingsPageEntry, type SettingsSection } from "../../lib/settings-section";
+import {
+  settingsTabFor,
+  settingsTabLabel,
+  type SettingsPageEntry,
+  type SettingsSection,
+} from "../../lib/settings-section";
 import { Text } from "../ui";
 import { Tabs, tabIds } from "../ui-primitives";
 
 /** The spot on the page to scroll into view, such as `links` on Appearance or `bots` on Approvals. A new `request` scrolls again. */
-export const SettingsAnchorContext = React.createContext<{ section: SettingsSection; request: number } | null>(null);
+export const SettingsAnchorContext = React.createContext<{
+  section: SettingsSection;
+  request: number;
+} | null>(null);
 
 /** Changes each time the person opens the section, choosing it again in the sidebar included. A page with its own subpage returns to its overview. */
 export const SettingsOpenContext = React.createContext<number>(0);
@@ -74,7 +82,12 @@ export function SettingsPageHeading({
         ) : (
           heading
         )}
-        <Text as={descriptionAs} variant={descriptionVariant} color="secondary" className="mt-0.5 block">
+        <Text
+          as={descriptionAs}
+          variant={descriptionVariant}
+          color="secondary"
+          className="mt-0.5 block"
+        >
           {description}
         </Text>
       </div>

@@ -9,8 +9,10 @@
 // can't hold. mock-route-path.test.ts holds this to main's rule.
 
 const EXTENSIONS = ["tsx", "jsx", "ts", "js"];
-// eslint-disable-next-line no-control-regex -- control and hidden characters are what this refuses.
-const HIDDEN = /[\u0000-\u001f\u007f\p{Cf}\p{Zl}\p{Zp}\p{Variation_Selector}\p{Default_Ignorable_Code_Point}]/u;
+/* eslint-disable no-control-regex -- control and hidden characters are what this refuses. */
+const HIDDEN =
+  /[\u0000-\u001f\u007f\p{Cf}\p{Zl}\p{Zp}\p{Variation_Selector}\p{Default_Ignorable_Code_Point}]/u;
+/* eslint-enable no-control-regex */
 
 function splitTokens(name: string): string[] | null {
   const tokens: string[] = [];
@@ -61,7 +63,12 @@ export function routePath(file: string): string | null {
       continue;
     }
     // `-x` is ignored by the router; `$x` and `{-$x}` are patterns, which no one fills here.
-    if (token.startsWith("-") || token.startsWith("$") || (token.startsWith("{-$") && token.endsWith("}"))) return null;
+    if (
+      token.startsWith("-") ||
+      token.startsWith("$") ||
+      (token.startsWith("{-$") && token.endsWith("}"))
+    )
+      return null;
     // A group (`(marketing)`) or a pathless layout (`_auth`) adds no segment; as the file's last token it's a layout, no page.
     if ((token.startsWith("(") && token.endsWith(")")) || token.startsWith("_")) {
       lastLayout = true;
@@ -70,7 +77,8 @@ export function routePath(file: string): string | null {
     const raw = token.endsWith("_") ? token.slice(0, -1) : token;
     const literal = raw.replace(/\[([^\]]*)\]/gu, "$1");
     if (literal.length === 0 || literal.includes("[") || literal.includes("]")) return null;
-    if (/^(?:\.|%2e){1,2}$/iu.test(literal) || /[?#/\\]/u.test(literal) || HIDDEN.test(literal)) return null;
+    if (/^(?:\.|%2e){1,2}$/iu.test(literal) || /[?#/\\]/u.test(literal) || HIDDEN.test(literal))
+      return null;
     segments.push(literal);
   }
   if (lastLayout) return null;

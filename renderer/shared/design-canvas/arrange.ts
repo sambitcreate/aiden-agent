@@ -17,7 +17,13 @@ export function defaultArrangeLayout(count: number): ArrangeLayout {
 }
 
 /** Moves a frame by (dx, dy); a group or artboard takes its members along, except those in `skip`. */
-export function translateFrames(frames: DesignFrame[], id: string, dx: number, dy: number, skip: ReadonlySet<string>): DesignFrame[] {
+export function translateFrames(
+  frames: DesignFrame[],
+  id: string,
+  dx: number,
+  dy: number,
+  skip: ReadonlySet<string>,
+): DesignFrame[] {
   if (dx === 0 && dy === 0) return frames;
   const moved = frames.find((entry) => entry.id === id);
   const container = moved ? isDesignContainer(moved.kind) : false;
@@ -34,10 +40,18 @@ export function translateFrames(frames: DesignFrame[], id: string, dx: number, d
 /** Where each box goes in a row, column or grid laid from `anchor`. */
 export function layoutBoxes(
   boxes: readonly { w: number; h: number }[],
-  options: { layout: ArrangeLayout; columns: number; gap: number; rowGap: number; align: ArrangeAlign; anchor: { x: number; y: number } },
+  options: {
+    layout: ArrangeLayout;
+    columns: number;
+    gap: number;
+    rowGap: number;
+    align: ArrangeAlign;
+    anchor: { x: number; y: number };
+  },
 ): { x: number; y: number }[] {
   const { layout, gap, rowGap, align, anchor } = options;
-  const offset = (space: number, size: number) => (align === "center" ? (space - size) / 2 : align === "end" ? space - size : 0);
+  const offset = (space: number, size: number) =>
+    align === "center" ? (space - size) / 2 : align === "end" ? space - size : 0;
   if (layout === "column") {
     const widest = Math.max(...boxes.map((box) => box.w));
     let y = anchor.y;
@@ -47,7 +61,8 @@ export function layoutBoxes(
       return at;
     });
   }
-  const columns = layout === "row" ? boxes.length : Math.max(1, Math.min(options.columns, boxes.length));
+  const columns =
+    layout === "row" ? boxes.length : Math.max(1, Math.min(options.columns, boxes.length));
   const columnWidths: number[] = [];
   const rowHeights: number[] = [];
   boxes.forEach((box, index) => {
@@ -71,7 +86,10 @@ export function layoutBoxes(
  * the middle of the band's shortest frame, so a heading above a row stays its own band, ahead of what
  * it heads. A column reads columns left to right, each top to bottom, so frames stacked in a column stay together.
  */
-export function readingOrder<T extends { x: number; y: number; w: number; h: number }>(frames: readonly T[], layout: ArrangeLayout): T[] {
+export function readingOrder<T extends { x: number; y: number; w: number; h: number }>(
+  frames: readonly T[],
+  layout: ArrangeLayout,
+): T[] {
   const across = layout === "column";
   const start = (frame: T) => (across ? frame.x : frame.y);
   const size = (frame: T) => (across ? frame.w : frame.h);
@@ -102,15 +120,23 @@ export function tidyUp(
   doc: DesignCanvas,
   input: { pageId: string; selection: readonly string[] },
 ): { doc: DesignCanvas; moved: number; locked: number } {
-  const onPage = doc.frames.filter((frame) => frame.pageId === input.pageId && !frame.hidden && !isDesignLine(frame.kind));
+  const onPage = doc.frames.filter(
+    (frame) => frame.pageId === input.pageId && !frame.hidden && !isDesignLine(frame.kind),
+  );
   const selected = new Set(input.selection);
   const candidates =
     selected.size > 0
-      ? onPage.filter((frame) => selected.has(frame.id) && !(frame.groupId !== undefined && selected.has(frame.groupId)))
+      ? onPage.filter(
+          (frame) =>
+            selected.has(frame.id) && !(frame.groupId !== undefined && selected.has(frame.groupId)),
+        )
       : onPage.filter((frame) => frame.groupId === undefined);
   const holdsLocked = (container: DesignFrame) =>
     isDesignContainer(container.kind) &&
-    doc.frames.some((entry) => entry.groupId === container.id && entry.pageId === container.pageId && entry.locked);
+    doc.frames.some(
+      (entry) =>
+        entry.groupId === container.id && entry.pageId === container.pageId && entry.locked,
+    );
   const stays = (frame: DesignFrame) => frame.locked === true || holdsLocked(frame);
   const locked = candidates.filter(stays).length;
 
@@ -129,9 +155,19 @@ export function tidyUp(
     if (members.length < 2) continue;
     const layout = defaultArrangeLayout(members.length);
     const ordered = readingOrder(members, layout);
-    const anchor = { x: Math.min(...ordered.map((frame) => frame.x)), y: Math.min(...ordered.map((frame) => frame.y)) };
+    const anchor = {
+      x: Math.min(...ordered.map((frame) => frame.x)),
+      y: Math.min(...ordered.map((frame) => frame.y)),
+    };
     const columns = Math.ceil(Math.sqrt(ordered.length));
-    const spots = layoutBoxes(ordered, { layout, columns, gap: ARRANGE_DEFAULTS.gap, rowGap: ARRANGE_DEFAULTS.rowGap, align: "start", anchor });
+    const spots = layoutBoxes(ordered, {
+      layout,
+      columns,
+      gap: ARRANGE_DEFAULTS.gap,
+      rowGap: ARRANGE_DEFAULTS.rowGap,
+      align: "start",
+      anchor,
+    });
     let setMoved = 0;
     ordered.forEach((frame, index) => {
       const spot = spots[index]!;

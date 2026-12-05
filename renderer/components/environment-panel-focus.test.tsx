@@ -87,9 +87,14 @@ test("a background browser reveal restores its own chat without changing the for
   const current = await renderPanel();
   await act(async () => current().setActiveChat("first", "workspace"));
   await act(async () => current().showTools("files"));
-  await act(async () => emitBotTestNotification("browser:event", {
-    type: "show", workspaceId: "workspace", presentationChatId: "second", tabId: "page",
-  }));
+  await act(async () =>
+    emitBotTestNotification("browser:event", {
+      type: "show",
+      workspaceId: "workspace",
+      presentationChatId: "second",
+      tabId: "page",
+    }),
+  );
   assert.equal(current().tab, "files");
   await act(async () => current().setActiveChat("second", "workspace"));
   assert.equal(current().tab, "browser");
@@ -104,7 +109,10 @@ test("restoring a disabled Device tab falls back to the launcher without inventi
   window.localStorage.setItem("aiden-agent.environment.surface-state-version", "2");
   window.localStorage.setItem("aiden-agent.environment.open", "1");
   window.localStorage.setItem(`aiden-agent.environment.tab.${owner}`, "devices");
-  window.localStorage.setItem(`aiden-agent.environment.open-tabs-v1.${owner}`, JSON.stringify({ version: 1, tabs: ["devices"] }));
+  window.localStorage.setItem(
+    `aiden-agent.environment.open-tabs-v1.${owner}`,
+    JSON.stringify({ version: 1, tabs: ["devices"] }),
+  );
   const current = await renderPanel();
   await act(async () => current().setActiveChat("saved-chat", "workspace"));
   assert.equal(current().tab, "new-tab");
@@ -133,7 +141,9 @@ test("an upgraded installation migrates legacy unsuffixed Environment tabs once 
   const firstOwner = JSON.stringify(["workspace", "first"]);
   assert.equal(window.localStorage.getItem(`aiden-agent.environment.tab.${firstOwner}`), "files");
   assert.deepEqual(
-    JSON.parse(window.localStorage.getItem(`aiden-agent.environment.open-tabs-v1.${firstOwner}`) ?? "{}"),
+    JSON.parse(
+      window.localStorage.getItem(`aiden-agent.environment.open-tabs-v1.${firstOwner}`) ?? "{}",
+    ),
     { version: 1, tabs: ["files", "context"] },
   );
   assert.equal(window.localStorage.getItem("aiden-agent.environment.tab"), null);
@@ -210,7 +220,11 @@ function renderWorkbenchWithLazySpies({
     onBrowserLoad();
     return {
       default: ({ workspaceId, active }: { workspaceId: string; active: boolean }) => (
-        <div data-testid="spy-browser-panel" data-workspace={workspaceId} data-active={String(active)} />
+        <div
+          data-testid="spy-browser-panel"
+          data-workspace={workspaceId}
+          data-active={String(active)}
+        />
       ),
     };
   });
@@ -218,7 +232,11 @@ function renderWorkbenchWithLazySpies({
     onDevicesLoad();
     return {
       default: ({ workspaceId, active }: { workspaceId: string; active: boolean }) => (
-        <div data-testid="spy-devices-panel" data-workspace={workspaceId} data-active={String(active)} />
+        <div
+          data-testid="spy-devices-panel"
+          data-workspace={workspaceId}
+          data-active={String(active)}
+        />
       ),
     };
   });
@@ -231,7 +249,9 @@ function renderWorkbenchWithLazySpies({
 
   return render(
     <QueryClientProvider client={createBotTestQueryClient()}>
-      <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, subagents: true, devices: true }}>
+      <AppCapabilitiesProvider
+        capabilities={{ ...DISABLED_APP_CAPABILITIES, subagents: true, devices: true }}
+      >
         <CommandSystemProvider>
           <WorkspaceProvider>
             <WorkspaceTerminalProvider>
@@ -255,7 +275,10 @@ function renderWorkbenchWithLazySpies({
 
 test("Browser and Devices lazy loaders stay dormant for a returning workspace until explicitly activated", async () => {
   window.localStorage.setItem("aiden-agent.workspaceId", RETURNING_WORKSPACE.id);
-  window.localStorage.setItem("aiden.environmentPanel.tabs", JSON.stringify(["browser", "devices"]));
+  window.localStorage.setItem(
+    "aiden.environmentPanel.tabs",
+    JSON.stringify(["browser", "devices"]),
+  );
   installBotTestIpc({
     "workspaces:list": () => [RETURNING_WORKSPACE],
     "settings:set": () => undefined,

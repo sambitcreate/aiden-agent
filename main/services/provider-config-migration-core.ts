@@ -131,9 +131,7 @@ function isUntouchedPiPreset(
 ): boolean {
   const id = provider.id;
   const models =
-    id === GOOGLE_PROVIDER_ID || id === "gemini"
-      ? googlePreset?.models
-      : LEGACY_PRESET_MODELS[id];
+    id === GOOGLE_PROVIDER_ID || id === "gemini" ? googlePreset?.models : LEGACY_PRESET_MODELS[id];
   return Boolean(
     provider.isPreset === true &&
     provider.baseUrl === LEGACY_PI_BASE_URLS[id] &&

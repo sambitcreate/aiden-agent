@@ -27,7 +27,10 @@ export interface DeviceFeatureHandlerDeps {
   owner(event: DeviceIpcEvent): RendererDocumentOwner;
   features(): DeviceFeatures;
   /** The save dialog for the calling window, starting in Downloads. */
-  chooseSavePath(event: DeviceIpcEvent, options: { defaultName: string; kind: "png" | "mp4" }): Promise<string | null>;
+  chooseSavePath(
+    event: DeviceIpcEvent,
+    options: { defaultName: string; kind: "png" | "mp4" },
+  ): Promise<string | null>;
   revealInFinder(file: string): void;
 }
 
@@ -74,7 +77,9 @@ export function registerDeviceFeatureHandlersWith(deps: DeviceFeatureHandlerDeps
   const subscribers = ownerSubscribers<"devices:recordings">();
   let unsubscribe: (() => void) | null = null;
   const subscribe = (owner: RendererDocumentOwner, features: DeviceFeatures) => {
-    unsubscribe ??= features.onRecordings((recordings) => subscribers.broadcast("devices:recordings", recordings));
+    unsubscribe ??= features.onRecordings((recordings) =>
+      subscribers.broadcast("devices:recordings", recordings),
+    );
     subscribers.add(owner);
   };
 
@@ -112,7 +117,8 @@ export function registerDeviceFeatureHandlersWith(deps: DeviceFeatureHandlerDeps
     "devices:recording-start",
     guarded(async (features, owner, [input]) => {
       const request = requireRecord(input);
-      if (!isDeviceChatId(request.chatId)) throw new Error("A valid chat is required for a recording.");
+      if (!isDeviceChatId(request.chatId))
+        throw new Error("A valid chat is required for a recording.");
       subscribe(owner, features);
       return features.startRecording(request.chatId, requireTarget(request));
     }),
@@ -129,12 +135,17 @@ export function registerDeviceFeatureHandlersWith(deps: DeviceFeatureHandlerDeps
   );
   deps.handle(
     "devices:recording-discard",
-    guarded(async (features, _owner, [input]) => features.discardRecording(requireRecordingId(input))),
+    guarded(async (features, _owner, [input]) =>
+      features.discardRecording(requireRecordingId(input)),
+    ),
   );
   deps.handle(
     "devices:screenshot-save",
     guarded(async (features, owner, [input], event) =>
-      features.saveScreenshot(requireSaveTarget(requireRecord(input)), chooser(event, owner, "png")),
+      features.saveScreenshot(
+        requireSaveTarget(requireRecord(input)),
+        chooser(event, owner, "png"),
+      ),
     ),
   );
   deps.handle(
@@ -142,7 +153,11 @@ export function registerDeviceFeatureHandlersWith(deps: DeviceFeatureHandlerDeps
     guarded(async (features, owner, [input], event) => {
       const request = requireRecord(input);
       const target = requireSaveTarget(request);
-      return features.saveFramedScreenshot(target, requirePng(request.png), chooser(event, owner, "png"));
+      return features.saveFramedScreenshot(
+        target,
+        requirePng(request.png),
+        chooser(event, owner, "png"),
+      );
     }),
   );
   deps.handle(

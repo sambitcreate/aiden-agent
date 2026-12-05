@@ -335,10 +335,22 @@ export type ReactSourceResult = {
   base?: "workspace";
 };
 type ReactSourceWalk = {
-  walk(element: unknown, origin: string, fetchText: (url: string, signal?: AbortSignal) => Promise<string>): Promise<ReactSourceResult>;
-  decodeSourceMapLine(map: SourceMapLike, line: number, column: number): { source: string; line: number } | null;
+  walk(
+    element: unknown,
+    origin: string,
+    fetchText: (url: string, signal?: AbortSignal) => Promise<string>,
+  ): Promise<ReactSourceResult>;
+  decodeSourceMapLine(
+    map: SourceMapLike,
+    line: number,
+    column: number,
+  ): { source: string; line: number } | null;
   /** Phase 4b (S157): the first app frame of an error's stack, its line only when the module's map gave one. */
-  mapStack(stack: unknown, origin: string, fetchText: (url: string, signal?: AbortSignal) => Promise<string>): Promise<{ path: string; line?: number } | null>;
+  mapStack(
+    stack: unknown,
+    origin: string,
+    fetchText: (url: string, signal?: AbortSignal) => Promise<string>,
+  ): Promise<{ path: string; line?: number } | null>;
 };
 
 /** A fresh in-page walk, with its own module cache, as one injection has. */
@@ -353,7 +365,11 @@ function instance(): ReactSourceWalk {
 }
 
 /** The decoder the in-page walk uses, for tests and main-side checks. */
-export function decodeSourceMapLine(map: SourceMapLike, line: number, column: number): { source: string; line: number } | null {
+export function decodeSourceMapLine(
+  map: SourceMapLike,
+  line: number,
+  column: number,
+): { source: string; line: number } | null {
   return instance().decodeSourceMapLine(map, line, column);
 }
 

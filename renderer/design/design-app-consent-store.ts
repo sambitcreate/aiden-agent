@@ -50,7 +50,9 @@ function isLaunchRequest(request: unknown): request is DesignAppLaunchRequest {
     typeof candidate.frameworkLabel === "string" &&
     typeof candidate.runCommand === "string" &&
     Array.isArray(candidate.scripts) &&
-    candidate.scripts.every((script) => typeof script?.name === "string" && typeof script.text === "string") &&
+    candidate.scripts.every(
+      (script) => typeof script?.name === "string" && typeof script.text === "string",
+    ) &&
     Array.isArray(candidate.launchFiles) &&
     candidate.launchFiles.every((file) => typeof file === "string")
   );
@@ -84,9 +86,13 @@ function isScaffoldRequest(request: unknown): request is DesignAppScaffoldReques
     typeof candidate.installCommand === "string" &&
     typeof candidate.runCommand === "string" &&
     Array.isArray(candidate.scripts) &&
-    candidate.scripts.every((script) => typeof script?.name === "string" && typeof script.text === "string") &&
+    candidate.scripts.every(
+      (script) => typeof script?.name === "string" && typeof script.text === "string",
+    ) &&
     Array.isArray(candidate.packages) &&
-    candidate.packages.every((entry) => typeof entry?.name === "string" && typeof entry.version === "string") &&
+    candidate.packages.every(
+      (entry) => typeof entry?.name === "string" && typeof entry.version === "string",
+    ) &&
     Array.isArray(candidate.files) &&
     candidate.files.every((file) => typeof file === "string")
   );
@@ -106,7 +112,9 @@ function isBoardRequest(request: unknown): request is DesignBoardConsentRequest 
     (candidate.installCommand === undefined || typeof candidate.installCommand === "string") &&
     (candidate.packages === undefined ||
       (Array.isArray(candidate.packages) &&
-        candidate.packages.every((entry) => typeof entry?.name === "string" && typeof entry.version === "string"))) &&
+        candidate.packages.every(
+          (entry) => typeof entry?.name === "string" && typeof entry.version === "string",
+        ))) &&
     Array.isArray(candidate.launchFiles) &&
     candidate.launchFiles.every((file) => typeof file === "string")
   );
@@ -117,7 +125,13 @@ function install() {
   installed = true;
   onDesignAppConsent((request) => {
     // A malformed card is never shown half-filled.
-    if (!isLaunchRequest(request) && !isAttachRequest(request) && !isScaffoldRequest(request) && !isBoardRequest(request)) return;
+    if (
+      !isLaunchRequest(request) &&
+      !isAttachRequest(request) &&
+      !isScaffoldRequest(request) &&
+      !isBoardRequest(request)
+    )
+      return;
     waiting.set(request.requestId, request);
     changed();
   });
@@ -134,7 +148,9 @@ export function resetDesignAppConsentStoreForTests(): void {
 }
 
 /** The run-app and attach cards waiting for this chat, oldest first. */
-export function useDesignAppConsents(chatId: string | undefined): readonly DesignAppConsentRequest[] {
+export function useDesignAppConsents(
+  chatId: string | undefined,
+): readonly DesignAppConsentRequest[] {
   React.useEffect(() => install(), []);
   return React.useSyncExternalStore(
     React.useCallback((listener: () => void) => {

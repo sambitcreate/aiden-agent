@@ -193,7 +193,13 @@ test("executeWorkflowLanes fans out stage 0 concurrently, debits one shared budg
                 structuredOutputStatus: "valid",
                 structuredOutput: { verdict: "blocked", reason: "Missing auth check" },
               },
-              usage: { tokens: 1_000, toolCalls: 2, outputChars: 50, turns: 1, networkOperations: 0 },
+              usage: {
+                tokens: 1_000,
+                toolCalls: 2,
+                outputChars: 50,
+                turns: 1,
+                networkOperations: 0,
+              },
             };
           }
           return {
@@ -392,12 +398,20 @@ test("lane-worktree shares ONE worktree across implementer -> reviewer -> fixer,
 
   // Exactly ONE worktree allocated for the entire lane, shared by impl and review, finalized ONCE after lane ends.
   assert.equal(allocateCalls, 1);
-  assert.equal(validateCalls, 1, "stage 1 must revalidate pinned lane worktree admission before running");
+  assert.equal(
+    validateCalls,
+    1,
+    "stage 1 must revalidate pinned lane worktree admission before running",
+  );
   assert.equal(stageRoots.length, 2);
   assert.equal(stageRoots[0], stageRoots[1]);
   assert.deepEqual(finalizedDuringStage, [0, 0], "worktree must NOT be finalized between stages");
   assert.equal(finalizeCalls, 1, "lane worktree must finalize exactly once after lane settles");
-  assert.equal(rollbackCalls, 0, "dirty lane worktree must never be rolled back/deleted after stage 0 ran");
+  assert.equal(
+    rollbackCalls,
+    0,
+    "dirty lane worktree must never be rolled back/deleted after stage 0 ran",
+  );
   assert.equal(result.lanes[0]!.worktreeSummary?.disposition, "retained_dirty");
 
   // Positive per-stage authority intersection: reviewer in lane-worktree stays strictly read-only.
@@ -414,7 +428,13 @@ test("failFast: true cancels sibling lanes when one lane blocks, and defense-in-
       concurrency: 2,
       lanes: [
         { laneId: "fast-fail", stages: [{ key: "s0", role: "reviewer", task: "Fail quickly" }] },
-        { laneId: "slow-sibling", stages: [{ key: "s0", role: "scout", task: "Slow work" }, { key: "s1", role: "scout", task: "Never runs" }] },
+        {
+          laneId: "slow-sibling",
+          stages: [
+            { key: "s0", role: "scout", task: "Slow work" },
+            { key: "s1", role: "scout", task: "Never runs" },
+          ],
+        },
       ],
     },
     { allowPipelines: true },
@@ -597,7 +617,10 @@ test("createSubagentTool declares static run_pipeline schema behind pipelinesDec
     },
   );
   // Prompt-cache invariance: tool declaration is byte-identical regardless of live MCP inventory.
-  assert.equal(JSON.stringify(enabledTool.parameters), JSON.stringify(enabledToolSecond.parameters));
+  assert.equal(
+    JSON.stringify(enabledTool.parameters),
+    JSON.stringify(enabledToolSecond.parameters),
+  );
   assert.equal(enabledTool.description, enabledToolSecond.description);
 
   const runRes = await enabledTool.execute(
@@ -742,7 +765,13 @@ test("executeWorkflowLanes rejects non-implementer write/shell unconditionally, 
         stages: [
           {
             ...basePipeline.lanes[0]!.stages[0]!,
-            capabilities: { workspaceRead: true, workspaceWrite: true, shell: true, web: false, mcp: [] },
+            capabilities: {
+              workspaceRead: true,
+              workspaceWrite: true,
+              shell: true,
+              web: false,
+              mcp: [],
+            },
           },
         ],
       },
@@ -782,7 +811,12 @@ test("executeWorkflowLanes rejects non-implementer write/shell unconditionally, 
         rolledBack = true;
       },
       execute: async () => ({
-        result: { role: "reviewer", label: "Review", status: "completed", summary: "should never run" },
+        result: {
+          role: "reviewer",
+          label: "Review",
+          status: "completed",
+          summary: "should never run",
+        },
       }),
     }),
   });
@@ -925,7 +959,10 @@ test("SubagentSupervisor.runPipeline narrows reviewer in lane-worktree with pipe
     rollbackPreLaunch: async () => undefined,
   };
 
-  const observedCaps = new Map<string, { write: boolean; shell: boolean; attested?: boolean; root: string }>();
+  const observedCaps = new Map<
+    string,
+    { write: boolean; shell: boolean; attested?: boolean; root: string }
+  >();
   const supervisor = new SubagentSupervisor({
     generationId: "gen-sup-1",
     chatId: "chat-sup-1",
@@ -1150,7 +1187,10 @@ test("SubagentSupervisor.runPipeline supports forked context + 0o600 overflow si
   assert.equal(capturedContextMode, "fork");
   assert.ok(capturedRunId);
   const sidecar = await readPrunedForkOverflowSidecar(profileRoot, capturedRunId);
-  assert.ok(sidecar && sidecar.entries.length > 0, "pruned fork overflow sidecar must be persisted");
+  assert.ok(
+    sidecar && sidecar.entries.length > 0,
+    "pruned fork overflow sidecar must be persisted",
+  );
 
   // 3. Rollback flag (AIDEN_SUBAGENT_FORK_MODE_V2=0) falls back to capturePersistedSubagentContext.
   const prevFlag = process.env[SUBAGENT_FORK_MODE_V2_FEATURE_FLAG];
@@ -1171,10 +1211,7 @@ test("SubagentSupervisor.runPipeline supports forked context + 0o600 overflow si
   }
 
   // 4. Repeat runPipeline call exceeding shared generation launchBudget (2/2 used) fails closed!
-  await assert.rejects(
-    () => supervisor.runPipeline(forkPipeline),
-    /launch budget exceeded/u,
-  );
+  await assert.rejects(() => supervisor.runPipeline(forkPipeline), /launch budget exceeded/u);
   assert.equal(childCalls, 2);
 
   // 5. Cross-chat mismatch on loadPersistedChatForFork fails closed.

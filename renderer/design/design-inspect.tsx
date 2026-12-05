@@ -31,15 +31,31 @@ import {
   type InspectStep,
 } from "../shared/design-canvas/inspect-values";
 import type { DesignCanvas, DesignFrame, DesignRect } from "../shared/design-canvas/schema";
-import { judgeInspectValues, offScaleDescription, tokenSourcesLine, type InspectRowJudgement } from "../shared/design-canvas/design-tokens";
+import {
+  judgeInspectValues,
+  offScaleDescription,
+  tokenSourcesLine,
+  type InspectRowJudgement,
+} from "../shared/design-canvas/design-tokens";
 import { designMdNote, useFrameTokenSet, type FrameTokenState } from "./app-tokens";
 import type { DesignMeasureInput, KeepMeasureResult } from "../shared/design-canvas/measures";
 import { isEditableTarget } from "../canvas/canvas-keys";
 import { hasOpenLayer } from "../lib/layer-stack";
 import type { DesignNode } from "./canvas-adapter-core";
-import { addDesignElementChip, designElementChipRoom, designElementChipTicket, type DesignElementChipTicket } from "./element-chip-store";
+import {
+  addDesignElementChip,
+  designElementChipRoom,
+  designElementChipTicket,
+  type DesignElementChipTicket,
+} from "./element-chip-store";
 import { startAppTextEdit } from "./app-text-edits";
-import { frameProbe, onAnyFrameEvent, onFrameEvent, onFrameProbeGone, requestFromFrame } from "./frame-probe";
+import {
+  frameProbe,
+  onAnyFrameEvent,
+  onFrameEvent,
+  onFrameProbeGone,
+  requestFromFrame,
+} from "./frame-probe";
 import { clipSegment, measureSegments } from "./measure-geometry";
 import { rectOf } from "./frame-geometry";
 
@@ -67,7 +83,12 @@ const STEP_ENDS: Record<InspectStep, string> = {
   previous: "No previous element",
   next: "No next element",
 };
-const STEP_KEYS: Record<string, InspectStep> = { ArrowUp: "parent", ArrowDown: "child", ArrowLeft: "previous", ArrowRight: "next" };
+const STEP_KEYS: Record<string, InspectStep> = {
+  ArrowUp: "parent",
+  ArrowDown: "child",
+  ArrowLeft: "previous",
+  ArrowRight: "next",
+};
 const STEPS: { step: InspectStep; label: string; key: string; Icon: typeof ArrowUp }[] = [
   { step: "parent", label: "Parent", key: "ArrowUp", Icon: ArrowUp },
   { step: "child", label: "First child", key: "ArrowDown", Icon: ArrowDown },
@@ -90,15 +111,31 @@ type Inspector = {
 /** `edit` (S171): Edit text took over, so the page keeps its selection and focus goes to the frame. */
 type CloseReason = "comment" | "edit" | "plain";
 /** A chip add's ticket, taken at the gesture; `stale` once a clear or workspace move overtook it. */
-type ChipGesture = { chatId: string; workspaceId: string; ticket: DesignElementChipTicket; stale(): boolean };
+type ChipGesture = {
+  chatId: string;
+  workspaceId: string;
+  ticket: DesignElementChipTicket;
+  stale(): boolean;
+};
 /** What ⌥ measures from the selected element (S121), in the page's document px. */
-type Measure = { frameId: string; target: DesignRect; gaps: DesignGaps; contains: boolean; element?: DesignElementBrief };
+type Measure = {
+  frameId: string;
+  target: DesignRect;
+  gaps: DesignGaps;
+  contains: boolean;
+  element?: DesignElementBrief;
+};
 /** What the popover asks a page; the request id is added per request. */
-type InspectAsk = { type: "inspect-at"; x: number; y: number } | { type: "inspect-root" } | { type: "inspect-step"; step: InspectStep };
+type InspectAsk =
+  | { type: "inspect-at"; x: number; y: number }
+  | { type: "inspect-root" }
+  | { type: "inspect-step"; step: InspectStep };
 
 function notLiveText(frame: DesignFrame, live: ReadonlySet<string>): string {
   // An app or component frame in the live set with no page on it is a stopped server.
-  return (frame.kind === "app" || frame.kind === "component") && live.has(frame.id) ? NOT_RUNNING : NOT_LIVE;
+  return (frame.kind === "app" || frame.kind === "component") && live.has(frame.id)
+    ? NOT_RUNNING
+    : NOT_LIVE;
 }
 
 export type DesignInspectInput = {
@@ -127,12 +164,18 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-function inspectable(frame: DesignFrame | undefined): frame is DesignFrame & { kind: "app" | "component" | "file" } {
+function inspectable(
+  frame: DesignFrame | undefined,
+): frame is DesignFrame & { kind: "app" | "component" | "file" } {
   return frame?.kind === "app" || frame?.kind === "component" || frame?.kind === "file";
 }
 
 export function sourceText(source: ResolvedSource | null | undefined): string | undefined {
-  return source ? (source.line !== undefined ? `${source.path}:${source.line}` : source.path) : undefined;
+  return source
+    ? source.line !== undefined
+      ? `${source.path}:${source.line}`
+      : source.path
+    : undefined;
 }
 
 /** The popover's name for an element: its component, else its tag. */
@@ -140,7 +183,11 @@ export function inspectedLabel(element: DesignInspectedElement): string {
   return element.source?.component ?? element.tag;
 }
 
-function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: ResolvedSource | null | undefined): DesignElementChip {
+function chipOf(
+  frame: DesignFrame,
+  element: DesignInspectedElement,
+  source: ResolvedSource | null | undefined,
+): DesignElementChip {
   const liveLike = frame.kind === "app" || frame.kind === "component";
   const chip: DesignElementChip = {
     kind: "element",
@@ -171,11 +218,26 @@ function chipOf(frame: DesignFrame, element: DesignInspectedElement, source: Res
   return chip;
 }
 
-export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wrapper, live, onComment, focusCanvas, onEditText, leaveFrame, onKeepMeasure, designLive = false }: DesignInspectInput) {
+export function useDesignInspect({
+  chatId,
+  workspaceId,
+  hidden = false,
+  doc,
+  wrapper,
+  live,
+  onComment,
+  focusCanvas,
+  onEditText,
+  leaveFrame,
+  onKeepMeasure,
+  designLive = false,
+}: DesignInspectInput) {
   const [active, setActiveState] = React.useState(false);
   const [inspector, setInspectorState] = React.useState<Inspector | null>(null);
   // 5a (S221): the inspected app frame's token set, with one lazy scan per page load for the frequency scale.
-  const inspectedFrame = inspector ? doc.frames.find((entry) => entry.id === inspector.frameId) : undefined;
+  const inspectedFrame = inspector
+    ? doc.frames.find((entry) => entry.id === inspector.frameId)
+    : undefined;
   const tokens = useFrameTokenSet({
     chatId,
     frame: inspectedFrame,
@@ -202,11 +264,14 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
     liveRef.current = live;
   });
 
-  const setInspector = React.useCallback((next: Inspector | null | ((previous: Inspector | null) => Inspector | null)) => {
-    const value = typeof next === "function" ? next(inspectorRef.current) : next;
-    inspectorRef.current = value;
-    setInspectorState(value);
-  }, []);
+  const setInspector = React.useCallback(
+    (next: Inspector | null | ((previous: Inspector | null) => Inspector | null)) => {
+      const value = typeof next === "function" ? next(inspectorRef.current) : next;
+      inspectorRef.current = value;
+      setInspectorState(value);
+    },
+    [],
+  );
   const announce = React.useCallback((text: string) => {
     // The same words twice are still said twice.
     setAnnouncement((previous) => (previous === text ? `${text}\u00a0` : text));
@@ -296,38 +361,50 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       const requestId = crypto.randomUUID();
       current.current = requestId;
       retry.current = () => run(frameId, command);
-      setInspector((previous) => (previous?.frameId === frameId ? { ...previous, pending: true, error: false } : previous));
-      void requestFromFrame<InspectReply>(frameId, { ...command, requestId } as InspectCommand & { requestId: string }, INSPECT_REPLY_TIMEOUT_MS).then(
-        (reply) => {
-          if (current.current !== requestId || inspectorRef.current?.frameId !== frameId) return;
-          if (!reply || reply.type !== "inspected") {
-            setInspector((previous) => (previous ? { ...previous, pending: false, error: true } : previous));
-            announce(NO_ANSWER);
-            return;
-          }
-          const element = reply.element;
-          if (!element) {
-            if (inspectorRef.current.element) {
-              setInspector((previous) => (previous ? { ...previous, pending: false } : previous));
-            } else {
-              close();
-              announce(NOTHING_THERE);
-            }
-            return;
-          }
-          setInspector({ frameId, element, source: element.source?.path ? undefined : null, pending: false, error: false });
-          announce(`Inspecting ${inspectedLabel(element)}`);
-          if (!usedThisActivation.current) {
-            usedThisActivation.current = true;
-            pointUsed("inspect");
-          }
-          if (!element.source?.path) return;
-          void resolveSource(frameId, element).then((source) => {
-            if (current.current !== requestId || inspectorRef.current?.element !== element) return;
-            setInspector((previous) => (previous ? { ...previous, source } : previous));
-          });
-        },
+      setInspector((previous) =>
+        previous?.frameId === frameId ? { ...previous, pending: true, error: false } : previous,
       );
+      void requestFromFrame<InspectReply>(
+        frameId,
+        { ...command, requestId } as InspectCommand & { requestId: string },
+        INSPECT_REPLY_TIMEOUT_MS,
+      ).then((reply) => {
+        if (current.current !== requestId || inspectorRef.current?.frameId !== frameId) return;
+        if (!reply || reply.type !== "inspected") {
+          setInspector((previous) =>
+            previous ? { ...previous, pending: false, error: true } : previous,
+          );
+          announce(NO_ANSWER);
+          return;
+        }
+        const element = reply.element;
+        if (!element) {
+          if (inspectorRef.current.element) {
+            setInspector((previous) => (previous ? { ...previous, pending: false } : previous));
+          } else {
+            close();
+            announce(NOTHING_THERE);
+          }
+          return;
+        }
+        setInspector({
+          frameId,
+          element,
+          source: element.source?.path ? undefined : null,
+          pending: false,
+          error: false,
+        });
+        announce(`Inspecting ${inspectedLabel(element)}`);
+        if (!usedThisActivation.current) {
+          usedThisActivation.current = true;
+          pointUsed("inspect");
+        }
+        if (!element.source?.path) return;
+        void resolveSource(frameId, element).then((source) => {
+          if (current.current !== requestId || inspectorRef.current?.element !== element) return;
+          setInspector((previous) => (previous ? { ...previous, source } : previous));
+        });
+      });
     },
     [announce, close, pointUsed, resolveSource, setInspector],
   );
@@ -336,12 +413,21 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
     (frame: DesignFrame, command: InspectAsk) => {
       if (!liveRef.current.has(frame.id) || !frameProbe(frame.id)) {
         current.current = null;
-        setInspector({ frameId: frame.id, notLive: notLiveText(frame, liveRef.current), element: null, pending: false, error: false });
+        setInspector({
+          frameId: frame.id,
+          notLive: notLiveText(frame, liveRef.current),
+          element: null,
+          pending: false,
+          error: false,
+        });
         return;
       }
-      if (inspectorRef.current && inspectorRef.current.frameId !== frame.id) frameProbe(inspectorRef.current.frameId)?.post({ type: "inspect-clear" });
+      if (inspectorRef.current && inspectorRef.current.frameId !== frame.id)
+        frameProbe(inspectorRef.current.frameId)?.post({ type: "inspect-clear" });
       setInspector((previous) =>
-        previous?.frameId === frame.id && !previous.notLive ? { ...previous, pending: true, error: false } : { frameId: frame.id, element: null, pending: true, error: false },
+        previous?.frameId === frame.id && !previous.notLive
+          ? { ...previous, pending: true, error: false }
+          : { frameId: frame.id, element: null, pending: true, error: false },
       );
       run(frame.id, command);
     },
@@ -349,9 +435,13 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
   );
 
   // ── Handing the element to Aiden ──
-  const crop = async (frameId: string, element: DesignInspectedElement): Promise<string | undefined> => {
+  const crop = async (
+    frameId: string,
+    element: DesignInspectedElement,
+  ): Promise<string | undefined> => {
     const region = wrapper.current?.getBoundingClientRect();
-    if (!region || region.width < 1 || region.height < 1 || document.visibilityState === "hidden") return undefined;
+    if (!region || region.width < 1 || region.height < 1 || document.visibilityState === "hidden")
+      return undefined;
     captures.current += 1;
     setCapturing(true);
     try {
@@ -389,12 +479,19 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
    */
   const startChip = React.useCallback((): ChipGesture => {
     const ticket = designElementChipTicket(chatId);
-    const stale = () => workspaceRef.current !== workspaceId || designElementChipTicket(chatId).generation !== ticket.generation;
+    const stale = () =>
+      workspaceRef.current !== workspaceId ||
+      designElementChipTicket(chatId).generation !== ticket.generation;
     return { chatId, workspaceId, ticket, stale };
   }, [chatId, workspaceId]);
 
   const addChip = React.useCallback(
-    async (gesture: ChipGesture, frameId: string, element: DesignInspectedElement, source: ResolvedSource | null | undefined) => {
+    async (
+      gesture: ChipGesture,
+      frameId: string,
+      element: DesignInspectedElement,
+      source: ResolvedSource | null | undefined,
+    ) => {
       const { chatId, workspaceId, ticket, stale } = gesture;
       if (stale()) return;
       const frame = docRef.current.frames.find((entry) => entry.id === frameId);
@@ -467,10 +564,19 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
         }
         const requestId = crypto.randomUUID();
         measureRequest.current = requestId;
-        void requestFromFrame<InspectReply>(frameId, { type: "measure-at", requestId, x: point[0], y: point[1] }, INSPECT_REPLY_TIMEOUT_MS).then((reply) => {
+        void requestFromFrame<InspectReply>(
+          frameId,
+          { type: "measure-at", requestId, x: point[0], y: point[1] },
+          INSPECT_REPLY_TIMEOUT_MS,
+        ).then((reply) => {
           if (measureRequest.current !== requestId || !altHeld.current) return;
           const now = inspectorRef.current;
-          if (reply?.type !== "measured" || !reply.target || !now?.element || now.frameId !== frameId) {
+          if (
+            reply?.type !== "measured" ||
+            !reply.target ||
+            !now?.element ||
+            now.frameId !== frameId
+          ) {
             setMeasure(null);
             return;
           }
@@ -522,7 +628,12 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
     const gaps = element ? toParentGaps(element) : null;
     if (!open || !element?.parent || !element.parentRect || !gaps) return;
     const { selector, tag, text, rect } = element;
-    keep(open.frameId, { from: { selector, tag, text, rect }, to: { ...element.parent, rect: element.parentRect }, relation: "inside", gaps });
+    keep(open.frameId, {
+      from: { selector, tag, text, rect },
+      to: { ...element.parent, rect: element.parentRect },
+      relation: "inside",
+      gaps,
+    });
   }, [keep]);
 
   // While the popover is open, ⌥ is tracked on window: the popover's portal sits
@@ -534,11 +645,21 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
       isEditableTarget(event.target) ||
       wrapper.current?.closest("[inert]") != null ||
       hasOpenLayer((layer) => layer.kind === "modal" || layer.kind === "menu");
-    const bareAlt = (event: KeyboardEvent) => event.key === "Alt" && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    const bareAlt = (event: KeyboardEvent) =>
+      event.key === "Alt" && !event.ctrlKey && !event.metaKey && !event.shiftKey;
     const onKeyDown = (event: KeyboardEvent) => {
       // ⌥S keeps the measurement on screen (S197). The code, not the key: macOS reports "ß".
       if (event.code === "KeyS" && event.altKey) {
-        if (!keepRef.current || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat || event.isComposing || guarded(event)) return;
+        if (
+          !keepRef.current ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          event.repeat ||
+          event.isComposing ||
+          guarded(event)
+        )
+          return;
         event.preventDefault();
         keepShown();
         return;
@@ -590,14 +711,22 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
         return true;
       }
       const gesture = startChip();
-      void requestFromFrame<InspectReply>(frame.id, { type: "inspect-at", requestId: crypto.randomUUID(), x: point[0], y: point[1] }, INSPECT_REPLY_TIMEOUT_MS).then((reply) => {
+      void requestFromFrame<InspectReply>(
+        frame.id,
+        { type: "inspect-at", requestId: crypto.randomUUID(), x: point[0], y: point[1] },
+        INSPECT_REPLY_TIMEOUT_MS,
+      ).then((reply) => {
         if (gesture.stale()) return;
-        if (reply?.type === "inspected" && reply.element) void addChip(gesture, frame.id, reply.element, undefined);
+        if (reply?.type === "inspected" && reply.element)
+          void addChip(gesture, frame.id, reply.element, undefined);
         else announce(reply?.type === "inspected" ? NOTHING_THERE : NO_ANSWER);
       });
       return true;
     }
-    openOn(frame, point ? { type: "inspect-at", x: point[0], y: point[1] } : { type: "inspect-root" });
+    openOn(
+      frame,
+      point ? { type: "inspect-at", x: point[0], y: point[1] } : { type: "inspect-root" },
+    );
     return true;
   };
 
@@ -671,7 +800,8 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
     () =>
       onAnyFrameEvent((frameId, event) => {
         if (event.type !== "hmr" && event.type !== "ready") return;
-        for (const key of [...sources.current.keys()]) if (key.startsWith(`${frameId}\n`)) sources.current.delete(key);
+        for (const key of [...sources.current.keys()])
+          if (key.startsWith(`${frameId}\n`)) sources.current.delete(key);
       }),
     [],
   );
@@ -718,9 +848,17 @@ export function useDesignInspect({ chatId, workspaceId, hidden = false, doc, wra
   leaveFrameRef.current = leaveFrame;
   const editText = () => {
     const open = inspectorRef.current;
-    const frame = open ? docRef.current.frames.find((entry) => entry.id === open.frameId) : undefined;
+    const frame = open
+      ? docRef.current.frames.find((entry) => entry.id === open.frameId)
+      : undefined;
     const pageKey = open ? frameProbe(open.frameId)?.pageKey : undefined;
-    if (!open?.element || open.element.editable !== true || (frame?.kind !== "app" && frame?.kind !== "component") || !pageKey) return;
+    if (
+      !open?.element ||
+      open.element.editable !== true ||
+      (frame?.kind !== "app" && frame?.kind !== "component") ||
+      !pageKey
+    )
+      return;
     const { frameId, element } = open;
     // The chip's ticket is the press's (N3); its source is the inspector's, resolved now or when the edit ends.
     const gesture = startChip();
@@ -817,7 +955,9 @@ function px(value: InspectPx | "normal"): string {
 }
 
 function sides(values: readonly InspectPx[]): string {
-  return values.every((value) => value === values[0]) ? px(values[0]!) : values.map((value) => (value === null ? "—" : `${Math.round(value)}`)).join(" ");
+  return values.every((value) => value === values[0])
+    ? px(values[0]!)
+    : values.map((value) => (value === null ? "—" : `${Math.round(value)}`)).join(" ");
 }
 
 /** A distance as text, with a real minus sign for a child overflowing its parent. */
@@ -826,13 +966,38 @@ function signedPx(value: number): string {
 }
 
 /** Decorative: the popover has the distances to the parent as text (S121). Drawn inside the canvas region only, as the outline is. */
-function MeasureOverlay({ selected, target, gaps, region }: { selected: DOMRect; target: DOMRect; gaps: DesignGaps; region: Clipped }) {
+function MeasureOverlay({
+  selected,
+  target,
+  gaps,
+  region,
+}: {
+  selected: DOMRect;
+  target: DOMRect;
+  gaps: DesignGaps;
+  region: Clipped;
+}) {
   const tint = clipBox(target, region);
-  const segments = measureSegments(selected, target, gaps).flatMap((segment) => clipSegment(segment, region) ?? []);
+  const segments = measureSegments(selected, target, gaps).flatMap(
+    (segment) => clipSegment(segment, region) ?? [],
+  );
   return (
-    <div aria-hidden="true" data-design-measure="" data-design-chrome="" className="pointer-events-none fixed inset-0 z-40">
+    <div
+      aria-hidden="true"
+      data-design-measure=""
+      data-design-chrome=""
+      className="pointer-events-none fixed inset-0 z-40"
+    >
       {tint ? (
-        <div className="absolute rounded-[2px] bg-accent/10" style={{ left: tint.left, top: tint.top, width: tint.right - tint.left, height: tint.bottom - tint.top }} />
+        <div
+          className="absolute rounded-[2px] bg-accent/10"
+          style={{
+            left: tint.left,
+            top: tint.top,
+            width: tint.right - tint.left,
+            height: tint.bottom - tint.top,
+          }}
+        />
       ) : null}
       {segments.map((segment, index) => (
         <div
@@ -861,7 +1026,17 @@ function MeasureOverlay({ selected, target, gaps, region }: { selected: DOMRect;
  * `note` (5a, S221) follows the value: its token names and an Off scale label.
  * The value keeps its width; a note that doesn't fit beside it wraps under it.
  */
-function Row({ name, wrap = false, note, children }: { name: string; wrap?: boolean; note?: React.ReactNode; children: React.ReactNode }) {
+function Row({
+  name,
+  wrap = false,
+  note,
+  children,
+}: {
+  name: string;
+  wrap?: boolean;
+  note?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   if (note) {
     return (
       <>
@@ -875,7 +1050,14 @@ function Row({ name, wrap = false, note, children }: { name: string; wrap?: bool
   return (
     <>
       <dt className="text-small text-secondary">{name}</dt>
-      <dd className={cn("min-w-0 font-mono text-small text-primary", wrap ? "whitespace-normal break-words" : "truncate")}>{children}</dd>
+      <dd
+        className={cn(
+          "min-w-0 font-mono text-small text-primary",
+          wrap ? "whitespace-normal break-words" : "truncate",
+        )}
+      >
+        {children}
+      </dd>
     </>
   );
 }
@@ -894,7 +1076,10 @@ function TokenNote({ judgements }: { judgements: readonly InspectRowJudgement[] 
   return (
     <>
       {names.length > 0 ? (
-        <span title={names.join(", ")} className="min-w-0 max-w-full truncate font-sans text-secondary">{`· ${names.join(", ")}`}</span>
+        <span
+          title={names.join(", ")}
+          className="min-w-0 max-w-full truncate font-sans text-secondary"
+        >{`· ${names.join(", ")}`}</span>
       ) : null}
       {descriptions.length > 0 ? (
         <Tooltip content={descriptions.join(" ")}>
@@ -922,14 +1107,21 @@ function Colour({ value, other }: { value: string | null; other?: boolean }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       {/* The swatch is the colour itself, a data encoding, not decoration. */}
-      <span aria-hidden className="inline-block size-3 shrink-0 rounded-[3px] shadow-[inset_0_0_0_1px_var(--border-separator)]" style={{ background: value }} />
+      <span
+        aria-hidden
+        className="inline-block size-3 shrink-0 rounded-[3px] shadow-[inset_0_0_0_1px_var(--border-separator)]"
+        style={{ background: value }}
+      />
       {value}
     </span>
   );
 }
 
 type Clipped = { left: number; top: number; right: number; bottom: number };
-type Placed = { clipped: Clipped | null; measured: { selected: DOMRect; target: DOMRect; gaps: DesignGaps; region: Clipped } | null };
+type Placed = {
+  clipped: Clipped | null;
+  measured: { selected: DOMRect; target: DOMRect; gaps: DesignGaps; region: Clipped } | null;
+};
 
 /** A box cut to the canvas region, or null when none of it is inside. */
 function clipBox(box: Clipped | DOMRect, region: Clipped): Clipped | null {
@@ -941,7 +1133,10 @@ function clipBox(box: Clipped | DOMRect, region: Clipped): Clipped | null {
 }
 const NOTHING_PLACED: Placed = { clipped: null, measured: null };
 
-function sameBox(a: Clipped | DOMRect | null | undefined, b: Clipped | DOMRect | null | undefined): boolean {
+function sameBox(
+  a: Clipped | DOMRect | null | undefined,
+  b: Clipped | DOMRect | null | undefined,
+): boolean {
   if (!a || !b) return a === b || (!a && !b);
   return a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
 }
@@ -1029,7 +1224,9 @@ function InspectLayer({
       const rect = frameProbe(inspector.frameId)?.screenRect(element.rect);
       if (rect) return rect;
     }
-    const node = Array.from(wrapper.current?.querySelectorAll<HTMLElement>(".react-flow__node") ?? []).find((entry) => entry.dataset.id === inspector.frameId);
+    const node = Array.from(
+      wrapper.current?.querySelectorAll<HTMLElement>(".react-flow__node") ?? [],
+    ).find((entry) => entry.dataset.id === inspector.frameId);
     return node?.getBoundingClientRect() ?? null;
   }, [inspector, element, wrapper]);
   const virtualRef = React.useMemo(
@@ -1058,7 +1255,19 @@ function InspectLayer({
       const probe = frameProbe(measure.frameId);
       const selected = probe?.screenRect(element.rect);
       const target = probe?.screenRect(measure.target);
-      return selected && target && region ? { selected, target, gaps: measure.gaps, region: { left: region.left, top: region.top, right: region.right, bottom: region.bottom } } : null;
+      return selected && target && region
+        ? {
+            selected,
+            target,
+            gaps: measure.gaps,
+            region: {
+              left: region.left,
+              top: region.top,
+              right: region.right,
+              bottom: region.bottom,
+            },
+          }
+        : null;
     })();
     const next: Placed = { clipped, measured };
     setPlaced((previous) => (samePlaced(previous, next) ? previous : next));
@@ -1071,11 +1280,22 @@ function InspectLayer({
   const values = element?.values;
   // 5a (S221): labels for this element from the set of the frame it's in; none while the set loads.
   const judged =
-    tokens.status === "ready" && element && values && (frame?.kind === "app" || frame?.kind === "component") && tokens.frameId === frame.id
-      ? judgeInspectValues(values, tokens.set, { ownText: element.ownText, display: values.box.display })
+    tokens.status === "ready" &&
+    element &&
+    values &&
+    (frame?.kind === "app" || frame?.kind === "component") &&
+    tokens.frameId === frame.id
+      ? judgeInspectValues(values, tokens.set, {
+          ownText: element.ownText,
+          display: values.box.display,
+        })
       : null;
-  const note = (...rows: string[]) => (judged ? <TokenNote judgements={judged.filter((entry) => rows.includes(entry.row))} /> : null);
-  const sourcesLine = tokens.status === "ready" && judged ? [tokenSourcesLine(tokens.set), designMdNote(tokens.designMd)].filter(Boolean).join(". ") : null;
+  const note = (...rows: string[]) =>
+    judged ? <TokenNote judgements={judged.filter((entry) => rows.includes(entry.row))} /> : null;
+  const sourcesLine =
+    tokens.status === "ready" && judged
+      ? [tokenSourcesLine(tokens.set), designMdNote(tokens.designMd)].filter(Boolean).join(". ")
+      : null;
   const owners = element?.source?.owners ?? [];
   const reference =
     element && frame
@@ -1089,7 +1309,9 @@ function InspectLayer({
               : frame.kind === "component" && frame.componentFile && frame.exportName
                 ? `${frame.componentFile} · ${frame.exportName}`
                 : (frame.path ?? frame.title),
-          ...(frame.kind === "app" || frame.kind === "component" ? { viewport: frame.viewport ?? APP_DEFAULT_VIEWPORT } : {}),
+          ...(frame.kind === "app" || frame.kind === "component"
+            ? { viewport: frame.viewport ?? APP_DEFAULT_VIEWPORT }
+            : {}),
         })
       : "";
 
@@ -1105,13 +1327,22 @@ function InspectLayer({
               data-design-inspect-outline=""
               data-design-chrome=""
               className="pointer-events-none fixed z-40 rounded-[2px] ring-2 ring-focus-ring"
-              style={{ left: clipped.left, top: clipped.top, width: clipped.right - clipped.left, height: clipped.bottom - clipped.top }}
+              style={{
+                left: clipped.left,
+                top: clipped.top,
+                width: clipped.right - clipped.left,
+                height: clipped.bottom - clipped.top,
+              }}
             />,
             document.body,
           )
         : null}
       {measured ? createPortal(<MeasureOverlay {...measured} />, document.body) : null}
-      <Popover open={inspector !== null} onOpenChange={(open) => (open ? undefined : onClose())} modal={false}>
+      <Popover
+        open={inspector !== null}
+        onOpenChange={(open) => (open ? undefined : onClose())}
+        modal={false}
+      >
         <PopoverAnchor virtualRef={virtualRef} />
         {inspector ? (
           <PopoverContent
@@ -1124,7 +1355,10 @@ function InspectLayer({
             side="right"
             align="start"
             collisionPadding={12}
-            className={cn("nodrag nopan nowheel flex max-h-[min(36rem,80vh)] w-80 flex-col gap-2 overflow-y-auto p-3", capturing && "invisible")}
+            className={cn(
+              "nodrag nopan nowheel flex max-h-[min(36rem,80vh)] w-80 flex-col gap-2 overflow-y-auto p-3",
+              capturing && "invisible",
+            )}
             onOpenAutoFocus={(event) => {
               event.preventDefault();
               summaryRef.current?.focus({ preventScroll: true });
@@ -1136,23 +1370,37 @@ function InspectLayer({
             onInteractOutside={(event) => {
               // A click on the canvas inspects again or closes it itself.
               const target = event.target as Element | null;
-              if (target?.closest?.(".react-flow__renderer") && wrapper.current?.contains(target)) event.preventDefault();
+              if (target?.closest?.(".react-flow__renderer") && wrapper.current?.contains(target))
+                event.preventDefault();
             }}
             onKeyDown={(event) => {
               const direction = STEP_KEYS[event.key];
-              if (!direction || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+              if (!direction || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey)
+                return;
               event.preventDefault();
               event.stopPropagation();
               onStep(direction);
             }}
           >
-            <h2 ref={summaryRef} tabIndex={-1} className="flex min-w-0 flex-col gap-0.5 rounded-control outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-              <span className="truncate text-strong text-primary">{inspector.notLive || (!element && !inspector.pending) ? (frame?.title ?? "Frame") : element ? label : "Inspecting…"}</span>
+            <h2
+              ref={summaryRef}
+              tabIndex={-1}
+              className="flex min-w-0 flex-col gap-0.5 rounded-control outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              <span className="truncate text-strong text-primary">
+                {inspector.notLive || (!element && !inspector.pending)
+                  ? (frame?.title ?? "Frame")
+                  : element
+                    ? label
+                    : "Inspecting…"}
+              </span>
               {element && element.source?.component && element.source.component !== element.tag ? (
                 <span className="truncate font-mono text-small text-secondary">{element.tag}</span>
               ) : null}
             </h2>
-            {inspector.notLive ? <p className="text-regular text-secondary">{inspector.notLive}</p> : null}
+            {inspector.notLive ? (
+              <p className="text-regular text-secondary">{inspector.notLive}</p>
+            ) : null}
             {!inspector.notLive && !element && inspector.pending ? (
               <div aria-hidden className="flex flex-col gap-1.5">
                 <div className="h-3 w-3/4 animate-pulse rounded-control bg-control motion-reduce:animate-none" />
@@ -1164,7 +1412,13 @@ function InspectLayer({
                 {element.source?.path || element.source?.component ? (
                   <div className="flex min-w-0 flex-col gap-0.5">
                     {source ? (
-                      <Button variant="transparent" size="small" className="-mx-2 justify-start font-mono" title="Copy" onClick={() => onCopy(source, source)}>
+                      <Button
+                        variant="transparent"
+                        size="small"
+                        className="-mx-2 justify-start font-mono"
+                        title="Copy"
+                        onClick={() => onCopy(source, source)}
+                      >
                         <span className="min-w-0 truncate">{source}</span>
                         <Copy aria-hidden className="text-secondary" />
                       </Button>
@@ -1173,11 +1427,18 @@ function InspectLayer({
                     ) : (
                       <span className="text-small text-tertiary">Finding the source…</span>
                     )}
-                    {owners.length > 0 ? <span className="truncate text-small text-secondary">in {owners.join(" › ")}</span> : null}
+                    {owners.length > 0 ? (
+                      <span className="truncate text-small text-secondary">
+                        in {owners.join(" › ")}
+                      </span>
+                    ) : null}
                   </div>
                 ) : null}
                 {element.crumbs.length > 0 ? (
-                  <ol aria-label="Breadcrumb" className="flex min-w-0 flex-wrap gap-x-1 text-small text-tertiary">
+                  <ol
+                    aria-label="Breadcrumb"
+                    className="flex min-w-0 flex-wrap gap-x-1 text-small text-tertiary"
+                  >
                     {element.crumbs.map((crumb, index) => (
                       <li key={`${index}-${crumb}`} className="max-w-full truncate font-mono">
                         {index > 0 ? <span aria-hidden>› </span> : null}
@@ -1189,15 +1450,32 @@ function InspectLayer({
                 {values ? (
                   <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 gap-y-1">
                     <Row name="Size">{`${Math.round(values.size.width)} × ${Math.round(values.size.height)}`}</Row>
-                    <Row name="Font" note={note("fontFamily")}>{values.font.family ?? "—"}</Row>
-                    <Row name="Text" note={note("fontSize", "fontWeight")}>{`${px(values.font.size)} · ${values.font.weight ?? "—"}`}</Row>
-                    <Row name="Line height" note={note("lineHeight")}>{px(values.font.lineHeight)}</Row>
+                    <Row name="Font" note={note("fontFamily")}>
+                      {values.font.family ?? "—"}
+                    </Row>
+                    <Row
+                      name="Text"
+                      note={note("fontSize", "fontWeight")}
+                    >{`${px(values.font.size)} · ${values.font.weight ?? "—"}`}</Row>
+                    <Row name="Line height" note={note("lineHeight")}>
+                      {px(values.font.lineHeight)}
+                    </Row>
                     <Row name="Letter spacing">{px(values.font.tracking)}</Row>
-                    <Row name="Padding" note={note("padding.0", "padding.1", "padding.2", "padding.3")}>{sides(values.box.padding)}</Row>
+                    <Row
+                      name="Padding"
+                      note={note("padding.0", "padding.1", "padding.2", "padding.3")}
+                    >
+                      {sides(values.box.padding)}
+                    </Row>
                     <Row name="Display">{values.box.display ?? "—"}</Row>
-                    <Row name="Gap" note={note("gap.row", "gap.column")}>{`${px(values.box.gap.row)} ${px(values.box.gap.column)}`}</Row>
+                    <Row
+                      name="Gap"
+                      note={note("gap.row", "gap.column")}
+                    >{`${px(values.box.gap.row)} ${px(values.box.gap.column)}`}</Row>
                     <Row name="Align">{`${values.box.align ?? "—"} · ${values.box.justify ?? "—"}`}</Row>
-                    <Row name="Radius" note={note("radius.0", "radius.1", "radius.2", "radius.3")}>{sides(values.radius)}</Row>
+                    <Row name="Radius" note={note("radius.0", "radius.1", "radius.2", "radius.3")}>
+                      {sides(values.radius)}
+                    </Row>
                     {toParent?.kind === "inside" ? (
                       <Row name="To parent" wrap>
                         {`top ${signedPx(toParent.top)}, right ${signedPx(toParent.right)}, bottom ${signedPx(toParent.bottom)}, left ${signedPx(toParent.left)}`}
@@ -1267,12 +1545,18 @@ function InspectLayer({
                   <Button variant="muted" size="small" onClick={onComment}>
                     Comment
                   </Button>
-                  {onEditText && (frame?.kind === "app" || frame?.kind === "component") && element.editable === true ? (
+                  {onEditText &&
+                  (frame?.kind === "app" || frame?.kind === "component") &&
+                  element.editable === true ? (
                     <Button variant="muted" size="small" onClick={onEditText}>
                       Edit text
                     </Button>
                   ) : null}
-                  <Button variant="muted" size="small" onClick={() => onCopy(reference, "the reference")}>
+                  <Button
+                    variant="muted"
+                    size="small"
+                    onClick={() => onCopy(reference, "the reference")}
+                  >
                     Copy reference
                   </Button>
                 </div>

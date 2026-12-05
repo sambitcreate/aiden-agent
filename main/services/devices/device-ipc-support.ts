@@ -17,12 +17,14 @@ export function requireRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export function createDeviceIpcGuard<Target>(
-  deps: DeviceIpcGuardDeps,
-  target: () => Target,
-) {
+export function createDeviceIpcGuard<Target>(deps: DeviceIpcGuardDeps, target: () => Target) {
   return <T>(
-    run: (target: Target, owner: RendererDocumentOwner, args: unknown[], event: DeviceIpcEvent) => Promise<T>,
+    run: (
+      target: Target,
+      owner: RendererDocumentOwner,
+      args: unknown[],
+      event: DeviceIpcEvent,
+    ) => Promise<T>,
   ) =>
     async (event: DeviceIpcEvent, ...args: unknown[]): Promise<T> => {
       if (!deps.enabled()) throw new Error("Simulator devices are not enabled.");
@@ -31,7 +33,9 @@ export function createDeviceIpcGuard<Target>(
     };
 }
 
-export function ownerSubscribers<Channel extends "devices:state" | "devices:reveal" | "devices:recordings">() {
+export function ownerSubscribers<
+  Channel extends "devices:state" | "devices:reveal" | "devices:recordings",
+>() {
   const subscribers = new Set<RendererDocumentOwner>();
   return {
     add(owner: RendererDocumentOwner): void {

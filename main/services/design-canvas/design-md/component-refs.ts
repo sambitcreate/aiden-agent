@@ -150,7 +150,9 @@ function resolveRefCandidates(rawPath: string, designMdDir: string, appRootNorm:
   const candidates: string[] = [];
 
   // Candidate 1: relative to DESIGN.md's directory, re-expressed relative to appRoot.
-  const wsJoined = path.posix.normalize(designMdDir === "." ? rawPath : `${designMdDir}/${rawPath}`);
+  const wsJoined = path.posix.normalize(
+    designMdDir === "." ? rawPath : `${designMdDir}/${rawPath}`,
+  );
   if (wsJoined && !wsJoined.startsWith("..") && !wsJoined.startsWith("/")) {
     let appRel1: string | null = null;
     if (appRootNorm === ".") {
@@ -192,7 +194,9 @@ function cutName(name: string | undefined): string | undefined {
   if (!name) return undefined;
   const trimmed = name.trim();
   if (!trimmed) return undefined;
-  return trimmed.length > MAX_COMPONENT_NAME_CHARS ? trimmed.slice(0, MAX_COMPONENT_NAME_CHARS) : trimmed;
+  return trimmed.length > MAX_COMPONENT_NAME_CHARS
+    ? trimmed.slice(0, MAX_COMPONENT_NAME_CHARS)
+    : trimmed;
 }
 
 /**
@@ -332,7 +336,12 @@ export function extractDesignMdComponentRefs(
 
     const fence = parseFence(rawLine);
     if (openFence) {
-      if (fence && fence.char === openFence.char && fence.len >= openFence.len && fence.rest.trim() === "") {
+      if (
+        fence &&
+        fence.char === openFence.char &&
+        fence.len >= openFence.len &&
+        fence.rest.trim() === ""
+      ) {
         openFence = null;
       }
       continue;
@@ -399,7 +408,8 @@ async function checkSingleRefStatus(
 
   try {
     const fileReal = await realpath(current);
-    if (!isPathInside(appReal, fileReal) || !isPathInside(workspaceReal, fileReal)) return "unreadable";
+    if (!isPathInside(appReal, fileReal) || !isPathInside(workspaceReal, fileReal))
+      return "unreadable";
     const realWsRel = path.relative(workspaceReal, fileReal).split(path.sep).join("/");
     if (isProtectedCredentialPath(realWsRel, "file")) return "unreadable";
     return "ok";
@@ -425,7 +435,9 @@ export async function resolveDesignMdComponentRefStatus(
   let appReal: string;
   try {
     workspaceReal = await realpath(workspaceRoot);
-    appReal = await realpath(appRootNorm === "." ? workspaceReal : path.join(workspaceReal, ...appRootNorm.split("/")));
+    appReal = await realpath(
+      appRootNorm === "." ? workspaceReal : path.join(workspaceReal, ...appRootNorm.split("/")),
+    );
   } catch {
     return refs.slice(0, DESIGN_MD_COMPONENT_REF_LIMIT).map((ref) => ({
       file: ref.file,
@@ -507,7 +519,8 @@ export async function resolveComponentRefWatchTargets(
     if (!isComponentCanvasFile(ref.file)) continue;
     const segments = ref.file.split("/");
     let curRel = appRootNorm;
-    let curAbs = appRootNorm === "." ? workspaceReal : path.join(workspaceReal, ...appRootNorm.split("/"));
+    let curAbs =
+      appRootNorm === "." ? workspaceReal : path.join(workspaceReal, ...appRootNorm.split("/"));
 
     // Verify appRoot exists as a non-symlink directory first.
     try {

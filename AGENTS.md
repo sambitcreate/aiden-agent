@@ -22,7 +22,7 @@ models.dev, image catalogs, agent harness runtimes, Bot computers, and Bot compu
 
 ## Pull requests
 
-Never wait on CI or comments inside your turn; push, enable auto-merge if asked, hand off to a watcher, and end. Merge `origin/main` into a shared branch; never rebase or force-push one under review. Merge only on exact-head green, never cancel `main` CI by hand, rerun a failed job at most once, and record a flake instead of weakening a check. After merging `main`, recheck the root `package.json` test chain and the Aiden Remote revision (update iOS, Android, and fixtures together). Check `baseRefName` before deleting a branch, and never delete uncommitted or unpushed work.
+Never wait on CI or comments inside your turn; push, enable auto-merge if asked, hand off to a watcher, and end. Merge `origin/main` into a shared branch; never rebase or force-push one under review (across a formatting normalization commit, resolve conflicts in the merge commit, run `npm run format`, and confirm `npm run format:check` passes; bulk formatting commits live in `.git-blame-ignore-revs`). Merge only on exact-head green, never cancel `main` CI by hand, rerun a failed job at most once, and record a flake instead of weakening a check. After merging `main`, recheck the root `package.json` test chain and the Aiden Remote revision (update iOS, Android, and fixtures together). Check `baseRefName` before deleting a branch, and never delete uncommitted or unpushed work.
 
 ## Tests
 
@@ -30,7 +30,7 @@ Test behavior, not implementation: no tautologies, change detectors, or regressi
 
 ## Checks
 
-Run `npm run verify:static` (`npm run test:ci-policy`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`), plus the narrow `test:*` suite for the code you touched; `npm install` configures `.githooks` (`pre-commit` and `pre-push`) automatically.
+Run `npm run verify:static` (`npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`; `npm run format` writes oxfmt fixes), plus the narrow `test:*` suite for the code you touched; `npm install` configures `.githooks` (`pre-commit` and `pre-push`) automatically.
 
 ## Onboarding
 

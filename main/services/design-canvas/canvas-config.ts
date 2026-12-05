@@ -18,8 +18,17 @@ import { isPathInside } from "../../shared/path-containment.js";
 import { writeConfinedWorkspaceText } from "../coding-tools.js";
 import { parseAttachUrl } from "./app-server/app-attach.js";
 import { readBounded } from "./app-server/app-detect.js";
-import { designTarget, isSafeScriptName, type WebAppDetection } from "./app-server/app-server-core.js";
-import { isConcreteRoute, isParamValue, isRoutePattern, patternParams } from "../../../renderer/shared/design-canvas/app-routes.js";
+import {
+  designTarget,
+  isSafeScriptName,
+  type WebAppDetection,
+} from "./app-server/app-server-core.js";
+import {
+  isConcreteRoute,
+  isParamValue,
+  isRoutePattern,
+  patternParams,
+} from "../../../renderer/shared/design-canvas/app-routes.js";
 
 export const CANVAS_CONFIG_PATH = ".aiden/canvas.json";
 export const CANVAS_CONFIG_MAX_BYTES = 65_536;
@@ -56,8 +65,12 @@ export type CanvasConfigInspection =
  * `.`, or segments of `[A-Za-z0-9._@+-]` with no `.`, `..` or empty segment,
  * at most 200 characters. With `extension: ".md"` it must name a `.md` file.
  */
-export function isSafeWorkspaceRelativePath(value: unknown, options: { extension?: ".md" } = {}): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.length > MAX_PATH_LENGTH) return false;
+export function isSafeWorkspaceRelativePath(
+  value: unknown,
+  options: { extension?: ".md" } = {},
+): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_PATH_LENGTH)
+    return false;
   if (options.extension) {
     if (!value.endsWith(options.extension)) return false;
   } else if (value === ".") {
@@ -103,7 +116,12 @@ function parseParams(value: unknown): Record<string, string[]> | undefined {
     if (names.length !== 1) continue;
     const kept: string[] = [];
     for (const candidate of values.slice(0, CANVAS_CONFIG_ROUTE_LIMITS.paramValues)) {
-      if (typeof candidate === "string" && isParamValue(candidate, names[0].catchAll) && !kept.includes(candidate)) kept.push(candidate);
+      if (
+        typeof candidate === "string" &&
+        isParamValue(candidate, names[0].catchAll) &&
+        !kept.includes(candidate)
+      )
+        kept.push(candidate);
     }
     if (kept.length === 0) continue;
     params[pattern] = kept;
@@ -118,8 +136,10 @@ function parseApps(value: unknown): CanvasConfigApp[] {
   for (const entry of value.slice(0, MAX_APPS)) {
     if (!isRecord(entry) || !isSafeWorkspaceRelativePath(entry.root)) continue;
     const app: CanvasConfigApp = { root: entry.root };
-    if (typeof entry.script === "string" && isSafeScriptName(entry.script)) app.script = entry.script;
-    if (isSafeWorkspaceRelativePath(entry.designMd, { extension: ".md" })) app.designMd = entry.designMd;
+    if (typeof entry.script === "string" && isSafeScriptName(entry.script))
+      app.script = entry.script;
+    if (isSafeWorkspaceRelativePath(entry.designMd, { extension: ".md" }))
+      app.designMd = entry.designMd;
     if (entry.url !== undefined) {
       const url = parseAttachUrl(entry.url);
       if (url.ok) app.url = url.url;
@@ -138,8 +158,13 @@ function parseApps(value: unknown): CanvasConfigApp[] {
 export function inspectCanvasConfig(text: string): CanvasConfigInspection {
   const raw = parseCanvasConfigObject(text);
   if (!raw) return { status: "invalid" };
-  if ("version" in raw && raw.version !== CANVAS_CONFIG_VERSION) return { status: "unsupported-version", raw };
-  return { status: "ok", config: { version: CANVAS_CONFIG_VERSION, apps: parseApps(raw.apps) }, raw };
+  if ("version" in raw && raw.version !== CANVAS_CONFIG_VERSION)
+    return { status: "unsupported-version", raw };
+  return {
+    status: "ok",
+    config: { version: CANVAS_CONFIG_VERSION, apps: parseApps(raw.apps) },
+    raw,
+  };
 }
 
 /** The understood config, known fields only, or `null`. */
@@ -159,7 +184,8 @@ export function configuredRoots(config: CanvasConfig | null, detected: WebAppDet
   const web = new Set(detected.apps.filter((app) => app.kind === "web").map((app) => app.root));
   const scripted: string[] = [];
   for (const entry of config?.apps ?? []) {
-    if (entry.script && web.has(entry.root) && !scripted.includes(entry.root)) scripted.push(entry.root);
+    if (entry.script && web.has(entry.root) && !scripted.includes(entry.root))
+      scripted.push(entry.root);
   }
   return scripted;
 }
@@ -179,11 +205,21 @@ export function describedRoots(config: CanvasConfig | null, detected: WebAppDete
  * order: they attach to a server the person runs and never launch. A refused
  * url is listed with `refused` so the snapshot can say why.
  */
-export function attachRoots(config: CanvasConfig | null): Array<{ root: string; url?: string; refused: boolean }> {
+export function attachRoots(
+  config: CanvasConfig | null,
+): Array<{ root: string; url?: string; refused: boolean }> {
   const roots: Array<{ root: string; url?: string; refused: boolean }> = [];
   for (const entry of config?.apps ?? []) {
-    if ((entry.url === undefined && !entry.urlRefused) || roots.some((root) => root.root === entry.root)) continue;
-    roots.push(entry.url !== undefined ? { root: entry.root, url: entry.url, refused: false } : { root: entry.root, refused: true });
+    if (
+      (entry.url === undefined && !entry.urlRefused) ||
+      roots.some((root) => root.root === entry.root)
+    )
+      continue;
+    roots.push(
+      entry.url !== undefined
+        ? { root: entry.root, url: entry.url, refused: false }
+        : { root: entry.root, refused: true },
+    );
   }
   return roots;
 }
@@ -261,27 +297,40 @@ export async function saveCanvasConfigApp(
     raw = { version: CANVAS_CONFIG_VERSION, apps: [] };
     expectedSha256 = null;
   } else if (read.status !== "ok") {
-    throw new Error(`${CANVAS_CONFIG_PATH} can't be read safely (${read.status}), so the choice wasn't saved.`);
+    throw new Error(
+      `${CANVAS_CONFIG_PATH} can't be read safely (${read.status}), so the choice wasn't saved.`,
+    );
   } else {
     const inspection = inspectCanvasConfig(read.text);
     if (inspection.status === "unsupported-version") return "unknown-version";
-    if (inspection.status === "invalid") throw new Error(`${CANVAS_CONFIG_PATH} isn't valid JSON, so the choice wasn't saved.`);
+    if (inspection.status === "invalid")
+      throw new Error(`${CANVAS_CONFIG_PATH} isn't valid JSON, so the choice wasn't saved.`);
     raw = inspection.raw;
     if (raw.apps !== undefined && !Array.isArray(raw.apps)) {
-      throw new Error(`${CANVAS_CONFIG_PATH} has an apps field that isn't a list, so the choice wasn't saved.`);
+      throw new Error(
+        `${CANVAS_CONFIG_PATH} has an apps field that isn't a list, so the choice wasn't saved.`,
+      );
     }
     expectedSha256 = createHash("sha256").update(read.text, "utf8").digest("hex");
   }
   const apps = (Array.isArray(raw.apps) ? raw.apps : []) as unknown[];
-  const entry = apps.find((candidate): candidate is Record<string, unknown> => isRecord(candidate) && candidate.root === choice.root);
+  const entry = apps.find(
+    (candidate): candidate is Record<string, unknown> =>
+      isRecord(candidate) && candidate.root === choice.root,
+  );
   if (entry) entry.script = choice.script;
   else apps.push({ root: choice.root, script: choice.script });
   raw.apps = apps;
   await hooks.beforeWrite?.();
-  await writeConfinedWorkspaceText(workspaceRoot, CANVAS_CONFIG_PATH, `${JSON.stringify(raw, null, 2)}\n`, {
-    expectedSha256,
-    followLinks: false,
-    ...(signal ? { signal } : {}),
-  });
+  await writeConfinedWorkspaceText(
+    workspaceRoot,
+    CANVAS_CONFIG_PATH,
+    `${JSON.stringify(raw, null, 2)}\n`,
+    {
+      expectedSha256,
+      followLinks: false,
+      ...(signal ? { signal } : {}),
+    },
+  );
   return "saved";
 }

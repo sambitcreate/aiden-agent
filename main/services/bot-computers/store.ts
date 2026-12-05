@@ -10,9 +10,15 @@ import {
   type BotComputersSettings,
 } from "../../../renderer/shared/bot-computers.js";
 import { writeJsonAtomic } from "../durable-fs.js";
-import { BOT_COMPUTER_BASE_VM, BOT_COMPUTER_SHARED_VM, BOT_COMPUTER_STAGING_BASE_VM, isAidenVmName } from "./vm-names.js";
+import {
+  BOT_COMPUTER_BASE_VM,
+  BOT_COMPUTER_SHARED_VM,
+  BOT_COMPUTER_STAGING_BASE_VM,
+  isAidenVmName,
+} from "./vm-names.js";
 
-const hasOwn = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
+const hasOwn = (record: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(record, key);
 
 /** The guest driver a base passed its readiness probe with (and so every computer made from it). */
 export interface BotComputerGuestDriverRecord {
@@ -122,7 +128,11 @@ function isSafeRecordKey(key: string): boolean {
 
 /** Whether `vmName` is valid for a Bot computer with `id` (never the base/staging VM). */
 function isValidBotVmNameForId(id: string, vmName: string): boolean {
-  if (!isAidenVmName(vmName) || vmName === BOT_COMPUTER_BASE_VM || vmName === BOT_COMPUTER_STAGING_BASE_VM) {
+  if (
+    !isAidenVmName(vmName) ||
+    vmName === BOT_COMPUTER_BASE_VM ||
+    vmName === BOT_COMPUTER_STAGING_BASE_VM
+  ) {
     return false;
   }
   if (id === BOT_COMPUTER_SHARED_ID) return vmName === BOT_COMPUTER_SHARED_VM;
@@ -170,9 +180,12 @@ function time(value: unknown): number | undefined {
 function guestDriver(value: unknown): BotComputerGuestDriverRecord | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const { version, home, uid } = value as Record<string, unknown>;
-  if (typeof version !== "string" || !/^\d{1,4}\.\d{1,4}\.\d{1,6}$/u.test(version)) return undefined;
-  if (typeof home !== "string" || !/^\/(?:Users|home)\/[A-Za-z0-9._-]{1,64}$/u.test(home)) return undefined;
-  if (typeof uid !== "number" || !Number.isSafeInteger(uid) || uid < 0 || uid > 9_999_999) return undefined;
+  if (typeof version !== "string" || !/^\d{1,4}\.\d{1,4}\.\d{1,6}$/u.test(version))
+    return undefined;
+  if (typeof home !== "string" || !/^\/(?:Users|home)\/[A-Za-z0-9._-]{1,64}$/u.test(home))
+    return undefined;
+  if (typeof uid !== "number" || !Number.isSafeInteger(uid) || uid < 0 || uid > 9_999_999)
+    return undefined;
   return { version, home, uid };
 }
 
@@ -188,7 +201,10 @@ function parseMigration(value: unknown): BotComputersMacosMigrationRecord | unde
         ...new Set(
           input.pendingMigrationNotes.filter(
             (entry): entry is string =>
-              typeof entry === "string" && entry.length > 0 && entry.length <= 200 && isSafeRecordKey(entry),
+              typeof entry === "string" &&
+              entry.length > 0 &&
+              entry.length <= 200 &&
+              isSafeRecordKey(entry),
           ),
         ),
       ]
@@ -240,11 +256,13 @@ export function parseBotComputersState(value: unknown): BotComputersState {
   const seenVmNames = new Set<string>();
   if (rawVms && typeof rawVms === "object" && !Array.isArray(rawVms)) {
     for (const [id, raw] of Object.entries(rawVms)) {
-      if (!raw || typeof raw !== "object" || !COMPUTER_ID_PATTERN.test(id) || !isSafeRecordKey(id)) continue;
+      if (!raw || typeof raw !== "object" || !COMPUTER_ID_PATTERN.test(id) || !isSafeRecordKey(id))
+        continue;
       const entry = raw as Record<string, unknown>;
       const vmName = text(entry.vmName);
       const kind = entry.kind === "shared" || entry.kind === "dedicated" ? entry.kind : undefined;
-      let name = id === BOT_COMPUTER_SHARED_ID ? BOT_COMPUTER_SHARED_DEFAULT_NAME : "Dedicated computer";
+      let name =
+        id === BOT_COMPUTER_SHARED_ID ? BOT_COMPUTER_SHARED_DEFAULT_NAME : "Dedicated computer";
       if (entry.name !== undefined) {
         try {
           name = parseBotComputerName(entry.name);
@@ -252,7 +270,10 @@ export function parseBotComputersState(value: unknown): BotComputersState {
           // Fall back to safe default name when disk value contains invalid/control/Cf chars.
         }
       }
-      const baseBuild = typeof entry.baseBuild === "string" && entry.baseBuild.length <= 32 ? entry.baseBuild : undefined;
+      const baseBuild =
+        typeof entry.baseBuild === "string" && entry.baseBuild.length <= 32
+          ? entry.baseBuild
+          : undefined;
       const createdAt = time(entry.createdAt);
       if (
         !vmName ||
@@ -285,8 +306,15 @@ export function parseBotComputersState(value: unknown): BotComputersState {
   const rawAssignments = input.assignments as Record<string, unknown> | undefined;
   if (rawAssignments && typeof rawAssignments === "object" && !Array.isArray(rawAssignments)) {
     for (const [botId, computerId] of Object.entries(rawAssignments)) {
-      if (botId.length === 0 || botId.length > 200 || !isSafeRecordKey(botId) || typeof computerId !== "string") continue;
-      if (isSafeRecordKey(computerId) && hasOwn(state.vms, computerId)) state.assignments[botId] = computerId;
+      if (
+        botId.length === 0 ||
+        botId.length > 200 ||
+        !isSafeRecordKey(botId) ||
+        typeof computerId !== "string"
+      )
+        continue;
+      if (isSafeRecordKey(computerId) && hasOwn(state.vms, computerId))
+        state.assignments[botId] = computerId;
     }
   }
   // Backward-compatible migration of legacy `computers[botId]` entries into dedicated VMs + assignments.
@@ -294,11 +322,21 @@ export function parseBotComputersState(value: unknown): BotComputersState {
   if (computers && typeof computers === "object" && !Array.isArray(computers)) {
     let legacyCount = 0;
     for (const [botId, raw] of Object.entries(computers)) {
-      if (!raw || typeof raw !== "object" || botId.length === 0 || botId.length > 200 || !isSafeRecordKey(botId)) continue;
+      if (
+        !raw ||
+        typeof raw !== "object" ||
+        botId.length === 0 ||
+        botId.length > 200 ||
+        !isSafeRecordKey(botId)
+      )
+        continue;
       if (hasOwn(state.assignments, botId)) continue;
       const entry = raw as Record<string, unknown>;
       const vmName = text(entry.vmName);
-      const baseBuild = typeof entry.baseBuild === "string" && entry.baseBuild.length <= 32 ? entry.baseBuild : undefined;
+      const baseBuild =
+        typeof entry.baseBuild === "string" && entry.baseBuild.length <= 32
+          ? entry.baseBuild
+          : undefined;
       const createdAt = time(entry.createdAt);
       if (!vmName || baseBuild === undefined || createdAt === undefined) continue;
       const id = vmName === BOT_COMPUTER_SHARED_VM ? BOT_COMPUTER_SHARED_ID : vmName;
@@ -371,7 +409,12 @@ export function createBotComputersStore(file: string): BotComputersStore {
     }
   }
   async function save(state: BotComputersState): Promise<void> {
-    await writeJsonAtomic(file, state, { mode: 0o600, mkdirMode: 0o700, space: 2, trailingNewline: true });
+    await writeJsonAtomic(file, state, {
+      mode: 0o600,
+      mkdirMode: 0o700,
+      space: 2,
+      trailingNewline: true,
+    });
   }
   return {
     read: () => serialize(() => load(false)),

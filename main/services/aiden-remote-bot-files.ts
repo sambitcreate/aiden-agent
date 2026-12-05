@@ -81,13 +81,16 @@ function requireManagedHome(admission: BotRuntimeAuthorityAdmission): void {
 
 function authorityPolicyRevision(authority: BotFileAuthorityContext): string {
   return `botfiles_${createHash("sha256")
-    .update(JSON.stringify({
-      botId: authority.botId,
-      chatId: authority.chatId,
-      workspaceId: authority.workspaceId,
-      botPolicy: authority.botPolicy,
-      chatPolicy: authority.chatPolicy,
-    }), "utf8")
+    .update(
+      JSON.stringify({
+        botId: authority.botId,
+        chatId: authority.chatId,
+        workspaceId: authority.workspaceId,
+        botPolicy: authority.botPolicy,
+        chatPolicy: authority.chatPolicy,
+      }),
+      "utf8",
+    )
     .digest("base64url")}`;
 }
 
@@ -261,8 +264,10 @@ export class AidenRemoteBotFileService {
         }
         return projectedFileIndex(snapshotId, entries, index.truncated || omitted);
       } catch (caught) {
-        const error = authority.signal.aborted && authority.signal.reason instanceof Error
-          ? authority.signal.reason : caught;
+        const error =
+          authority.signal.aborted && authority.signal.reason instanceof Error
+            ? authority.signal.reason
+            : caught;
         if (error instanceof AidenRemoteServiceError) throw error;
         if (error instanceof BotRuntimeAuthorityError) mapAuthorityError(error);
         if (authority.signal.aborted) {
@@ -332,11 +337,7 @@ export class AidenRemoteBotFileService {
     }
   }
 
-  read(
-    deviceId: string,
-    chatId: string,
-    fileId: string,
-  ): Promise<AidenRemoteFileDocument> {
+  read(deviceId: string, chatId: string, fileId: string): Promise<AidenRemoteFileDocument> {
     return this.withResolvedFile(deviceId, chatId, fileId, (input) =>
       readSnapshotFile({
         fileId,

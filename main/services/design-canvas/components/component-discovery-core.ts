@@ -6,7 +6,10 @@
 // backticks, and `http://` inside JSX text never drop exports. Unclosed or
 // malformed files answer `{ status: "unreadable" }` instead of dropping cards.
 
-import { COMPONENT_FRAME_LIMITS, isComponentExportName } from "../../../../renderer/shared/design-canvas/component-frame.js";
+import {
+  COMPONENT_FRAME_LIMITS,
+  isComponentExportName,
+} from "../../../../renderer/shared/design-canvas/component-frame.js";
 import { pageText } from "../../../../renderer/shared/design-canvas/page-text.js";
 
 export const COMPONENT_DISCOVERY_LIMITS = {
@@ -98,15 +101,34 @@ function isWhitespace(code: number): boolean {
   return code === 32 || code === 9 || code === 11 || code === 12 || code === 13 || code === 10;
 }
 
-type PrevKind = "start" | "op" | "punct-open" | "ident" | "literal" | "punct-close" | "keyword-expr";
+type PrevKind =
+  | "start"
+  | "op"
+  | "punct-open"
+  | "ident"
+  | "literal"
+  | "punct-close"
+  | "keyword-expr";
 
 const MAX_LEXER_STACK_DEPTH = 256;
 
 type StackFrame =
-  | { kind: "code"; braces: number; parens: number; brackets: number; stopOnBrace?: boolean; prev: PrevKind }
+  | {
+      kind: "code";
+      braces: number;
+      parens: number;
+      brackets: number;
+      stopOnBrace?: boolean;
+      prev: PrevKind;
+    }
   | { kind: "template" }
   | { kind: "jsx-text"; tagDepth: number }
-  | { kind: "jsx-tag"; mode: "code-entry" | "jsx-child"; angleDepth: number; sawGenericMarker: boolean };
+  | {
+      kind: "jsx-tag";
+      mode: "code-entry" | "jsx-child";
+      angleDepth: number;
+      sawGenericMarker: boolean;
+    };
 
 /**
  * Tokenizes ONLY top-level code (root frame with braces=0, parens=0, brackets=0)
@@ -218,7 +240,17 @@ function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] 
         continue;
       }
       if (c === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
-        if (!pushFrame({ kind: "code", braces: 0, parens: 0, brackets: 0, stopOnBrace: true, prev: "start" })) return null;
+        if (
+          !pushFrame({
+            kind: "code",
+            braces: 0,
+            parens: 0,
+            brackets: 0,
+            stopOnBrace: true,
+            prev: "start",
+          })
+        )
+          return null;
         i += 2;
         continue;
       }
@@ -280,7 +312,17 @@ function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] 
         continue;
       }
       if (c === 123) {
-        if (!pushFrame({ kind: "code", braces: 0, parens: 0, brackets: 0, stopOnBrace: true, prev: "start" })) return null;
+        if (
+          !pushFrame({
+            kind: "code",
+            braces: 0,
+            parens: 0,
+            brackets: 0,
+            stopOnBrace: true,
+            prev: "start",
+          })
+        )
+          return null;
         i += 1;
         continue;
       }
@@ -301,7 +343,8 @@ function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] 
       if (isIdentStart(c)) {
         const wordStart = i;
         i += 1;
-        while (i < len && (isIdentPart(source.charCodeAt(i)) || source.charCodeAt(i) === 45)) i += 1;
+        while (i < len && (isIdentPart(source.charCodeAt(i)) || source.charCodeAt(i) === 45))
+          i += 1;
         const word = source.slice(wordStart, i);
         if (word === "extends" && top.angleDepth === 0) {
           let look = i;
@@ -317,7 +360,17 @@ function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] 
     if (top.kind === "jsx-text") {
       const c = source.charCodeAt(i);
       if (c === 123) {
-        if (!pushFrame({ kind: "code", braces: 0, parens: 0, brackets: 0, stopOnBrace: true, prev: "start" })) return null;
+        if (
+          !pushFrame({
+            kind: "code",
+            braces: 0,
+            parens: 0,
+            brackets: 0,
+            stopOnBrace: true,
+            prev: "start",
+          })
+        )
+          return null;
         i += 1;
         continue;
       }
@@ -335,7 +388,10 @@ function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] 
           }
           continue;
         }
-        if (i + 1 < len && (source.charCodeAt(i + 1) === 62 || isIdentStart(source.charCodeAt(i + 1)))) {
+        if (
+          i + 1 < len &&
+          (source.charCodeAt(i + 1) === 62 || isIdentStart(source.charCodeAt(i + 1)))
+        ) {
           const nextIdx = enterJsxTag(i, "jsx-child");
           if (nextIdx < 0) return null;
           i = nextIdx;
@@ -375,7 +431,12 @@ function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] 
         i = end + 2;
         continue;
       }
-      if (top.prev === "start" || top.prev === "op" || top.prev === "punct-open" || top.prev === "keyword-expr") {
+      if (
+        top.prev === "start" ||
+        top.prev === "op" ||
+        top.prev === "punct-open" ||
+        top.prev === "keyword-expr"
+      ) {
         const after = skipRegex(i);
         if (after < 0) return null;
         i = after;
@@ -410,7 +471,10 @@ function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] 
     // JSX opening tag or TS generic in expression position
     if (
       c === 60 &&
-      (top.prev === "start" || top.prev === "op" || top.prev === "punct-open" || top.prev === "keyword-expr") &&
+      (top.prev === "start" ||
+        top.prev === "op" ||
+        top.prev === "punct-open" ||
+        top.prev === "keyword-expr") &&
       i + 1 < len &&
       (source.charCodeAt(i + 1) === 62 || isIdentStart(source.charCodeAt(i + 1)))
     ) {
@@ -498,7 +562,8 @@ function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] 
         if (isIdentPart(ch) || ch === 46) i += 1;
         else break;
       }
-      if (isAtTopLevel()) tokens.push({ kind: "number", value: source.slice(startPos, i), start: startPos, end: i });
+      if (isAtTopLevel())
+        tokens.push({ kind: "number", value: source.slice(startPos, i), start: startPos, end: i });
       top.prev = "literal";
       continue;
     }
@@ -514,13 +579,30 @@ function tokenizeTopLevel(source: string, metrics?: { steps: number }): Token[] 
     // Other single punctuation
     const ch = source[i]!;
     if (isAtTopLevel()) tokens.push({ kind: "punct", value: ch, start: i, end: i + 1 });
-    top.prev = ch === ";" || ch === "," || ch === ":" || ch === "=" || ch === "?" || ch === "!" || ch === "&" || ch === "|" || ch === "+" || ch === "-" || ch === "*" || ch === "%" || ch === "<" || ch === ">" ? "op" : "punct-close";
+    top.prev =
+      ch === ";" ||
+      ch === "," ||
+      ch === ":" ||
+      ch === "=" ||
+      ch === "?" ||
+      ch === "!" ||
+      ch === "&" ||
+      ch === "|" ||
+      ch === "+" ||
+      ch === "-" ||
+      ch === "*" ||
+      ch === "%" ||
+      ch === "<" ||
+      ch === ">"
+        ? "op"
+        : "punct-close";
     i += 1;
   }
 
   if (stack.length !== 1) return null;
   const root = stack[0]!;
-  if (root.kind !== "code" || root.braces !== 0 || root.parens !== 0 || root.brackets !== 0) return null;
+  if (root.kind !== "code" || root.braces !== 0 || root.parens !== 0 || root.brackets !== 0)
+    return null;
   return tokens;
 }
 
@@ -658,7 +740,8 @@ function parseStaticMetaObject(objectSource: string): CanvasCardMeta {
       if (i >= end || objectSource.charCodeAt(i) === 44) {
         const num = Number(rawNum);
         if (Number.isFinite(num) && num > 0) {
-          const min = key === "width" ? COMPONENT_FRAME_LIMITS.minWidth : COMPONENT_FRAME_LIMITS.minHeight;
+          const min =
+            key === "width" ? COMPONENT_FRAME_LIMITS.minWidth : COMPONENT_FRAME_LIMITS.minHeight;
           meta[key] = Math.min(COMPONENT_FRAME_LIMITS.maxViewport, Math.max(min, Math.round(num)));
         }
         if (i < end && objectSource.charCodeAt(i) === 44) i += 1;
@@ -825,7 +908,10 @@ export function scanCanvasFile(source: string): ScanCanvasFileResult {
 }
 
 /** Deterministic step-counter wrapper for linear-time O(n) tests (n3-R2). */
-export function scanCanvasFileWithStatsForTests(source: string): { result: ScanCanvasFileResult; steps: number } {
+export function scanCanvasFileWithStatsForTests(source: string): {
+  result: ScanCanvasFileResult;
+  steps: number;
+} {
   const metrics = { steps: 0 };
   try {
     const result = scanCanvasFileInner(source, metrics);
@@ -908,7 +994,11 @@ function scanCanvasFileInner(source: string, metrics?: { steps: number }): ScanC
     // `export { A, B as C } [from "..."]`
     if (next.kind === "punct" && next.value === "{") {
       const closeIdx = nextIdx + 1;
-      if (closeIdx >= rawTokens.length || rawTokens[closeIdx]!.kind !== "punct" || rawTokens[closeIdx]!.value !== "}") {
+      if (
+        closeIdx >= rawTokens.length ||
+        rawTokens[closeIdx]!.kind !== "punct" ||
+        rawTokens[closeIdx]!.value !== "}"
+      ) {
         return { status: "unreadable" };
       }
       const slice = source.slice(next.start, rawTokens[closeIdx]!.end);
@@ -920,7 +1010,10 @@ function scanCanvasFileInner(source: string, metrics?: { steps: number }): ScanC
     }
 
     // `export const | let | var Name = ...`
-    if (next.kind === "ident" && (next.value === "const" || next.value === "let" || next.value === "var")) {
+    if (
+      next.kind === "ident" &&
+      (next.value === "const" || next.value === "let" || next.value === "var")
+    ) {
       const nameIdx = nextMeaningful(nextIdx + 1);
       if (nameIdx >= rawTokens.length) return { status: "unreadable" };
       const nameTok = rawTokens[nameIdx]!;
@@ -939,7 +1032,11 @@ function scanCanvasFileInner(source: string, metrics?: { steps: number }): ScanC
         while (scan < rawTokens.length) {
           if (metrics) metrics.steps += 1;
           const st = rawTokens[scan]!;
-          if (st.kind === "newline" || (st.kind === "punct" && st.value === ";") || (st.kind === "ident" && st.value === "export")) {
+          if (
+            st.kind === "newline" ||
+            (st.kind === "punct" && st.value === ";") ||
+            (st.kind === "ident" && st.value === "export")
+          ) {
             break;
           }
           if (st.kind === "punct" && st.value === "=") {
@@ -952,7 +1049,9 @@ function scanCanvasFileInner(source: string, metrics?: { steps: number }): ScanC
                 rawTokens[valIdx + 1]!.kind === "punct" &&
                 rawTokens[valIdx + 1]!.value === "}"
               ) {
-                meta = parseStaticMetaObject(source.slice(rawTokens[valIdx]!.start, rawTokens[valIdx + 1]!.end));
+                meta = parseStaticMetaObject(
+                  source.slice(rawTokens[valIdx]!.start, rawTokens[valIdx + 1]!.end),
+                );
                 scan = valIdx + 2;
                 break;
               }
@@ -972,7 +1071,11 @@ function scanCanvasFileInner(source: string, metrics?: { steps: number }): ScanC
         while (scan < rawTokens.length) {
           if (metrics) metrics.steps += 1;
           const st = rawTokens[scan]!;
-          if (st.kind === "newline" || (st.kind === "punct" && st.value === ";") || (st.kind === "ident" && st.value === "export")) {
+          if (
+            st.kind === "newline" ||
+            (st.kind === "punct" && st.value === ";") ||
+            (st.kind === "ident" && st.value === "export")
+          ) {
             break;
           }
           if (st.kind === "punct" && st.value === "=") {

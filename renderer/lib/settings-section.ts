@@ -7,10 +7,7 @@ export * from "../shared/settings-section";
  * request rides on the history entry: an anchor scrolls back to its spot, and a page with
  * its own subpage (a connector's page in Connectors) returns to its overview.
  */
-export function settingsLocation(
-  section: SettingsSection,
-  from?: { pathname: string },
-) {
+export function settingsLocation(section: SettingsSection, from?: { pathname: string }) {
   return {
     to: "/settings" as const,
     search: { section },

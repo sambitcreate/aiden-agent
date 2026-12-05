@@ -16,18 +16,18 @@ Decisions on 24 Nov: 1a 2a 3a 4a 5a 6a (see [Decisions](#decisions-24-nov)).
 
 Linux figures are estimates; the first Linux PR measures them on a real Mac before anything ships.
 
-| Dimension | macOS computer (today) | Linux computer (planned) |
-| --- | --- | --- |
-| Download at Set up | about 20 GB (Apple restore image) | about 1 GB (Debian image + desktop packages) |
-| Disk for the base | about 50 GB; Set up needs about 84 GB free | about 8 GB; Set up needs about 20 GB free |
-| Memory per running computer | 8 GB | 4 GB (2 GB minimum) |
-| Running at once | at most 2 (Apple's limit) | 2 by default, up to 4 if memory allows |
-| Set up steps for you | wait, then grant Accessibility and Screen Recording in the live view (up to 30 min) | none: fully automatic |
-| Apps a Bot can use | Mac apps: Safari, Notes, Keynote, Xcode | Linux apps: Chromium, Firefox, LibreOffice, a terminal, anything from Debian |
-| Sign-in on the computer opens in | Safari | Chromium |
-| Element control (click by number) | after the grants, if they worked | always on (no permission system to pass) |
-| Host microphone and clipboard in the guest | shared by default | off: the guest gets no audio or clipboard device |
-| Where it runs | Apple silicon Macs | Apple silicon Macs (Linux and Intel hosts: a later project) |
+| Dimension                                  | macOS computer (today)                                                              | Linux computer (planned)                                                     |
+| ------------------------------------------ | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Download at Set up                         | about 20 GB (Apple restore image)                                                   | about 1 GB (Debian image + desktop packages)                                 |
+| Disk for the base                          | about 50 GB; Set up needs about 84 GB free                                          | about 8 GB; Set up needs about 20 GB free                                    |
+| Memory per running computer                | 8 GB                                                                                | 4 GB (2 GB minimum)                                                          |
+| Running at once                            | at most 2 (Apple's limit)                                                           | 2 by default, up to 4 if memory allows                                       |
+| Set up steps for you                       | wait, then grant Accessibility and Screen Recording in the live view (up to 30 min) | none: fully automatic                                                        |
+| Apps a Bot can use                         | Mac apps: Safari, Notes, Keynote, Xcode                                             | Linux apps: Chromium, Firefox, LibreOffice, a terminal, anything from Debian |
+| Sign-in on the computer opens in           | Safari                                                                              | Chromium                                                                     |
+| Element control (click by number)          | after the grants, if they worked                                                    | always on (no permission system to pass)                                     |
+| Host microphone and clipboard in the guest | shared by default                                                                   | off: the guest gets no audio or clipboard device                             |
+| Where it runs                              | Apple silicon Macs                                                                  | Apple silicon Macs (Linux and Intel hosts: a later project)                  |
 
 What stays the same: the Computer tab, live view, Take over and Give back, the `computer` and `computer_shell` tools, Bot rules, idle stop, Pause, and Settings → Computers & VMs → Bot computers.
 
@@ -48,16 +48,16 @@ Every start uses `--no-audio-device --no-clipboard-device`, so the guest never h
 
 ## The PRs, in order
 
-| # | PR | Needs | Size | Check on your Mac |
-| --- | --- | --- | --- | --- |
-| 1 | B: clearer CI timing and failure report | nothing | Small | No |
-| 2 | A1: Lume 0.6.1 to 0.8.0 | nothing | Small | Yes, start and stop a computer |
-| 3 | A2: `cua-driver` 0.36.0 to one chosen version | 2 | Medium | Yes, Computer Use acceptance |
-| 4 | F1: Linux image pin and a hidden Linux base | 2 | Medium | Yes, the desktop shows |
-| 5 | F2: Linux Set up, Update base, Settings | 4 | Large | Yes, Set up end to end |
-| 6 | F3: driver, tools and sign-in on Linux | 3, 5 | Large | Yes, a Bot uses its computer |
-| 7 | F4: remove macOS computers, docs, release | 6 | Medium | Yes, old computers removed |
-| 8 | E: real-desktop checks for Computer Use | 3 | Medium | Yes, you run it |
+| #   | PR                                            | Needs   | Size   | Check on your Mac              |
+| --- | --------------------------------------------- | ------- | ------ | ------------------------------ |
+| 1   | B: clearer CI timing and failure report       | nothing | Small  | No                             |
+| 2   | A1: Lume 0.6.1 to 0.8.0                       | nothing | Small  | Yes, start and stop a computer |
+| 3   | A2: `cua-driver` 0.36.0 to one chosen version | 2       | Medium | Yes, Computer Use acceptance   |
+| 4   | F1: Linux image pin and a hidden Linux base   | 2       | Medium | Yes, the desktop shows         |
+| 5   | F2: Linux Set up, Update base, Settings       | 4       | Large  | Yes, Set up end to end         |
+| 6   | F3: driver, tools and sign-in on Linux        | 3, 5    | Large  | Yes, a Bot uses its computer   |
+| 7   | F4: remove macOS computers, docs, release     | 6       | Medium | Yes, old computers removed     |
+| 8   | E: real-desktop checks for Computer Use       | 3       | Medium | Yes, you run it                |
 
 F1 to F3 sit behind a build switch (`AIDEN_BOT_COMPUTERS_LINUX`), so `main` never ships half a change. F4 turns it on and deletes the macOS path; all four go out in one release.
 
@@ -140,30 +140,30 @@ With decision 6a, E (real-desktop checks) runs on your real Mac, not in a Mac VM
 
 Recommended option chosen on all six:
 
-| # | Question | Decision |
-| --- | --- | --- |
-| 1 | Which Linux | Debian 13 with XFCE (Ubuntu only if F1 shows Debian can't work) |
-| 2 | Old macOS computers | Removed automatically on first launch, with one notice and a release-note warning |
-| 3 | Which computers | Apple silicon Macs first; Linux PCs are a later, separate project |
-| 4 | Sign-in privacy | The Bot's shell runs as a separate Linux user, and all of its programs end while you sign in |
-| 5 | Running at once | 2 by default, up to 4 when the Mac has the memory |
-| 6 | Where E runs | On your real Mac, through the existing acceptance command |
-| 7 | F5 concurrency | FIFO queue when two Bots share a Linux VM, with live active/queued status and `AbortSignal` cancel |
-| 8 | F5 scope | Linux VMs only (Mac Computer Use stays separate) |
-| 9 | F5 filesystem | Both a shared folder (`~/Shared`) and per-Bot working folders (`bots/<botDir>/`) over `virtiofs`; `computer_shell` defaults cwd to the Bot's own folder |
-| 10 | F5 default | Shared computer by default (`defaultComputerMode: "shared"`), with per-Bot selection of existing VMs or **+ New computer** |
+| #   | Question            | Decision                                                                                                                                                |
+| --- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Which Linux         | Debian 13 with XFCE (Ubuntu only if F1 shows Debian can't work)                                                                                         |
+| 2   | Old macOS computers | Removed automatically on first launch, with one notice and a release-note warning                                                                       |
+| 3   | Which computers     | Apple silicon Macs first; Linux PCs are a later, separate project                                                                                       |
+| 4   | Sign-in privacy     | The Bot's shell runs as a separate Linux user, and all of its programs end while you sign in                                                            |
+| 5   | Running at once     | 2 by default, up to 4 when the Mac has the memory                                                                                                       |
+| 6   | Where E runs        | On your real Mac, through the existing acceptance command                                                                                               |
+| 7   | F5 concurrency      | FIFO queue when two Bots share a Linux VM, with live active/queued status and `AbortSignal` cancel                                                      |
+| 8   | F5 scope            | Linux VMs only (Mac Computer Use stays separate)                                                                                                        |
+| 9   | F5 filesystem       | Both a shared folder (`~/Shared`) and per-Bot working folders (`bots/<botDir>/`) over `virtiofs`; `computer_shell` defaults cwd to the Bot's own folder |
+| 10  | F5 default          | Shared computer by default (`defaultComputerMode: "shared"`), with per-Bot selection of existing VMs or **+ New computer**                              |
 
 ## Risks
 
-| Risk | Mitigation |
-| --- | --- |
-| Debian's image doesn't show a desktop under Apple's VM framework (graphics driver) | F1 proves this first; fallback is Debian's full-kernel image, then Ubuntu |
+| Risk                                                                                                          | Mitigation                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Debian's image doesn't show a desktop under Apple's VM framework (graphics driver)                            | F1 proves this first; fallback is Debian's full-kernel image, then Ubuntu                                          |
 | Clicks in Chromium don't work in the background on Linux (the driver refuses "trusted" browser clicks on X11) | The Bot falls back to clicking through the screen (VNC), which always works; element control still lists and reads |
-| Bots lose Mac-only apps | Called out in release notes; a Bot that needs a Mac app uses Computer Use on your Mac, with your approval |
-| The driver changes daily | One pinned version, moved only in its own PR with a Mac check |
-| Package mirrors change | Packages come from a fixed Debian snapshot date; Update base moves the date |
-| Removing Mac computers loses files inside them | First line of the release notes; Remove everything is available before updating |
-| Cua's Linux images are tempting shortcuts | Not used: they contain Cua Spaces parts under the FSL license, which bars products that compete with Spaces |
+| Bots lose Mac-only apps                                                                                       | Called out in release notes; a Bot that needs a Mac app uses Computer Use on your Mac, with your approval          |
+| The driver changes daily                                                                                      | One pinned version, moved only in its own PR with a Mac check                                                      |
+| Package mirrors change                                                                                        | Packages come from a fixed Debian snapshot date; Update base moves the date                                        |
+| Removing Mac computers loses files inside them                                                                | First line of the release notes; Remove everything is available before updating                                    |
+| Cua's Linux images are tempting shortcuts                                                                     | Not used: they contain Cua Spaces parts under the FSL license, which bars products that compete with Spaces        |
 
 ## Sources
 

@@ -42,7 +42,7 @@ computers:
    its memory explaining that its computer is now Linux and old Mac files are
    gone. Files saved in each Bot's shared `Computer` folder stay intact.
 5. Settings → Computers & VMs → Bot computers shows one dismissible notice:
-   *"Bot computers now run Linux. Your Mac computers were removed and freed N GB. Set up to continue."*
+   _"Bot computers now run Linux. Your Mac computers were removed and freed N GB. Set up to continue."_
 
 Once you choose **Set up** in Settings, the next time any migrated Bot uses its
 computer (or you open its Computer view), Aiden clones a fresh Linux computer

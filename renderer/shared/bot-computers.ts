@@ -28,7 +28,13 @@ export type BotComputerSetupState =
     }
   | { kind: "failed"; message: string; resumable: boolean };
 
-export type BotComputerRunState = "stopped" | "starting" | "running" | "stopping" | "waiting_for_slot" | "stale";
+export type BotComputerRunState =
+  | "stopped"
+  | "starting"
+  | "running"
+  | "stopping"
+  | "waiting_for_slot"
+  | "stale";
 
 export type BotComputerDefaultMode = "shared" | "dedicated";
 export type BotComputerKind = "shared" | "dedicated";
@@ -194,7 +200,9 @@ export const DEFAULT_BOT_COMPUTERS_SETTINGS: BotComputersSettings = Object.freez
 });
 
 /** Offered "Computers running at once" values up to the host's limit (1–4). */
-export function botComputerMaxRunningChoices(limit: BotComputerMaxRunning = 4): readonly BotComputerMaxRunning[] {
+export function botComputerMaxRunningChoices(
+  limit: BotComputerMaxRunning = 4,
+): readonly BotComputerMaxRunning[] {
   return BOT_COMPUTER_MAX_RUNNING_CHOICES.slice(0, limit);
 }
 
@@ -213,7 +221,11 @@ const RESERVED_COMPUTER_IDS = new Set([
 const UNICODE_FORMAT_CHAR = /\p{Cf}/u;
 
 export function parseBotComputerId(value: unknown): string {
-  if (typeof value !== "string" || !COMPUTER_ID_PATTERN.test(value) || RESERVED_COMPUTER_IDS.has(value.toLowerCase())) {
+  if (
+    typeof value !== "string" ||
+    !COMPUTER_ID_PATTERN.test(value) ||
+    RESERVED_COMPUTER_IDS.has(value.toLowerCase())
+  ) {
     throw new Error("Invalid computer id.");
   }
   return value;
@@ -230,7 +242,8 @@ export function parseBotComputerName(value: unknown): string {
   }
   for (const ch of trimmed) {
     const code = ch.codePointAt(0)!;
-    if (code < 0x20 || code === 0x7f) throw new Error("Computer name cannot contain control characters.");
+    if (code < 0x20 || code === 0x7f)
+      throw new Error("Computer name cannot contain control characters.");
   }
   return trimmed;
 }
@@ -241,7 +254,8 @@ export function parseBotComputerAssignTarget(value: unknown): BotComputerAssignT
   const keys = Object.keys(input);
   switch (input.kind) {
     case "shared":
-      if (keys.some((key) => key !== "kind")) throw new Error("Shared computer target accepts no extra fields.");
+      if (keys.some((key) => key !== "kind"))
+        throw new Error("Shared computer target accepts no extra fields.");
       return { kind: "shared" };
     case "existing":
       if (keys.some((key) => key !== "kind" && key !== "computerId")) {
@@ -252,7 +266,9 @@ export function parseBotComputerAssignTarget(value: unknown): BotComputerAssignT
       if (keys.some((key) => key !== "kind" && key !== "name")) {
         throw new Error("New computer target accepts only kind and optional name.");
       }
-      return input.name === undefined ? { kind: "new" } : { kind: "new", name: parseBotComputerName(input.name) };
+      return input.name === undefined
+        ? { kind: "new" }
+        : { kind: "new", name: parseBotComputerName(input.name) };
     default:
       throw new Error('Computer target kind must be "shared", "existing", or "new".');
   }
@@ -261,7 +277,11 @@ export function parseBotComputerAssignTarget(value: unknown): BotComputerAssignT
 export function parseBotComputerDeleteOptions(value: unknown): { force: boolean } {
   if (value === undefined) return { force: false };
   const input = record(value);
-  if (!input || Object.keys(input).some((key) => key !== "force") || (input.force !== undefined && typeof input.force !== "boolean")) {
+  if (
+    !input ||
+    Object.keys(input).some((key) => key !== "force") ||
+    (input.force !== undefined && typeof input.force !== "boolean")
+  ) {
     throw new Error("Delete computer options must be { force?: boolean }.");
   }
   return { force: input.force === true };
@@ -270,7 +290,11 @@ export function parseBotComputerDeleteOptions(value: unknown): { force: boolean 
 export function parseBotComputerResetOptions(value: unknown): { force: boolean } {
   if (value === undefined) return { force: false };
   const input = record(value);
-  if (!input || Object.keys(input).some((key) => key !== "force") || (input.force !== undefined && typeof input.force !== "boolean")) {
+  if (
+    !input ||
+    Object.keys(input).some((key) => key !== "force") ||
+    (input.force !== undefined && typeof input.force !== "boolean")
+  ) {
     throw new Error("Reset computer options must be { force?: boolean }.");
   }
   return { force: input.force === true };
@@ -289,8 +313,14 @@ export function parseBotComputersSettingsPatch(
   const patch: Partial<BotComputersSettings> = {};
   for (const [key, entry] of Object.entries(input)) {
     if (key === "maxRunning") {
-      if (typeof entry !== "number" || !Number.isSafeInteger(entry) || entry < 1 || entry > maxRunningLimit) {
-        if (maxRunningLimit === 1) throw new Error("At most one Bot computer can run at once on this Mac.");
+      if (
+        typeof entry !== "number" ||
+        !Number.isSafeInteger(entry) ||
+        entry < 1 ||
+        entry > maxRunningLimit
+      ) {
+        if (maxRunningLimit === 1)
+          throw new Error("At most one Bot computer can run at once on this Mac.");
         throw new Error(`At most ${maxRunningLimit} Bot computers can run at once on this Mac.`);
       }
       patch.maxRunning = entry as BotComputerMaxRunning;
@@ -322,7 +352,9 @@ const RUN_STATES: ReadonlySet<string> = new Set([
 const BUILD_STEPS: ReadonlySet<string> = new Set(["create", "provision", "guest_driver"]);
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 function count(value: unknown): number | undefined {
@@ -358,13 +390,16 @@ function parseSetup(value: unknown): BotComputerSetupState | undefined {
     case "ready": {
       const baseVersion = text(input.baseVersion, 32);
       const baseBuild = text(input.baseBuild, 32);
-      if (!baseVersion || !baseBuild || typeof input.updateAvailable !== "boolean") return undefined;
+      if (!baseVersion || !baseBuild || typeof input.updateAvailable !== "boolean")
+        return undefined;
       return {
         kind: "ready",
         baseVersion,
         baseBuild,
         updateAvailable: input.updateAvailable,
-        ...(typeof input.elementControl === "boolean" ? { elementControl: input.elementControl } : {}),
+        ...(typeof input.elementControl === "boolean"
+          ? { elementControl: input.elementControl }
+          : {}),
       };
     }
     case "failed": {
@@ -394,7 +429,10 @@ export function parseBotComputerVmStatus(value: unknown): BotComputerVmStatus | 
   const id = text(input?.id, 64);
   const name = text(input?.name, 64);
   const vmName = text(input?.vmName, 64);
-  const baseBuild = typeof input?.baseBuild === "string" && input.baseBuild.length <= 32 ? input.baseBuild : undefined;
+  const baseBuild =
+    typeof input?.baseBuild === "string" && input.baseBuild.length <= 32
+      ? input.baseBuild
+      : undefined;
   if (!input || !id || !name || !vmName || baseBuild === undefined) return undefined;
   if (input.kind !== "shared" && input.kind !== "dedicated") return undefined;
   if (typeof input.state !== "string" || !RUN_STATES.has(input.state)) return undefined;
@@ -429,19 +467,29 @@ export function parseBotComputerStatus(value: unknown): BotComputerStatus | unde
   const input = record(value);
   const botId = text(input?.botId, 200);
   const vmName = text(input?.vmName, 64);
-  const baseBuild = typeof input?.baseBuild === "string" && input.baseBuild.length <= 32 ? input.baseBuild : undefined;
+  const baseBuild =
+    typeof input?.baseBuild === "string" && input.baseBuild.length <= 32
+      ? input.baseBuild
+      : undefined;
   if (!input || !botId || !vmName || baseBuild === undefined) return undefined;
   if (typeof input.state !== "string" || !RUN_STATES.has(input.state)) return undefined;
   if (typeof input.outdated !== "boolean") return undefined;
   if (input.controller !== "bot" && input.controller !== "person") return undefined;
   const computerId = text(input.computerId, 64) ?? vmName;
-  const computerName = text(input.computerName, 64) ?? (computerId === BOT_COMPUTER_SHARED_ID ? BOT_COMPUTER_SHARED_DEFAULT_NAME : "Dedicated computer");
-  const shared = typeof input.shared === "boolean" ? input.shared : computerId === BOT_COMPUTER_SHARED_ID;
+  const computerName =
+    text(input.computerName, 64) ??
+    (computerId === BOT_COMPUTER_SHARED_ID
+      ? BOT_COMPUTER_SHARED_DEFAULT_NAME
+      : "Dedicated computer");
+  const shared =
+    typeof input.shared === "boolean" ? input.shared : computerId === BOT_COMPUTER_SHARED_ID;
   const lastUsedAt = count(input.lastUsedAt);
   const activity = text(input.activity, 200);
   const activeBotId = input.activeBotId === undefined ? undefined : text(input.activeBotId, 200);
   const queuePosition =
-    typeof input.queuePosition === "number" && Number.isSafeInteger(input.queuePosition) && input.queuePosition >= 1
+    typeof input.queuePosition === "number" &&
+    Number.isSafeInteger(input.queuePosition) &&
+    input.queuePosition >= 1
       ? input.queuePosition
       : undefined;
   return {
@@ -467,7 +515,8 @@ export function parseBotComputersStatus(value: unknown): BotComputersStatus | un
   const setup = parseSetup(input?.setup);
   const settings = record(input?.settings);
   const requirements = record(input?.requirements);
-  if (!input || !setup || !settings || !requirements || !Array.isArray(input.computers)) return undefined;
+  if (!input || !setup || !settings || !requirements || !Array.isArray(input.computers))
+    return undefined;
   const maxRunningLimit =
     requirements.maxRunningLimit === undefined
       ? 4
@@ -557,7 +606,8 @@ export function parseBotComputersStatus(value: unknown): BotComputersStatus | un
 
 /** "8 GB", "3.2 GB". Decimal units, as download pages and Finder show them. */
 export function formatBotComputerBytes(bytes: number): string {
-  if (bytes >= 1_000_000_000 && bytes % 1_000_000_000 < 50_000_000) return `${Math.round(bytes / 1_000_000_000)} GB`;
+  if (bytes >= 1_000_000_000 && bytes % 1_000_000_000 < 50_000_000)
+    return `${Math.round(bytes / 1_000_000_000)} GB`;
   return formatHarnessBytes(bytes);
 }
 
@@ -607,7 +657,9 @@ export function botComputerSetupSummary(setup: BotComputerSetupState): string {
       return `${BUILD_STEP_COPY[setup.step]}…`;
     case "ready": {
       const osLabel = `Debian ${setup.baseVersion}`;
-      return setup.updateAvailable ? `Ready. A newer base (${osLabel}) is available.` : `Ready (${osLabel}).`;
+      return setup.updateAvailable
+        ? `Ready. A newer base (${osLabel}) is available.`
+        : `Ready (${osLabel}).`;
     }
     case "failed":
       return setup.message;
@@ -621,7 +673,9 @@ export function botComputerSetupPercent(setup: BotComputerSetupState): number | 
 }
 
 export function botComputerSetupBusy(setup: BotComputerSetupState): boolean {
-  return setup.kind === "downloading" || setup.kind === "verifying" || setup.kind === "building_base";
+  return (
+    setup.kind === "downloading" || setup.kind === "verifying" || setup.kind === "building_base"
+  );
 }
 
 /** The computer's state in plain words, naming the Bot ("Ada's computer is running."). */
@@ -643,19 +697,29 @@ export function botComputerStateLabel(state: BotComputerRunState, botName: strin
   }
 }
 
-export function parseBotComputerViewerGrant(value: unknown, now = Date.now()): BotComputerViewerGrant | undefined {
+export function parseBotComputerViewerGrant(
+  value: unknown,
+  now = Date.now(),
+): BotComputerViewerGrant | undefined {
   const input = record(value);
   if (!input || input.hostId !== BOT_COMPUTER_VIEWER_HOST_ID) return undefined;
-  if (typeof input.deviceId !== "string" || !DEVICE_ID_PATTERN.test(input.deviceId)) return undefined;
+  if (typeof input.deviceId !== "string" || !DEVICE_ID_PATTERN.test(input.deviceId))
+    return undefined;
   const grant = parseDeviceStreamGrant(input.grant, now);
-  return grant ? { hostId: BOT_COMPUTER_VIEWER_HOST_ID, deviceId: input.deviceId, grant } : undefined;
+  return grant
+    ? { hostId: BOT_COMPUTER_VIEWER_HOST_ID, deviceId: input.deviceId, grant }
+    : undefined;
 }
 
 /** The viewer grant's options from the renderer. Anything but `{ start: boolean }` throws. */
 export function parseBotComputerViewerRequest(value: unknown): { start: boolean } {
   if (value === undefined) return { start: false };
   const input = record(value);
-  if (!input || Object.keys(input).some((key) => key !== "start") || (input.start !== undefined && typeof input.start !== "boolean")) {
+  if (
+    !input ||
+    Object.keys(input).some((key) => key !== "start") ||
+    (input.start !== undefined && typeof input.start !== "boolean")
+  ) {
     throw new Error("The viewer request must be { start: boolean }.");
   }
   return { start: input.start === true };
@@ -666,9 +730,17 @@ export function parseBotComputerPointer(value: unknown): BotComputerPointer | nu
   const input = record(value);
   if (!input) return null;
   const { x, y, width, height } = input;
-  if (![x, y, width, height].every((entry) => typeof entry === "number" && Number.isFinite(entry))) return null;
-  const pointer = { x: x as number, y: y as number, width: width as number, height: height as number };
-  if (pointer.width <= 0 || pointer.height <= 0 || pointer.width > 8192 || pointer.height > 8192) return null;
-  if (pointer.x < 0 || pointer.y < 0 || pointer.x > pointer.width || pointer.y > pointer.height) return null;
+  if (![x, y, width, height].every((entry) => typeof entry === "number" && Number.isFinite(entry)))
+    return null;
+  const pointer = {
+    x: x as number,
+    y: y as number,
+    width: width as number,
+    height: height as number,
+  };
+  if (pointer.width <= 0 || pointer.height <= 0 || pointer.width > 8192 || pointer.height > 8192)
+    return null;
+  if (pointer.x < 0 || pointer.y < 0 || pointer.x > pointer.width || pointer.y > pointer.height)
+    return null;
   return pointer;
 }

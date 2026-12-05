@@ -114,11 +114,7 @@ export interface ModelCost {
   cacheWrite?: number;
 }
 
-export type ModelMetadataSource =
-  | "local"
-  | "provider"
-  | "models-dev"
-  | "fallback";
+export type ModelMetadataSource = "local" | "provider" | "models-dev" | "fallback";
 
 /** Normalized model metadata after applying local and bundled-source precedence. */
 export interface ModelInfo {
