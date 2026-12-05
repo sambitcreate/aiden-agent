@@ -358,9 +358,9 @@ sudo pacman -S avahi nss-mdns && sudo systemctl enable --now avahi-daemon
 - **`wtype` and Omarchy `Super+V`:** `wtype` provides zero-daemon Wayland
   paste on Hyprland. Omarchy uses `Super+V` for its universal paste shortcut in
   many setups while individual apps and terminals accept `Ctrl+V` or
-  `Ctrl+Shift+V`. Choose **Ctrl+V**, **Ctrl+Shift+V**, **Shift+Insert**, **Type
-  the text**, or **Copy only** under **Settings → Voice & Speech → Voice →
-  Paste method** to match your workflow.
+  `Ctrl+Shift+V`. Choose **Super+V**, **Ctrl+V**, **Ctrl+Shift+V**,
+  **Shift+Insert**, **Type the text**, or **Copy only** under **Settings →
+  Voice & Speech → Voice → Paste method** to match your workflow.
 - **`vulkan-icd-loader`:** Enables GPU-accelerated streaming dictation through
   `transcribe.cpp` (install your GPU's ICD alongside it, such as
   `vulkan-radeon`, `vulkan-intel`, or `nvidia-utils`). Without it, Aiden falls
@@ -408,7 +408,6 @@ window you are dictating into.
   },
   float = true,
   center = true,
-  no_initial_focus = true,
   border_size = 0,
   ["hyprbars:no_bar"] = true,
 },
@@ -446,7 +445,6 @@ windowrule {
   match:title = ^(Aiden Quick Chat)$
   float = on
   center = on
-  no_initial_focus = on
   border_size = 0
 }
 

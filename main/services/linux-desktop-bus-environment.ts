@@ -28,7 +28,7 @@ export function linuxDesktopBusEnvironment(
   // multiple addresses and malformed escaping rather than passing them to libdbus.
   if (bus && bus.length <= 4096 && VALID_DBUS_SESSION_ADDRESS_RE.test(bus)) {
     env.DBUS_SESSION_BUS_ADDRESS = bus;
-  } else if (!bus && env.XDG_RUNTIME_DIR) {
+  } else if ((!bus || bus.trim() === "") && env.XDG_RUNTIME_DIR) {
     const candidateSocket = path.join(env.XDG_RUNTIME_DIR, "bus");
     const derived = `unix:path=${candidateSocket}`;
     if (

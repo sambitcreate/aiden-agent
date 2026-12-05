@@ -229,6 +229,15 @@ test("linuxDesktopBusEnvironment derives unix:path=${XDG_RUNTIME_DIR}/bus when u
       `unix:path=${socketPath}`,
     );
 
+    // Whitespace-only DBUS_SESSION_BUS_ADDRESS also falls back to ${XDG_RUNTIME_DIR}/bus.
+    assert.equal(
+      secretServiceAuthorityEnvironment({
+        XDG_RUNTIME_DIR: dir,
+        DBUS_SESSION_BUS_ADDRESS: "   ",
+      }).DBUS_SESSION_BUS_ADDRESS,
+      `unix:path=${socketPath}`,
+    );
+
     // Explicitly invalid DBUS_SESSION_BUS_ADDRESS must still be rejected, never silently replaced.
     assert.equal(
       secretServiceAuthorityEnvironment({

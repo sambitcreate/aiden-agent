@@ -924,21 +924,23 @@ const defaultOpenDependencies: OpenFolderInEditorDependencies = {
       return;
     }
     if (editor.launch.kind === "terminal") {
+      const targetDir = path.resolve(folderPath);
       await launchDetached(
         editor.launch.executablePath,
-        buildLinuxTerminalArguments(editor.launch.terminalId, folderPath),
-        { cwd: folderPath },
+        buildLinuxTerminalArguments(editor.launch.terminalId, targetDir),
+        { cwd: targetDir },
       );
       return;
     }
     if (editor.launch.kind === "terminal-tui") {
+      const targetDir = path.resolve(folderPath);
       await launchDetached(
         editor.launch.terminalPath,
-        buildLinuxTerminalArguments(editor.launch.terminalId, folderPath, [
+        buildLinuxTerminalArguments(editor.launch.terminalId, targetDir, [
           editor.launch.executablePath,
-          folderPath,
+          targetDir,
         ]),
-        { cwd: folderPath },
+        { cwd: targetDir },
       );
       return;
     }

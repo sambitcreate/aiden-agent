@@ -45,7 +45,10 @@ import {
   stopInboxDockBadge,
 } from "./services/inbox-dock-badge-main.js";
 import { applyDockIcon } from "./services/dock-icon.js";
-import { createLinuxBackgroundTrayController } from "./services/linux-background-tray.js";
+import {
+  createLinuxBackgroundTrayController,
+  shouldShowLinuxBackgroundTray,
+} from "./services/linux-background-tray.js";
 import { chatReadMarkers } from "./services/chat-read-markers-main.js";
 import { browserLocalServers, externalUrl } from "./services/browser/core.js";
 import { devicesEnabled } from "./services/devices/feature-flag.js";
@@ -2644,11 +2647,21 @@ if (!ownsSingleInstanceLock) {
       const remaining = BrowserWindow.getAllWindows()
         .filter((window) => !window.isDestroyed())
         .map((window) => ({ auxiliary: isAuxiliaryWindow(window) }));
-      if (shouldReleaseAuxiliaryWindows(process.platform, isAidenRemoteKeepingAppAlive(), remaining)) {
+      const backgroundServiceRunning = isAidenRemoteKeepingAppAlive();
+      if (shouldReleaseAuxiliaryWindows(process.platform, backgroundServiceRunning, remaining)) {
         disposeVisualSnapshots();
         peekLoadedSubsystem("pillWindow")?.destroyPill();
         peekLoadedSubsystem("quickChatWindow")?.destroyQuickChat();
         peekLoadedSubsystem("botBubblesWindow")?.releaseBotBubbleOverlays();
+      } else if (
+        shouldShowLinuxBackgroundTray({
+          platform: process.platform,
+          backgroundServiceRunning,
+          shuttingDown: shutdownHasBegun(),
+          remainingWindows: remaining,
+        })
+      ) {
+        linuxBackgroundTray.show();
       }
     });
   });
@@ -2666,7 +2679,14 @@ if (!ownsSingleInstanceLock) {
       )
     ) {
       app.quit();
-    } else if (process.platform === "linux" && backgroundServiceRunning) {
+    } else if (
+      shouldShowLinuxBackgroundTray({
+        platform: process.platform,
+        backgroundServiceRunning,
+        shuttingDown: shutdownHasBegun(),
+        remainingWindows: [],
+      })
+    ) {
       linuxBackgroundTray.show();
     }
   });

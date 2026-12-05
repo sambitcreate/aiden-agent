@@ -36,6 +36,26 @@ export interface LinuxBackgroundTrayController {
 
 export const LINUX_BACKGROUND_TRAY_TOOLTIP = "Aiden Agent — Remote Access running";
 
+/**
+ * Returns true when Linux should surface the minimal background keep-alive
+ * tray: Aiden Remote is keeping the app alive, shutdown has not started, and
+ * no non-auxiliary desktop windows remain open (hidden auxiliary windows like
+ * the dictation pill or Quick Chat may still be alive).
+ */
+export function shouldShowLinuxBackgroundTray(input: {
+  platform: NodeJS.Platform;
+  backgroundServiceRunning: boolean;
+  shuttingDown: boolean;
+  remainingWindows: readonly { auxiliary: boolean }[];
+}): boolean {
+  return (
+    input.platform === "linux" &&
+    input.backgroundServiceRunning &&
+    !input.shuttingDown &&
+    input.remainingWindows.every((window) => window.auxiliary)
+  );
+}
+
 export function createLinuxBackgroundTrayController<MenuType = unknown>(
   deps: LinuxBackgroundTrayDependencies<MenuType>,
 ): LinuxBackgroundTrayController {

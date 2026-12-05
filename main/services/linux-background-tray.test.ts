@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   createLinuxBackgroundTrayController,
   LINUX_BACKGROUND_TRAY_TOOLTIP,
+  shouldShowLinuxBackgroundTray,
   type BackgroundTrayHandle,
   type BackgroundTrayMenuItem,
 } from "./linux-background-tray.js";
@@ -131,4 +132,77 @@ test("Linux background tray degrades safely when tray creation throws in headles
   assert.equal(controller.show(), false);
   assert.equal(controller.active, false);
   assert.equal(errors.length, 1);
+});
+
+test("shouldShowLinuxBackgroundTray handles auxiliary windows and blocks mid-shutdown shows", () => {
+  const aux = { auxiliary: true };
+  const main = { auxiliary: false };
+
+  // Main window closed on Linux with Remote active and hidden auxiliary windows remaining.
+  assert.equal(
+    shouldShowLinuxBackgroundTray({
+      platform: "linux",
+      backgroundServiceRunning: true,
+      shuttingDown: false,
+      remainingWindows: [aux, aux],
+    }),
+    true,
+  );
+  // All windows closed on Linux with Remote active.
+  assert.equal(
+    shouldShowLinuxBackgroundTray({
+      platform: "linux",
+      backgroundServiceRunning: true,
+      shuttingDown: false,
+      remainingWindows: [],
+    }),
+    true,
+  );
+  // Never show during explicit quit/cleanup.
+  assert.equal(
+    shouldShowLinuxBackgroundTray({
+      platform: "linux",
+      backgroundServiceRunning: true,
+      shuttingDown: true,
+      remainingWindows: [],
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowLinuxBackgroundTray({
+      platform: "linux",
+      backgroundServiceRunning: true,
+      shuttingDown: true,
+      remainingWindows: [aux],
+    }),
+    false,
+  );
+  // Never show while a non-auxiliary window is still open, on non-Linux, or without Remote.
+  assert.equal(
+    shouldShowLinuxBackgroundTray({
+      platform: "linux",
+      backgroundServiceRunning: true,
+      shuttingDown: false,
+      remainingWindows: [aux, main],
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowLinuxBackgroundTray({
+      platform: "darwin",
+      backgroundServiceRunning: true,
+      shuttingDown: false,
+      remainingWindows: [],
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowLinuxBackgroundTray({
+      platform: "linux",
+      backgroundServiceRunning: false,
+      shuttingDown: false,
+      remainingWindows: [],
+    }),
+    false,
+  );
 });
