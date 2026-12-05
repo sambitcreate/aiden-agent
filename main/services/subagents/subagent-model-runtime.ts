@@ -157,8 +157,12 @@ export function subagentModelCandidatesFromSettings(
     "id" | "label" | "needsKey" | "hasKey" | "models" | "defaultModel" | "modelMetadata"
   >[],
   settings?: SubagentModelSettings,
+  sliderModels?: readonly string[],
 ): SubagentModelCandidate[] {
-  return subagentModelCandidatesFromProviders(providers, preferredSubagentModelKeys(settings));
+  return subagentModelCandidatesFromProviders(
+    providers,
+    preferredSubagentModelKeys(settings, sliderModels),
+  );
 }
 
 export interface SubagentChildModel<Runtime> {

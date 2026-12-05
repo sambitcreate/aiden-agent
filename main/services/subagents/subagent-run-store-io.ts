@@ -97,6 +97,7 @@ class NativeSubagentRunStoreStorage implements SubagentRunStoreStorage {
   }> = [];
   private stderr = "";
   private failure: Error | undefined;
+  private closed = false;
   private operationTail: Promise<void> = Promise.resolve();
 
   constructor(
@@ -161,6 +162,7 @@ class NativeSubagentRunStoreStorage implements SubagentRunStoreStorage {
           stdio: ["pipe", "pipe", "pipe"],
         });
         this.child = child;
+        child.stdin.on("error", () => this.fail(new SubagentRunStoreStorageError("io_failed")));
         child.stdout.on("data", (chunk: Buffer) => this.acceptOutput(chunk));
         child.stderr.on("data", (chunk: Buffer) => {
           if (this.stderr.length < 16 * 1024) this.stderr += chunk.toString("utf8");
@@ -204,14 +206,25 @@ class NativeSubagentRunStoreStorage implements SubagentRunStoreStorage {
     }
   }
 
-  private async request(command: string): Promise<string> {
+  private async request(command: string, allowWhileClosing = false): Promise<string> {
     let response = "";
     const result = this.operationTail.then(
       async () => {
+        if (this.closed && !allowWhileClosing) {
+          throw new SubagentRunStoreStorageError("io_failed");
+        }
         await this.start();
         const child = this.child;
-        if (!child || this.failure)
+        if (
+          !child ||
+          this.failure ||
+          child.exitCode !== null ||
+          child.signalCode !== null ||
+          child.stdin.destroyed ||
+          child.stdin.writableEnded
+        ) {
           throw this.failure ?? new SubagentRunStoreStorageError("io_failed");
+        }
         this.setReferenced(true);
         try {
           await this.withTimeout(
@@ -321,11 +334,22 @@ class NativeSubagentRunStoreStorage implements SubagentRunStoreStorage {
   }
 
   async close(): Promise<void> {
-    if (!this.startPromise || this.failure) return;
+    if (this.closed) return;
+    this.closed = true;
+    if (!this.startPromise || this.failure) {
+      if (this.child && !this.child.stdin.destroyed && !this.child.stdin.writableEnded) {
+        this.child.stdin.end();
+      }
+      return;
+    }
     try {
-      await this.request("close");
+      await this.request("close", true);
+    } catch {
+      // Child already exited or its pipe closed while shutting down.
     } finally {
-      this.child?.stdin.end();
+      if (this.child && !this.child.stdin.destroyed && !this.child.stdin.writableEnded) {
+        this.child.stdin.end();
+      }
     }
   }
 }

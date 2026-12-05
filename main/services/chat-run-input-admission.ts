@@ -142,6 +142,14 @@ export interface ChatRunInputAdmissionRequest {
    * (`leadChatInput`).
    */
   fromLeadChat?: true;
+  /**
+   * Only this run may answer the input (a workflow resume notice, which needs
+   * this run's grant to call `resume_workflow`). It is never registered as
+   * the chat's owed next turn, an ordinary turn that could not act on it: if
+   * the run ends while it is saved, it is only saved (committed, not
+   * admitted), and the caller decides who answers it.
+   */
+  onlyThisRun?: true;
 }
 
 function rejectionReason(
@@ -222,8 +230,9 @@ export function createChatRunInputAdmission(deps: ChatRunInputAdmissionDeps) {
     // (the same as a refused prompt that starts a run). It is held out of
     // every projection in this process, and saved already marked.
     if (hookBlocked) holdHookBlockedPrompt(messageId, hookBlocked);
-    // Refused input is never answered, so it never needs an owed turn.
-    const owedHold = hookBlocked ? undefined : generation.owedTurn?.hold();
+    // Refused input is never answered, so it never needs an owed turn; input
+    // only this run may answer never goes to one.
+    const owedHold = hookBlocked || input.onlyThisRun ? undefined : generation.owedTurn?.hold();
     try {
       return await commitAndQueue(input, generation, messageId, screening, stopped, owedHold);
     } finally {

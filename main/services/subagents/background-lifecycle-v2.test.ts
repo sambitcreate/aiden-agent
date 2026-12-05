@@ -152,14 +152,15 @@ test("acceptance is acknowledged only after durable queued evidence", async () =
   assert.equal(store.records.get("run-background")?.events[0]?.kind, "accepted");
 });
 
-test("Phase 7A denies fork, outbound, mutation, shell, write, and delegation authority", async () => {
+test("Slice A2a denies fork, depth>1, parentRunId, and delegation on background while admitting depth-1 fresh write/shell/web/mcp", async () => {
   for (const bad of [
     authority({ context: "fork" }),
     authority({
-      capabilities: { ...authority().capabilities, workspaceWrite: true },
+      depth: 2,
+      parentRunId: "parent-run",
+      treeRootId: "parent-run",
+      budgets: { ...authority().budgets, maxDepth: 2 },
     }),
-    authority({ capabilities: { ...authority().capabilities, shell: true } }),
-    authority({ capabilities: { ...authority().capabilities, web: true } }),
     authority({
       capabilities: { ...authority().capabilities, delegation: true },
     }),
@@ -170,8 +171,34 @@ test("Phase 7A denies fork, outbound, mutation, shell, write, and delegation aut
         snapshot: snapshot(bad),
         task: "No",
       }),
-      /fresh, depth-1, and read-only/u,
+      /fresh, depth-1, and non-delegating/u,
     );
+  }
+  for (const allowed of [
+    authority({
+      capabilities: { ...authority().capabilities, workspaceWrite: true },
+    }),
+    authority({ capabilities: { ...authority().capabilities, shell: true } }),
+    authority({ capabilities: { ...authority().capabilities, web: true } }),
+    authority({
+      capabilities: {
+        ...authority().capabilities,
+        mcp: [
+          {
+            serverId: "srv",
+            connectionFingerprint: "e".repeat(64),
+            tools: [{ toolName: "read", schemaHash: "f".repeat(64), effect: "read" }],
+          },
+        ],
+      },
+    }),
+  ]) {
+    const accepted = await new BackgroundSubagentLifecycleV2(new MemoryStore()).accept({
+      authority: allowed,
+      snapshot: snapshot(allowed),
+      task: "Depth-1 background",
+    });
+    assert.equal(accepted.accepted, true);
   }
 });
 

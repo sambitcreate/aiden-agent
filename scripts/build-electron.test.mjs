@@ -8,7 +8,7 @@ import test from "node:test";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { parse as parseAcorn } from "acorn";
 import { build } from "esbuild";
-import { cleanMainBuildOutput, electronBuildOptions } from "./build-electron.mjs";
+import { assertNoEmptyMainChunks, cleanMainBuildOutput, electronBuildOptions } from "./build-electron.mjs";
 
 const ENTRY_FIXTURE = `export class SessionLedger {
   record(entry: string) {
@@ -246,6 +246,56 @@ test("cleanMainBuildOutput removes stale chunks and maps before rebuilding", asy
   assert.deepEqual(await readdir(outdir), ["keep.txt"]);
 });
 
+test("a shared pure re-export module fails the main build instead of shipping an empty chunk the package verifier rejects", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-empty-chunk-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const main = findMainBundleOptions(electronBuildOptions({ production: true }));
+  const buildGraph = async (name, lazyImportSource) => {
+    const root = path.join(directory, name);
+    await mkdir(root, { recursive: true });
+    await Promise.all([
+      writeFile(path.join(root, "source.ts"), "export function clean(value: string) { return value.trim(); }\n"),
+      writeFile(path.join(root, "reexport.ts"), 'export { clean } from "./source.ts";\n'),
+      writeFile(
+        path.join(root, "a.ts"),
+        `import { clean } from "./${lazyImportSource}";\nexport const a = () => clean(" a ");\n`,
+      ),
+      writeFile(path.join(root, "b.ts"), 'import { clean } from "./source.ts";\nexport const b = () => clean(" b ");\n'),
+      writeFile(
+        path.join(root, "entry.ts"),
+        [
+          `import { clean } from "./${lazyImportSource}";`,
+          'export const loadA = () => import("./a.ts");',
+          'export const loadB = () => import("./b.ts");',
+          'export const c = clean(" c ");',
+          "",
+        ].join("\n"),
+      ),
+    ]);
+    const outdir = path.join(root, "out");
+    await build({ ...main, entryPoints: [path.join(root, "entry.ts")], outdir, logLevel: "silent" });
+    return outdir;
+  };
+
+  const viaReexport = await buildGraph("reexport", "reexport.ts");
+  assert.throws(() => assertNoEmptyMainChunks(viaReexport), /empty chunk\(s\): chunk-[A-Za-z0-9_-]+\.js/u);
+
+  const direct = await buildGraph("direct", "source.ts");
+  assert.doesNotThrow(() => assertNoEmptyMainChunks(direct));
+  const loaded = await import(pathToFileURL(path.join(direct, "index.js")).href);
+  assert.equal(loaded.c, "c");
+  assert.equal((await loaded.loadA()).a(), "a");
+});
+
+test("the real main-process build emits no empty chunks", { timeout: 300_000 }, async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-real-main-chunks-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const main = findMainBundleOptions(electronBuildOptions({ production: true }));
+  const outdir = path.join(directory, "main");
+  await build({ ...main, outdir, logLevel: "silent" });
+  assert.doesNotThrow(() => assertNoEmptyMainChunks(outdir));
+});
+
 test("worker and preload bundles remain standalone outfiles while main startup graph defers heavy SDKs and OpenAPI schema", async (t) => {
   const options = electronBuildOptions({ production: true });
   const standaloneOutfiles = options
@@ -260,6 +310,7 @@ test("worker and preload bundles remain standalone outfiles while main startup g
     { outfile: "build/main/design-board-runner.mjs", splitting: false },
     { outfile: "build/main/subagent-inference-worker.js", splitting: false },
     { outfile: "build/main/subagent-inference-worker-runtime.js", splitting: false },
+    { outfile: "build/main/workflow-script-host.cjs", splitting: false },
     { outfile: "build/main/local-speech-worker.js", splitting: false },
     { outfile: "build/preload/preload.cjs", splitting: false },
     { outfile: "build/preload/preload-pill.cjs", splitting: false },

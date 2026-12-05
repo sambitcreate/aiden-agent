@@ -24,6 +24,7 @@ import {
   type WorkspaceOperationRegistry,
 } from "../workspace-operation-registry.js";
 import {
+  SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS,
   SubagentApprovalLedgerV2,
   SubagentRunGrantV2,
   type PrepareSubagentApprovalV2Input,
@@ -102,6 +103,8 @@ export interface SubagentShellBrokerV2Input {
   binary?: string;
   runSignal?: AbortSignal;
   implementerRunGrant?: boolean;
+  /** Optional upfront in-memory per-lane grant (bound to this exact authority). */
+  preGrantedRunGrant?: SubagentRunGrantV2;
   registry?: WorkspaceOperationRegistry;
   now?: () => number;
   randomUUID?: () => string;
@@ -284,8 +287,13 @@ export function createSubagentShellTool(implementer = false): {
 export function createSubagentShellBrokerV2(
   input: SubagentShellBrokerV2Input,
 ): SubagentShellGateV2 {
+  const validExecution =
+    input.authority.execution === "foreground" ||
+    (input.authority.execution === "background" &&
+      input.authority.depth === 1 &&
+      input.authority.parentRunId === undefined);
   if (
-    input.authority.execution !== "foreground" ||
+    !validExecution ||
     input.authority.capabilities.shell !== true ||
     input.workspace.permission === "none" ||
     input.workspace.folderPath !== input.workspaceRoot ||
@@ -294,14 +302,13 @@ export function createSubagentShellBrokerV2(
     throw new Error("Subagent shell authority is unavailable.");
   }
   const now = input.now ?? Date.now;
-  const grantPermission =
-    input.workspace.permission === "full" &&
-    (input.parentPermission ?? input.workspace.permission) === "full"
-      ? "full"
-      : "ask";
-  const runGrant = input.implementerRunGrant
-    ? new SubagentRunGrantV2(input.authority, grantPermission, input.runSignal, now)
-    : undefined;
+  const grantPermission = input.workspace.permission === "full" &&
+    (input.parentPermission ?? input.workspace.permission) === "full" ? "full" : "ask";
+  const runGrant = input.preGrantedRunGrant
+    ? input.preGrantedRunGrant
+    : input.implementerRunGrant
+      ? new SubagentRunGrantV2(input.authority, grantPermission, input.runSignal, now)
+      : undefined;
   const allocate = input.randomUUID ?? randomUUID;
   const registry = input.registry ?? workspaceOperationRegistry;
   const runShell = input.runShell ?? runSubagentShellProductionInert;
@@ -312,12 +319,7 @@ export function createSubagentShellBrokerV2(
   // these settle: an abort asks a helper to stop, and is no proof that it did.
   const settling = new Set<Promise<void>>();
   const tracked = <T>(work: Promise<T>): Promise<T> => {
-    const settled = work
-      .then(
-        () => undefined,
-        () => undefined,
-      )
-      .finally(() => settling.delete(settled));
+    const settled = work.then(() => undefined, () => undefined).finally(() => settling.delete(settled));
     settling.add(settled);
     return work;
   };
@@ -376,7 +378,11 @@ export function createSubagentShellBrokerV2(
         const authority = liveAuthority();
         const workspace = await liveWorkspace();
         const root = await pinSubagentShellWorkspaceRoot(input.workspaceRoot);
-        const expiresAt = Math.min(authority.expiresAt, now() + SUBAGENT_SHELL_APPROVAL_WINDOW_MS);
+        const approvalWindowMs =
+          authority.execution === "background"
+            ? SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS
+            : SUBAGENT_SHELL_APPROVAL_WINDOW_MS;
+        const expiresAt = Math.min(authority.expiresAt, now() + approvalWindowMs);
         const argumentDigest = fieldsDigest("aiden-subagent-shell-argument-v2", command);
         const rootDigest = fieldsDigest(
           "aiden-subagent-shell-root-v2",
@@ -466,40 +472,21 @@ export function createSubagentShellBrokerV2(
           arbitraryNetworkAvailable: true,
           detachedProcessesMaySurvive: true,
         };
-        const requestExact = () =>
-          input.requestApproval(
-            {
-              streamId: authority.generationId,
-              toolCallId: context.toolCall.id,
-              toolName: SUBAGENT_RUN_COMMAND_TOOL_NAME,
-              summary: `Run a full-host command for ${input.childLabel}`,
-              details,
-            },
-            signal,
-            authority.ownerDocumentId,
-          );
+        const requestExact = () => input.requestApproval({
+          streamId: authority.generationId,
+          toolCallId: context.toolCall.id,
+          toolName: SUBAGENT_RUN_COMMAND_TOOL_NAME,
+          summary: `Run a full-host command for ${input.childLabel}`,
+          details,
+        }, signal, authority.ownerDocumentId);
         const requestRunGrant = () => {
           const grantDetails: SubagentRunGrantApprovalDetails = {
             kind: "subagent-run-grant",
             lane: "shell",
             runId: authority.runId,
-            childLabel: approvalDisplayLabel(
-              input.childLabel,
-              SUBAGENT_WORKSPACE_WRITE_CHILD_LABEL_LIMIT,
-              "Subagent",
-            ),
-            workspaceLabel: approvalDisplayLabel(
-              workspace.name,
-              SUBAGENT_WORKSPACE_WRITE_WORKSPACE_LABEL_LIMIT,
-              "Workspace",
-            ),
-            worktreeLabel: worktree
-              ? approvalDisplayLabel(
-                  worktree.branch,
-                  SUBAGENT_WORKSPACE_WRITE_WORKTREE_LABEL_LIMIT,
-                  "Managed worktree",
-                )
-              : null,
+            childLabel: approvalDisplayLabel(input.childLabel, SUBAGENT_WORKSPACE_WRITE_CHILD_LABEL_LIMIT, "Subagent"),
+            workspaceLabel: approvalDisplayLabel(workspace.name, SUBAGENT_WORKSPACE_WRITE_WORKSPACE_LABEL_LIMIT, "Workspace"),
+            worktreeLabel: worktree ? approvalDisplayLabel(worktree.branch, SUBAGENT_WORKSPACE_WRITE_WORKTREE_LABEL_LIMIT, "Managed worktree") : null,
             isManagedWorktree: Boolean(worktree),
             workspaceRevisionPrefix: authority.workspaceRevision.slice(0, 12),
             fullHostAccess: true,
@@ -508,17 +495,13 @@ export function createSubagentShellBrokerV2(
           if (!isSubagentRunGrantApprovalDetails(grantDetails)) {
             throw new Error("Invalid subagent shell run-grant display.");
           }
-          return input.requestApproval(
-            {
-              streamId: authority.generationId,
-              toolCallId: context.toolCall.id,
-              toolName: SUBAGENT_RUN_COMMAND_TOOL_NAME,
-              summary: `Allow shell for this subagent run: ${input.childLabel}`,
-              details: grantDetails,
-            },
-            signal,
-            authority.ownerDocumentId,
-          );
+          return input.requestApproval({
+            streamId: authority.generationId,
+            toolCallId: context.toolCall.id,
+            toolName: SUBAGENT_RUN_COMMAND_TOOL_NAME,
+            summary: `Allow shell for this subagent run: ${input.childLabel}`,
+            details: grantDetails,
+          }, signal, authority.ownerDocumentId);
         };
         const allowed = runGrant
           ? await runGrant.ensure(authority, grantPermission, requestRunGrant)
@@ -562,13 +545,9 @@ export function createSubagentShellBrokerV2(
       }
       const controller = new AbortController();
       const signal = AbortSignal.any(
-        [
-          stop.signal,
-          controller.signal,
-          effect.signal,
-          input.runSignal,
-          prepared.admission.signal,
-        ].filter((candidate): candidate is AbortSignal => candidate !== undefined),
+        [stop.signal, controller.signal, effect.signal, input.runSignal, prepared.admission.signal].filter(
+          (candidate): candidate is AbortSignal => candidate !== undefined,
+        ),
       );
       let dispatchStarted = false;
       let terminal = false;

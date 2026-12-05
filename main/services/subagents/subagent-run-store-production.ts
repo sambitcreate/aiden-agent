@@ -4,7 +4,10 @@ import {
   createSubagentRunStoreDispatcher,
   type SubagentRunStoreSelection,
 } from "./subagent-run-store-dispatcher.js";
-import { createSubagentRunStoreV2, type SubagentRunStoreV2 } from "./subagent-run-store-v2-core.js";
+import {
+  createSubagentRunStoreV2,
+  type SubagentRunStoreV2,
+} from "./subagent-run-store-v2-core.js";
 import {
   migrateSubagentRunStoreV2,
   readSubagentRunStoreV1CheckpointV2,
@@ -26,6 +29,8 @@ export interface ProductionSubagentRunStoreOptions {
   now?: () => number;
   /** Removes a deleted chat's saved helper conversations. */
   deleteChatTranscripts?: (chatId: string) => Promise<void>;
+  /** Removes a deleted chat's pruned-fork overflow sidecars. */
+  deleteChatForkOverflows?: (chatId: string) => Promise<void>;
 }
 
 export function productionSubagentRunStoreSelection(
@@ -39,10 +44,15 @@ export function productionSubagentRunStoreSelection(
  * reads share the exact same directories used by startup, projector writes,
  * history reads, deletion recovery, and shutdown flushing.
  */
-export function createProductionSubagentRunStore(options: ProductionSubagentRunStoreOptions) {
+export function createProductionSubagentRunStore(
+  options: ProductionSubagentRunStoreOptions,
+) {
   const selection = productionSubagentRunStoreSelection(options.environment);
-  const storageFactory = options.storageFactory ?? createNativeSubagentRunStoreStorage;
-  let directoriesPromise: Promise<{ userData: string; v1: string; v2: string }> | undefined;
+  const storageFactory =
+    options.storageFactory ?? createNativeSubagentRunStoreStorage;
+  let directoriesPromise:
+    | Promise<{ userData: string; v1: string; v2: string }>
+    | undefined;
 
   async function directories() {
     directoriesPromise ??= options.resolveUserDataDirectory().then((userData) => {
@@ -62,10 +72,13 @@ export function createProductionSubagentRunStore(options: ProductionSubagentRunS
     storageFactory,
     now: options.now,
   });
-  const v2: SubagentRunStoreV2 = createSubagentRunStoreV2(async () => (await directories()).v2, {
-    storageFactory,
-    now: options.now,
-  });
+  const v2: SubagentRunStoreV2 = createSubagentRunStoreV2(
+    async () => (await directories()).v2,
+    {
+      storageFactory,
+      now: options.now,
+    },
+  );
 
   async function withRawStores<T>(
     operation: (
@@ -91,9 +104,8 @@ export function createProductionSubagentRunStore(options: ProductionSubagentRunS
     projection: "native",
     v1,
     v2,
-    ...(options.deleteChatTranscripts
-      ? { deleteChatTranscripts: options.deleteChatTranscripts }
-      : {}),
+    ...(options.deleteChatTranscripts ? { deleteChatTranscripts: options.deleteChatTranscripts } : {}),
+    ...(options.deleteChatForkOverflows ? { deleteChatForkOverflows: options.deleteChatForkOverflows } : {}),
     ...(selection === "v2"
       ? {
           prepareV2: () =>
@@ -102,7 +114,8 @@ export function createProductionSubagentRunStore(options: ProductionSubagentRunS
             ).then(() => undefined),
           checkpointV1Mutation: () =>
             withRawStores(async (v1Storage) => {
-              const checkpoint = await readSubagentRunStoreV1CheckpointV2(v1Storage);
+              const checkpoint =
+                await readSubagentRunStoreV1CheckpointV2(v1Storage);
               await v2.updateV1Checkpoint(checkpoint);
             }),
         }
@@ -112,4 +125,6 @@ export function createProductionSubagentRunStore(options: ProductionSubagentRunS
   return dispatcher;
 }
 
-export type ProductionSubagentRunStore = ReturnType<typeof createProductionSubagentRunStore>;
+export type ProductionSubagentRunStore = ReturnType<
+  typeof createProductionSubagentRunStore
+>;

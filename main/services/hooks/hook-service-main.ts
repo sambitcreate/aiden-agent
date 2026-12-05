@@ -2,7 +2,7 @@ import * as path from "node:path";
 import { app } from "electron";
 import { createHookService, type HookService } from "./hook-service.js";
 import { setHookDispatcher } from "./index.js";
-import { setProtectedAgentConfigRoots } from "../protected-agent-config-paths.js";
+import { addProtectedAgentConfigRoots } from "../protected-agent-config-paths.js";
 import { hostPlatformCapabilities } from "../host-platform-capabilities.js";
 
 let service: HookService | undefined;
@@ -26,7 +26,7 @@ export async function initializeHookService(
   if (!supported) return undefined;
   const root = path.join(app.getPath("userData"), "hooks");
   // Agent file tools never write the hook store, whatever the workspace.
-  setProtectedAgentConfigRoots([root]);
+  addProtectedAgentConfigRoots([root]);
   const created = createHookService({
     root: () => root,
     homeDir: () => app.getPath("home"),

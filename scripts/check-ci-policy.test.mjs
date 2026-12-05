@@ -781,7 +781,7 @@ test("Linux pull-request builds and E2E never grant privileges to checkout conte
   // Dumpable namespace-sandboxed renderers must not stall on apport core dumps.
   const commands = e2e.replace(/^\s*#.*$/gmu, "");
   const e2eRun = commands.indexOf(
-    "xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/3",
+    "xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4",
   );
   assert.ok(e2eRun >= 0);
   assert.ok(commands.indexOf("sudo sysctl -w kernel.core_pattern=core") >= 0);
@@ -2688,7 +2688,7 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
   assert.equal(gate.if, "${{ always() }}");
   assert.deepEqual(gate.strategy.matrix.arch, ["x64", "arm64"]);
   assert.deepEqual(gate.needs, ["changes", "linux-build", "linux", "linux-e2e"]);
-  assert.deepEqual(jobs["linux-e2e"].strategy.matrix.shard, [1, 2, 3]);
+  assert.deepEqual(jobs["linux-e2e"].strategy.matrix.shard, [1, 2, 3, 4]);
   assert.equal(jobs["linux-e2e"].strategy["fail-fast"], false);
   assert.notEqual(jobs.linux.name, gate.name);
   const step = gate.steps[0];
@@ -3334,7 +3334,7 @@ test("CI scripts executed before npm ci run cleanly in an isolated checkout with
 
     for (const command of [
       ...changeNodeScripts.map((scriptPath) => [scriptPath]),
-      ["scripts/ci-e2e-shards.mjs", "1/3", "--list"],
+      ["scripts/ci-e2e-shards.mjs", "1/4", "--list"],
     ]) {
       const result = spawnSync(process.execPath, command, {
         cwd: worktreeDir,

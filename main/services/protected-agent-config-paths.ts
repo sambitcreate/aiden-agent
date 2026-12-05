@@ -27,9 +27,10 @@ import { aidenConfigDir } from "./aiden-config-dir.js";
  * absolute path (so a workspace opened inside `~/.claude` is covered too).
  */
 const PROTECTED_CONFIG_CHILDREN: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  // Aiden hooks (docs/hooks.md) and the scripts they run, plus the scripts
-  // scheduled watches run unattended (docs/scheduled-task-triggers.md).
-  [".aiden", new Set(["hooks.json", "hooks", "scripts"])],
+  // Aiden hooks (docs/hooks.md) and the scripts they run, the scripts scheduled
+  // watches run unattended (docs/scheduled-task-triggers.md), custom Markdown
+  // agents, trusted WATCHDOG.md guidance, and project workflow scripts.
+  [".aiden", new Set(["hooks.json", "hooks", "scripts", "agents", "watchdog.md", "workflows"])],
   // Claude Code hooks, permissions and plugin hooks. `.claude/skills`,
   // `.claude/agents`, `.claude/commands` and CLAUDE.md stay writable.
   [".claude", new Set(["settings.json", "settings.local.json", "hooks", "plugins"])],
@@ -45,10 +46,10 @@ const PROTECTED_CONFIG_CHILDREN: ReadonlyMap<string, ReadonlySet<string>> = new 
 const PROTECTED_SEGMENTS: ReadonlySet<string> = new Set([".git"]);
 
 export const PROTECTED_AGENT_CONFIG_WRITE_MESSAGE =
-  "File tools cannot change hook or agent settings files (.aiden/hooks.json, .aiden/hooks/, " +
+  "File tools cannot change hook or agent settings files (.aiden/hooks.json, .aiden/hooks/, .aiden/agents/, .aiden/WATCHDOG.md, .aiden/workflows/, " +
   ".claude/settings.json, .claude/settings.local.json, .claude/hooks/, .claude/plugins/, " +
-  ".codex/config.toml, .codex/hooks.json, .codex/hooks/, .aiden/scripts/, anything in or named .git, or Aiden's own hooks or scripts folder) because they run commands on this computer. " +
-  "Ask the person to change it in Settings → Hooks or to edit the file by hand.";
+  ".codex/config.toml, .codex/hooks.json, .codex/hooks/, .aiden/scripts/, anything in or named .git, or Aiden's own hooks/scripts/agent/watchdog/workflow trust stores) because they run commands on this computer or control agent trust. " +
+  "Ask the person to change it in Settings → Hooks or Settings → Subagents, or to edit the file by hand.";
 
 /**
  * Fold a path segment the way a case- and normalization-insensitive volume
@@ -83,8 +84,7 @@ function foldedSegments(candidate: string): string[] {
  */
 let protectedRoots: string[][] = [];
 
-/** The host registers its hook store here once it knows where it lives. */
-export function setProtectedAgentConfigRoots(roots: readonly string[]): void {
+function collectRootForms(roots: readonly string[]): Map<string, string[]> {
   const forms = new Map<string, string[]>();
   for (const root of roots) {
     if (typeof root !== "string" || !path.isAbsolute(root)) continue;
@@ -101,6 +101,23 @@ export function setProtectedAgentConfigRoots(roots: readonly string[]): void {
       const segments = foldedSegments(variant);
       if (segments.length > 0) forms.set(segments.join("/"), segments);
     }
+  }
+  return forms;
+}
+
+/** Replace the registered protected absolute roots (primarily for tests). */
+export function setProtectedAgentConfigRoots(roots: readonly string[]): void {
+  protectedRoots = [...collectRootForms(roots).values()];
+}
+
+/** Additively register protected absolute roots (hooks store, agent trust store, `~/.aiden/agents`) without clobbering existing roots. */
+export function addProtectedAgentConfigRoots(roots: readonly string[]): void {
+  const forms = new Map<string, string[]>();
+  for (const existing of protectedRoots) {
+    forms.set(existing.join("/"), existing);
+  }
+  for (const [key, segments] of collectRootForms(roots)) {
+    forms.set(key, segments);
   }
   protectedRoots = [...forms.values()];
 }

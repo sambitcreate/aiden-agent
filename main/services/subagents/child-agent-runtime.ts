@@ -1,12 +1,6 @@
-import {
-  configuredCompactionReserveTokens,
-  resolveCompactionModelBudget,
-} from "../../../renderer/shared/compaction.js";
+import { configuredCompactionReserveTokens, resolveCompactionModelBudget } from "../../../renderer/shared/compaction.js";
 import { createVccRecallTool } from "../pi-vcc/recall.js";
-import type {
-  CompactionEngine,
-  CompactionModelOverrides,
-} from "../../../renderer/shared/compaction.js";
+import type { CompactionEngine, CompactionModelOverrides } from "../../../renderer/shared/compaction.js";
 import { randomUUID } from "node:crypto";
 import { convertToLlm } from "../pi-legacy-harness.js";
 import type {
@@ -17,17 +11,16 @@ import type {
   BeforeToolCallResult,
   ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import {
+  getCurrentSystemPrompt,
+  type AssistantMessage,
+} from "@earendil-works/pi-ai";
 import { writeDevLog } from "../dev-log.js";
 import { buildAgentRuntimeOptions } from "../generation-runtime.js";
 import { isAcpHarnessProvider } from "../../../renderer/shared/acp-harness.js";
 import type { UsageLimitOwner } from "../usage-limit-core.js";
 import { withUsageLimitWait, type UsageLimitStreamOptions } from "../usage-limit-stream.js";
-import {
-  createSpendingMeter,
-  spendCounts,
-  type SpendingMeterOptions,
-} from "../spending-service.js";
+import { createSpendingMeter, spendCounts, type SpendingMeterOptions } from "../spending-service.js";
 import {
   assertGenerationContextCapacity,
   createGenerationContextTransform,
@@ -35,14 +28,21 @@ import {
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import type { SubagentRuntimeTransform } from "./subagent-runtime-authority.js";
 import { isLocalProviderDeployment } from "../../../renderer/shared/provider-deployment.js";
-import { SubagentConcurrencyGate, type SubagentDeployment } from "./concurrency-gate.js";
+import {
+  SubagentConcurrencyGate,
+  type SubagentConcurrencyLane,
+  type SubagentDeployment,
+} from "./concurrency-gate.js";
+import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
 import type { SubagentHealthMetricsSink } from "./subagent-health-metrics-core.js";
 import { createPiCompactionModels } from "../pi-compaction-core.js";
 import {
   createSideCallPrefixLedger,
   withSideCallPrefixLedger,
+  type SideCallPrefix,
   type SideCallPrefixLedger,
 } from "../side-call-prefix.js";
+import { cachedForkStreamOptions } from "./forked-context-cached.js";
 import {
   PiAgentRuntimeHarness,
   type PiRuntimeSessionBinding,
@@ -57,6 +57,7 @@ import { createInMemoryPiSession } from "../pi-session-repository-port.js";
 
 const DEFAULT_SHUTDOWN_GRACE_MS = 5_000;
 export const MAX_REGISTERED_SUBAGENT_CHILDREN = 32;
+const MAX_SUBAGENT_CHILD_STEER_CHARS = 8_000;
 
 export interface SubagentRuntimeAuthority {
   readonly generationId: string;
@@ -68,6 +69,7 @@ export interface SubagentChildSpec {
   compactionEngine?: CompactionEngine;
   compactionModelOverrides?: CompactionModelOverrides;
   authority: SubagentRuntimeAuthority;
+  execution?: SubagentConcurrencyLane;
   runId?: string;
   groupId: string;
   childId?: string;
@@ -79,6 +81,14 @@ export interface SubagentChildSpec {
   tools: AgentTool[];
   /** Already-sanitized, child-owned fork transcript. */
   initialMessages?: AgentMessage[];
+  /**
+   * Warm parent prefix for cache-preserving `"full"` fork (Slice C4).
+   * When present, every provider request replays the parent's prefix-shaping
+   * options with forced `cacheRetention: "short"` and `disableContinuation: true`,
+   * and child tool declarations stay byte-identical to `spec.tools` (no extra
+   * `vcc_recall` tool appended).
+   */
+  cachedForkPrefix?: SideCallPrefix;
   beforeToolCall?: (
     context: BeforeToolCallContext,
     signal?: AbortSignal,
@@ -94,6 +104,10 @@ export interface SubagentRuntimeChild {
   sessionId: string;
   agent: Pick<PiAgentRuntimeHarness, "state" | "signal" | "subscribe">;
   prompt(input: string): Promise<PiRuntimeTerminalOutcome>;
+  /** Deliver sanitized steering guidance to a live child between tool calls/turns. */
+  steer?(instruction: string): void;
+  /** Queue a sanitized follow-up prompt on a live child after its current turn. */
+  followUp?(instruction: string): void;
   /** Temporarily yield the real provider inference slot while a nested batch runs. */
   withoutInferenceLease?<T>(operation: () => Promise<T>): Promise<T>;
   /** Quarantine this deployment after cancellation grace expires. */
@@ -102,12 +116,14 @@ export interface SubagentRuntimeChild {
 }
 
 interface RegisteredSubagentChild {
+  runId?: string;
   agent: PiAgentRuntimeHarness;
   cancellation: AbortController;
   completion: Promise<PiRuntimeTerminalOutcome> | null;
   closed: boolean;
   providerResponseReceived: boolean;
   authority: SubagentRuntimeAuthority;
+  execution: SubagentConcurrencyLane;
   deployment: SubagentDeployment;
   releaseInference?: () => void;
   yieldingInference: boolean;
@@ -127,11 +143,7 @@ export interface SubagentRuntimeRegistryOptions {
   /** Separate crash-safe tool-effect journal; omitted by isolated unit registries. */
   effectStore?: PiRuntimeEffectStore;
   /** Waits out provider usage limits for the parent chat; omitted by unit registries. */
-  usageLimits?: (
-    owner: UsageLimitOwner,
-    providerLabel: string,
-    extra: { observeFetch: boolean },
-  ) => UsageLimitStreamOptions;
+  usageLimits?: (owner: UsageLimitOwner, providerLabel: string, extra: { observeFetch: boolean }) => UsageLimitStreamOptions;
   /** Counts the child's spending toward the parent chat's limit; omitted by unit registries. */
   spending?: SpendingMeterOptions["spending"];
 }
@@ -219,6 +231,11 @@ export class SubagentRuntimeRegistry {
     this.reportRuntimeFault = reporter;
   }
 
+  /** Shared Electron inference isolation owner (shuts down cleanly on app quit). */
+  getInferenceIsolation(): SubagentInferenceIsolation | undefined {
+    return this.inferenceIsolation;
+  }
+
   /**
    * The child's provider transport. Its requests wait out usage limits as the
    * parent chat's would; an isolated request process cannot take a recording
@@ -231,49 +248,43 @@ export class SubagentRuntimeRegistry {
     prefixes: SideCallPrefixLedger,
   ) {
     const options = buildAgentRuntimeOptions(sessionId, childRuntime);
-    if (!options.streamFn || isAcpHarnessProvider(spec.runtime.provider.id))
-      return { agentOptions: options, keepsPrefix: false };
+    if (!options.streamFn || isAcpHarnessProvider(spec.runtime.provider.id)) return { agentOptions: options, keepsPrefix: false };
     const owner = { kind: "chat", id: spec.authority.chatId } as const;
     // A task-owned transform records this request under its frozen Bot/root
     // scopes; the ordinary foreground-chat meter would count it a second time.
     const spending = spec.transformRuntime ? undefined : this.spending;
-    const spendingMeter = spending
-      ? createSpendingMeter({
-          spending,
-          owner,
-          refuse: true,
-          counts: () =>
-            spendCounts({
-              local: isLocalProviderDeployment(spec.runtime.provider),
-              provider: spec.runtime.provider,
-              models: spec.runtime.models,
-            }),
-        })
-      : undefined;
-    const beforeSendRefusal =
-      spending && spendingMeter
-        ? async () => {
-            await spendingMeter.settled();
-            return spending.refusal(owner);
-          }
-        : undefined;
+    const spendingMeter = spending ? createSpendingMeter({
+      spending,
+      owner,
+      refuse: true,
+      counts: () => spendCounts({
+        local: isLocalProviderDeployment(spec.runtime.provider),
+        provider: spec.runtime.provider,
+        models: spec.runtime.models,
+      }),
+    }) : undefined;
+    const beforeSendRefusal = spending && spendingMeter ? async () => {
+      await spendingMeter.settled();
+      return spending.refusal(owner);
+    } : undefined;
     let streamFn = options.streamFn;
+    if (spec.cachedForkPrefix) {
+      const forkPrefix = spec.cachedForkPrefix;
+      const baseStream = streamFn;
+      streamFn = (model, context, requestOptions) =>
+        baseStream(model, context, cachedForkStreamOptions(forkPrefix, requestOptions));
+    }
     if (this.usageLimits) {
       const limits = this.usageLimits(owner, spec.runtime.provider.label, {
         observeFetch: childRuntime === spec.runtime,
       });
-      streamFn = withUsageLimitWait(
-        streamFn,
-        beforeSendRefusal
-          ? {
-              ...limits,
-              beforeSendRefusal: async () => {
-                // The cap or shared chat spending can change while this request waits.
-                return (await limits.beforeSendRefusal?.()) ?? beforeSendRefusal();
-              },
-            }
-          : limits,
-      );
+      streamFn = withUsageLimitWait(streamFn, beforeSendRefusal ? {
+        ...limits,
+        beforeSendRefusal: async () => {
+          // The cap or shared chat spending can change while this request waits.
+          return (await limits.beforeSendRefusal?.()) ?? beforeSendRefusal();
+        },
+      } : limits);
     }
     if (spendingMeter) {
       // A helper's spending is its chat's, including requests after a provider wait.
@@ -282,14 +293,8 @@ export class SubagentRuntimeRegistry {
     // The child's compactions continue its own last request, as a chat's do.
     // A Bot helper keeps none, as a Bot chat keeps none.
     const keepsPrefix = !spec.transformRuntime;
-    if (keepsPrefix)
-      streamFn = withSideCallPrefixLedger(streamFn, { ledger: prefixes, chatKey: sessionId });
-    return {
-      agentOptions: { ...options, streamFn },
-      spendingMeter,
-      beforeSendRefusal,
-      keepsPrefix,
-    };
+    if (keepsPrefix) streamFn = withSideCallPrefixLedger(streamFn, { ledger: prefixes, chatKey: sessionId });
+    return { agentOptions: { ...options, streamFn }, spendingMeter, beforeSendRefusal, keepsPrefix };
   }
 
   get activeCount(): number {
@@ -308,6 +313,10 @@ export class SubagentRuntimeRegistry {
     if (!spec.authority.generationId || !spec.authority.chatId || !spec.authority.workspaceId) {
       throw new Error("Subagent runtime authority is incomplete.");
     }
+    const execution: SubagentConcurrencyLane = spec.execution ?? "foreground";
+    if (execution !== "foreground" && execution !== "background") {
+      throw new Error("Invalid subagent execution lane.");
+    }
     const deployment: SubagentDeployment = isLocalProviderDeployment(spec.runtime.provider)
       ? "local"
       : "hosted";
@@ -325,37 +334,29 @@ export class SubagentRuntimeRegistry {
         generationId: spec.authority.generationId,
         childId,
       }) ?? spec.runtime;
-    const childRuntime =
-      spec.transformRuntime?.(isolatedRuntime, { childId, runId: spec.runId ?? childId }) ??
-      isolatedRuntime;
-    if (
-      childRuntime.provider.id !== spec.runtime.provider.id ||
-      childRuntime.model.provider !== spec.runtime.model.provider ||
-      childRuntime.model.id !== spec.runtime.model.id
-    )
-      throw new Error("A child runtime transform cannot switch its admitted model.");
+    const childRuntime = spec.transformRuntime?.(isolatedRuntime, { childId, runId: spec.runId ?? childId }) ?? isolatedRuntime;
+    if (childRuntime.provider.id !== spec.runtime.provider.id || childRuntime.model.provider !== spec.runtime.model.provider || childRuntime.model.id !== spec.runtime.model.id) throw new Error("A child runtime transform cannot switch its admitted model.");
     // One child, one session: its ledger holds only its own last request and goes with it.
     const prefixes = createSideCallPrefixLedger({ maxChats: 1 });
-    const { agentOptions, spendingMeter, beforeSendRefusal, keepsPrefix } = this.childStreamOptions(
-      sessionId,
-      childRuntime,
-      spec,
-      prefixes,
-    );
-    const budget = resolveCompactionModelBudget(
-      spec.compactionModelOverrides,
-      childRuntime.model,
-      spec.compactionEngine,
-    );
-    const inputReserveTokens = configuredCompactionReserveTokens(
-      spec.compactionModelOverrides,
-      childRuntime.model,
-      spec.compactionEngine,
-    );
+    const { agentOptions, spendingMeter, beforeSendRefusal, keepsPrefix } =
+      this.childStreamOptions(sessionId, childRuntime, spec, prefixes);
+    const budget = resolveCompactionModelBudget(spec.compactionModelOverrides, childRuntime.model, spec.compactionEngine);
+    const inputReserveTokens = configuredCompactionReserveTokens(spec.compactionModelOverrides, childRuntime.model, spec.compactionEngine);
+    const fallbackCachedSystemPrompt =
+      spec.cachedForkPrefix &&
+      typeof (spec.cachedForkPrefix.context as { systemPrompt?: unknown }).systemPrompt === "string"
+        ? ((spec.cachedForkPrefix.context as { systemPrompt?: string }).systemPrompt ?? "")
+        : "";
+    const effectiveSystemPrompt =
+      spec.cachedForkPrefix && spec.initialMessages
+        ? getCurrentSystemPrompt(spec.initialMessages as Parameters<typeof getCurrentSystemPrompt>[0]) ||
+          fallbackCachedSystemPrompt ||
+          spec.systemPrompt
+        : spec.systemPrompt;
     const contextOptions = {
       compactionReserveTokens: inputReserveTokens,
       contextWindow: childRuntime.model.contextWindow,
-      systemPrompt: spec.systemPrompt,
+      systemPrompt: effectiveSystemPrompt,
       tools: spec.tools,
       supportsImages: childRuntime.model.input.includes("image"),
       providerId: childRuntime.model.provider,
@@ -366,22 +367,22 @@ export class SubagentRuntimeRegistry {
     const compactionOptions = {
       engine: spec.compactionEngine,
       settings: budget,
-      models: createPiCompactionModels(
-        childRuntime,
-        async (message) => {
-          spendingMeter?.count(message);
-          await spendingMeter?.settled();
-          await this.recordCompactionUsage?.(message, spec.runtime);
-        },
-        beforeSendRefusal,
-      ),
+      models: createPiCompactionModels(childRuntime, async (message) => {
+        spendingMeter?.count(message);
+        await spendingMeter?.settled();
+        await this.recordCompactionUsage?.(message, spec.runtime);
+      }, beforeSendRefusal),
       model: childRuntime.model,
       thinkingLevel: spec.thinkingLevel,
       signal: cancellation.signal,
       consumeHostFailure: childRuntime.consumeIsolatedHostFailure,
       ...(keepsPrefix ? { cachedPrefix: () => prefixes.latest(sessionId) } : {}),
     };
-    const childTools = [...spec.tools, createVccRecallTool(() => sessionPromise)];
+    // Preserve exact parent tool declarations for cache-preserving `"full"` forks
+    // so Pi's `declareToolChanges` emits zero tool diffs on the wire.
+    const childTools = spec.cachedForkPrefix
+      ? [...spec.tools]
+      : [...spec.tools, createVccRecallTool(() => sessionPromise)];
     contextOptions.tools = childTools;
     assertGenerationContextCapacity(contextOptions);
     const agent = new PiAgentRuntimeHarness({
@@ -425,7 +426,7 @@ export class SubagentRuntimeRegistry {
       prepareNextTurnWithContext: spec.prepareNextTurnWithContext,
       finishTurn: spec.finishTurn,
       initialState: {
-        systemPrompt: spec.systemPrompt,
+        systemPrompt: effectiveSystemPrompt,
         model: childRuntime.model,
         thinkingLevel: spec.thinkingLevel,
         tools: childTools,
@@ -433,12 +434,14 @@ export class SubagentRuntimeRegistry {
       },
     });
     entry = {
+      ...(spec.runId ? { runId: spec.runId } : {}),
       agent,
       cancellation,
       completion: null,
       closed: false,
       providerResponseReceived: false,
       authority: { ...spec.authority },
+      execution,
       deployment,
       yieldingInference: false,
       cleanupPending: false,
@@ -449,6 +452,36 @@ export class SubagentRuntimeRegistry {
       if (!entry.cancellation.signal.aborted) entry.cancellation.abort(reason);
       agent.abort();
       if (!entry.completion) this.children.delete(childId);
+    };
+    const deliverLiveInstruction = (kind: "steer" | "followUp", instruction: string): void => {
+      if (
+        this.shuttingDown ||
+        entry.closed ||
+        entry.cancellation.signal.aborted ||
+        !entry.completion ||
+        !this.children.has(childId)
+      ) {
+        throw new Error("Subagent child is not active for guidance.");
+      }
+      if (
+        typeof instruction !== "string" ||
+        instruction.length === 0 ||
+        instruction.length > MAX_SUBAGENT_CHILD_STEER_CHARS ||
+        instruction.includes("\0")
+      ) {
+        throw new Error("Invalid subagent guidance instruction.");
+      }
+      const safe = sanitizeSubagentText(instruction);
+      if (!safe.trim()) throw new Error("Invalid subagent guidance instruction.");
+      const message: AgentMessage = {
+        role: "user",
+        content: [{ type: "text", text: safe }],
+        timestamp: Date.now(),
+      };
+      const receipt = kind === "steer" ? agent.queueSteer(message) : agent.queueFollowUp(message);
+      if (!receipt.accepted) {
+        throw new Error(`Subagent child could not accept ${kind} guidance (${receipt.reason}).`);
+      }
     };
     const publicAgent: SubagentRuntimeChild["agent"] = {
       get state() {
@@ -481,6 +514,7 @@ export class SubagentRuntimeRegistry {
             entry.releaseInference = await this.concurrency.acquire(
               deployment,
               entry.cancellation.signal,
+              entry.execution,
             );
             if (this.shuttingDown || entry.closed || entry.cancellation.signal.aborted) {
               throw entry.cancellation.signal.reason instanceof Error
@@ -517,6 +551,8 @@ export class SubagentRuntimeRegistry {
           }
         }
       },
+      steer: (instruction) => deliverLiveInstruction("steer", instruction),
+      followUp: (instruction) => deliverLiveInstruction("followUp", instruction),
       withoutInferenceLease: async <T>(operation: () => Promise<T>): Promise<T> => {
         if (
           !entry.completion ||
@@ -538,6 +574,7 @@ export class SubagentRuntimeRegistry {
               entry.releaseInference = await this.concurrency.acquire(
                 entry.deployment,
                 entry.cancellation.signal,
+                entry.execution,
               );
             }
           } finally {
@@ -565,19 +602,21 @@ export class SubagentRuntimeRegistry {
   }
 
   private abortMatching(
-    matches: (authority: SubagentRuntimeAuthority) => boolean,
+    matches: (authority: SubagentRuntimeAuthority, execution: SubagentConcurrencyLane) => boolean,
     reason: Error,
   ): void {
     for (const [childId, entry] of this.children) {
-      if (!matches(entry.authority)) continue;
+      if (!matches(entry.authority, entry.execution)) continue;
       if (!entry.cancellation.signal.aborted) entry.cancellation.abort(reason);
       entry.agent.abort();
       if (!entry.completion) this.children.delete(childId);
     }
   }
 
-  private hasMatching(matches: (authority: SubagentRuntimeAuthority) => boolean): boolean {
-    return [...this.children.values()].some((entry) => matches(entry.authority));
+  private hasMatching(
+    matches: (authority: SubagentRuntimeAuthority, execution: SubagentConcurrencyLane) => boolean,
+  ): boolean {
+    return [...this.children.values()].some((entry) => matches(entry.authority, entry.execution));
   }
 
   abortWorkspace(workspaceId: string): void {
@@ -603,14 +642,16 @@ export class SubagentRuntimeRegistry {
   }
 
   /**
-   * Children that can still act for this chat. A cancelled child that has not
-   * drained yet is excluded: its parent already settled it as interrupted, its
-   * deployment stays quarantined until it exits, and it must not hold the chat
-   * busy (and so trap queued sends) for as long as a stuck provider stream lasts.
+   * Foreground children that can still act for this chat. A cancelled child that
+   * has not drained yet is excluded, and detached background children are
+   * excluded so they never hold the parent chat's turn or block new user sends.
    */
   hasLiveChatChildren(chatId: string): boolean {
     return [...this.children.values()].some(
-      (entry) => entry.authority.chatId === chatId && !entry.cancellation.signal.aborted,
+      (entry) =>
+        entry.execution !== "background" &&
+        entry.authority.chatId === chatId &&
+        !entry.cancellation.signal.aborted,
     );
   }
 
@@ -627,9 +668,58 @@ export class SubagentRuntimeRegistry {
 
   abortGeneration(generationId: string): void {
     this.abortMatching(
-      (authority) => authority.generationId === generationId,
+      (authority, execution) =>
+        execution !== "background" && authority.generationId === generationId,
       new Error("The parent generation was cancelled."),
     );
+  }
+
+  /**
+   * Transition an active foreground child into the background execution lane so
+   * parent-turn completion and `abortGeneration` no longer abort it, while
+   * `abortChat`, `abortWorkspace`, and `shutdown` still terminate it.
+   */
+  detachToBackground(
+    scope: { readonly chatId: string; readonly workspaceId: string },
+    runId: string,
+  ): boolean {
+    for (const entry of this.children.values()) {
+      if (
+        entry.runId === runId &&
+        entry.authority.chatId === scope.chatId &&
+        entry.authority.workspaceId === scope.workspaceId &&
+        entry.execution === "foreground" &&
+        !entry.closed &&
+        !entry.cancellation.signal.aborted
+      ) {
+        entry.execution = "background";
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Roll back `detachToBackground` if background launch fails before handing
+   * the child over to the background coordinator.
+   */
+  reattachToForeground(
+    scope: { readonly chatId: string; readonly workspaceId: string },
+    runId: string,
+  ): boolean {
+    for (const entry of this.children.values()) {
+      if (
+        entry.runId === runId &&
+        entry.authority.chatId === scope.chatId &&
+        entry.authority.workspaceId === scope.workspaceId &&
+        entry.execution === "background" &&
+        !entry.closed
+      ) {
+        entry.execution = "foreground";
+        return true;
+      }
+    }
+    return false;
   }
 
   async shutdown(graceMs = DEFAULT_SHUTDOWN_GRACE_MS): Promise<boolean> {

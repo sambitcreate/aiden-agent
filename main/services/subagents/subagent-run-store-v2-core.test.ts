@@ -221,6 +221,7 @@ function database(
     approvals: [],
     effects: [],
     backgroundRuns: [],
+    acceptanceRecords: [],
     pendingChatDeletions: [],
     deletionTransactions: [],
   };

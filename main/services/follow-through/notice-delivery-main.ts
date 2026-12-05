@@ -18,7 +18,10 @@ import {
   type AppendResult,
   type QueueIntoRunResult,
   type StartTurnResult,
+  type WorkflowResumeTurnOutcome,
+  startWorkflowResumeTurn,
   UNATTENDED_FOLLOW_UP_GENERATION,
+  workflowResumeGeneration,
 } from "./notice-delivery.js";
 
 /** How long a notice waits for a scheduled task's run in its chat before trying again. */
@@ -56,8 +59,7 @@ type FollowUpChat = { chat: Chat; workspaceId: string; providerId: string; model
 async function followUpChat(chatId: string): Promise<FollowUpChat | { unavailable: string }> {
   const chat = await chatStore.get(chatId);
   if (!chat) return { unavailable: "The chat no longer exists." };
-  if (chat.botId || chat.owner !== undefined)
-    return { unavailable: "This conversation runs its own way." };
+  if (chat.botId || chat.owner !== undefined) return { unavailable: "This conversation runs its own way." };
   if (!chat.providerId || !chat.model) return { unavailable: "The chat has no model yet." };
   if (!chat.workspaceId) return { unavailable: "The chat has no folder." };
   const workspace = await configStore.getWorkspace(chat.workspaceId);
@@ -70,10 +72,7 @@ async function followUpChat(chatId: string): Promise<FollowUpChat | { unavailabl
 async function queueIntoRun(post: AgentNoticePost): Promise<QueueIntoRunResult> {
   const loaded = peekLoadedSubsystem("llmClient");
   if (!loaded) return { kind: "no-run" };
-  const result = await loaded.admitAgentNotice(post.chatId, {
-    text: post.text,
-    notice: post.notice,
-  });
+  const result = await loaded.admitAgentNotice(post.chatId, { text: post.text, notice: post.notice });
   if (!result) return { kind: "no-run" };
   if ("busyWith" in result) return { kind: "busy", holder: result.busyWith };
   if (result.committed) transcriptChanged(post.chatId);
@@ -82,7 +81,43 @@ async function queueIntoRun(post: AgentNoticePost): Promise<QueueIntoRunResult> 
   return { kind: "rejected" };
 }
 
-async function startTurn(chatId: string, post?: AgentNoticePost): Promise<StartTurnResult> {
+/** Like `queueIntoRun`, but only into a running turn that can call `resume_workflow` for `workflowId`. */
+async function queueIntoResumingRun(post: AgentNoticePost, workflowId: string): Promise<QueueIntoRunResult> {
+  const loaded = peekLoadedSubsystem("llmClient");
+  if (!loaded) return { kind: "no-run" };
+  const result = await loaded.admitWorkflowResumeNotice(post.chatId, { text: post.text, notice: post.notice, workflowId });
+  if (!result) return { kind: "no-run" };
+  if ("busyWith" in result) return { kind: "busy", holder: result.busyWith };
+  if (result.committed) transcriptChanged(post.chatId);
+  if (result.admitted && result.messageId) return { kind: "queued", messageId: result.messageId, streamId: result.streamId };
+  if (result.committed && result.messageId) return { kind: "saved", messageId: result.messageId };
+  return { kind: "rejected" };
+}
+
+/**
+ * Hands a prepared workflow resume to a turn that can run it
+ * (`startWorkflowResumeTurn`): the chat's running turn when it may call
+ * `resume_workflow`, else a resume turn started for it.
+ */
+export function startWorkflowResumeTurnMain(
+  post: AgentNoticePost,
+  workflowId: string,
+): Promise<WorkflowResumeTurnOutcome> {
+  return startWorkflowResumeTurn(
+    {
+      queueIntoResumingRun,
+      startResumeTurn: (chatId, resumePost, id) => startTurn(chatId, resumePost, workflowResumeGeneration(id)),
+    },
+    post,
+    workflowId,
+  );
+}
+
+async function startTurn(
+  chatId: string,
+  post?: AgentNoticePost,
+  generation: typeof UNATTENDED_FOLLOW_UP_GENERATION | ReturnType<typeof workflowResumeGeneration> = UNATTENDED_FOLLOW_UP_GENERATION,
+): Promise<StartTurnResult> {
   const target = await followUpChat(chatId);
   if ("unavailable" in target) return { kind: "unavailable", reason: target.unavailable };
   const { llmClient } = await import("../llm-client.js");
@@ -120,16 +155,12 @@ async function startTurn(chatId: string, post?: AgentNoticePost): Promise<StartT
       owner,
       {
         turnId: streamId,
-        ...UNATTENDED_FOLLOW_UP_GENERATION,
+        ...generation,
       },
     );
     if (!started) {
       lease.release();
-      return {
-        kind: "unavailable",
-        reason: "The follow-up turn stopped before it began.",
-        ...(messageId ? { messageId } : {}),
-      };
+      return { kind: "unavailable", reason: "The follow-up turn stopped before it began.", ...(messageId ? { messageId } : {}) };
     }
     return { kind: "started", streamId, ...(messageId ? { messageId } : {}) };
   } catch (error) {
@@ -172,12 +203,8 @@ async function append(post: AgentNoticePost): Promise<AppendResult> {
 
 export const noticeDelivery = new NoticeDelivery({
   queueIntoRun,
-  startTurn,
-  startGoalRound: (chatId, post) =>
-    goalTurnHooks().noticeRound(
-      chatId,
-      post ? { text: post.text, notice: post.notice } : undefined,
-    ),
+  startTurn: (chatId, post) => startTurn(chatId, post),
+  startGoalRound: (chatId, post) => goalTurnHooks().noticeRound(chatId, post ? { text: post.text, notice: post.notice } : undefined),
   append,
   waitForIdle: async (chatId) => {
     await lazyLlmLifecycleClient.waitForChatIdle(chatId);

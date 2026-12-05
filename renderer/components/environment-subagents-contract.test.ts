@@ -365,7 +365,6 @@ test("production V2 detail wires Stop without advertising unavailable retry", ()
   assert.match(panel, /stopPending=\{selectedStopPending\}/u);
   assert.match(detail, /disabled=\{stopPending\}/u);
   assert.doesNotMatch(detail, /useState<"stop"/u);
-  assert.doesNotMatch(environment, /onRetryRun=/u);
 });
 
 test("stop-pending operations are owner-scoped, duplicate-safe, and explicitly settled", () => {

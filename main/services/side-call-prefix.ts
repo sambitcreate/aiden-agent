@@ -38,22 +38,14 @@ import { promptCacheTtlMs } from "./prompt-cache-lifetimes.js";
  * Options for a call that runs once. Its prompt is never sent again, so a
  * cache write would only cost more; every one-off call goes through here.
  */
-export function oneOffCallOptions<T extends object>(
-  options: T,
-): Omit<T, "cacheRetention"> & { cacheRetention: "none" } {
+export function oneOffCallOptions<T extends object>(options: T): Omit<T, "cacheRetention"> & { cacheRetention: "none" } {
   return { ...options, cacheRetention: "none" };
 }
 
 /** Request fields that shape the cached prefix and are safe to replay. */
 export type SideCallReplayOptions = Pick<
   SimpleStreamOptions,
-  | "sessionId"
-  | "reasoning"
-  | "thinkingBudgets"
-  | "cacheRetention"
-  | "temperature"
-  | "transport"
-  | "toolChoice"
+  "sessionId" | "reasoning" | "thinkingBudgets" | "cacheRetention" | "temperature" | "transport" | "toolChoice"
 >;
 
 /** The chat's last completed foreground request, read by a side call. */
@@ -74,6 +66,12 @@ export interface SideCallPrefix {
   readonly response: AssistantMessage;
   /** Reads the facts the chat may be told now, when the request was recorded with it. */
   readonly approvedMemoryFacts?: ApprovedMemoryFacts;
+  /** Optional live workspace/permission revision bound when this parent request ran. */
+  readonly workspaceRevision?: string;
+}
+
+export interface SideCallPrefixBeginMetadata {
+  readonly workspaceRevision?: string;
 }
 
 /**
@@ -105,6 +103,7 @@ export interface SideCallPrefixLedger {
     context: TranscriptContext,
     options?: SimpleStreamOptions,
     approvedMemoryFacts?: ApprovedMemoryFacts,
+    metadata?: SideCallPrefixBeginMetadata,
   ): (message: AssistantMessage) => void;
   /**
    * The chat's last completed request while its cache is still live and every
@@ -142,8 +141,7 @@ export function memoryFactLinesIn(context: TranscriptContext): string[] {
   for (const message of context.messages) {
     if (message.role === "system") {
       texts.push(...textsOf(message.content));
-      for (const section of Object.values(message.sections ?? {}))
-        if (typeof section === "string") texts.push(section);
+      for (const section of Object.values(message.sections ?? {})) if (typeof section === "string") texts.push(section);
     } else if (message.role === "user") {
       texts.push(...textsOf(message.content));
     }
@@ -157,9 +155,7 @@ function declaration(tool: Tool): Tool {
     name: tool.name,
     description: tool.description,
     parameters: tool.parameters,
-    ...(tool.constrainedSampling === undefined
-      ? {}
-      : { constrainedSampling: tool.constrainedSampling }),
+    ...(tool.constrainedSampling === undefined ? {} : { constrainedSampling: tool.constrainedSampling }),
   };
 }
 
@@ -219,11 +215,7 @@ function replayable(model: Model<Api>, options: SimpleStreamOptions | undefined)
 }
 
 export function createSideCallPrefixLedger(
-  settings: {
-    maxChats?: number;
-    now?: () => number;
-    ttlMs?: (model: Model<Api>, retention?: CacheRetention) => number;
-  } = {},
+  settings: { maxChats?: number; now?: () => number; ttlMs?: (model: Model<Api>, retention?: CacheRetention) => number } = {},
 ): SideCallPrefixLedger {
   const maxChats = settings.maxChats ?? 8;
   const now = settings.now ?? Date.now;
@@ -235,7 +227,7 @@ export function createSideCallPrefixLedger(
   };
 
   return {
-    begin(chatKey, model, context, options, approvedMemoryFacts) {
+    begin(chatKey, model, context, options, approvedMemoryFacts, metadata) {
       entries.delete(chatKey);
       sweep();
       // The parent's entry lives as long as the retention it was written with.
@@ -243,13 +235,7 @@ export function createSideCallPrefixLedger(
       // Without a documented lifetime there is no way to tell a warm prefix
       // from a cold one, and a cold continuation costs more than the
       // isolated call it replaces.
-      if (
-        !Number.isFinite(ttl) ||
-        ttl <= 0 ||
-        options?.signal?.aborted ||
-        !replayable(model, options)
-      )
-        return () => {};
+      if (!Number.isFinite(ttl) || ttl <= 0 || options?.signal?.aborted || !replayable(model, options)) return () => {};
       const requestStartedAt = now();
       const entry: PendingEntry = {
         conversationId: chatKey,
@@ -259,12 +245,11 @@ export function createSideCallPrefixLedger(
         context: declarationsOnly(context),
         memoryFacts: memoryFactLinesIn(context),
         ...(approvedMemoryFacts ? { approvedMemoryFacts } : {}),
+        ...(metadata?.workspaceRevision ? { workspaceRevision: metadata.workspaceRevision } : {}),
         options: {
           sessionId: options?.sessionId,
           reasoning: options?.reasoning,
-          thinkingBudgets: options?.thinkingBudgets
-            ? structuredClone(options.thinkingBudgets)
-            : undefined,
+          thinkingBudgets: options?.thinkingBudgets ? structuredClone(options.thinkingBudgets) : undefined,
           cacheRetention: options?.cacheRetention,
           temperature: options?.temperature,
           transport: options?.transport,
@@ -311,29 +296,30 @@ export function createSideCallPrefixLedger(
 /** Records each foreground request on the ledger as it is dispatched. */
 export function withSideCallPrefixLedger(
   streamFn: StreamFn,
-  {
-    ledger,
-    chatKey,
-    approvedMemoryFacts,
-  }: {
+  { ledger, chatKey, approvedMemoryFacts, workspaceRevision }: {
     ledger: SideCallPrefixLedger;
     chatKey: string;
     approvedMemoryFacts?: ApprovedMemoryFacts;
+    workspaceRevision?: string;
   },
 ): StreamFn {
   return async (model, context, options) => {
     let finished: (message: AssistantMessage) => void = () => {};
     try {
-      finished = ledger.begin(chatKey, model, context, options, approvedMemoryFacts);
+      finished = ledger.begin(
+        chatKey,
+        model,
+        context,
+        options,
+        approvedMemoryFacts,
+        workspaceRevision ? { workspaceRevision } : undefined,
+      );
     } catch {
       ledger.forget(chatKey);
     }
     try {
       const stream = await streamFn(model, context, options);
-      void stream
-        .result()
-        .then(finished)
-        .catch(() => ledger.forget(chatKey));
+      void stream.result().then(finished).catch(() => ledger.forget(chatKey));
       return stream;
     } catch (error) {
       ledger.forget(chatKey);
@@ -379,14 +365,10 @@ export function sideCallContinuation(
     },
     options: {
       ...(replay.sessionId === undefined ? {} : { sessionId: replay.sessionId }),
-      ...(replay.thinkingBudgets
-        ? { thinkingBudgets: structuredClone(replay.thinkingBudgets) }
-        : {}),
+      ...(replay.thinkingBudgets ? { thinkingBudgets: structuredClone(replay.thinkingBudgets) } : {}),
       ...(replay.temperature === undefined ? {} : { temperature: replay.temperature }),
       ...(replay.transport === undefined ? {} : { transport: replay.transport }),
-      ...(replay.toolChoice === undefined
-        ? {}
-        : { toolChoice: structuredClone(replay.toolChoice) }),
+      ...(replay.toolChoice === undefined ? {} : { toolChoice: structuredClone(replay.toolChoice) }),
       cacheRetention: call.cacheRetention ?? "short",
       disableContinuation: true,
       ...(replay.reasoning ? { reasoning: replay.reasoning } : {}),

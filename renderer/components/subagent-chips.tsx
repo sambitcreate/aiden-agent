@@ -188,6 +188,8 @@ export interface SubagentChipsProps {
   chatId?: string;
   reference?: SubagentMessageReferenceV1;
   runs?: readonly SubagentRunSnapshot[];
+  /** True once the launching parent turn has settled while background helpers keep working. */
+  postTurn?: boolean;
   onOpen: (runId: string, trigger: HTMLButtonElement) => void;
   className?: string;
 }
@@ -255,6 +257,7 @@ export function SubagentChips({
   chatId,
   reference,
   runs = [],
+  postTurn = false,
   onOpen,
   className,
 }: SubagentChipsProps) {
@@ -297,6 +300,18 @@ export function SubagentChips({
   const sharedRole = subagentGroupSharedRole(groupRuns.map((item) => item.role));
   const count = subagentGroupCountLabel(runIds.length, sharedRole);
   const attention = groupRuns.some((item) => item.state === "needs_attention");
+  const backgroundWorking =
+    active &&
+    (Boolean(reference) || postTurn) &&
+    groupRuns.some(
+      (item) =>
+        isActiveState(item.state) &&
+        item.run?.version === 2 &&
+        item.run.execution === "background",
+    );
+  const groupHeadline = backgroundWorking
+    ? "Working in the background"
+    : `${active ? "Kicked off" : "Ran"} ${count}`;
   const elapsed = longestSubagentElapsedLabel(
     groupRuns.map((item) => item.run),
     now,
@@ -321,11 +336,16 @@ export function SubagentChips({
       role="group"
       aria-label={count}
       data-subagent-group={groupKey}
+      data-subagent-background-working={backgroundWorking ? "true" : undefined}
     >
       <button
         type="button"
         // The visible elapsed time ticks every second; keep it out of the name.
-        aria-label={`${active ? "Kicked off" : "Ran"} ${count}. ${summary}.`}
+        aria-label={
+          backgroundWorking
+            ? `Working in the background: ${count}. ${summary}.`
+            : `${active ? "Kicked off" : "Ran"} ${count}. ${summary}.`
+        }
         aria-expanded={!collapsed}
         aria-controls={bodyId}
         onClick={toggle}
@@ -343,7 +363,7 @@ export function SubagentChips({
         />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-small-strong text-primary">
-            {active ? "Kicked off" : "Ran"} {count}
+            {groupHeadline}
           </span>
           <span
             className={cn(

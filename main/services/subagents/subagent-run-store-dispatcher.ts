@@ -1,4 +1,5 @@
 import type { McpToolCallNotSentError } from "./subagent-effect-v2.js";
+import type { BackgroundSubagentStoreV2 } from "./background-lifecycle-v2.js";
 import {
   adaptSubagentRunSnapshotV2ToV1,
   markTrustedSubagentRunSnapshotList,
@@ -9,6 +10,8 @@ import {
   type SubagentRunSnapshotV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import type { SubagentRunStore } from "./subagent-run-store-core.js";
+import type { SubagentAcceptanceRecordV2 } from "./subagent-acceptance-core.js";
+import type { WorkflowRunRecordV2 } from "./workflow-reuse-core.js";
 import type {
   MutableSubagentPrivateRunManifestV2,
   SubagentRunStoreV2,
@@ -30,6 +33,11 @@ export interface SubagentRunStoreDispatcherOptions {
    * between leaves the tombstone for the startup retry.
    */
   deleteChatTranscripts?: (chatId: string) => Promise<void>;
+  /**
+   * Removes the chat's pruned-fork overflow sidecars (`subagent-forks/`).
+   * Tried alongside `deleteChatTranscripts` and required before tombstone clear.
+   */
+  deleteChatForkOverflows?: (chatId: string) => Promise<void>;
   v1: Pick<
     SubagentRunStore,
     | "initialize"
@@ -70,6 +78,16 @@ export interface SubagentRunStoreDispatcherOptions {
     | "flush"
     | "close"
   > & {
+    background?: BackgroundSubagentStoreV2;
+    upsertAcceptanceRecord?: SubagentRunStoreV2["upsertAcceptanceRecord"];
+    getAcceptanceRecord?: SubagentRunStoreV2["getAcceptanceRecord"];
+    listAcceptanceRecordsByChat?: SubagentRunStoreV2["listAcceptanceRecordsByChat"];
+    upsertWorkflowRun?: SubagentRunStoreV2["upsertWorkflowRun"];
+    getWorkflowRun?: SubagentRunStoreV2["getWorkflowRun"];
+    listWorkflowRunsByChat?: SubagentRunStoreV2["listWorkflowRunsByChat"];
+    listInterruptedWorkflowRuns?: SubagentRunStoreV2["listInterruptedWorkflowRuns"];
+    claimWorkflowResume?: SubagentRunStoreV2["claimWorkflowResume"];
+    releaseWorkflowResumeClaim?: SubagentRunStoreV2["releaseWorkflowResumeClaim"];
     getWithEffectActivity?(
       runId: string,
       chatId: string,
@@ -105,10 +123,30 @@ export function createSubagentRunStoreDispatcher(options: SubagentRunStoreDispat
   // repeats this and must succeed. Removing early just frees the space now.
   async function removeTranscriptsEarly(chatId: string): Promise<void> {
     await options.deleteChatTranscripts?.(chatId).catch(() => undefined);
+    await options.deleteChatForkOverflows?.(chatId).catch(() => undefined);
   }
+
+  const background: BackgroundSubagentStoreV2 | undefined =
+    options.selection === "v2" && options.v2.background
+      ? {
+          async get(runId) {
+            requireInitialized();
+            return options.v2.background!.get(runId);
+          },
+          async put(run, expectedRevision) {
+            requireInitialized();
+            return options.v2.background!.put(run, expectedRevision);
+          },
+          async list() {
+            requireInitialized();
+            return options.v2.background!.list();
+          },
+        }
+      : undefined;
 
   return {
     selection: options.selection,
+    background,
 
     async reserveRun(runId: string): Promise<void> {
       requireInitialized();
@@ -278,9 +316,10 @@ export function createSubagentRunStoreDispatcher(options: SubagentRunStoreDispat
 
     async completeChatDeletion(chatId: string): Promise<void> {
       requireInitialized();
-      // Helper conversations go before any tombstone is cleared; a failure
-      // keeps the tombstone so startup tries again.
+      // Helper conversations and fork overflow sidecars go before any tombstone
+      // is cleared; a failure keeps the tombstone so startup tries again.
       await options.deleteChatTranscripts?.(chatId);
+      await options.deleteChatForkOverflows?.(chatId);
       if (options.selection === "v1") {
         await options.v1.completeChatDeletion(chatId);
         return;
@@ -293,6 +332,69 @@ export function createSubagentRunStoreDispatcher(options: SubagentRunStoreDispat
       // fail-closed. A later schema phase can remove that availability gap by
       // persisting the cross-store transaction in deletionTransactions.
       await options.checkpointV1Mutation!();
+    },
+
+    async upsertAcceptanceRecord(
+      record: SubagentAcceptanceRecordV2,
+    ): Promise<SubagentAcceptanceRecordV2 | null> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.upsertAcceptanceRecord) return null;
+      return options.v2.upsertAcceptanceRecord(record);
+    },
+
+    async getAcceptanceRecord(runId: string): Promise<SubagentAcceptanceRecordV2 | null> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.getAcceptanceRecord) return null;
+      return options.v2.getAcceptanceRecord(runId);
+    },
+
+    async listAcceptanceRecordsByChat(chatId: string): Promise<SubagentAcceptanceRecordV2[]> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.listAcceptanceRecordsByChat) return [];
+      return options.v2.listAcceptanceRecordsByChat(chatId);
+    },
+
+    async upsertWorkflowRun(record: WorkflowRunRecordV2): Promise<WorkflowRunRecordV2 | null> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.upsertWorkflowRun) return null;
+      return options.v2.upsertWorkflowRun(record);
+    },
+
+    async getWorkflowRun(workflowId: string): Promise<WorkflowRunRecordV2 | null> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.getWorkflowRun) return null;
+      return options.v2.getWorkflowRun(workflowId);
+    },
+
+    async listWorkflowRunsByChat(chatId: string): Promise<WorkflowRunRecordV2[]> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.listWorkflowRunsByChat) return [];
+      return options.v2.listWorkflowRunsByChat(chatId);
+    },
+
+    async listInterruptedWorkflowRuns(limit?: number): Promise<WorkflowRunRecordV2[]> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.listInterruptedWorkflowRuns) return [];
+      return options.v2.listInterruptedWorkflowRuns(limit);
+    },
+
+    async claimWorkflowResume(
+      input: Parameters<SubagentRunStoreV2["claimWorkflowResume"]>[0],
+    ): Promise<
+      | { readonly claimed: true; readonly workflow: WorkflowRunRecordV2 }
+      | { readonly claimed: false; readonly reason: "not_found" | "busy" | "deleted" }
+    > {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.claimWorkflowResume) {
+        return { claimed: false, reason: "not_found" };
+      }
+      return options.v2.claimWorkflowResume(input);
+    },
+
+    async releaseWorkflowResumeClaim(workflowId: string, claimId: string): Promise<boolean> {
+      requireInitialized();
+      if (options.selection !== "v2" || !options.v2.releaseWorkflowResumeClaim) return false;
+      return options.v2.releaseWorkflowResumeClaim(workflowId, claimId);
     },
 
     async flush(): Promise<void> {

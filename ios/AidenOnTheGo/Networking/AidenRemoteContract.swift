@@ -49,6 +49,11 @@ enum AidenRemoteProtocol {
         "authorizationHeader", "providerHeaders", "mcpHeaders", "connectionHeaders",
         "providerApiKey", "mcpApiKey", "connectionApiKey", "credentialMaterial",
         "assetFilename", "avatarAssetFilename", "temporaryAssetURL", "temporaryURL",
+        "modelResponseAliases", "modelScope",
+        "watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason",
+        "skipReason", "stageHandoff", "handoffText", "workflowHandoff",
+        "replaySummary", "replayStructuredOutputJson", "definitionDigest",
+        "worktreeHeadSha", "activeClaim", "sanitizedPayloadJson", "reusableAuthority",
     ]
 }
 
@@ -712,6 +717,15 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "bot:peers"),
         Self(rawValue: "approval:plain-words"),
         Self(rawValue: "live:voice"),
+        Self(rawValue: "agents:worktrees"),
+        Self(rawValue: "agents:background-v1"),
+        Self(rawValue: "agents:control-v1"),
+        Self(rawValue: "agents:questions-v1"),
+        Self(rawValue: "agents:acceptance-v1"),
+        Self(rawValue: "agents:custom-v1"),
+        Self(rawValue: "agents:usage-v1"),
+        Self(rawValue: "agents:watchdog-v1"),
+        Self(rawValue: "agents:workflows-v1"),
     ] + botUX
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
@@ -812,6 +826,31 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// `text`, alongside `bot:cards`. It grants no authority. Asked for alone
     /// so older hosts do not reject the batch.
     static let botMemoryText = Self(rawValue: "bot:memory-text")
+
+    /// Revision 73: delegated agent roster entries carry sanitized, host-path-free
+    /// `worktree` summaries (`branch`, `disposition`, counts, relative `changedFiles`).
+    /// Display-only, pairs with `agents:read`, and asked for alone so older hosts do
+    /// not reject the progress batch.
+    static let agentsWorktrees = Self(rawValue: "agents:worktrees")
+    /// Revision 73: live background delegated agents and optional `execution` on agent rosters.
+    static let agentsBackgroundV1 = Self(rawValue: "agents:background-v1")
+    /// Revision 73: live delegated agent controls (`steer`, `retry`, `detach`, `discard-worktree`), negotiated alone.
+    static let agentsControlV1 = Self(rawValue: "agents:control-v1")
+    /// Revision 73: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`), negotiated alone.
+    static let agentsQuestionsV1 = Self(rawValue: "agents:questions-v1")
+    /// Revision 73: display-only verifying milestone and closed-enum `acceptanceStatus`, negotiated alone.
+    static let agentsAcceptanceV1 = Self(rawValue: "agents:acceptance-v1")
+    /// Revision 73: display-only sanitized custom agent slug (`agentName`), negotiated alone.
+    static let agentsCustomV1 = Self(rawValue: "agents:custom-v1")
+    /// Revision 73: display-only `modelLabel`, `effort`, and numeric `usage`, negotiated alone.
+    static let agentsUsageV1 = Self(rawValue: "agents:usage-v1")
+    /// Revision 73: display-only closed `watchdogStatus`, negotiated alone.
+    static let agentsWatchdogV1 = Self(rawValue: "agents:watchdog-v1")
+    /// Revision 73: display-only closed `workflow` summary & workflow milestones, negotiated alone.
+    static let agentsWorkflowsV1 = Self(rawValue: "agents:workflows-v1")
+    /// Revision 73: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`. Not
+    /// negotiable: the app has no Resume action yet, so it never takes the grant.
+    static let agentsWorkflowResumeV1 = Self(rawValue: "agents:workflow-resume-v1")
 
     /// Revision 42: the device receives the Bot session `issues` list and
     /// `issues` frames, a summary `issueCount`, and issue items in the routine
@@ -1952,6 +1991,19 @@ enum AidenRemoteChatAgentMilestone: String, Codable, Sendable {
     case searching
     case inspecting
     case composing
+    case verifying
+    case workflowStarted = "workflow_started"
+    case stageCompleted = "stage_completed"
+    case laneBlocked = "lane_blocked"
+    case stageSkipped = "stage_skipped"
+    case stageReused = "stage_reused"
+}
+
+enum AidenRemoteChatAgentAcceptanceStatus: String, Codable, Sendable {
+    case pending
+    case pendingReview = "pending_review"
+    case accepted
+    case rejected
 }
 
 enum AidenRemoteChatAgentNotice: String, Codable, Sendable {
@@ -1988,6 +2040,348 @@ struct AidenRemoteChatPreviousTurn: Decodable, Equatable, Sendable, Identifiable
     private enum CodingKeys: String, CodingKey { case turnId, startedAt }
 }
 
+enum AidenRemoteChatAgentWorktreeDisposition: String, Codable, Equatable, Sendable {
+    case active
+    case cleaned
+    case retainedDirty = "retained_dirty"
+    case retainedCommits = "retained_commits"
+    case discarded
+}
+
+struct AidenRemoteChatAgentWorktree: Decodable, Equatable, Sendable {
+    enum CodingKeys: String, CodingKey {
+        case branch
+        case disposition
+        case changedFileCount
+        case aheadCommitCount
+        case changedFiles
+        case truncated
+        case statLine
+    }
+
+    let branch: String
+    let disposition: AidenRemoteChatAgentWorktreeDisposition
+    let changedFileCount: Int
+    let aheadCommitCount: Int
+    let changedFiles: [String]
+    let truncated: Bool
+    let statLine: String?
+
+    init(from decoder: Decoder) throws {
+        let dynamic = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+        try assertKnownKeys(
+            dynamic,
+            allowed: Set([
+                "branch", "disposition", "changedFileCount", "aheadCommitCount",
+                "changedFiles", "truncated", "statLine",
+            ])
+        )
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedBranch = try boundedString(
+            values,
+            forKey: .branch,
+            maxLength: 120,
+            field: "agent.worktree.branch",
+            required: true
+        )!
+        guard !decodedBranch.hasPrefix("-"),
+              !decodedBranch.contains(".."),
+              !decodedBranch.contains("@{"),
+              decodedBranch.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.worktree.branch")
+        }
+        branch = decodedBranch
+        disposition = try values.decode(AidenRemoteChatAgentWorktreeDisposition.self, forKey: .disposition)
+        let decodedChangedCount = try values.decode(Int.self, forKey: .changedFileCount)
+        let decodedAheadCount = try values.decode(Int.self, forKey: .aheadCommitCount)
+        guard (0...AidenRemoteProtocol.maxSafeInteger).contains(decodedChangedCount),
+              (0...AidenRemoteProtocol.maxSafeInteger).contains(decodedAheadCount) else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.worktree.counts")
+        }
+        changedFileCount = decodedChangedCount
+        aheadCommitCount = decodedAheadCount
+        let decodedFiles = try values.decode([String].self, forKey: .changedFiles)
+        guard decodedFiles.count <= 50,
+              Set(decodedFiles).count == decodedFiles.count,
+              decodedFiles.count <= decodedChangedCount else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.worktree.changedFiles")
+        }
+        for filePath in decodedFiles {
+            guard !filePath.isEmpty,
+                  filePath.unicodeScalars.count <= 240,
+                  !filePath.hasPrefix("/"),
+                  !filePath.hasPrefix("~"),
+                  !filePath.contains("\\"),
+                  !(filePath.count >= 2 && filePath[filePath.startIndex].isASCII && filePath[filePath.startIndex].isLetter && filePath[filePath.index(after: filePath.startIndex)] == ":") else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.worktree.changedFiles")
+            }
+            let segments = filePath.split(separator: "/", omittingEmptySubsequences: false)
+            guard !segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.worktree.changedFiles")
+            }
+        }
+        changedFiles = decodedFiles
+        let decodedTruncated = try values.decode(Bool.self, forKey: .truncated)
+        if decodedChangedCount > decodedFiles.count && !decodedTruncated {
+            throw AidenRemoteContractError.unsafePayloadField("agent.worktree.truncated")
+        }
+        truncated = decodedTruncated
+        statLine = try boundedString(
+            values,
+            forKey: .statLine,
+            maxLength: 160,
+            field: "agent.worktree.statLine"
+        )
+    }
+}
+
+enum AidenRemoteChatAgentExecution: String, Codable, Sendable {
+    case foreground
+    case background
+}
+
+enum AidenRemoteChatAgentQuestionKind: String, Codable, Sendable {
+    case needDecision = "need_decision"
+    case interviewRequest = "interview_request"
+}
+
+struct AidenRemoteChatAgentQuestion: Decodable, Equatable, Sendable {
+    let questionId: String
+    let kind: AidenRemoteChatAgentQuestionKind
+    let summary: String
+    let options: [String]?
+    let askedAt: AidenRemoteTimestamp
+    let expiresAt: AidenRemoteTimestamp
+
+    init(from decoder: Decoder) throws {
+        let dynamic = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+        try assertKnownKeys(
+            dynamic,
+            allowed: Set(["questionId", "kind", "summary", "options", "askedAt", "expiresAt"])
+        )
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        questionId = try boundedProgressIdentifier(
+            values,
+            forKey: .questionId,
+            maxLength: AidenRemoteProtocol.maxIdentifierLength,
+            field: "agent.pendingQuestion.questionId",
+            required: true
+        )!
+        kind = try values.decode(AidenRemoteChatAgentQuestionKind.self, forKey: .kind)
+        summary = try boundedString(
+            values,
+            forKey: .summary,
+            maxLength: 500,
+            field: "agent.pendingQuestion.summary",
+            required: true
+        )!
+        if values.contains(.options) {
+            let decoded = try values.decode([String].self, forKey: .options)
+            guard (2...5).contains(decoded.count) else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion.options")
+            }
+            var seen = Set<String>()
+            options = try decoded.map { option in
+                guard !option.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      option.unicodeScalars.count <= 120,
+                      seen.insert(option).inserted else {
+                    throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion.options")
+                }
+                return option
+            }
+        } else {
+            options = nil
+        }
+        askedAt = try values.decode(AidenRemoteTimestamp.self, forKey: .askedAt)
+        expiresAt = try values.decode(AidenRemoteTimestamp.self, forKey: .expiresAt)
+        guard AidenRemoteTimestamp.isOrdered(createdAt: askedAt, updatedAt: expiresAt) else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion.expiresAt")
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case questionId, kind, summary, options, askedAt, expiresAt
+    }
+}
+
+enum AidenRemoteChatAgentEffort: String, Decodable, Equatable, Sendable {
+    case off
+    case low
+    case medium
+    case high
+    case xhigh
+    case max
+}
+
+struct AidenRemoteChatAgentUsage: Decodable, Equatable, Sendable {
+    let inputTokens: Int
+    let outputTokens: Int
+    let cacheReadTokens: Int
+    let cacheWriteTokens: Int
+    let turns: Int
+    let estimatedCostUsd: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case inputTokens
+        case outputTokens
+        case cacheReadTokens
+        case cacheWriteTokens
+        case turns
+        case estimatedCostUsd
+    }
+
+    init(from decoder: Decoder) throws {
+        let dynamic = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+        try assertKnownKeys(
+            dynamic,
+            allowed: Set([
+                "inputTokens", "outputTokens", "cacheReadTokens",
+                "cacheWriteTokens", "turns", "estimatedCostUsd",
+            ])
+        )
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func nonNeg(_ key: CodingKeys, _ field: String) throws -> Int {
+            let v = try values.decode(Int.self, forKey: key)
+            guard (0...AidenRemoteProtocol.maxSafeInteger).contains(v) else {
+                throw AidenRemoteContractError.unsafePayloadField(field)
+            }
+            return v
+        }
+        inputTokens = try nonNeg(.inputTokens, "agent.usage.inputTokens")
+        outputTokens = try nonNeg(.outputTokens, "agent.usage.outputTokens")
+        cacheReadTokens = try nonNeg(.cacheReadTokens, "agent.usage.cacheReadTokens")
+        cacheWriteTokens = try nonNeg(.cacheWriteTokens, "agent.usage.cacheWriteTokens")
+        turns = try nonNeg(.turns, "agent.usage.turns")
+        if let cost = try decodeOptionalNonNull(values, Double.self, forKey: .estimatedCostUsd) {
+            guard cost.isFinite && cost >= 0 else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.usage.estimatedCostUsd")
+            }
+            estimatedCostUsd = cost
+        } else {
+            estimatedCostUsd = nil
+        }
+    }
+}
+
+enum AidenRemoteChatAgentWatchdogStatus: String, Decodable, Equatable, Sendable {
+    case passed
+    case concern
+    case blocked
+    case unavailable
+}
+
+enum AidenRemoteChatAgentWorkflowLaneStatus: String, Decodable, Equatable, Sendable {
+    case running
+    case completed
+    case blocked
+    case failed
+    case skipped
+}
+
+enum AidenRemoteChatAgentWorkflowIsolation: String, Decodable, Equatable, Sendable {
+    case shared
+    case laneWorktree = "lane-worktree"
+}
+
+struct AidenRemoteChatAgentWorkflow: Decodable, Equatable, Sendable {
+    let workflowId: String
+    let workflowLabel: String?
+    let laneId: String
+    let laneLabel: String?
+    let laneIndex: Int
+    let stageKey: String
+    let stageIndex: Int
+    let stageCount: Int
+    let laneStatus: AidenRemoteChatAgentWorkflowLaneStatus
+    let blockedByStageKey: String?
+    let isolation: AidenRemoteChatAgentWorkflowIsolation?
+
+    init(from decoder: Decoder) throws {
+        let dynamic = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+        try assertKnownKeys(
+            dynamic,
+            allowed: Set([
+                "workflowId", "workflowLabel", "laneId", "laneLabel", "laneIndex",
+                "stageKey", "stageIndex", "stageCount", "laneStatus", "blockedByStageKey", "isolation",
+            ])
+        )
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        workflowId = try boundedProgressIdentifier(
+            values,
+            forKey: .workflowId,
+            maxLength: 64,
+            field: "agent.workflow.workflowId",
+            required: true
+        )!
+        if let rawWorkflowLabel = try boundedString(
+            values,
+            forKey: .workflowLabel,
+            maxLength: 120,
+            field: "agent.workflow.workflowLabel"
+        ) {
+            guard !rawWorkflowLabel.contains("\n"), !rawWorkflowLabel.contains("\r") else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.workflow.workflowLabel")
+            }
+            workflowLabel = rawWorkflowLabel
+        } else {
+            workflowLabel = nil
+        }
+        laneId = try boundedProgressIdentifier(
+            values,
+            forKey: .laneId,
+            maxLength: 64,
+            field: "agent.workflow.laneId",
+            required: true
+        )!
+        if let rawLaneLabel = try boundedString(
+            values,
+            forKey: .laneLabel,
+            maxLength: 120,
+            field: "agent.workflow.laneLabel"
+        ) {
+            guard !rawLaneLabel.contains("\n"), !rawLaneLabel.contains("\r") else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.workflow.laneLabel")
+            }
+            laneLabel = rawLaneLabel
+        } else {
+            laneLabel = nil
+        }
+        laneIndex = try values.decode(Int.self, forKey: .laneIndex)
+        guard laneIndex >= 0 && laneIndex < 8 else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.workflow.laneIndex")
+        }
+        stageKey = try boundedProgressIdentifier(
+            values,
+            forKey: .stageKey,
+            maxLength: 64,
+            field: "agent.workflow.stageKey",
+            required: true
+        )!
+        stageCount = try values.decode(Int.self, forKey: .stageCount)
+        guard stageCount >= 1 && stageCount <= 8 else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.workflow.stageCount")
+        }
+        stageIndex = try values.decode(Int.self, forKey: .stageIndex)
+        guard stageIndex >= 0 && stageIndex < stageCount else {
+            throw AidenRemoteContractError.unsafePayloadField("agent.workflow.stageIndex")
+        }
+        laneStatus = try values.decode(AidenRemoteChatAgentWorkflowLaneStatus.self, forKey: .laneStatus)
+        blockedByStageKey = try boundedProgressIdentifier(
+            values,
+            forKey: .blockedByStageKey,
+            maxLength: 64,
+            field: "agent.workflow.blockedByStageKey",
+            required: false
+        )
+        isolation = try decodeOptionalNonNull(values, AidenRemoteChatAgentWorkflowIsolation.self, forKey: .isolation)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workflowId, workflowLabel, laneId, laneLabel, laneIndex
+        case stageKey, stageIndex, stageCount, laneStatus, blockedByStageKey, isolation
+    }
+}
+
 struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let agentId: String
     let parentAgentId: String?
@@ -2009,6 +2403,17 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     let notices: [AidenRemoteChatAgentNotice]?
     let error: String?
     let warnings: [String]?
+    let worktree: AidenRemoteChatAgentWorktree?
+    let execution: AidenRemoteChatAgentExecution?
+    let pendingQuestion: AidenRemoteChatAgentQuestion?
+    let acceptanceStatus: AidenRemoteChatAgentAcceptanceStatus?
+    let agentName: String?
+    let modelLabel: String?
+    let effort: AidenRemoteChatAgentEffort?
+    let usage: AidenRemoteChatAgentUsage?
+    let watchdogStatus: AidenRemoteChatAgentWatchdogStatus?
+    let workflow: AidenRemoteChatAgentWorkflow?
+    let canResumeWorkflow: Bool?
 
     var id: String { agentId }
 
@@ -2020,6 +2425,8 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
                 "agentId", "parentAgentId", "depth", "revision", "role", "label",
                 "taskPreview", "state", "activity", "startedAt", "updatedAt", "finishedAt",
                 "modelId", "turns", "tools", "tokens", "milestones", "notices", "error", "warnings",
+                "worktree", "execution", "pendingQuestion", "acceptanceStatus", "agentName",
+                "modelLabel", "effort", "usage", "watchdogStatus", "workflow", "canResumeWorkflow",
             ])
         )
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -2127,6 +2534,43 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
            error != nil || (warnings?.isEmpty == false) || notices?.contains(.reportTruncated) == true {
             throw AidenRemoteContractError.unsafePayloadField("agent.terminal-fields")
         }
+        worktree = try decodeOptionalNonNull(values, AidenRemoteChatAgentWorktree.self, forKey: .worktree)
+        execution = try decodeOptionalNonNull(values, AidenRemoteChatAgentExecution.self, forKey: .execution)
+        pendingQuestion = try decodeOptionalNonNull(values, AidenRemoteChatAgentQuestion.self, forKey: .pendingQuestion)
+        if state.isTerminal, pendingQuestion != nil {
+            throw AidenRemoteContractError.unsafePayloadField("agent.pendingQuestion")
+        }
+        acceptanceStatus = try decodeOptionalNonNull(values, AidenRemoteChatAgentAcceptanceStatus.self, forKey: .acceptanceStatus)
+        if let rawAgentName = try decodeOptionalNonNull(values, String.self, forKey: .agentName) {
+            let scalars = rawAgentName.unicodeScalars
+            guard (1...64).contains(scalars.count),
+                  let first = scalars.first,
+                  (("a"..."z").contains(first) || ("0"..."9").contains(first)),
+                  scalars.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-" }) else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.agentName")
+            }
+            agentName = rawAgentName
+        } else {
+            agentName = nil
+        }
+        if let rawModelLabel = try boundedString(
+            values,
+            forKey: .modelLabel,
+            maxLength: 120,
+            field: "agent.modelLabel"
+        ) {
+            guard !rawModelLabel.contains("\n"), !rawModelLabel.contains("\r") else {
+                throw AidenRemoteContractError.unsafePayloadField("agent.modelLabel")
+            }
+            modelLabel = rawModelLabel
+        } else {
+            modelLabel = nil
+        }
+        effort = try decodeOptionalNonNull(values, AidenRemoteChatAgentEffort.self, forKey: .effort)
+        usage = try decodeOptionalNonNull(values, AidenRemoteChatAgentUsage.self, forKey: .usage)
+        watchdogStatus = try decodeOptionalNonNull(values, AidenRemoteChatAgentWatchdogStatus.self, forKey: .watchdogStatus)
+        workflow = try decodeOptionalNonNull(values, AidenRemoteChatAgentWorkflow.self, forKey: .workflow)
+        canResumeWorkflow = try decodeOptionalNonNull(values, Bool.self, forKey: .canResumeWorkflow)
     }
 
     private static func nonNegativeInt(
@@ -2158,7 +2602,8 @@ struct AidenRemoteChatAgent: Decodable, Equatable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case agentId, parentAgentId, depth, revision, role, label, taskPreview, state, activity
         case startedAt, updatedAt, finishedAt, modelId, turns, tools, tokens, milestones, notices
-        case error, warnings
+        case error, warnings, worktree, execution, pendingQuestion, acceptanceStatus, agentName
+        case modelLabel, effort, usage, watchdogStatus, workflow, canResumeWorkflow
     }
 }
 

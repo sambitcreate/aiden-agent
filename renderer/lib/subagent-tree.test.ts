@@ -4,6 +4,7 @@ import type { SubagentRunSnapshotV1, SubagentRunSnapshotV2 } from "../shared/sub
 import type { SubagentRunView } from "./subagent-view-state.js";
 import {
   buildSubagentTree,
+  buildSubagentWorkflowTrees,
   subagentTreeIsExpanded,
   subagentTreeKeyResult,
   visibleSubagentTreeNodes,
@@ -143,4 +144,113 @@ test("keyboard navigation follows stable visible preorder and semantic branch ru
     focusRunId: "parent",
     expansion: { parent: false },
   });
+});
+
+test("buildSubagentWorkflowTrees groups WorkflowNode -> LaneNode[] -> StageNode[] while preserving standalone runs", () => {
+  const standalone = view(snapshot("standalone-1"));
+  const wfStage0 = view(
+    snapshot("wf-api-0", {
+      role: "implementer",
+      label: "Build API",
+      state: "completed",
+      workflow: {
+        workflowId: "wf-release",
+        workflowLabel: "Release Pipeline",
+        laneId: "lane-api",
+        laneLabel: "API Lane",
+        laneIndex: 0,
+        stageKey: "implement",
+        stageIndex: 0,
+        stageCount: 3,
+        laneStatus: "completed",
+        isolation: "lane-worktree",
+      },
+    }),
+  );
+  const wfStage1 = view(
+    snapshot("wf-api-1", {
+      role: "reviewer",
+      label: "Review API",
+      state: "completed",
+      workflow: {
+        workflowId: "wf-release",
+        workflowLabel: "Release Pipeline",
+        laneId: "lane-api",
+        laneLabel: "API Lane",
+        laneIndex: 0,
+        stageKey: "review",
+        stageIndex: 1,
+        stageCount: 3,
+        laneStatus: "blocked",
+        blockedByStageKey: "review",
+        skipReason: "Blocking issue found",
+        isolation: "lane-worktree",
+      },
+    }),
+  );
+  const wfStage2 = view(
+    snapshot("wf-api-2", {
+      role: "implementer",
+      label: "Fix API",
+      state: "stopped",
+      workflow: {
+        workflowId: "wf-release",
+        workflowLabel: "Release Pipeline",
+        laneId: "lane-api",
+        laneLabel: "API Lane",
+        laneIndex: 0,
+        stageKey: "fix",
+        stageIndex: 2,
+        stageCount: 3,
+        laneStatus: "skipped",
+        blockedByStageKey: "review",
+        skipReason: "Blocking issue found",
+        isolation: "lane-worktree",
+      },
+    }),
+  );
+  const wfLaneB = view(
+    snapshot("wf-ui-0", {
+      role: "scout",
+      label: "Audit UI",
+      state: "running",
+      finishedAt: undefined,
+      workflow: {
+        workflowId: "wf-release",
+        workflowLabel: "Release Pipeline",
+        laneId: "lane-ui",
+        laneLabel: "UI Lane",
+        laneIndex: 1,
+        stageKey: "audit",
+        stageIndex: 0,
+        stageCount: 1,
+        laneStatus: "running",
+        isolation: "shared",
+      },
+    }),
+  );
+
+  const partitioned = buildSubagentWorkflowTrees([wfStage2, standalone, wfLaneB, wfStage0, wfStage1]);
+  assert.deepEqual(partitioned.standaloneRuns.map((r) => r.runId), ["standalone-1"]);
+  assert.equal(partitioned.workflows.length, 1);
+  const wf = partitioned.workflows[0]!;
+  assert.equal(wf.workflowId, "wf-release");
+  assert.equal(wf.label, "Release Pipeline");
+  assert.equal(wf.active, true);
+  assert.equal(wf.blockedLanes, 1);
+  assert.equal(wf.totalStages, 4);
+  assert.equal(wf.completedStages, 1);
+  assert.deepEqual(wf.lanes.map((l) => l.laneId), ["lane-api", "lane-ui"]);
+
+  const laneApi = wf.lanes[0]!;
+  assert.equal(laneApi.status, "blocked");
+  assert.equal(laneApi.currentStageNumber, 2);
+  assert.equal(laneApi.stageCount, 3);
+  assert.equal(laneApi.blockedByStageKey, "review");
+  assert.deepEqual(laneApi.stages.map((s) => s.stageKey), ["implement", "review", "fix"]);
+  assert.equal(laneApi.stages[2]!.status, "skipped");
+
+  const laneUi = wf.lanes[1]!;
+  assert.equal(laneUi.status, "running");
+  assert.equal(laneUi.currentStageNumber, 1);
 });

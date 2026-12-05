@@ -16,18 +16,19 @@ const SENSITIVE_FIELD =
   `(?!(?:public${OPTIONAL_KEY_SEPARATOR}token)(?=["'\`]?\\s*[:=]))` +
   SENSITIVE_NAMESPACE_PREFIX +
   `(?:auth${OPTIONAL_KEY_SEPARATOR}token|access${OPTIONAL_KEY_SEPARATOR}token|api${OPTIONAL_KEY_SEPARATOR}key|authorization|auth(?:orization)?${OPTIONAL_KEY_SEPARATOR}token|aws${OPTIONAL_KEY_SEPARATOR}(?:access${OPTIONAL_KEY_SEPARATOR}key${OPTIONAL_KEY_SEPARATOR}id|secret${OPTIONAL_KEY_SEPARATOR}access${OPTIONAL_KEY_SEPARATOR}key|session${OPTIONAL_KEY_SEPARATOR}token)|client${OPTIONAL_KEY_SEPARATOR}secret|connection${OPTIONAL_KEY_SEPARATOR}string|cookie|credential(?:s)?|database${OPTIONAL_KEY_SEPARATOR}url|db${OPTIONAL_KEY_SEPARATOR}url|encryption${OPTIONAL_KEY_SEPARATOR}key|github${OPTIONAL_KEY_SEPARATOR}token|id${OPTIONAL_KEY_SEPARATOR}token|passwd|password|private${OPTIONAL_KEY_SEPARATOR}token|pwd|refresh${OPTIONAL_KEY_SEPARATOR}token|secret|secret${OPTIONAL_KEY_SEPARATOR}(?:key|token)|session|session${OPTIONAL_KEY_SEPARATOR}id|set${OPTIONAL_KEY_SEPARATOR}cookie|signing${OPTIONAL_KEY_SEPARATOR}key|token)`;
-const COMPLETE_ASSIGNED_SECRET = new RegExp(
-  `((?<![A-Za-z0-9_-])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_FIELD})["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*[:=]\\s*)([^\\r\\n]+)`,
+const COMPLETE_ASSIGNED_SECRET_PREFIX = new RegExp(
+  `((?<![A-Za-z0-9_-])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_FIELD})["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*[:=]\\s*)`,
   "giu",
 );
 const BLOCK_SCALAR_ASSIGNED_SECRET = new RegExp(
   `((?<![A-Za-z0-9_-])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_FIELD})["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*:\\s*)[>|][+-]?[1-9]?[^\\r\\n]*(?:\\r?\\n(?:[ \\t]+[^\\r\\n]*|(?=\\r?\\n|$)))+`,
   "giu",
 );
-const CONNECTION_STRING_SECRET = new RegExp(
-  `((?<![A-Za-z0-9])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_NAMESPACE_PREFIX})(?:connection${OPTIONAL_KEY_SEPARATOR}string|database${OPTIONAL_KEY_SEPARATOR}url|db${OPTIONAL_KEY_SEPARATOR}url)["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*[:=]\\s*)[^\\r\\n]+`,
+const CONNECTION_STRING_SECRET_PREFIX = new RegExp(
+  `((?<![A-Za-z0-9])(?:\\*{1,2}|_{1,2}|~~)?["'\`]?(?:${SENSITIVE_NAMESPACE_PREFIX})(?:connection${OPTIONAL_KEY_SEPARATOR}string|database${OPTIONAL_KEY_SEPARATOR}url|db${OPTIONAL_KEY_SEPARATOR}url)["'\`]?(?:\\*{1,2}|_{1,2}|~~)?\\s*[:=]\\s*)`,
   "giu",
 );
+const EXACT_REDACTED_PLACEHOLDER = /^\[REDACTED(?: [A-Z -]+)?\]$/u;
 const BEARER_SECRET =
   /(?<![A-Za-z0-9])Bearer\s+(?:\*{1,2}|_{1,2}|~~)?[A-Za-z0-9._~+/=-]+(?:\*{1,2}|_{1,2}|~~)?/giu;
 const BASIC_SECRET =
@@ -353,9 +354,7 @@ function controlVariants(value: string): {
     : normalized.value;
   const hasNonLineControls = hasNonLineControl(normalizedLines);
   const hadControls = hasNonLineControls || normalized.hadEncodedControl;
-  const spaced = hasNonLineControls
-    ? replaceNonLineControls(normalizedLines, " ")
-    : normalizedLines;
+  const spaced = hasNonLineControls ? replaceNonLineControls(normalizedLines, " ") : normalizedLines;
   let compact = hasNonLineControls ? replaceNonLineControls(normalizedLines, "") : normalizedLines;
   if (normalized.hadEncodedControl) {
     compact = compact.replace(LINE_BREAK_CHARACTER, "");
@@ -374,25 +373,183 @@ function controlVariants(value: string): {
  */
 export function redactMultilineCredentialBlocks(value: string): string {
   let sanitized = value;
-  if (value.includes(":") && ASSIGNMENT_SECRET_HINT.test(value))
-    sanitized = sanitized.replace(BLOCK_SCALAR_ASSIGNED_SECRET, "$1[REDACTED]");
+  if (value.includes(":") && ASSIGNMENT_SECRET_HINT.test(value)) sanitized = sanitized.replace(BLOCK_SCALAR_ASSIGNED_SECRET, "$1[REDACTED]");
   if (STANDALONE_CREDENTIAL_HINT.test(value)) {
-    sanitized = sanitized
-      .replace(PRIVATE_KEY_BLOCK, "[REDACTED PRIVATE KEY]")
-      .replace(PUTTY_PRIVATE_KEY, "[REDACTED PRIVATE KEY]");
+    sanitized = sanitized.replace(PRIVATE_KEY_BLOCK, "[REDACTED PRIVATE KEY]").replace(PUTTY_PRIVATE_KEY, "[REDACTED PRIVATE KEY]");
   }
   return sanitized;
+}
+
+const JSON_PROPERTY_PREFIX = /^"[^"\r\n]+"[ \t]*:[ \t]*$/u;
+
+function isJsonPropertyPrefix(prefix: string): boolean {
+  return JSON_PROPERTY_PREFIX.test(prefix.trimStart());
+}
+
+function jsonValueHasOnlyRedactedStrings(root: unknown): boolean {
+  let hasPlaceholder = false;
+  function walk(value: unknown, depth: number): boolean {
+    if (depth > 64) return false;
+    if (value === null || typeof value === "boolean") {
+      return true;
+    }
+    if (typeof value === "number") {
+      return Number.isSafeInteger(value) && Math.abs(value) < 1000;
+    }
+    if (typeof value === "string") {
+      if (!EXACT_REDACTED_PLACEHOLDER.test(value)) return false;
+      hasPlaceholder = true;
+      return true;
+    }
+    if (Array.isArray(value)) {
+      return value.every((item) => walk(item, depth + 1));
+    }
+    if (Object.prototype.toString.call(value) === "[object Object]") {
+      for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+        if (
+          !/^[A-Za-z0-9_.-]{1,64}$/u.test(key) ||
+          STANDALONE_CREDENTIAL_HINT.test(key) ||
+          redactBareCredentialTokens(key, "[REDACTED CREDENTIAL]") !== key
+        ) {
+          return false;
+        }
+        if (!walk(child, depth + 1)) return false;
+      }
+      return true;
+    }
+    return false;
+  }
+  return walk(root, 0) && hasPlaceholder;
+}
+
+/**
+ * If `value` at `start` begins a balanced single-line JSON value (`"..."`,
+ * `[...]`, or `{...}`) whose every string leaf is an exact `[REDACTED ...]`
+ * placeholder (with at least one such placeholder and no numeric PIN/OTP/code
+ * values), followed only by optional horizontal whitespace and a JSON
+ * structural delimiter or line end, returns the exclusive end offset of that
+ * JSON value so idempotent re-sanitization of already-redacted JSON never
+ * breaks syntax or hides sibling non-secret fields. Any non-placeholder string,
+ * numeric secret, or trailing text on the line returns `undefined` so normal
+ * secret redaction runs unchanged.
+ */
+function redactedJsonValueEnd(value: string, start: number): number | undefined {
+  const first = value[start];
+  if (first !== "\"" && first !== "[" && first !== "{") return undefined;
+  let index = start;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  while (index < value.length) {
+    const ch = value[index]!;
+    if (ch === "\r" || ch === "\n") return undefined;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        inString = false;
+        if (depth === 0) {
+          index += 1;
+          break;
+        }
+      }
+    } else if (ch === "\"") {
+      inString = true;
+    } else if (ch === "[" || ch === "{") {
+      depth += 1;
+      if (depth > 64) return undefined;
+    } else if (ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth < 0) return undefined;
+      if (depth === 0) {
+        index += 1;
+        break;
+      }
+    }
+    index += 1;
+  }
+  if (inString || depth !== 0 || index <= start) return undefined;
+  let afterIndex = index;
+  while (
+    afterIndex < value.length &&
+    (value[afterIndex] === " " || value[afterIndex] === "\t")
+  ) {
+    afterIndex += 1;
+  }
+  const after = value[afterIndex];
+  if (
+    after !== undefined &&
+    after !== "," &&
+    after !== "}" &&
+    after !== "]" &&
+    after !== "\r" &&
+    after !== "\n"
+  ) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value.slice(start, index));
+    return jsonValueHasOnlyRedactedStrings(parsed) ? index : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function redactAssignedSecretLines(
+  value: string,
+  prefixPattern: RegExp,
+  allowReference: boolean,
+): string {
+  let cursor = 0;
+  let out = "";
+  let changed = false;
+  for (const match of value.matchAll(prefixPattern)) {
+    const offset = match.index;
+    if (offset === undefined || offset < cursor) continue;
+    const prefix = match[1]!;
+    const valueStart = offset + prefix.length;
+    if (valueStart >= value.length || value[valueStart] === "\r" || value[valueStart] === "\n") {
+      continue;
+    }
+    const safeJsonEnd = isJsonPropertyPrefix(prefix)
+      ? redactedJsonValueEnd(value, valueStart)
+      : undefined;
+    if (safeJsonEnd !== undefined) {
+      out += value.slice(cursor, safeJsonEnd);
+      cursor = safeJsonEnd;
+      continue;
+    }
+    let lineEnd = valueStart;
+    while (lineEnd < value.length && value[lineEnd] !== "\r" && value[lineEnd] !== "\n") {
+      lineEnd += 1;
+    }
+    const rawValue = value.slice(valueStart, lineEnd);
+    if (allowReference && credentialAssignmentIsReference(prefix, rawValue)) {
+      continue;
+    }
+    out += `${value.slice(cursor, valueStart)}[REDACTED]`;
+    cursor = lineEnd;
+    changed = true;
+  }
+  return changed ? `${out}${value.slice(cursor)}` : value;
 }
 
 export function sanitizeCredentialText(value: string): string {
   let sanitized = value;
   if ((value.includes("=") || value.includes(":")) && ASSIGNMENT_SECRET_HINT.test(value)) {
-    sanitized = sanitized
-      .replace(CONNECTION_STRING_SECRET, "$1[REDACTED]")
-      .replace(BLOCK_SCALAR_ASSIGNED_SECRET, "$1[REDACTED]")
-      .replace(COMPLETE_ASSIGNED_SECRET, (match, prefix: string, rawValue: string) =>
-        credentialAssignmentIsReference(prefix, rawValue) ? match : `${prefix}[REDACTED]`,
-      );
+    sanitized = redactAssignedSecretLines(
+      sanitized,
+      CONNECTION_STRING_SECRET_PREFIX,
+      false,
+    );
+    sanitized = sanitized.replace(BLOCK_SCALAR_ASSIGNED_SECRET, "$1[REDACTED]");
+    sanitized = redactAssignedSecretLines(
+      sanitized,
+      COMPLETE_ASSIGNED_SECRET_PREFIX,
+      true,
+    );
   }
   if (STANDALONE_CREDENTIAL_HINT.test(value)) {
     sanitized = sanitized
@@ -402,10 +559,7 @@ export function sanitizeCredentialText(value: string): string {
       .replace(BASIC_SECRET, "Basic [REDACTED]")
       .replace(CREDENTIAL_URI, "$1[REDACTED]@");
   }
-  return redactBareCredentialTokens(sanitized, "[REDACTED CREDENTIAL]").replace(
-    /(\[REDACTED(?: CREDENTIAL| ABSOLUTE PATH)?\])\]+/gu,
-    "$1",
-  );
+  return redactBareCredentialTokens(sanitized, "[REDACTED CREDENTIAL]").replace(/(\[REDACTED(?: CREDENTIAL| ABSOLUTE PATH)?\])\]+/gu, "$1");
 }
 
 function directCredentialPolicyIsUnsafe(value: string): boolean {
@@ -517,7 +671,13 @@ function containsObfuscatedAssignmentKey(value: string): boolean {
     if (length < 2 || (start > 0 && ASSIGNMENT_KEY_LEFT_BOUNDARY.test(characters[start - 1]!))) {
       continue;
     }
-    const key = characters.slice(start, end).join("").normalize("NFKC");
+    const rawKey = characters.slice(start, end).join("").normalize("NFKC");
+    const key =
+      rawKey.length >= 3 &&
+      (rawKey[0] === '"' || rawKey[0] === "'" || rawKey[0] === "`") &&
+      rawKey[rawKey.length - 1] === rawKey[0]
+        ? rawKey.slice(1, -1)
+        : rawKey;
     const hasNonAscii = Array.from(key).some((character) => (character.codePointAt(0) ?? 0) > 0x7f);
 
     let asciiSignals = 0;
@@ -1037,44 +1197,17 @@ const BLOCK_NAME_SECRET_ENDING =
  * (`keys`, `tokens`, `cookies`) stay out on purpose.
  */
 const BLOCK_NAME_SECRET_WORD: ReadonlySet<string> = new Set([
-  "key",
-  "token",
-  "secret",
-  "secrets",
-  "password",
-  "passwd",
-  "passphrase",
-  "passcode",
-  "pwd",
-  "jwt",
-  "cred",
-  "creds",
-  "credential",
-  "credentials",
-  "cookie",
-  "apikey",
-  "authtoken",
-  "accesstoken",
-  "otp",
-  "totp",
-  "cvv",
-  "seed",
-  "mnemonic",
-  "private",
-  "signature",
+  "key", "token", "secret", "secrets", "password", "passwd", "passphrase", "passcode", "pwd", "jwt",
+  "cred", "creds", "credential", "credentials", "cookie", "apikey", "authtoken", "accesstoken",
+  "otp", "totp", "cvv", "seed", "mnemonic", "private", "signature",
 ]);
 /** Whole names that are secrets without a secret ending. */
 const BLOCK_NAME_SECRET_EXACT: ReadonlySet<string> = new Set([
-  "authorization",
-  "sessionid",
-  "sessiontoken",
-  "privatekey",
+  "authorization", "sessionid", "sessiontoken", "privatekey",
 ]);
 
 function blockNameIsSettingShaped(name: string): boolean {
-  return (
-    /^[A-Z0-9_-]*[A-Z][A-Z0-9_-]*$/u.test(name) || /[_-]/u.test(name) || /[a-z0-9][A-Z]/u.test(name)
-  );
+  return /^[A-Z0-9_-]*[A-Z][A-Z0-9_-]*$/u.test(name) || /[_-]/u.test(name) || /[a-z0-9][A-Z]/u.test(name);
 }
 
 function blockNameHasSecretHint(name: string): boolean {
@@ -1106,10 +1239,7 @@ const OPAQUE_BLOCK_TOKEN = /^(?=[^\s]*\d)(?=[^\s]*[A-Za-z])[A-Za-z0-9+/_=.-]{12,
  * existing credential detectors flag it, or it is a single opaque token.
  */
 function labelBlockLooksLikeCredential(block: string): boolean {
-  const lines = block
-    .split(/\r\n|[\r\n]/u)
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const lines = block.split(/\r\n|[\r\n]/u).map((line) => line.trim()).filter(Boolean);
   return (
     containsHighConfidenceSecretIncludingEncodings(block) ||
     (lines.length === 1 && OPAQUE_BLOCK_TOKEN.test(lines[0]!)) ||
@@ -1128,10 +1258,7 @@ const RECOVERY_NUMBER_PREFIX = /^\d{1,2}[.):-](?=[A-Za-z])/u;
 
 /** The words of a possible recovery phrase, without list numbers. */
 function recoveryPhraseWords(text: string): string[] {
-  return text
-    .trim()
-    .replace(/[.,;:!]+$/u, "")
-    .split(/[\s,]+/u)
+  return text.trim().replace(/[.,;:!]+$/u, "").split(/[\s,]+/u)
     .map((word) => word.replace(RECOVERY_NUMBER_PREFIX, ""))
     .filter((word) => word && !RECOVERY_NUMBERING.test(word));
 }
@@ -1146,8 +1273,7 @@ function recoveryPhraseWords(text: string): string[] {
 function isRecoveryPhrase(text: string): boolean {
   const words = recoveryPhraseWords(text);
   if (words.length < 12) return false;
-  const oneCase =
-    words.every((word) => /^[a-z]+$/u.test(word)) ||
+  const oneCase = words.every((word) => /^[a-z]+$/u.test(word)) ||
     words.every((word) => /^[A-Z]+$/u.test(word)) ||
     words.every((word) => /^[A-Z][a-z]+$/u.test(word));
   return oneCase && words.every((word) => RECOVERY_WORD.test(word.toLowerCase()));
@@ -1184,83 +1310,17 @@ const WEAK_SECRET_NAME = /(?:seed|signature|otp|cvv|pin|private)s?$/u;
  * compared without `-` and `_`.
  */
 const PLAIN_WEAK_VALUE: ReadonlySet<string> = new Set([
-  "sha1",
-  "sha224",
-  "sha256",
-  "sha384",
-  "sha512",
-  "sha3",
-  "md5",
-  "hmac",
-  "hmacsha1",
-  "hmacsha256",
-  "hmacsha512",
-  "hs256",
-  "hs384",
-  "hs512",
-  "rs256",
-  "rs384",
-  "rs512",
-  "es256",
-  "es384",
-  "es512",
-  "ps256",
-  "eddsa",
-  "ed25519",
-  "ecdsa",
-  "rsa",
-  "rsasha256",
-  "dsa",
-  "pss",
-  "pkcs1",
-  "pkcs8",
-  "base64",
-  "base64url",
-  "hex",
-  "utf8",
-  "string",
-  "str",
-  "number",
-  "boolean",
-  "bool",
-  "int",
-  "integer",
-  "float",
-  "bytes",
-  "buffer",
-  "object",
-  "array",
-  "any",
-  "unknown",
-  "text",
-  "sms",
-  "email",
-  "voice",
-  "app",
-  "authenticator",
-  "totp",
-  "hotp",
-  "push",
-  "random",
-  "auto",
-  "default",
-  "fixed",
-  "static",
-  "disabled",
-  "enabled",
-  "pending",
-  "unset",
-  "empty",
-  "hidden",
-  "masked",
-  "public",
-  "internal",
-  "protected",
-  "readonly",
+  "sha1", "sha224", "sha256", "sha384", "sha512", "sha3", "md5", "hmac", "hmacsha1", "hmacsha256",
+  "hmacsha512", "hs256", "hs384", "hs512", "rs256", "rs384", "rs512", "es256", "es384", "es512",
+  "ps256", "eddsa", "ed25519", "ecdsa", "rsa", "rsasha256", "dsa", "pss", "pkcs1", "pkcs8",
+  "base64", "base64url", "hex", "utf8", "string", "str", "number", "boolean", "bool", "int",
+  "integer", "float", "bytes", "buffer", "object", "array", "any", "unknown", "text", "sms",
+  "email", "voice", "app", "authenticator", "totp", "hotp", "push", "random", "auto", "default",
+  "fixed", "static", "disabled", "enabled", "pending", "unset", "empty", "hidden", "masked",
+  "public", "internal", "protected", "readonly",
 ]);
 /** A count of tokens, such as `max_tokens` or `inputTokens`, not a credential. */
-const TOKEN_COUNT_NAME =
-  /(?:tokens|^(?:max|min|num|total|input|output|prompt|completion|cached|reasoning)token)$/u;
+const TOKEN_COUNT_NAME = /(?:tokens|^(?:max|min|num|total|input|output|prompt|completion|cached|reasoning)token)$/u;
 const PLAIN_INTEGER = /^\d{1,3}(?:[,_]\d{3})+[,;]?$|^\d+[,;]?$/u;
 /** A long opaque token, like a key or a wallet seed in hex or base64. */
 const OPAQUE_SEED_VALUE = /^(?!\d+$)[A-Za-z0-9+/=_.-]{16,}$/u;
@@ -1270,14 +1330,12 @@ const SAME_LINE_NAMED_VALUE =
   /(^|[^A-Za-z0-9_.$])((?:\*{1,2}|_{1,2}|~~)?(["'`]?)([A-Za-z_][A-Za-z0-9_-]{0,63})\3(?:\*{1,2}|_{1,2}|~~)?[ \t]*(?::(?!:)|=(?![=>~]))[ \t]*)(?=[^\s])/gu;
 const REFERENCE_VALUE =
   /^(?:\$|%[A-Za-z_]|(?:process|import\.meta)\.env\b|os\.environ\b|Deno\.env\b|getenv\(|env\(|\[REDACTED|<[^>]*>$|\*{3,}|x{3,}$|(?:\/|~\/|\.\.?\/)|(?:true|false|null|undefined|none|nil|yes|no|on|off|required|optional|n\/a)\b)/iu;
-const CALL_OR_MEMBER_VALUE =
-  /^[A-Za-z_$][A-Za-z0-9_$]*(?:\??\.[A-Za-z_$][A-Za-z0-9_$]*)*(?:\(|\??\.[A-Za-z_$])/u;
-const PLAIN_NAME_PREFIX =
-  /(?:^|[\r\n])[ \t]*(?:(?:[-*+\u2022]|\d{1,3}[.)])[ \t]+)?(?:\*{1,2}|_{1,2}|~~)?$/u;
+const CALL_OR_MEMBER_VALUE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\??\.[A-Za-z_$][A-Za-z0-9_$]*)*(?:\(|\??\.[A-Za-z_$])/u;
+const PLAIN_NAME_PREFIX = /(?:^|[\r\n])[ \t]*(?:(?:[-*+\u2022]|\d{1,3}[.)])[ \t]+)?(?:\*{1,2}|_{1,2}|~~)?$/u;
 
 function secretValueEnd(line: string, start: number, toEndOfLine: boolean): number {
   const quote = line[start];
-  if (quote === '"' || quote === "'" || quote === "`") {
+  if (quote === "\"" || quote === "'" || quote === "`") {
     const close = line.indexOf(quote, start + 1);
     return close === -1 ? line.length : close + 1;
   }
@@ -1294,7 +1352,10 @@ function secretValueEnd(line: string, start: number, toEndOfLine: boolean): numb
 function secretValueIsShown(value: string): boolean {
   const unquoted = value.replace(/^["'`]|["'`]$/gu, "").trim();
   return (
-    unquoted.length < 3 || REFERENCE_VALUE.test(unquoted) || CALL_OR_MEMBER_VALUE.test(unquoted)
+    unquoted.length < 3 ||
+    EXACT_REDACTED_PLACEHOLDER.test(unquoted) ||
+    REFERENCE_VALUE.test(unquoted) ||
+    CALL_OR_MEMBER_VALUE.test(unquoted)
   );
 }
 
@@ -1324,14 +1385,11 @@ export function redactSecretNamedSameLineValues(value: string): string {
     const twoWordStart = quoted ? undefined : twoWordSecretNameStart(value, offset, name);
     if (twoWordStart === undefined && !blockNameHasSecretHint(name)) continue;
     const nameStart = twoWordStart ?? offset;
-    const firstWord =
-      twoWordStart === undefined ? "" : value.slice(twoWordStart, offset).trim().toLowerCase();
+    const firstWord = twoWordStart === undefined ? "" : value.slice(twoWordStart, offset).trim().toLowerCase();
     const normalized = name.toLowerCase().replace(/[_-]/gu, "");
     // `PIN code` and `PIN number` count anywhere, like `PIN`.
-    const shortCaps =
-      !quoted && (twoWordStart === undefined ? /^[A-Z]{2,4}$/u.test(name) : firstWord === "pin");
-    const settingShaped =
-      !shortCaps && twoWordStart === undefined && (quoted || blockNameIsSettingShaped(name));
+    const shortCaps = !quoted && (twoWordStart === undefined ? /^[A-Z]{2,4}$/u.test(name) : firstWord === "pin");
+    const settingShaped = !shortCaps && twoWordStart === undefined && (quoted || blockNameIsSettingShaped(name));
     const equals = match[2]!.trimEnd().endsWith("=");
     const valueStart = offset + match[2]!.length;
     const quotedValue = /["'`]/u.test(value[valueStart] ?? "");
@@ -1342,62 +1400,37 @@ export function redactSecretNamedSameLineValues(value: string): string {
     const phrase = isRecoveryPhrase(rest);
     // A whole recovery phrase under a secret name is never prose, so it hides
     // after a leading word too (`Secret recovery phrase:`, `My seed phrase:`).
-    if (
-      !settingShaped &&
-      !shortCaps &&
-      !equals &&
-      !phrase &&
-      !PLAIN_NAME_PREFIX.test(value.slice(Math.max(0, nameStart - 64), nameStart))
-    )
-      continue;
+    if (!settingShaped && !shortCaps && !equals && !phrase &&
+      !PLAIN_NAME_PREFIX.test(value.slice(Math.max(0, nameStart - 64), nameStart))) continue;
     // Code such as `const pin = readPin()` stays; a quoted literal still hides.
     if (!quotedValue && sourceCodeAssignmentContext(value, offset)) continue;
     // A token count such as `max_tokens: 4096` is a number, not a credential.
-    if (
-      TOKEN_COUNT_NAME.test(normalized) &&
-      PLAIN_INTEGER.test(
-        rest
-          .replace(/^["'`]|["'`]$/gu, "")
-          .split(/\s/u)[0]!
-          .replace(/["'`]/gu, ""),
-      )
-    )
-      continue;
+    if (TOKEN_COUNT_NAME.test(normalized) && PLAIN_INTEGER.test(rest.replace(/^["'`]|["'`]$/gu, "").split(/\s/u)[0]!.replace(/["'`]/gu, ""))) continue;
     // A list of recovery or backup codes hides as a whole once one has a digit.
-    const codeList =
-      (firstWord === "recovery" || firstWord === "backup") &&
-      /^codes?$/iu.test(name) &&
+    const codeList = (firstWord === "recovery" || firstWord === "backup") && /^codes?$/iu.test(name) &&
       /\d/u.test(rest.split(/\s/u)[0]!);
-    const valueEnd = secretValueEnd(
-      line,
-      valueStart,
-      (settingShaped && !equals) || phrase || codeList,
-    );
+    const safeJsonEnd = isJsonPropertyPrefix(match[2]!)
+      ? redactedJsonValueEnd(line, valueStart)
+      : undefined;
+    if (safeJsonEnd !== undefined) {
+      redacted += value.slice(cursor, safeJsonEnd);
+      cursor = safeJsonEnd;
+      continue;
+    }
+    const valueEnd = secretValueEnd(line, valueStart, (settingShaped && !equals) || phrase || codeList);
     const secret = value.slice(valueStart, valueEnd);
     if (valueEnd <= valueStart || secretValueIsShown(secret)) continue;
     const unquotedSecret = secret.trim().replace(/^["'`]|["'`]$/gu, "");
     if (!phrase && twoWordStart === undefined && WEAK_SECRET_NAME.test(normalized)) {
       // A seed is a secret only as a recovery phrase or a long opaque token.
-      if (
-        /seeds?$/u.test(normalized) &&
-        !/mnemonic|phrase/u.test(normalized) &&
-        !OPAQUE_SEED_VALUE.test(unquotedSecret)
-      )
-        continue;
+      if (/seeds?$/u.test(normalized) && !/mnemonic|phrase/u.test(normalized) &&
+        !OPAQUE_SEED_VALUE.test(unquotedSecret)) continue;
       if (PLAIN_WEAK_VALUE.has(unquotedSecret.toLowerCase().replace(/[-_]/gu, ""))) continue;
     }
     // After a prose word, a value followed by more words is a sentence, such
     // as `Token: the parser emits it`, unless the word carries a digit.
-    if (
-      !settingShaped &&
-      !equals &&
-      !phrase &&
-      !codeList &&
-      !quotedValue &&
-      secret.trim() !== rest &&
-      !/\d/u.test(secret)
-    )
-      continue;
+    if (!settingShaped && !equals && !phrase && !codeList && !quotedValue &&
+      secret.trim() !== rest && !/\d/u.test(secret)) continue;
     redacted += `${value.slice(cursor, valueStart)}[REDACTED]`;
     cursor = valueEnd;
   }
@@ -1417,11 +1450,7 @@ const CODE_NAME = /(?:recovery|backup)codes?$/u;
 const RECOVERY_CODE = /^(?=[^\s]*\d)[A-Za-z0-9]{3,}(?:-[A-Za-z0-9]{3,})*[,;]?$/u;
 
 /** Whether a name owns a recovery phrase or a list of recovery codes. */
-function phraseOrCodeName(
-  value: string,
-  nameOffset: number,
-  name: string,
-): "phrase" | "code" | undefined {
+function phraseOrCodeName(value: string, nameOffset: number, name: string): "phrase" | "code" | undefined {
   const twoWordStart = twoWordSecretNameStart(value, nameOffset, name);
   if (twoWordStart !== undefined) {
     const first = value.slice(twoWordStart, nameOffset).trim().toLowerCase();
@@ -1441,10 +1470,7 @@ function isPhraseWordLine(line: string): boolean {
 
 /** A line of recovery codes, possibly numbered. */
 function isCodeLine(line: string): boolean {
-  const codes = line
-    .trim()
-    .split(/\s+/u)
-    .filter((token) => !RECOVERY_CODE_NUMBERING.test(token));
+  const codes = line.trim().split(/\s+/u).filter((token) => !RECOVERY_CODE_NUMBERING.test(token));
   return codes.length > 0 && codes.every((code) => RECOVERY_CODE.test(code));
 }
 const RECOVERY_CODE_NUMBERING = /^\d{1,2}[.)]$/u;
@@ -1468,8 +1494,7 @@ function redactUnindentedPhraseBlocks(value: string): string {
     const valueStart = offset + match[0].length;
     const lineTest = kind === "phrase" ? isPhraseWordLine : isCodeLine;
     let lineEnd = valueStart;
-    while (lineEnd < value.length && value[lineEnd] !== "\r" && value[lineEnd] !== "\n")
-      lineEnd += 1;
+    while (lineEnd < value.length && value[lineEnd] !== "\r" && value[lineEnd] !== "\n") lineEnd += 1;
     const sameLine = value.slice(valueStart, lineEnd);
     if (sameLine.trim() && !lineTest(sameLine)) continue;
     const parts = sameLine.trim() ? [sameLine] : [];
@@ -1500,8 +1525,7 @@ function redactUnindentedPhraseBlocks(value: string): string {
         const run = parts.slice(0, count).join(" ");
         if (!isRecoveryPhrase(run)) continue;
         longest ??= ends[count - 1];
-        if (STANDARD_PHRASE_LENGTHS.has(recoveryPhraseWords(run).length))
-          valueEnd = ends[count - 1];
+        if (STANDARD_PHRASE_LENGTHS.has(recoveryPhraseWords(run).length)) valueEnd = ends[count - 1];
       }
       valueEnd ??= longest;
     }
@@ -1509,8 +1533,7 @@ function redactUnindentedPhraseBlocks(value: string): string {
     if (sameLine.trim()) {
       redacted += `${value.slice(cursor, valueStart)}[REDACTED]`;
     } else {
-      const breakEnd =
-        value[lineEnd] === "\r" && value[lineEnd + 1] === "\n" ? lineEnd + 2 : lineEnd + 1;
+      const breakEnd = value[lineEnd] === "\r" && value[lineEnd + 1] === "\n" ? lineEnd + 2 : lineEnd + 1;
       redacted += `${value.slice(cursor, breakEnd)}[REDACTED]`;
     }
     cursor = valueEnd;
@@ -1535,16 +1558,11 @@ export function redactSensitiveNextLineBlocks(text: string): string {
     if (offset === undefined || offset < cursor) continue;
     const name = match[2]!;
     const nameOffset = offset + match[0].indexOf(name);
-    if (
-      !blockNameHasSecretHint(name) &&
-      twoWordSecretNameStart(value, nameOffset, name) === undefined
-    )
-      continue;
+    if (!blockNameHasSecretHint(name) && twoWordSecretNameStart(value, nameOffset, name) === undefined) continue;
     const blockStart = offset + match[0].length;
     const valueEnd = indentedEnvironmentValueEnd(value, blockStart);
     if (valueEnd <= blockStart) continue;
-    const lineBreak =
-      value[blockStart] === "\r" && value[blockStart + 1] === "\n" ? "\r\n" : value[blockStart]!;
+    const lineBreak = value[blockStart] === "\r" && value[blockStart + 1] === "\n" ? "\r\n" : value[blockStart]!;
     let indentEnd = blockStart + lineBreak.length;
     while (value[indentEnd] === " " || value[indentEnd] === "\t") indentEnd += 1;
     redacted += `${value.slice(cursor, blockStart)}${value.slice(blockStart, indentEnd)}[REDACTED]`;
@@ -1683,11 +1701,8 @@ function sanitizeVariant(value: string, includeEnvironment: boolean): string {
   // such as `Passcode: 482913`, as the saved helper conversation does.
   const environmentSafe = includeEnvironment
     ? redactSecretNamedSameLineValues(
-        redactEnvironmentAssignments(blockSafe).replace(
-          /(\[REDACTED ENVIRONMENT VALUE\])\]+/gu,
-          "$1",
-        ),
-      )
+      redactEnvironmentAssignments(blockSafe).replace(/(\[REDACTED ENVIRONMENT VALUE\])\]+/gu, "$1"),
+    )
     : blockSafe;
   const pathSafe = sanitizePaths(sanitizePaths(environmentSafe));
   return includeEnvironment ? redactWrappedSecretTails(pathSafe) : pathSafe;
@@ -1702,8 +1717,37 @@ function markdownContainsNodeType(value: unknown, types: ReadonlySet<string>): b
     : false;
 }
 
+function stripRedactedJsonAssignmentsForPrefix(value: string, prefixPattern: RegExp): string {
+  let cursor = 0;
+  let out = "";
+  let changed = false;
+  for (const match of value.matchAll(prefixPattern)) {
+    const offset = match.index;
+    if (offset === undefined || offset < cursor) continue;
+    const prefix = match[1]!;
+    const valueStart = offset + prefix.length;
+    if (valueStart >= value.length || value[valueStart] === "\r" || value[valueStart] === "\n") {
+      continue;
+    }
+    const safeJsonEnd = isJsonPropertyPrefix(prefix)
+      ? redactedJsonValueEnd(value, valueStart)
+      : undefined;
+    if (safeJsonEnd !== undefined) {
+      out += value.slice(cursor, offset);
+      cursor = safeJsonEnd;
+      changed = true;
+    }
+  }
+  return changed ? out + value.slice(cursor) : value;
+}
+
 function stripGeneratedRedactions(value: string): string {
-  return value
+  let stripped = value;
+  if ((stripped.includes("=") || stripped.includes(":")) && ASSIGNMENT_SECRET_HINT.test(stripped)) {
+    stripped = stripRedactedJsonAssignmentsForPrefix(stripped, CONNECTION_STRING_SECRET_PREFIX);
+    stripped = stripRedactedJsonAssignmentsForPrefix(stripped, COMPLETE_ASSIGNED_SECRET_PREFIX);
+  }
+  return stripped
     .replace(RENDERED_REDACTED_ASSIGNMENT, "")
     .replace(RENDERED_REDACTION_PLACEHOLDER, "");
 }

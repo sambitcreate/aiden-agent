@@ -13,7 +13,10 @@ import type { DictationCaptureReport, DictationHistoryItem } from "../shared/dic
 import { invoke, onNotification } from "./ipc-bridge";
 
 export type SettingsPatch = Partial<
-  Omit<AppSettings, "voiceProvider" | "agentSlider" | "lastThinkingLevel">
+  Omit<
+    AppSettings,
+    "voiceProvider" | "agentSlider" | "subagentModels" | "subagentWatchdog" | "lastThinkingLevel"
+  >
 > & {
   voiceProvider?: VoiceProvider | null;
   /** `null` clears the new-chat model's level. */
@@ -34,6 +37,18 @@ export const settingsApi = {
    */
   setAgentSlider: (slider: NonNullable<AppSettings["agentSlider"]> | null) =>
     invoke<AppSettings>("settings:setAgentSlider", slider),
+  /**
+   * Replace subagent model defaults, scope, and response-model verification
+   * settings (`null` clears them). Validated strictly in main.
+   */
+  setSubagentModels: (value: NonNullable<AppSettings["subagentModels"]> | null) =>
+    invoke<AppSettings>("settings:setSubagentModels", value),
+  /**
+   * Replace opt-in subagent watchdog and LSP pre-pass settings (`null` resets
+   * to defaults). Validated strictly in main.
+   */
+  setSubagentWatchdog: (value: NonNullable<AppSettings["subagentWatchdog"]> | null) =>
+    invoke<AppSettings>("settings:setSubagentWatchdog", value),
   /**
    * Save a first-run slider only while config.json holds none (a malformed
    * hand edit counts as one and is kept). Resolves to the current settings.

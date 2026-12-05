@@ -413,6 +413,12 @@ export function registerProviderHandlers(): void {
   ipcMain.handle("settings:setAgentSlider", async (_event, slider: unknown) =>
     configStore.setAgentSlider(slider),
   );
+  ipcMain.handle("settings:setSubagentModels", async (_event, value: unknown) =>
+    configStore.setSubagentModels(value),
+  );
+  ipcMain.handle("settings:setSubagentWatchdog", async (_event, value: unknown) =>
+    configStore.setSubagentWatchdog(value),
+  );
   // The first-run seed: writes only when config.json holds no slider at all.
   ipcMain.handle("settings:seedAgentSlider", async (_event, slider: unknown) =>
     configStore.seedAgentSlider(slider),

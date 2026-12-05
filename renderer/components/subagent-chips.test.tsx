@@ -268,3 +268,23 @@ test("a group with no runs renders nothing", () => {
   const { container } = render(<SubagentChips runs={[]} onOpen={() => undefined} />);
   assert.equal(container.innerHTML, "");
 });
+
+test("a settled turn with active background runs renders Working in the background", () => {
+  const bgRun = run("bg-1", "gen-bg", {
+    execution: "background",
+    state: "running",
+    role: "scout",
+    activity: "Inspecting files",
+  });
+  render(
+    <SubagentChips
+      runs={[bgRun]}
+      postTurn
+      onOpen={() => undefined}
+    />,
+  );
+  const toggle = screen.getByRole("button", {
+    name: "Working in the background: 1 scout. 1 running.",
+  });
+  assert.match(toggle.textContent ?? "", /Working in the background/u);
+});

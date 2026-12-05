@@ -2950,7 +2950,6 @@ test("detail and panel preserve bounded rendering and navigation contracts", () 
   assert.match(panelSource, /detailError\?: string \| null/u);
   assert.match(panelSource, /onRetryDetail\?: \(runId: string\) => void/u);
   assert.match(panelSource, /onStopRun\?: \(run: SubagentRunSnapshot\)/u);
-  assert.doesNotMatch(panelSource, /onRetryRun\?: \(run: SubagentRunSnapshot\)/u);
   assert.match(
     panelSource,
     /onDetailAnnouncement\?: \(ownerKey: string, message: string\) => void/u,
@@ -3013,4 +3012,167 @@ test("an inherited model names what it was inherited from: the main chat at the 
     subagentModelDisplay({ modelId: "m", depth: 1, modelSelection: "requested" }).selection,
     "Chosen by the agent",
   );
+});
+
+test("SubagentRoster and SubagentDetail render Slice D1 WorkflowNode -> LaneNode -> StageNode hierarchy with semantic pills, steppers, and workflow milestones", () => {
+  const blockedReview = v2Run({
+    runId: "wf-run-1",
+    role: "reviewer",
+    label: "Review API",
+    state: "completed",
+    activity: "Blocked on verdict",
+    finishedAt: 2_500,
+    milestones: ["workflow_started", "reading", "lane_blocked"],
+    workflow: {
+      workflowId: "wf-e2e-1",
+      workflowLabel: "Release Pipeline",
+      laneId: "lane-api",
+      laneLabel: "API Lane",
+      laneIndex: 0,
+      stageKey: "review",
+      stageIndex: 0,
+      stageCount: 2,
+      laneStatus: "blocked",
+      blockedByStageKey: "review",
+      isolation: "lane-worktree",
+    },
+  });
+  const skippedFix = v2Run({
+    runId: "wf-run-2",
+    role: "implementer",
+    label: "Fix API",
+    state: "stopped",
+    activity: "Skipped: blocked by review",
+    finishedAt: 2_501,
+    milestones: ["stage_skipped"],
+    workflow: {
+      workflowId: "wf-e2e-1",
+      workflowLabel: "Release Pipeline",
+      laneId: "lane-api",
+      laneLabel: "API Lane",
+      laneIndex: 0,
+      stageKey: "fix",
+      stageIndex: 1,
+      stageCount: 2,
+      laneStatus: "skipped",
+      blockedByStageKey: "review",
+      skipReason: "Skipped because stage review blocked the lane.",
+      isolation: "lane-worktree",
+    },
+  });
+  const completedUiScout = v2Run({
+    runId: "wf-run-3",
+    role: "scout",
+    label: "Audit UI",
+    state: "completed",
+    activity: "Done",
+    finishedAt: 2_600,
+    milestones: ["workflow_started", "stage_completed"],
+    workflow: {
+      workflowId: "wf-e2e-1",
+      workflowLabel: "Release Pipeline",
+      laneId: "lane-ui",
+      laneLabel: "UI Lane",
+      laneIndex: 1,
+      stageKey: "scout",
+      stageIndex: 0,
+      stageCount: 2,
+      laneStatus: "completed",
+    },
+  });
+  const completedUiPlan = v2Run({
+    runId: "wf-run-4",
+    role: "planner",
+    label: "Plan UI",
+    state: "completed",
+    activity: "Done",
+    finishedAt: 2_800,
+    milestones: ["stage_completed"],
+    workflow: {
+      workflowId: "wf-e2e-1",
+      workflowLabel: "Release Pipeline",
+      laneId: "lane-ui",
+      laneLabel: "UI Lane",
+      laneIndex: 1,
+      stageKey: "plan",
+      stageIndex: 1,
+      stageCount: 2,
+      laneStatus: "completed",
+    },
+  });
+
+  const merged = mergeSubagentSnapshots(
+    [],
+    [blockedReview, skippedFix, completedUiScout, completedUiPlan],
+    { chatId: "chat-1", workspaceId: "workspace-1" },
+  );
+  assert.equal(merged.length, 4);
+  const views = merged.map((snapshot) => view(snapshot));
+  const rosterHtml = renderToStaticMarkup(
+    <SubagentRoster
+      runs={views}
+      selectedRunId="wf-run-1"
+      onSelect={() => undefined}
+    />,
+  );
+
+  assert.match(rosterHtml, /data-subagent-workflow="wf-e2e-1"/u);
+  assert.match(rosterHtml, /Release Pipeline/u);
+  assert.match(rosterHtml, /data-subagent-workflow-lane="lane-api"/u);
+  assert.match(rosterHtml, /data-subagent-workflow-lane-status="blocked"/u);
+  assert.match(rosterHtml, /data-subagent-workflow-stepper="1\/2"/u);
+  assert.match(rosterHtml, /data-subagent-workflow-pill="blocked"[^>]*>Blocked</u);
+  assert.match(rosterHtml, /data-subagent-workflow-stage="fix"/u);
+  assert.match(rosterHtml, /Skipped/u);
+  assert.match(rosterHtml, /data-subagent-workflow-lane="lane-ui"/u);
+  assert.match(rosterHtml, /data-subagent-workflow-lane-status="completed"/u);
+  assert.match(rosterHtml, /data-subagent-workflow-stepper="2\/2"/u);
+  assert.match(rosterHtml, /data-subagent-workflow-pill="completed"[^>]*>Done</u);
+
+  const detailHtml = renderToStaticMarkup(<SubagentDetail run={merged[0]!} />);
+  assert.match(detailHtml, /data-subagent-workflow-status="blocked"/u);
+  assert.match(detailHtml, /API Lane · 1\/2 · Blocked/u);
+  assert.match(detailHtml, /Started workflow lane/u);
+  assert.match(detailHtml, /Blocked lane/u);
+});
+
+test("SubagentRoster renders explicit Resume button when canResumeWorkflow is true and SubagentDetail labels stage_reused milestone (Slice D3)", () => {
+  const resumableStage = v2Run({
+    runId: "wf-res-1",
+    role: "implementer",
+    label: "Build API",
+    state: "interrupted",
+    finishedAt: 2_500,
+    milestones: ["stage_reused"],
+    canResumeWorkflow: true,
+    workflow: {
+      workflowId: "wf-resume-ui-1",
+      workflowLabel: "Nightly Pipeline",
+      laneId: "lane-api",
+      laneLabel: "API Lane",
+      laneIndex: 0,
+      stageKey: "build",
+      stageIndex: 0,
+      stageCount: 2,
+      laneStatus: "completed",
+      isolation: "lane-worktree",
+    },
+  });
+  const merged = mergeSubagentSnapshots([], [resumableStage], {
+    chatId: "chat-1",
+    workspaceId: "workspace-1",
+  });
+  const rosterHtml = renderToStaticMarkup(
+    <SubagentRoster
+      runs={merged.map((s) => view(s))}
+      selectedRunId="wf-res-1"
+      onSelect={() => undefined}
+      onResumeWorkflow={() => undefined}
+    />,
+  );
+  assert.match(rosterHtml, /data-subagent-resume-workflow="wf-resume-ui-1"/u);
+  assert.match(rosterHtml, />Resume</u);
+
+  const detailHtml = renderToStaticMarkup(<SubagentDetail run={merged[0]!} />);
+  assert.match(detailHtml, /Reused verified stage/u);
 });

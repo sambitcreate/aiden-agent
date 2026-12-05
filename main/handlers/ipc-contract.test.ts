@@ -1582,6 +1582,86 @@ test("workspace artifact IPC handlers and renderer invokes match exactly", () =>
   );
 });
 
+// A lazy group whose module registers a channel it did not declare (or skips
+// one it did) fails its whole load at the first invoke, taking every sibling
+// channel down with it. Check each group whose loader imports one handler
+// module against that module's registrations before the app ever runs.
+test("each single-module lazy IPC group declares every channel its handler module registers", () => {
+  const handlersDir = path.join(MAIN_ROOT, "handlers");
+  const indexSource = mainProductionSources.find(
+    (sourceFile) => path.resolve(sourceFile.fileName) === path.join(handlersDir, "index.ts"),
+  );
+  assert.ok(indexSource, "main/handlers/index.ts was not found");
+  const constants = collectChannelConstants([...mainProductionSources, ...sharedSources]);
+  const channelTables = new Map<string, string[]>();
+  for (const statement of indexSource.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue;
+      const initializer = unwrapConstAssertion(declaration.initializer);
+      if (!ts.isArrayLiteralExpression(initializer)) continue;
+      channelTables.set(
+        declaration.name.text,
+        initializer.elements.flatMap((element) => channelValues(element, constants)),
+      );
+    }
+  }
+  const checked: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && calleeName(node.expression) === "registerLazyIpcGroup") {
+      const [nameArg, channelsArg, loader] = node.arguments;
+      const groupName = nameArg && ts.isStringLiteral(nameArg) ? nameArg.text : undefined;
+      const declared = channelsArg && ts.isIdentifier(channelsArg) ? channelTables.get(channelsArg.text) : undefined;
+      const handlerModules = new Set<string>();
+      if (loader) {
+        const findImports = (child: ts.Node): void => {
+          if (
+            ts.isCallExpression(child) &&
+            child.expression.kind === ts.SyntaxKind.ImportKeyword &&
+            child.arguments[0] &&
+            ts.isStringLiteral(child.arguments[0]) &&
+            child.arguments[0].text.startsWith("./")
+          ) {
+            handlerModules.add(child.arguments[0].text);
+          }
+          ts.forEachChild(child, findImports);
+        };
+        findImports(loader);
+      }
+      if (groupName && declared && handlerModules.size === 1) {
+        const [specifier] = handlerModules;
+        const modulePath = path.join(handlersDir, specifier!.replace(/\.js$/u, ".ts"));
+        const moduleSource = mainProductionSources.find(
+          (sourceFile) => path.resolve(sourceFile.fileName) === modulePath,
+        );
+        if (moduleSource) {
+          const registered = collectInventory([moduleSource], sharedSources).handlers;
+          // Modules shared by several groups register a superset; only check
+          // modules whose registrations overlap this group alone.
+          const foreign = [...registered].filter((channel) => !declared.includes(channel));
+          const sharedModule = foreign.some((channel) =>
+            [...channelTables.values()].some((table) => table !== declared && table.includes(channel)),
+          );
+          if (!sharedModule) {
+            checked.push(groupName);
+            // A declared channel may be registered by a helper the module
+            // calls; a registration the group never declared always fails.
+            assert.deepEqual(
+              sorted(foreign),
+              [],
+              `Lazy IPC group "${groupName}" does not declare channels that ${specifier} registers`,
+            );
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(indexSource);
+  assert.ok(checked.includes("providers"), `the providers group was not checked (checked: ${checked.join(", ")})`);
+  assert.ok(checked.includes("subagents"), `the subagents group was not checked (checked: ${checked.join(", ")})`);
+});
+
 test("every live renderer-facing handler is covered by an INVOKE_PREFIX", () => {
   assert.ok(rendererHandlers.length > 80, "IPC source scan found too few handlers");
   const offenders = rendererHandlers.filter(

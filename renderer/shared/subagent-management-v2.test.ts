@@ -100,3 +100,81 @@ test("retry results require exact lineage and owner identity", () => {
     undefined,
   );
 });
+
+test("resume, detach, and discard_worktree results enforce exact shapes and invariants", () => {
+  const fgSource = snapshot({ runId: "run-fg", execution: "foreground", state: "running" });
+  const bgDetached = snapshot({ runId: "run-bg", execution: "background", state: "queued" });
+  assert.ok(
+    parseSubagentManagementResultV2({
+      version: 2,
+      action: "detach",
+      sourceSnapshot: fgSource,
+      snapshot: bgDetached,
+    }),
+  );
+  assert.equal(
+    parseSubagentManagementResultV2({
+      version: 2,
+      action: "detach",
+      sourceSnapshot: fgSource,
+      snapshot: { ...bgDetached, execution: "foreground" },
+    }),
+    undefined,
+  );
+
+  const terminalBg = snapshot({
+    runId: "run-bg-done",
+    execution: "background",
+    state: "completed",
+    activity: undefined,
+    finishedAt: 300,
+    updatedAt: 300,
+  });
+  const resumedBg = snapshot({
+    runId: "run-bg-resumed",
+    execution: "background",
+    state: "queued",
+  });
+  assert.ok(
+    parseSubagentManagementResultV2({
+      version: 2,
+      action: "resume",
+      sourceSnapshot: terminalBg,
+      snapshot: resumedBg,
+    }),
+  );
+  assert.equal(
+    parseSubagentManagementResultV2({
+      version: 2,
+      action: "resume",
+      sourceSnapshot: terminalBg,
+      snapshot: { ...resumedBg, runId: terminalBg.runId },
+    }),
+    undefined,
+  );
+
+  const discardedSummary = {
+    branch: "aiden/subagent-test",
+    disposition: "discarded" as const,
+    changedFileCount: 0,
+    aheadCommitCount: 0,
+    changedFiles: [],
+  };
+  assert.ok(
+    parseSubagentManagementResultV2({
+      version: 2,
+      action: "discard_worktree",
+      snapshot: { ...terminalBg, worktreeSummary: discardedSummary },
+      worktreeSummary: discardedSummary,
+    }),
+  );
+  assert.equal(
+    parseSubagentManagementResultV2({
+      version: 2,
+      action: "discard_worktree",
+      snapshot: terminalBg,
+      worktreeSummary: { ...discardedSummary, disposition: "retained_dirty" },
+    }),
+    undefined,
+  );
+});

@@ -51,7 +51,9 @@ export class SubagentChatBatch {
     }
     const renewed = followUp && this.followUpCredit;
     if (this.active && !renewed) {
-      return "The current helpers are still working. Their reports will arrive automatically.";
+      // Only a single follow-up the person asked for queues behind the batch;
+      // anything else, a mixed follow-up batch included, starts nothing.
+      return "Nothing was started: the current helpers are still working, and only their reports will arrive automatically. Call again with these tasks after they finish.";
     }
     if (renewed) this.followUpCredit = false;
     const prior = this.active;

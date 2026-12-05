@@ -107,6 +107,8 @@ export class SubagentRunGrantV2 {
 }
 
 export const MAX_CANONICAL_ARGUMENT_BYTES = 64 * 1024;
+/** 30-minute approval window for background `needs_attention` waits (D3). */
+export const SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS = 30 * 60_000;
 const MAX_CANONICAL_DEPTH = 32;
 const MAX_CANONICAL_ENTRIES = 2_048;
 const MAX_PENDING_SUBAGENT_APPROVALS = 128;

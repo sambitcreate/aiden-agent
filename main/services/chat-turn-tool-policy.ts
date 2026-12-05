@@ -23,16 +23,12 @@ import type { InlineVisualsMode } from "../../renderer/shared/appearance.js";
 import { ASK_USER_QUESTION_TOOL_NAME } from "../../renderer/shared/ask-user-question.js";
 import { CHECK_BACK_TOOL_NAME } from "../../renderer/shared/check-backs.js";
 import { CHILD_CHATS_TOOL_NAME } from "../../renderer/shared/child-chats.js";
+import { subagentBackgroundEnabled } from "./subagents/feature-flag.js";
 import { WORKSPACE_ARTIFACT_TOOL_NAME } from "../../renderer/shared/workspace-artifacts.js";
 import { COMPUTER_USE_TOOL_NAME } from "./computer-use/tool.js";
 import { approvalAllowableAwayFromOwner } from "./chat-owed-turn-prompts.js";
 import { generativeUiUnavailableReason } from "./generative-ui-extension.js";
-import {
-  HOOKS_TOOL_NAME,
-  hooksToolUnavailableReason,
-  offersHooksTool,
-  type HooksToolSurface,
-} from "./hooks-tool.js";
+import { HOOKS_TOOL_NAME, hooksToolUnavailableReason, offersHooksTool, type HooksToolSurface } from "./hooks-tool.js";
 import { TODO_TOOL_NAME } from "./rpiv-todo/contract.js";
 import { PROPOSE_GOAL_TOOL_NAME } from "../../renderer/shared/goal.js";
 
@@ -87,6 +83,13 @@ export interface ChatTurnAudience {
    * whatever its usage source: Aiden started it, not the person.
    */
   scheduledRun?: boolean;
+  /**
+   * Main started this turn to resume one workflow the person asked to resume
+   * (Resume, or auto-resume on reopen). Its `subagent` call with exactly
+   * `{ action: "resume_workflow", workflowId }` for that workflow passes the
+   * turn rules; every other launch stays refused like any unattended turn's.
+   */
+  workflowResumeGrant?: string;
 }
 
 /** What a generation's execution options say about who the turn serves. */
@@ -99,6 +102,7 @@ export interface ChatTurnAudienceOptions {
   goalRound?: boolean;
   leadChatTurn?: boolean;
   scheduledRun?: boolean;
+  workflowResumeGrant?: string;
 }
 
 /** What the turn's own parameters say about inline visuals. */
@@ -118,17 +122,11 @@ export function screenedPromptAnswersPerson(
   screenedPrompt: { messageId: string } | undefined,
 ): boolean {
   if (screenedPrompt === undefined) return false;
-  return messages.some(
-    (message) =>
-      message.id === screenedPrompt.messageId && message.role === "user" && !message.notice,
-  );
+  return messages.some((message) => message.id === screenedPrompt.messageId && message.role === "user" && !message.notice);
 }
 
 /** The turn's audience, from the generation's options and parameters. */
-export function chatTurnAudienceFor(
-  options: ChatTurnAudienceOptions,
-  params: ChatTurnAudienceParams,
-): ChatTurnAudience {
+export function chatTurnAudienceFor(options: ChatTurnAudienceOptions, params: ChatTurnAudienceParams): ChatTurnAudience {
   return {
     unattended: options.unattended === true,
     remoteAudience: options.visualAudience === "remote",
@@ -142,6 +140,7 @@ export function chatTurnAudienceFor(
     ...(options.goalRound === true ? { goalRound: true } : {}),
     ...(options.leadChatTurn === true ? { leadChatTurn: true } : {}),
     ...(options.scheduledRun === true ? { scheduledRun: true } : {}),
+    ...(options.workflowResumeGrant !== undefined ? { workflowResumeGrant: options.workflowResumeGrant } : {}),
   };
 }
 
@@ -192,13 +191,11 @@ export function declaresAppTools(
   scope: ChatTurnOwnerScope,
   turn: { attendedAssistant: boolean; schedulingAllowed: boolean },
 ): boolean {
-  return (
-    !scope.botBound &&
+  return !scope.botBound &&
     (!scope.assistantMode || turn.attendedAssistant) &&
     scope.interactionSurface !== "telegram" &&
     turn.schedulingAllowed &&
-    (declaresWindowTools(scope) || scope.remote)
-  );
+    (declaresWindowTools(scope) || scope.remote);
 }
 
 /** The tools a windowless chat turn refuses by name, whatever its sources declared. */
@@ -289,20 +286,13 @@ export function chatTurnToolRefusal(
   surface: ChatToolSurface,
   turn: ChatTurnAudience,
 ): (name: string) => string | undefined {
-  const hooksSurface: HooksToolSurface = {
-    ...surface,
-    unattended: turn.unattended,
-    remoteAudience: turn.remoteAudience,
-  };
+  const hooksSurface: HooksToolSurface = { ...surface, unattended: turn.unattended, remoteAudience: turn.remoteAudience };
   const visuals = { onRequest: turn.inlineVisuals === "on_request", visualize: turn.visualize };
   return (name) => {
     const hooks = hooksToolUnavailableReason(name, hooksSurface);
     if (hooks) return hooks;
     if (turn.unattended && (name === COMPUTER_USE_TOOL_NAME || name === FORM_FILL_TOOL_NAME)) {
       return `${name} is not available in this turn: nobody is watching this follow-up to grant Computer Use. Describe what you would do on screen instead.`;
-    }
-    if (turn.unattended && name === SUBAGENT_TOOL_NAME) {
-      return `${SUBAGENT_TOOL_NAME} is not available in this turn: nobody is watching this follow-up to approve or follow a subagent run. Do the work yourself or say what you would delegate.`;
     }
     if (turn.remoteAudience && (name === COMPUTER_USE_TOOL_NAME || name === FORM_FILL_TOOL_NAME)) {
       return `${name} is not available in this turn: the request came from a paired device, and Computer Use is granted only on this computer. Describe what you would do on screen instead.`;
@@ -341,10 +331,7 @@ export interface TurnArgsRefusalRule {
 }
 
 /** Matches a call whose `key` argument is one of `values`, e.g. `argIs("action", "set")`. */
-export function argIs(
-  key: string,
-  ...values: readonly unknown[]
-): (args: Record<string, unknown>) => boolean {
+export function argIs(key: string, ...values: readonly unknown[]): (args: Record<string, unknown>) => boolean {
   return (args) => values.includes(args[key]);
 }
 
@@ -370,10 +357,7 @@ export function aidenStartedTurn(turn: ChatTurnAudience): boolean {
  * its own audience even when it posts into a chat. Desktop and paired-device
  * turns leave `usageSource` unset; it means "chat".
  */
-export function personWroteChatTurn(
-  usageSource: string | undefined,
-  turn: ChatTurnAudience,
-): boolean {
+export function personWroteChatTurn(usageSource: string | undefined, turn: ChatTurnAudience): boolean {
   return (usageSource === undefined || usageSource === "chat") && !aidenStartedTurn(turn);
 }
 
@@ -381,9 +365,7 @@ export function personWroteChatTurn(
 const READ_ONLY_SUBAGENT_ROLES: ReadonlySet<string> = new Set(["scout", "planner", "reviewer"]);
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 /** Capabilities that change something or start more helpers: writes, shell, mutating connectors, nesting. */
@@ -399,24 +381,67 @@ function capabilitiesWrite(value: unknown): boolean {
   );
 }
 
+/** Subagent actions that only inspect or steer/stop existing runs without launching new background wakeups. */
+const SUBAGENT_READ_OR_CONTROL_ACTIONS: ReadonlySet<string> = new Set([
+  "list",
+  "status",
+  "wait",
+  "stop",
+  "steer",
+]);
+
+/** Subagent actions that start a new background wakeup or convert a run into one. */
+const SUBAGENT_BACKGROUND_LAUNCH_ACTIONS: ReadonlySet<string> = new Set([
+  "retry",
+  "resume",
+  "detach",
+]);
+
 /**
  * A `subagent` run that may change something: any task in a role other than
  * scout, planner or reviewer, or a batch or task asking for writes, shell,
- * mutating connectors or nesting. `list` launches nothing.
+ * mutating connectors or nesting. Read/control actions (`list`, `status`,
+ * `wait`, `stop`, `steer`) do not start writing helpers.
  */
 export function subagentCallMayWrite(args: Record<string, unknown>): boolean {
-  if (args.action === "list") return false;
+  if (typeof args.action === "string" && SUBAGENT_READ_OR_CONTROL_ACTIONS.has(args.action)) {
+    return false;
+  }
+  if (typeof args.action === "string" && SUBAGENT_BACKGROUND_LAUNCH_ACTIONS.has(args.action)) {
+    return true;
+  }
   if (capabilitiesWrite(args.capabilities)) return true;
   const tasks = Array.isArray(args.tasks) ? args.tasks : [];
   return tasks.some((entry) => {
     const task = asRecord(entry);
     if (!task) return false;
-    return (
-      typeof task.role !== "string" ||
-      !READ_ONLY_SUBAGENT_ROLES.has(task.role) ||
-      capabilitiesWrite(task.capabilities)
-    );
+    return typeof task.role !== "string" || !READ_ONLY_SUBAGENT_ROLES.has(task.role) || capabilitiesWrite(task.capabilities);
   });
+}
+
+/**
+ * Whether a `subagent` call would launch new background work (or detach an
+ * existing foreground run into a background wakeup source). Because Aiden's
+ * default `execution` is `"background"`, omitted `execution` on `run` counts
+ * as a background launch and fails closed on Aiden-started turns.
+ */
+export function subagentCallLaunchesBackground(args: Record<string, unknown>): boolean {
+  const action = args.action;
+  if (typeof action === "string" && SUBAGENT_READ_OR_CONTROL_ACTIONS.has(action)) {
+    return false;
+  }
+  if (typeof action === "string" && SUBAGENT_BACKGROUND_LAUNCH_ACTIONS.has(action)) {
+    return true;
+  }
+  if (action !== undefined && action !== "run") {
+    return true;
+  }
+  if (args.execution === "foreground") return false;
+  if (args.execution === "background") return true;
+  // When `execution` is omitted, it defaults to background only while background
+  // subagents are enabled; during `AIDEN_SUBAGENT_BACKGROUND_ENABLED=0` rollback,
+  // omitted `execution` is foreground so read-only scouts in goal rounds still work.
+  return subagentBackgroundEnabled();
 }
 
 export const TURN_ARGS_REFUSAL_RULES: readonly TurnArgsRefusalRule[] = [
@@ -438,11 +463,28 @@ export const TURN_ARGS_REFUSAL_RULES: readonly TurnArgsRefusalRule[] = [
   },
   {
     tool: SUBAGENT_TOOL_NAME,
+    turns: (turn) => turn.unattended,
+    args: (args) =>
+      !(typeof args.action === "string" && SUBAGENT_READ_OR_CONTROL_ACTIONS.has(args.action)),
+    reason:
+      `${SUBAGENT_TOOL_NAME} cannot launch, retry, resume, or detach helpers in an unattended follow-up turn: nobody is watching to approve or break wakeup loops. ` +
+      "list, status, wait, stop, and steer still work on existing helpers; do the remaining work yourself or report what is left.",
+  },
+  {
+    tool: SUBAGENT_TOOL_NAME,
     turns: (turn) => turn.goalRound === true,
     args: subagentCallMayWrite,
     reason:
       `${SUBAGENT_TOOL_NAME} can only run read-only helpers in a keep-going round: scout, planner or reviewer, without workspace writes, shell, mutating connectors or nesting. ` +
       "Make the change yourself in this round, or delegate only the reading.",
+  },
+  {
+    tool: SUBAGENT_TOOL_NAME,
+    turns: aidenStartedTurn,
+    args: subagentCallLaunchesBackground,
+    reason:
+      `${SUBAGENT_TOOL_NAME} cannot launch background helpers (or retry, resume, or detach into the background) in a turn Aiden started, to prevent wakeup loops. ` +
+      'Pass execution: "foreground" for bounded synchronous read-only helpers when allowed, or use list, status, wait, stop, and steer on existing helpers.',
   },
   {
     tool: CHILD_CHATS_TOOL_NAME,
@@ -455,6 +497,20 @@ export const TURN_ARGS_REFUSAL_RULES: readonly TurnArgsRefusalRule[] = [
 ];
 
 /**
+ * The one call a workflow resume turn was started for: `resume_workflow` with
+ * exactly the granted workflow and no other fields.
+ */
+function resumesGrantedWorkflow(turn: ChatTurnAudience, name: string, args: Record<string, unknown>): boolean {
+  return (
+    turn.workflowResumeGrant !== undefined &&
+    name === SUBAGENT_TOOL_NAME &&
+    args.action === "resume_workflow" &&
+    args.workflowId === turn.workflowResumeGrant &&
+    Object.keys(args).length === 2
+  );
+}
+
+/**
  * A call this turn refuses because of its arguments, with the reason the
  * model reads, or undefined. Runs with the name-only refusals through
  * `firstTurnToolRefusal`.
@@ -464,10 +520,8 @@ export function chatTurnArgsToolRefusal(
   rules: readonly TurnArgsRefusalRule[] = TURN_ARGS_REFUSAL_RULES,
 ): TurnToolRefusal {
   return (name, args) => {
-    const values =
-      typeof args === "object" && args !== null && !Array.isArray(args)
-        ? (args as Record<string, unknown>)
-        : {};
+    const values = typeof args === "object" && args !== null && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+    if (resumesGrantedWorkflow(turn, name, values)) return undefined;
     for (const rule of rules) {
       if (rule.tool === name && rule.turns(turn) && rule.args(values)) return rule.reason;
     }

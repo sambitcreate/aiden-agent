@@ -152,6 +152,16 @@ import { useDesignAppConsents } from "../design/design-app-consent-store";
 const DesignAppConsentCards = React.lazy(() =>
   import("../design/design-app-consent").then((m) => ({ default: m.DesignAppConsentCards })),
 );
+// Helper chats and escalations appear only after a helper runs, so their UI
+// loads on first use instead of with the main window.
+const ExpandedSubagentHelperChat = React.lazy(() =>
+  import("../components/subagent-helper-chat-expanded").then((m) => ({
+    default: m.ExpandedSubagentHelperChat,
+  })),
+);
+const SubagentEscalationCard = React.lazy(() =>
+  import("../components/subagent-helper-chat").then((m) => ({ default: m.SubagentEscalationCard })),
+);
 import { DesignModeConsentCard, useDesignModeConsent } from "../design/design-mode-consent";
 import { useCanvasFocusRequests } from "../design/canvas-focus-requests";
 import { designCanvasViewFor } from "../lib/design-mode";
@@ -378,7 +388,6 @@ import {
   useSubagentHelperChatSelector,
   useSubagentHelperChatStore,
 } from "../lib/subagent-helper-chat-store";
-import { ExpandedSubagentHelperChat } from "../components/subagent-helper-chat-expanded";
 import {
   withSubagentApprovalWaitSnapshots,
   withSubagentApprovalWaitViews,
@@ -1448,6 +1457,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
   const chatSubagentViews =
     environmentPanel.subagents.chatId === chatId ? environmentPanel.subagentViews : null;
+  const chatSubagentEscalations =
+    environmentPanel.subagents.chatId === chatId ? environmentPanel.subagentEscalations : [];
   // A helper that waits on one of your approvals reads "Waiting on you" in the
   // chat's helper rows and the tray, as its own chat does. Display only. Shared
   // labels are judged against every helper in the chat, as the side panel does.
@@ -1457,12 +1468,16 @@ export function ChatPane({ chatId }: { chatId: string }) {
         displayedLiveSubagents,
         approvals,
         chatSubagentViews ?? displayedLiveSubagents,
+        chatSubagentEscalations,
       ),
-    [approvals, chatSubagentViews, displayedLiveSubagents],
+    [approvals, chatSubagentEscalations, chatSubagentViews, displayedLiveSubagents],
   );
   const shownSubagentViews = React.useMemo(
-    () => (chatSubagentViews ? withSubagentApprovalWaitViews(chatSubagentViews, approvals) : null),
-    [approvals, chatSubagentViews],
+    () =>
+      chatSubagentViews
+        ? withSubagentApprovalWaitViews(chatSubagentViews, approvals, chatSubagentEscalations)
+        : null,
+    [approvals, chatSubagentEscalations, chatSubagentViews],
   );
   const subagentPill = useSubagentComposerPill(
     chatId,
@@ -4674,7 +4689,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
         focusRegion="chat"
         bodyHidden={designChatBodyHidden}
         bodyReplacement={
-          helperChatExpanded ? <ExpandedSubagentHelperChat chatId={chatId} /> : undefined
+          helperChatExpanded ? (
+            <React.Suspense fallback={null}>
+              <ExpandedSubagentHelperChat chatId={chatId} />
+            </React.Suspense>
+          ) : undefined
         }
         overlay={findBar}
         toolbarAccessory={<DesignModeBannerSlot />}
@@ -4915,6 +4934,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   onStop={environmentPanel.stopSubagent}
                   onShowInChat={showSubagentsInChat}
                   shortcut={subagentTrayShortcut}
+                  parentIdle={!isGenerating && !isStartingGeneration}
                   onDismiss={() => {
                     setSubagentTrayOpen(false);
                     subagentPill.dismiss();
@@ -5026,6 +5046,21 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     : undefined
                 }
               />
+            ) : null}
+            {chatSubagentEscalations.length > 0 && !questionnaire ? (
+              <div className="aiden-dock-inset chat-content-column pb-2 space-y-2">
+                <React.Suspense fallback={null}>
+                  {chatSubagentEscalations.map((escalation) => (
+                    <SubagentEscalationCard
+                      key={escalation.escalationId}
+                      escalation={escalation}
+                      onAnswer={environmentPanel.answerSubagentEscalation}
+                      showHelperLabel
+                      onOpenHelper={(runId) => environmentPanel.openSubagent(runId)}
+                    />
+                  ))}
+                </React.Suspense>
+              </div>
             ) : null}
             {questionnaire ? (
               <AskUserQuestionComposer
@@ -5405,6 +5440,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onStreamHandoffComplete={() => streamHandoffRef.current?.()}
                 timeline={displayedGenerationTimeline}
                 liveSubagents={shownLiveSubagents}
+                backgroundSubagents={
+                  environmentPanel.subagents.chatId === chatId
+                    ? environmentPanel.subagents.backgroundSnapshots
+                    : undefined
+                }
                 subagentsEnabled={environmentPanel.subagentsEnabled}
                 onOpenSubagent={environmentPanel.openSubagent}
                 agentActivity={visibleAgentActivity}
