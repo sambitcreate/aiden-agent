@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import ImageIO
 import os
@@ -164,7 +163,6 @@ actor AidenBotCache {
         var writeSequences: [String: UInt64] = [:]
     }
 
-    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
 
     private let root: URL
     private let fileManager: FileManager
@@ -460,7 +458,7 @@ actor AidenBotCache {
     func removeAvatars(instanceId: String, deviceId: String, botId: String) {
         let directory = deviceDirectory(instanceId: instanceId, deviceId: deviceId)
             .appending(path: "avatars", directoryHint: .isDirectory)
-            .appending(path: digest(botId), directoryHint: .isDirectory)
+            .appending(path: aidenSHA256Hex(botId), directoryHint: .isDirectory)
         try? fileManager.removeItem(at: directory)
     }
 
@@ -716,7 +714,7 @@ actor AidenBotCache {
     private func sessionURL(instanceId: String, deviceId: String, botId: String) -> URL {
         deviceDirectory(instanceId: instanceId, deviceId: deviceId)
             .appending(path: "sessions", directoryHint: .isDirectory)
-            .appending(path: "\(digest(botId)).json")
+            .appending(path: "\(aidenSHA256Hex(botId)).json")
     }
 
     private func pruneSessions(in directory: URL, preserving newest: URL) {
@@ -826,28 +824,17 @@ actor AidenBotCache {
     ) -> URL {
         deviceDirectory(instanceId: instanceId, deviceId: deviceId)
             .appending(path: "avatars", directoryHint: .isDirectory)
-            .appending(path: digest(botId), directoryHint: .isDirectory)
-            .appending(path: "\(digest(assetRevision)).png")
+            .appending(path: aidenSHA256Hex(botId), directoryHint: .isDirectory)
+            .appending(path: "\(aidenSHA256Hex(assetRevision)).png")
     }
 
     private func instanceDirectory(instanceId: String) -> URL {
-        root.appending(path: digest(instanceId), directoryHint: .isDirectory)
+        root.appending(path: aidenSHA256Hex(instanceId), directoryHint: .isDirectory)
     }
 
     private func deviceDirectory(instanceId: String, deviceId: String) -> URL {
         instanceDirectory(instanceId: instanceId)
-            .appending(path: digest(deviceId), directoryHint: .isDirectory)
-    }
-
-    private func digest(_ value: String) -> String {
-        let hash = SHA256.hash(data: Data(value.utf8))
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(64)
-        for byte in hash {
-            bytes.append(Self.hexDigits[Int(byte >> 4)])
-            bytes.append(Self.hexDigits[Int(byte & 0x0F)])
-        }
-        return String(decoding: bytes, as: UTF8.self)
+            .appending(path: aidenSHA256Hex(deviceId), directoryHint: .isDirectory)
     }
 
     private func pruneAvatars(preserving: URL) {
