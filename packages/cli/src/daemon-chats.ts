@@ -21,7 +21,7 @@ import type { BotRuntimeAuthorityAdmission } from "../../../main/services/bot-ru
 import { assertBotRuntimeProviderSelection } from "../../../main/services/bot-runtime-authority.js";
 import { mkdirSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { dirname, basename, join, resolve } from "node:path";
 import { convertToLlm, createAgentSession, DefaultResourceLoader, SessionManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { createPromptCacheTelemetry, formatPromptCacheMissLog, promptCacheWarmsSinceLastResponse, type PromptCacheRequestObservation } from "../../../main/services/pi-cache-telemetry.js";
@@ -44,6 +44,7 @@ import { parseAttachments, withReadableImages } from "../../../main/services/att
 import { createCliModelRuntime } from "./providers.ts";
 import { acquireLease, JsonStore, readJson } from "./state.ts";
 import { deleteCliBotSubagentHistory } from "./bot-subagents.ts";
+import { createCliBackgroundSubagents } from "./background-subagents.ts";
 import { DaemonGenerationRun, DaemonTurnOwner } from "./daemon-turn-lifecycle.ts";
 import { createDaemonApprovals } from "./daemon-approvals.ts";
 import { workspaceStore, accessFor, accessForWorkspace, assertCliWorkspaceFolderPresent, type CliWorkspace } from "./workspaces.ts";
@@ -182,6 +183,32 @@ export function createDaemonChats(agentDir: string) {
     deletionRecordFailure = new Error(`Could not read unfinished chat deletions: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   const turns = new DaemonTurnOwner<DaemonGenerationRun<AgentSession>>({ admission, isDeleting: (id) => deletionRecordFailure !== undefined || deletion.isDeleting(id) });
+  const backgroundSubagents = createCliBackgroundSubagents(agentDir, {
+    onEscalationRaised: (view) => {
+      activity.requestBackgroundAttention(
+        `subagent-escalation:${view.escalationId}`,
+        view.runId,
+        view.chatId,
+        "input",
+      );
+    },
+    onEscalationSettled: (view) => {
+      activity.resolveBackgroundAttention(`subagent-escalation:${view.escalationId}`);
+    },
+    postNotice: async (post) => {
+      if (deletion.isDeleting(post.chatId) || !(await chatStore.getMeta(post.chatId))) {
+        return { kind: "dropped", reason: "Chat is gone.", gone: true };
+      }
+      const messageId = randomUUID();
+      await chatStore.appendMessage(post.chatId, {
+        id: messageId,
+        role: "user",
+        content: post.text,
+        notice: post.notice,
+      });
+      return { kind: "recorded", messageId, reason: post.wake ? "wake-unavailable" : "not-waking" };
+    },
+  });
   const approvals = createDaemonApprovals({
     raised: (prompt) => activity.requestAttention(prompt.approvalId, prompt.streamId, "approval"),
     resolved: (id, decision) => { recorders.recordRunAttentionResolved(runs, id, { kind: "approval", decision }); activity.resolveAttention(id); },
@@ -189,11 +216,14 @@ export function createDaemonChats(agentDir: string) {
   const sessionPath = (id: string) => join(root, "journals", `${createHash("sha256").update(id).digest("hex")}.jsonl`);
   const llmClient = {
     beginChatTurn: (chatId: string, streamId: string, ownerId: string) => turns.begin(chatId, streamId, ownerId),
-    isChatBusy: (id: string) => turns.isBusy(id),
+    isChatBusy: (id: string) => turns.isBusy(id) || backgroundSubagents.hasActiveRunsForChat(id),
     async waitForChatIdle(id: string) { await turns.waitForIdle(id); return true; },
     /** Stops the chat's turn; the first stop's origin is what its timeline records, as on the desktop. */
     async cancelChat(id: string, origin: GenerationCancellationOrigin = "chat_deletion") {
-      admission.releaseChat(id); await turns.run(id)?.requestStop(origin);
+      admission.releaseChat(id);
+      if (origin === "user_stop") backgroundSubagents.quietChat(id);
+      if (origin === "chat_deletion") await backgroundSubagents.cancelChat(id);
+      await turns.run(id)?.requestStop(origin);
     },
     /** A Bot the person paused: its reply ends as their Stop, and the chat is kept. */
     async stopChatWork(id: string) { await llmClient.cancelChat(id, "user_stop"); return llmClient.waitForChatIdle(id); },
@@ -212,6 +242,9 @@ export function createDaemonChats(agentDir: string) {
     },
     async start(streamId: string, params: ChatStartParams, owner: ChatGenerationOwner, options: { usageSource: UsageRequestSource; turnId?: string; botAudienceId?: string; onTurnAccepted?(): void }) {
       if (!turns.accepting || owner.isDestroyed() || !admission.owns(params.chatId, options.turnId ?? streamId, owner.documentId)) return false;
+      if (options.usageSource === "chat" && !options.botAudienceId) {
+        backgroundSubagents.resumeChat(params.chatId);
+      }
       let releaseFile: () => void;
       try { releaseFile = acquireLease(sessionPath(params.chatId)); }
       catch (error) { admission.releaseMatching(params.chatId, options.turnId ?? streamId, owner.documentId); throw error; }
@@ -357,7 +390,33 @@ export function createDaemonChats(agentDir: string) {
           // A replay applies the breakpoints itself, and is never tied to this turn's abort signal.
           const { onPayload: _payload, transformHeaders: _headers, signal, ...replayable } = (requestOptions ?? {}) as Parameters<typeof inner>[2] & object;
           if (!botAdmission) {
-            try { recorded = signal?.aborted ? undefined : sessionPrefixes.begin(chat.id, requestModel, context, replayable); }
+            try {
+              const workspaceRevision = hasWorkspaceAccess
+                ? createHash("sha256")
+                    .update(
+                      JSON.stringify({
+                        id: workspace.id,
+                        folderPath: workspace.folderPath ?? null,
+                        permission: accessForWorkspace(agentDir, workspace.id),
+                      }),
+                    )
+                    .digest("hex")
+                : undefined;
+              const approvedFacts = async () =>
+                memory && "approvedFactLines" in memory && memory.approvedFactLines
+                  ? memory.approvedFactLines()
+                  : [];
+              recorded = signal?.aborted
+                ? undefined
+                : sessionPrefixes.begin(
+                    chat.id,
+                    requestModel,
+                    context,
+                    replayable,
+                    approvedFacts,
+                    workspaceRevision ? { workspaceRevision } : undefined,
+                  );
+            }
             catch { sessionPrefixes.forget(chat.id); }
           }
           if (warmer && !warmer.isDisposed) {
@@ -695,7 +754,9 @@ export function createDaemonChats(agentDir: string) {
         await recordUsages(agentDir, options.usageSource, produced).catch(() => {});
       }
   }
-  return { chatStore, llmClient, activity, runs, admission, deletion, sessionPath,
+  return { chatStore, llmClient, activity, runs, admission, deletion, sessionPath, backgroundSubagents,
+    /** Read-only access to the chat's latest warm parent prompt-cache prefix (for `"full"` fork). */
+    getSessionPrefix(chatId: string) { return sessionPrefixes.latest(chatId); },
     /** A deleted chat's journal is gone, and so is what its memory prompt told it, and its cache is no longer kept warm. */
     forgetMemoryFactsTold(chatId: string) { memoryFactsTold.delete(chatId); idleWarmers.get(chatId)?.dispose(); sessionPrefixes.forget(chatId); },
     /** A revoked device no longer attends the chats its turns left warming. */
@@ -713,6 +774,7 @@ export function createDaemonChats(agentDir: string) {
       if (deletionRecordFailure) throw deletionRecordFailure;
       for (const [id, reopen] of [...interrupted]) {
         await deleteCliBotSubagentHistory(agentDir, id);
+        await backgroundSubagents.deleteChat(id);
         await rm(sessionPath(id), { force: true });
         if (await chatStore.get(id)) await chatStore.remove(id);
         await tombstones.update((values) => { for (let index = values.indexOf(id); index >= 0; index = values.indexOf(id)) values.splice(index, 1); });
@@ -723,6 +785,6 @@ export function createDaemonChats(agentDir: string) {
     onActivityChange(listener: (snapshot: ChatActivitySnapshot) => void) { activityListeners.add(listener); return () => { activityListeners.delete(listener); }; },
     setBots(runtime: CliBotGenerationRuntime) { bots = runtime; },
     /** Closes intake before its first await, so no ingress stopping alongside it can begin a turn. */
-    async stop() { idleWarmersStopped.abort(); const ids = turns.closeIntake(); admission.releaseAll(); await Promise.allSettled(ids.map((id) => llmClient.cancelChat(id, "application_shutdown"))); await Promise.all(ids.map((id) => llmClient.waitForChatIdle(id))); },
+    async stop() { idleWarmersStopped.abort(); const ids = turns.closeIntake(); admission.releaseAll(); await backgroundSubagents.shutdown(3_000).catch(() => undefined); await Promise.allSettled(ids.map((id) => llmClient.cancelChat(id, "application_shutdown"))); await Promise.all(ids.map((id) => llmClient.waitForChatIdle(id))); },
   };
 }

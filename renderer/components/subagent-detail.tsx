@@ -7,12 +7,17 @@ import {
 } from "../lib/subagent-panel-state";
 import { SUBAGENT_HELPER_TONE_DOT, subagentHelperTone } from "../lib/subagent-helper-chat-state";
 import { subagentModelLine, useSubagentModelCatalog } from "../lib/subagent-model-name";
+import { formatSubagentUsageDetailBreakdown } from "../lib/subagent-usage-format";
 import { subagentRoleLabel, type SubagentRunPresentation } from "../lib/subagent-view-state";
 import {
   subagentPendingQuestion,
+  subagentRunUsageTotalTokens,
+  type SubagentAcceptanceStatus,
   type SubagentEffectActivityV1,
   type SubagentMilestoneKind,
   type SubagentRunSnapshot,
+  type SubagentWatchdogStatus,
+  type SubagentWorkflowLaneStatus,
 } from "../shared/subagent-runs";
 import {
   subagentContextIsApproachingLimit,
@@ -42,6 +47,82 @@ const SUBAGENT_MILESTONE_LABELS: Record<SubagentMilestoneKind, string> = {
   searching: "Searched the files",
   inspecting: "Used a tool",
   composing: "Wrote its report",
+  verifying: "Verified the work",
+  workflow_started: "Started workflow lane",
+  stage_completed: "Completed stage",
+  lane_blocked: "Blocked lane",
+  stage_skipped: "Skipped stage",
+  stage_reused: "Reused verified stage",
+};
+
+const SUBAGENT_WORKFLOW_BADGE: Record<
+  SubagentWorkflowLaneStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  running: {
+    label: "Running",
+    className: "bg-surface-secondary text-secondary",
+  },
+  completed: {
+    label: "Done",
+    className: "bg-support-positive-surface text-support-positive",
+  },
+  blocked: {
+    label: "Blocked",
+    className: "bg-support-warning-surface text-support-warning",
+  },
+  failed: {
+    label: "Failed",
+    className: "bg-support-danger-surface text-support-danger",
+  },
+  skipped: {
+    label: "Skipped",
+    className: "bg-surface-secondary text-tertiary",
+  },
+};
+
+const SUBAGENT_ACCEPTANCE_BADGE: Record<
+  SubagentAcceptanceStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  pending: {
+    label: "Verifying",
+    className: "bg-surface-secondary text-secondary",
+  },
+  pending_review: {
+    label: "Pending review",
+    className: "bg-support-warning-surface text-support-warning",
+  },
+  accepted: {
+    label: "Accepted",
+    className: "bg-support-positive-surface text-support-positive",
+  },
+  rejected: {
+    label: "Rejected",
+    className: "bg-support-danger-surface text-support-danger",
+  },
+};
+
+const SUBAGENT_WATCHDOG_BADGE: Record<
+  SubagentWatchdogStatus,
+  { readonly label: string; readonly className: string }
+> = {
+  passed: {
+    label: "Watchdog passed",
+    className: "bg-support-positive-surface text-support-positive",
+  },
+  concern: {
+    label: "Watchdog concern",
+    className: "bg-support-warning-surface text-support-warning",
+  },
+  blocked: {
+    label: "Watchdog blocked",
+    className: "bg-support-danger-surface text-support-danger",
+  },
+  unavailable: {
+    label: "Watchdog unavailable",
+    className: "bg-surface-secondary text-secondary",
+  },
 };
 
 /**
@@ -53,6 +134,7 @@ export function subagentMilestoneLabel(
   options: { inProgress?: boolean } = {},
 ): string {
   if (milestone === "composing" && options.inProgress) return "Writing its report";
+  if (milestone === "verifying" && options.inProgress) return "Verifying the work";
   return SUBAGENT_MILESTONE_LABELS[milestone];
 }
 
@@ -260,6 +342,41 @@ export function SubagentDetail({
                   {role ? `${role} · ` : ""}
                   {presentation?.label ?? state} ·{" "}
                   <span className="tabular-nums">{formatSubagentElapsed(run.startedAt, endedAt)}</span>
+                  {run.version === 2 && run.acceptanceStatus ? (
+                    <span
+                      data-subagent-acceptance-status={run.acceptanceStatus}
+                      className={cn(
+                        "ml-2 inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium",
+                        SUBAGENT_ACCEPTANCE_BADGE[run.acceptanceStatus].className,
+                      )}
+                    >
+                      {SUBAGENT_ACCEPTANCE_BADGE[run.acceptanceStatus].label}
+                    </span>
+                  ) : null}
+                  {run.version === 2 && run.watchdogStatus ? (
+                    <span
+                      data-subagent-watchdog-status={run.watchdogStatus}
+                      className={cn(
+                        "ml-2 inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium",
+                        SUBAGENT_WATCHDOG_BADGE[run.watchdogStatus].className,
+                      )}
+                    >
+                      {SUBAGENT_WATCHDOG_BADGE[run.watchdogStatus].label}
+                    </span>
+                  ) : null}
+                  {run.version === 2 && run.workflow ? (
+                    <span
+                      data-subagent-workflow-status={run.workflow.laneStatus}
+                      className={cn(
+                        "ml-2 inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium tabular-nums",
+                        SUBAGENT_WORKFLOW_BADGE[run.workflow.laneStatus].className,
+                      )}
+                    >
+                      {run.workflow.laneLabel ?? run.workflow.laneId} · {run.workflow.stageIndex + 1}/
+                      {run.workflow.stageCount} ·{" "}
+                      {SUBAGENT_WORKFLOW_BADGE[run.workflow.laneStatus].label}
+                    </span>
+                  ) : null}
                 </Text>
                 <Text
                   as="p"
@@ -282,6 +399,19 @@ export function SubagentDetail({
                     data-subagent-detail-context-usage="true"
                   >
                     {subagentContextSummary(contextUsage)}
+                  </Text>
+                ) : null}
+                {run.version === 2 &&
+                run.usage &&
+                subagentRunUsageTotalTokens(run.usage) > 0 ? (
+                  <Text
+                    as="p"
+                    variant="small"
+                    color="tertiary"
+                    className="mt-0.5 tabular-nums"
+                    data-subagent-detail-usage="true"
+                  >
+                    {formatSubagentUsageDetailBreakdown(run.usage)}
                   </Text>
                 ) : null}
               </span>
@@ -395,6 +525,30 @@ export function SubagentDetail({
                 {run.taskPreview}
               </Text>
             </section>
+
+            {run.version === 2 && run.worktreeSummary ? (
+              <Callout role="note" data-subagent-worktree-summary="true">
+                <Text variant="small-strong">
+                  Isolated worktree · {run.worktreeSummary.branch}
+                </Text>
+                <Text as="p" variant="small" color="secondary" className="mt-1">
+                  {run.worktreeSummary.disposition === "cleaned"
+                    ? "No changes remained; the isolated worktree was cleaned up."
+                    : run.worktreeSummary.disposition === "discarded"
+                      ? "This isolated worktree was discarded."
+                      : run.worktreeSummary.disposition === "retained_dirty"
+                        ? `Retained with ${run.worktreeSummary.changedFileCount} changed ${run.worktreeSummary.changedFileCount === 1 ? "file" : "files"}${run.worktreeSummary.aheadCommitCount > 0 ? ` and ${run.worktreeSummary.aheadCommitCount} commit${run.worktreeSummary.aheadCommitCount === 1 ? "" : "s"}` : ""}.`
+                        : run.worktreeSummary.disposition === "retained_commits"
+                          ? `Retained with ${run.worktreeSummary.aheadCommitCount} commit${run.worktreeSummary.aheadCommitCount === 1 ? "" : "s"}.`
+                          : "Working in an isolated Git worktree."}
+                </Text>
+                {run.worktreeSummary.statLine ? (
+                  <Text as="p" variant="small" color="tertiary" className="mt-1">
+                    {run.worktreeSummary.statLine}
+                  </Text>
+                ) : null}
+              </Callout>
+            ) : null}
 
             {active || pendingQuestion ? (
               <section aria-labelledby={`subagent-activity-${run.runId}`}>

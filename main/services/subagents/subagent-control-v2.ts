@@ -6,6 +6,7 @@ import {
   sameSubagentRunSnapshotIdentity,
   subagentRunSnapshotProgresses,
   type SubagentRunSnapshotV2,
+  type SubagentWorktreeSummary,
 } from "../../../renderer/shared/subagent-runs.js";
 import {
   parseSubagentManagementRequestV2,
@@ -80,7 +81,34 @@ export type SubagentManagementResultV2 =
       sourceSnapshot: SubagentRunSnapshotV2;
       snapshot: SubagentRunSnapshotV2;
     }
-  | { version: 2; action: "steer"; snapshot: SubagentRunSnapshotV2 };
+  | { version: 2; action: "steer"; snapshot: SubagentRunSnapshotV2 }
+  | {
+      version: 2;
+      action: "resume";
+      sourceSnapshot: SubagentRunSnapshotV2;
+      snapshot: SubagentRunSnapshotV2;
+    }
+  | {
+      version: 2;
+      action: "detach";
+      sourceSnapshot: SubagentRunSnapshotV2;
+      snapshot: SubagentRunSnapshotV2;
+    }
+  | {
+      version: 2;
+      action: "discard_worktree";
+      snapshot: SubagentRunSnapshotV2;
+      worktreeSummary: SubagentWorktreeSummary;
+    }
+  | {
+      version: 2;
+      action: "resume_workflow";
+      workflowId: string;
+      status: "resumed" | "needs_attention";
+      reusedStepsCount: number;
+      nextResumeChainDepth: number;
+      pendingApprovalReason?: string;
+    };
 
 interface Waiter {
   timer: ReturnType<typeof setTimeout>;
@@ -288,6 +316,31 @@ export class SubagentControlRegistryV2 {
     return cloneSnapshot(next);
   }
 
+  /**
+   * Advance a terminal foreground record's revision and `worktreeSummary` to
+   * `"discarded"` after the managed worktree has been explicitly discarded.
+   */
+  recordWorktreeDiscarded(
+    owner: SubagentControlOwnerV2,
+    candidate: SubagentRunSnapshotV2,
+  ): SubagentRunSnapshotV2 {
+    const record = this.ownedRecord(owner, candidate.runId);
+    const next = parseSubagentRunSnapshotV2(candidate);
+    if (
+      !next ||
+      !isSubagentRunStateTerminal(record.snapshot.state) ||
+      next.state !== record.snapshot.state ||
+      !sameSubagentRunSnapshotIdentity(record.snapshot, next) ||
+      next.revision <= record.snapshot.revision ||
+      next.updatedAt < record.snapshot.updatedAt ||
+      next.worktreeSummary?.disposition !== "discarded"
+    ) {
+      throw new Error("Subagent worktree discard produced an invalid terminal snapshot.");
+    }
+    this.publish(record, next);
+    return cloneSnapshot(next);
+  }
+
   async wait(
     owner: SubagentControlOwnerV2,
     runId: string,
@@ -446,6 +499,14 @@ export class SubagentControlRegistryV2 {
           action: "steer",
           snapshot: await this.steer(owner, request.runId, request.instruction),
         };
+      case "resume":
+        throw new Error("Subagent resume must be executed through the background control plane.");
+      case "detach":
+        throw new Error("Subagent detach must be executed through the live foreground bridge.");
+      case "discard_worktree":
+        throw new Error("Subagent worktree discard must be executed through the worktree manager.");
+      case "resume_workflow":
+        throw new Error("Workflow resume must be executed through the workflow resume coordinator.");
     }
   }
 

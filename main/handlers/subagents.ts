@@ -1,5 +1,9 @@
+import { isSafeSubagentIdentifier } from "../../renderer/shared/subagent-runs.js";
+import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { ipcMain, logger } from "../platform.js";
 import { chatStore } from "../services/chat-store.js";
+import { configStore } from "../services/config-store.js";
+import { persistedChatWorkspaceId } from "../services/chat-workspace-authority.js";
 import { llmClient } from "../services/llm-client.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import {
@@ -16,6 +20,10 @@ import {
 } from "../services/subagents/subagent-run-store.js";
 import { manageSubagentForDocumentV2 } from "../services/subagents/subagent-control-ipc-core.js";
 import { subagentControlMainV2 } from "../services/subagents/subagent-control-main.js";
+import {
+  backgroundSubagentMain,
+  subagentEscalationRegistryMain,
+} from "../services/subagents/background-subagent-main.js";
 
 export function registerSubagentHandlers(): void {
   ipcMain.handle("subagents:get", async (event, chatIdValue: unknown, runIdValue: unknown) => {
@@ -35,14 +43,28 @@ export function registerSubagentHandlers(): void {
         getTranscript: (id, owningChatId) => subagentTranscriptStore.read(owningChatId, id),
         // A helper still running, or one that finished while its turn runs on,
         // so a reloaded or second window can catch up before the turn ends.
-        getTrackedRun: (id) => {
+        getTrackedRun: async (id) => {
           const tracked = subagentControlMainV2.trackedRun(id);
-          if (!tracked) return null;
-          if (tracked.terminal && !llmClient.isGenerationLive(tracked.generationId)) return null;
+          if (tracked) {
+            if (
+              tracked.execution === "foreground" &&
+              tracked.terminal &&
+              !llmClient.isGenerationLive(tracked.generationId)
+            ) {
+              return null;
+            }
+            return {
+              chatId: tracked.chatId,
+              workspaceId: tracked.workspaceId,
+              generationId: tracked.generationId,
+            };
+          }
+          const background = await backgroundSubagentMain.getRun(id);
+          if (!background) return null;
           return {
-            chatId: tracked.chatId,
-            workspaceId: tracked.workspaceId,
-            generationId: tracked.generationId,
+            chatId: background.snapshot.chatId,
+            workspaceId: background.snapshot.workspaceId,
+            generationId: background.snapshot.generationId,
           };
         },
       });
@@ -69,5 +91,156 @@ export function registerSubagentHandlers(): void {
       logger.error("subagents", "Could not manage private subagent control.", error);
       throw new Error("Aiden could not manage this subagent.");
     }
+  });
+
+  ipcMain.handle("subagents:list", async (event, chatIdValue: unknown) => {
+    if (!subagentV2Enabled() || !backgroundSubagentMain.isAvailable()) return [];
+    const owner = rendererDocumentOwner(
+      event,
+      () => new Error("Subagent list requires the active application document."),
+    );
+    if (!isSafeSubagentIdentifier(chatIdValue)) {
+      throw new Error("Invalid subagent chat.");
+    }
+    try {
+      const chat = await chatStore.getWithImageReferences(chatIdValue);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      if (!chat || chat.id !== chatIdValue) return [];
+      const workspaceId = persistedChatWorkspaceId(chat.workspaceId);
+      const snapshots = await backgroundSubagentMain.listSnapshotsForChat({
+        chatId: chat.id,
+        workspaceId,
+      });
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      return snapshots;
+    } catch (error) {
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      logger.error("subagents", "Could not list background subagents.", error);
+      throw new Error("Aiden could not load background subagents.");
+    }
+  });
+
+  ipcMain.handle("subagents:worktreeDiff", async (event, chatIdValue: unknown, runIdValue: unknown) => {
+    if (!subagentV2Enabled()) throw new Error("Subagent worktree diff is unavailable.");
+    const owner = rendererDocumentOwner(
+      event,
+      () => new Error("Subagent worktree diff requires the active application document."),
+    );
+    const { chatId, runId } = parseSubagentHistoryRequestIds(chatIdValue, runIdValue);
+    try {
+      const chat = await chatStore.getWithImageReferences(chatId);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      if (!chat || chat.id !== chatId) throw new Error("Subagent chat is unavailable.");
+      const workspaceId = persistedChatWorkspaceId(chat.workspaceId);
+      const workspace = await configStore.getWorkspace(workspaceId);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      if (!workspace || workspace.permission === "none") {
+        throw new Error("Subagent worktree diff is unavailable.");
+      }
+      const result = await backgroundSubagentMain.readWorktreeDiff({ chatId, workspaceId }, runId);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      return result;
+    } catch (error) {
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      logger.error("subagents", "Could not read subagent worktree diff.", error);
+      throw new Error("Aiden could not load this worktree diff.");
+    }
+  });
+
+  ipcMain.handle("subagents:escalations", async (event, chatIdValue: unknown) => {
+    if (!subagentV2Enabled()) return [];
+    const owner = rendererDocumentOwner(
+      event,
+      () => new Error("Subagent escalations require the active application document."),
+    );
+    if (!isSafeSubagentIdentifier(chatIdValue)) {
+      throw new Error("Invalid subagent chat.");
+    }
+    try {
+      const chat = await chatStore.getWithImageReferences(chatIdValue);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      if (!chat || chat.id !== chatIdValue || chat.botId || chat.ephemeral || chat.owner) {
+        return [];
+      }
+      const workspaceId = persistedChatWorkspaceId(chat.workspaceId);
+      const workspace = await configStore.getWorkspace(workspaceId);
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      if (!workspace || workspace.permission === "none") return [];
+      return subagentEscalationRegistryMain.listPendingForChat({
+        chatId: chat.id,
+        workspaceId,
+      });
+    } catch (error) {
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      logger.error("subagents", "Could not list subagent escalations.", error);
+      throw new Error("Aiden could not load subagent questions.");
+    }
+  });
+
+  ipcMain.handle("subagents:answerEscalation", async (event, requestValue: unknown) => {
+    if (!subagentV2Enabled()) throw new Error("Subagent escalations are unavailable.");
+    const owner = rendererDocumentOwner(
+      event,
+      () => new Error("Answering subagent questions requires the active application document."),
+    );
+    if (
+      !isRecord(requestValue) ||
+      !hasExactKeys(requestValue, ["chatId", "runId", "escalationId", "reply"]) ||
+      !isSafeSubagentIdentifier(requestValue.chatId) ||
+      !isSafeSubagentIdentifier(requestValue.runId) ||
+      !isSafeSubagentIdentifier(requestValue.escalationId) ||
+      typeof requestValue.reply !== "string"
+    ) {
+      throw new Error("Invalid subagent question reply.");
+    }
+    const { chatId, runId, escalationId, reply } = requestValue as {
+      chatId: string;
+      runId: string;
+      escalationId: string;
+      reply: string;
+    };
+    let chat: Awaited<ReturnType<typeof chatStore.getWithImageReferences>>;
+    try {
+      chat = await chatStore.getWithImageReferences(chatId);
+    } catch (error) {
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      logger.error("subagents", "Could not read chat while answering subagent escalation.", error);
+      throw new Error("Aiden could not deliver your reply to this helper.");
+    }
+    if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+    if (!chat || chat.id !== chatId || chat.botId || chat.ephemeral || chat.owner) {
+      throw new Error("Subagent chat is unavailable.");
+    }
+    const workspaceId = persistedChatWorkspaceId(chat.workspaceId);
+    let workspace: Awaited<ReturnType<typeof configStore.getWorkspace>>;
+    try {
+      workspace = await configStore.getWorkspace(workspaceId);
+    } catch (error) {
+      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+      logger.error(
+        "subagents",
+        "Could not read workspace while answering subagent escalation.",
+        error,
+      );
+      throw new Error("Aiden could not deliver your reply to this helper.");
+    }
+    if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+    if (!workspace || workspace.permission === "none") {
+      throw new Error("Workspace access is unavailable.");
+    }
+    const outcome = subagentEscalationRegistryMain.answerByHuman({
+      chatId,
+      workspaceId,
+      runId,
+      escalationId,
+      reply,
+    });
+    if (!outcome.resolved) {
+      if (outcome.reason === "invalid_reply") {
+        throw new Error("Reply must be 1..8,000 non-empty characters.");
+      }
+      return { answered: false };
+    }
+    return { answered: true };
   });
 }

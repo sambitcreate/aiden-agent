@@ -63,6 +63,8 @@ const PROVIDER_CHANNELS = [
   "settings:setGeminiVoiceSetup",
   "settings:setGeminiUsageScope",
   "settings:setAgentSlider",
+  "settings:setSubagentModels",
+  "settings:setSubagentWatchdog",
   "settings:seedAgentSlider",
   "settings:set",
 ] as const;
@@ -449,6 +451,32 @@ const TELEGRAM_CHANNELS = [
 const SUBAGENT_CHANNELS = [
   "subagents:get",
   "subagents:manage",
+  "subagents:list",
+  "subagents:worktreeDiff",
+  "subagents:escalations",
+  "subagents:answerEscalation",
+] as const;
+
+const SUBAGENT_AGENT_CHANNELS = [
+  "subagents:agents:list",
+  "subagents:agents:approve",
+  "subagents:agents:revoke",
+] as const;
+
+const SUBAGENT_MEMORY_REFINEMENT_CHANNELS = [
+  "subagents:memory:get",
+  "subagents:memory:edit",
+  "subagents:refinements:get",
+  "subagents:refinements:suggest",
+  "subagents:refinements:apply",
+  "subagents:refinements:rollback",
+  "subagents:refinements:clear",
+] as const;
+
+const SUBAGENT_WATCHDOG_CHANNELS = [
+  "subagents:watchdog:list",
+  "subagents:watchdog:approve",
+  "subagents:watchdog:revoke",
 ] as const;
 
 const ASSISTANT_LIVE_CHANNELS = [
@@ -1045,6 +1073,58 @@ export function registerHandlers(
     registerLazyIpcGroup("subagents", SUBAGENT_CHANNELS, async () => {
       const { registerSubagentHandlers } = await import("./subagents.js");
       return () => registerSubagentHandlers();
+    }),
+    registerLazyIpcGroup("subagent-agents", SUBAGENT_AGENT_CHANNELS, async () => {
+      const [{ registerSubagentAgentHandlers }, { getSubagentAgentsService }] = await Promise.all([
+        import("./subagent-agents.js"),
+        import("../services/subagents/subagent-agents-service-main.js"),
+      ]);
+      return () =>
+        registerSubagentAgentHandlers({
+          handle: handleIpc,
+          service: getSubagentAgentsService,
+          requireSender: (event) => {
+            const inactive = () => new Error("Subagent settings need the active window.");
+            if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
+            rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+          },
+        });
+    }),
+    registerLazyIpcGroup("subagent-memory-refinements", SUBAGENT_MEMORY_REFINEMENT_CHANNELS, async () => {
+      const [
+        { registerSubagentMemoryRefinementHandlers },
+        { getSubagentMemoryRefinementsService },
+      ] = await Promise.all([
+        import("./subagent-memory-refinements.js"),
+        import("../services/subagents/subagent-memory-refinements-main.js"),
+      ]);
+      return () =>
+        registerSubagentMemoryRefinementHandlers({
+          handle: handleIpc,
+          service: getSubagentMemoryRefinementsService,
+          requireSender: (event) => {
+            const inactive = () => new Error("Subagent settings need the active window.");
+            if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
+            rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+          },
+        });
+    }),
+    registerLazyIpcGroup("subagent-watchdog", SUBAGENT_WATCHDOG_CHANNELS, async () => {
+      const [{ registerSubagentWatchdogHandlers }, { getSubagentWatchdogService }] =
+        await Promise.all([
+          import("./subagent-watchdog.js"),
+          import("../services/subagents/watchdog/subagent-watchdog-service-main.js"),
+        ]);
+      return () =>
+        registerSubagentWatchdogHandlers({
+          handle: handleIpc,
+          service: getSubagentWatchdogService,
+          requireSender: (event) => {
+            const inactive = () => new Error("Watchdog settings need the active window.");
+            if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
+            rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+          },
+        });
     }),
     registerLazyIpcGroup("assistant-live", ASSISTANT_LIVE_CHANNELS, async () => {
       const { registerAssistantLiveHandlers } = await import("./assistant-live.js");

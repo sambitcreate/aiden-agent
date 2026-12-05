@@ -19,7 +19,7 @@ import { adoptChatCacheWarmer, canWarmForegroundChat, PiCacheWarmer, settleReply
 import { usageLimits } from "./usage-limit-main.js";
 import { withUsageLimitWait } from "./usage-limit-stream.js";
 import { spending } from "./spending-main.js";
-import { createSpendingMeter, spendCounts } from "./spending-service.js";
+import { createSpendingMeter, responseCostUsd, spendCounts } from "./spending-service.js";
 import { parseApprovalModel, type ApprovalMode, type MacGrantClass } from "../../renderer/shared/approval-mode.js";
 import { currentWorkspaceApproval, generationApprovalPolicy, legacyAccessOf, runJudgeAvailable } from "./approval-gate/run-approval.js";
 import { CHAT_AUDIENCE_PROMPT_LIFETIME_MS } from "./chat-orchestration/audience.js";
@@ -369,6 +369,10 @@ import { createPiTurnContextPreparation } from "./pi-turn-context.js";
 import { endRunAfterIgnoredToolRecovery } from "./assistant/tool-loop-guard.js";
 import type { ToolApprovalDetails } from "../../renderer/shared/assistant.js";
 import { DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS } from "./subagents/subagent-child-runner.js";
+import {
+  createWorkflowWorktreeInspector,
+  readGitHeadSha,
+} from "./subagents/workflow-resume-service.js";
 import { assistantSettingsPages } from "../../renderer/lib/settings-section.js";
 import { SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS, SubagentSupervisor } from "./subagents/subagent-supervisor.js";
 import { chatActivityRegistry } from "./chat-activity.js";
@@ -392,22 +396,49 @@ import {
   subagentWorkspaceWriteAllowedForGeneration,
 } from "./subagents/eligibility.js";
 import {
+  subagentBackgroundEnabled,
+  subagentAcceptanceGatesEnabled,
+  subagentCustomAgentsEnabled,
+  subagentForkModeV2Enabled,
+  subagentPipelinesEnabled,
+  subagentWorkflowScriptsEnabled,
+  subagentWorkflowResumeEnabled,
+  subagentResponseModelVerifyEnabled,
+  subagentStructuredOutputEnabled,
   subagentChildMcpEnabled,
   subagentChildMcpMutationsEnabled,
   subagentChildDelegationEnabled,
   subagentChildShellEnabled,
   subagentChildWriteEnabled,
   subagentChildWebEnabled,
+  subagentWorktreeEnabled,
 } from "./subagents/feature-flag.js";
+import { subagentWorkspaceRevisionV2 } from "./subagents/subagent-workspace-write.js";
 import { inheritedSubagentReadToolCeiling } from "./subagents/capability-profile.js";
 import { SubagentEventProjector } from "./subagents/subagent-event-projector.js";
 import { subagentRunStore, subagentTranscriptStore } from "./subagents/subagent-run-store.js";
 import { createSubagentTranscriptFactory } from "./subagents/subagent-transcript-store.js";
 import type { SubagentTranscriptUpdateV1 } from "../../renderer/shared/subagent-transcript.js";
 import { createForegroundSubagentPersistenceV2 } from "./subagents/subagent-foreground-persistence-v2.js";
+import { WorkflowResourceTrustStore } from "./subagents/workflow-resources.js";
+import { launchElectronWorkflowScriptProcess } from "./subagents/workflow-script-process-electron.js";
 import { subagentHealthMetrics } from "./subagents/subagent-health-metrics.js";
 import { subagentRuntimeRegistry } from "./subagents/child-agent-runtime.js";
 import { subagentControlMainV2 } from "./subagents/subagent-control-main.js";
+import {
+  acknowledgeWorkflowResumeClaim,
+  backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
+  subagentEscalationRegistryMain,
+  workflowProcessRegistryMain,
+  subagentWorktreeManagerMain,
+} from "./subagents/background-subagent-main.js";
+import { createSubagentBackgroundBridge } from "./subagents/subagent-background-bridge.js";
+import { getSubagentAgentsService } from "./subagents/subagent-agents-service-main.js";
+import { resolveDesktopSubagentAgentProfileContext } from "./subagents/subagent-memory-refinements-main.js";
+import { resolveEffectiveSubagentWatchdogConfig } from "./subagents/watchdog/subagent-watchdog-core.js";
+import { createSubagentWatchdogController } from "./subagents/watchdog/subagent-watchdog-runner.js";
+import { getSubagentWatchdogService } from "./subagents/watchdog/subagent-watchdog-service-main.js";
 import { resolveProductionSubagentMcpInventory } from "./subagents/subagent-mcp-inventory-production.js";
 import {
   projectRequestableSubagentMcpInventoryV2,
@@ -416,6 +447,7 @@ import {
 import { productionSubagentMcpMutationHost } from "./subagents/subagent-mcp-mutation-production.js";
 import { resolveSubagentShellRunnerBinary } from "./subagents/subagent-shell-runner-io.js";
 import {
+  adaptSubagentRunSnapshotV2ToV1,
   isSafeSubagentIdentifier,
   subagentMessageReference,
 } from "../../renderer/shared/subagent-runs.js";
@@ -818,6 +850,12 @@ export interface GenerationExecutionOptions {
    * never change the chat's stored model.
    */
   keepChatModel?: boolean;
+  /**
+   * Main-owned: an unattended turn started to resume this one workflow
+   * (`workflowResumeGeneration`). It declares workflow resume, and its only
+   * permitted launch is `resume_workflow` for exactly this workflow.
+   */
+  workflowResumeGrant?: string;
 }
 
 interface BotGenerationAuthorityContext {
@@ -856,6 +894,8 @@ interface ActiveGeneration extends OwnerBoundGeneration {
   inputHooks?: ChatRunInputHooks;
   /** Saved input this run's queue no longer takes becomes the chat's next turn. */
   owedTurn?: ChatRunInputGenerationRef["owedTurn"];
+  /** Whether this run declared workflow resume and may call it for `workflowId`. */
+  runsWorkflowResume?: (workflowId: string) => boolean;
   /** The lead chat that started this chat steered or queued a message into the run. */
   leadChatInput?: ChatRunInputGenerationRef["leadChatInput"];
   /** A notice quoting outside text was saved into the run. */
@@ -1902,6 +1942,90 @@ async function prepareGeneration(
           return () => hooks.notify("Aiden needs your permission for a subagent", "permission_prompt");
         })()
       : undefined;
+  // Static per-chat flags: Bots, Temporary Quick Chats (`ephemeral`), owned
+  // chats, unattended runs, and keep-going goal rounds stay strictly foreground
+  // and never mount `contact_supervisor`.
+  const subagentBackgroundAvailable =
+    !botContext &&
+    !chat.botId &&
+    chat.owner === undefined &&
+    chat.ephemeral !== true &&
+    options.unattended !== true &&
+    options.goalRound !== true &&
+    subagentRunStore.selection === "v2" &&
+    subagentBackgroundEnabled();
+  const subagentEscalationsEligible =
+    !botContext &&
+    !chat.botId &&
+    chat.owner === undefined &&
+    chat.ephemeral !== true &&
+    options.unattended !== true &&
+    options.goalRound !== true &&
+    !assistantMode &&
+    subagentRunStore.selection === "v2";
+  const subagentStructuredOutputAvailable =
+    !botContext &&
+    !chat.botId &&
+    subagentRunStore.selection === "v2" &&
+    subagentStructuredOutputEnabled();
+  const subagentAcceptanceGatesAvailable =
+    !botContext &&
+    !chat.botId &&
+    subagentRunStore.selection === "v2" &&
+    subagentAcceptanceGatesEnabled();
+  const subagentCustomAgentsAvailable =
+    !botContext &&
+    !chat.botId &&
+    subagentRunStore.selection === "v2" &&
+    subagentCustomAgentsEnabled();
+  const subagentForkModeAvailable =
+    !botContext &&
+    !chat.botId &&
+    subagentRunStore.selection === "v2" &&
+    subagentForkModeV2Enabled();
+  // A turn started to resume one workflow declares pipelines and resume so it
+  // can call `resume_workflow`; its turn rules still refuse every new launch.
+  const subagentPipelinesAvailable =
+    !botContext &&
+    !chat.botId &&
+    !assistantMode &&
+    (options.unattended !== true || options.workflowResumeGrant !== undefined) &&
+    options.usageSource === "chat" &&
+    subagentRunStore.selection === "v2" &&
+    subagentPipelinesEnabled();
+  const subagentWorkflowScriptsAvailable =
+    subagentPipelinesAvailable && subagentWorkflowScriptsEnabled();
+  const subagentWorkflowResumeAvailable =
+    subagentPipelinesAvailable && subagentWorkflowResumeEnabled();
+  const subagentWorkflowTrustStore = subagentWorkflowScriptsAvailable
+    ? new WorkflowResourceTrustStore(() => app.getPath("userData"))
+    : undefined;
+  const subagentAgentsService = subagentCustomAgentsAvailable
+    ? getSubagentAgentsService()
+    : undefined;
+  const resolveSubagentAgentProfileContext =
+    !botContext &&
+    !chat.botId &&
+    options.unattended !== true &&
+    !assistantMode &&
+    subagentRunStore.selection === "v2"
+      ? (profileParams: {
+          readonly agentName: string;
+          readonly source: "builtin" | "user" | "project";
+          readonly customAgentMemoryEnabled: boolean;
+          readonly workspaceWriteAuthorized: boolean;
+          readonly depth: number;
+        }) =>
+          resolveDesktopSubagentAgentProfileContext({
+            chatId: params.chatId,
+            canonicalWorkspaceRoot: folderPath,
+            agentName: profileParams.agentName,
+            source: profileParams.source,
+            customAgentMemoryEnabled: profileParams.customAgentMemoryEnabled,
+            workspaceWriteAuthorized: profileParams.workspaceWriteAuthorized,
+            depth: profileParams.depth,
+          })
+      : undefined;
   let subagentProjector: SubagentEventProjector | undefined;
   const subagentPersistence =
     allowSubagents && workspace && folderPath
@@ -1924,6 +2048,11 @@ async function prepareGeneration(
           shellEnabled: subagentShellEnabled,
           shellBinary: subagentShellEnabled ? subagentShellBinary : undefined,
           delegationEnabled: subagentDelegationEnabled,
+          worktreeManager: !botContext ? subagentWorktreeManagerMain : undefined,
+          worktreeEnabled: !botContext && subagentWorktreeEnabled(),
+          escalationsEligible: subagentEscalationsEligible,
+          acceptanceGatesEnabled: subagentAcceptanceGatesAvailable,
+          acceptanceReviewerAvailable: subagentAcceptanceGatesAvailable,
           requestApproval: (descriptor, approvalSignal, approvalOwnerDocumentId) => {
             notifySubagentApproval?.();
             return approvals
@@ -1942,6 +2071,7 @@ async function prepareGeneration(
             await botManagedWorkspace.revalidate(botContext.prepared.managedWorkspace);
           },
           workspaceOperationRegistry,
+          getRunUsage: (runId) => subagentProjector?.usageForRun(runId),
           control: subagentRunStore.selection === "v2" ? subagentControlMainV2 : undefined,
           applyControlSnapshot: (snapshot) => {
             if (!subagentProjector) {
@@ -2003,6 +2133,15 @@ async function prepareGeneration(
   const subagentModelSettings = subagentModelOverridesAllowed
     ? parseSubagentModelSettings(settings.subagentModels)
     : undefined;
+  const sliderModels = (settings.agentSlider?.stops ?? [])
+    .filter(
+      (stop): stop is typeof stop & { providerId: string; model: string } =>
+        typeof stop.providerId === "string" &&
+        stop.providerId.trim().length > 0 &&
+        typeof stop.model === "string" &&
+        stop.model.trim().length > 0,
+    )
+    .map((stop) => `${stop.providerId}/${stop.model}`);
   const subagentModelPolicy: SubagentModelPolicy | undefined =
     allowSubagents && folderPath && workspace?.id
       ? {
@@ -2017,12 +2156,113 @@ async function prepareGeneration(
             ? subagentModelCandidatesFromSettings(
                 await listConfiguredProviders().catch(() => []),
                 subagentModelSettings,
+                sliderModels,
               )
             : [],
           overridesAllowed: subagentModelOverridesAllowed,
           settings: subagentModelSettings,
+          sliderModels,
         }
       : undefined;
+  const subagentResponseModelVerification = {
+    enabled:
+      subagentResponseModelVerifyEnabled() &&
+      subagentModelSettings?.verifyResponseModel !== false,
+    ...(subagentModelSettings?.modelResponseAliases
+      ? { aliases: subagentModelSettings.modelResponseAliases }
+      : {}),
+  };
+  const subagentWatchdogConfig = resolveEffectiveSubagentWatchdogConfig(settings.subagentWatchdog);
+  const subagentWatchdogEligible =
+    !botContext &&
+    !chat.botId &&
+    options.unattended !== true &&
+    !assistantMode &&
+    subagentRunStore.selection === "v2" &&
+    subagentWatchdogConfig.enabled;
+  const subagentWatchdogService = subagentWatchdogEligible
+    ? getSubagentWatchdogService()
+    : undefined;
+  const createWatchdogControllerForRun = subagentWatchdogEligible
+    ? (runInfo: {
+        readonly runId: string;
+        readonly childId: string;
+        readonly generationId: string;
+        readonly role: string;
+        readonly label: string;
+        readonly task: string;
+        readonly workspaceRoot: string;
+        readonly childRuntime: ResolvedModelRuntime;
+        readonly childThinkingLevel: import("@earendil-works/pi-agent-core").ThinkingLevel;
+        readonly depth: number;
+      }) =>
+        createSubagentWatchdogController({
+          config: subagentWatchdogConfig,
+          allowWatchdog: runInfo.depth === 1 && !botContext && !chat.botId && options.unattended !== true,
+          childRole: runInfo.role,
+          childLabel: runInfo.label,
+          childTask: runInfo.task,
+          workspaceRoot: folderPath ?? runInfo.workspaceRoot,
+          inferenceIsolation: subagentRuntimeRegistry.getInferenceIsolation(),
+          diagnosticContext: {
+            runId: runInfo.runId,
+            generationId: runInfo.generationId,
+            childId: runInfo.childId,
+          },
+          resolveWatchdogRuntime: async () => {
+            if (subagentWatchdogConfig.model) {
+              const slash = subagentWatchdogConfig.model.indexOf("/");
+              const wProviderId = subagentWatchdogConfig.model.slice(0, slash);
+              const wModelId = subagentWatchdogConfig.model.slice(slash + 1);
+              if (!wProviderId || !wModelId || isAcpHarnessProvider(wProviderId)) {
+                return undefined;
+              }
+              const resolved = await resolveModelRuntime(wProviderId, wModelId, undefined, chat.id);
+              if (isAcpHarnessProvider(resolved.provider.id)) return undefined;
+              return {
+                runtime: resolved,
+                thinkingLevel: subagentWatchdogConfig.effort ?? "off",
+              };
+            }
+            if (isAcpHarnessProvider(runInfo.childRuntime.provider.id)) return undefined;
+            return {
+              runtime: runInfo.childRuntime,
+              thinkingLevel: subagentWatchdogConfig.effort ?? runInfo.childThinkingLevel,
+            };
+          },
+          // Always resolve approved WATCHDOG.md against the canonical workspace folderPath,
+          // never from an isolated child worktree checkout (which differs in scopeKey and is child-writable).
+          loadApprovedGuidance:
+            subagentWatchdogService && folderPath
+              ? () => subagentWatchdogService.loadApprovedGuidanceForWorkspace(folderPath)
+              : undefined,
+          responseModelVerification: subagentResponseModelVerification,
+          checkSpendingRefusal: () => spending.refusal({ kind: "chat", id: params.chatId }),
+          recordSpending: async (message, watchdogRuntime) => {
+            const cost = responseCostUsd(message);
+            if (
+              cost > 0 &&
+              (await spendCounts({
+                local: /^(ollama|lmstudio)$/.test(watchdogRuntime.provider.id),
+                provider: watchdogRuntime.provider,
+                models: watchdogRuntime.models,
+              }))
+            ) {
+              await spending.record({ kind: "chat", id: params.chatId }, cost);
+            }
+          },
+          recordUsage: async (message, watchdogRuntime) => {
+            await usageStore.record(
+              assistantUsageRecord({
+                message,
+                provider: watchdogRuntime.provider,
+                model: watchdogRuntime.model,
+                source: "subagent",
+              }),
+            );
+          },
+        })
+    : undefined;
   const subagentModelOptions = subagentModelPolicy
     ? subagentModelToolOptions(subagentModelPolicy)
     : undefined;
@@ -2038,7 +2278,110 @@ async function prepareGeneration(
           (run.generationId === streamId && tracked.has(run.runId))));
     } : undefined;
   const chatBatch = helperHistory ? new SubagentChatBatch() : undefined;
-  const subagentSupervisor =
+  const subagentChildModelResolver = subagentModelPolicy
+    ? createSubagentChildModelResolver({
+        policy: subagentModelPolicy,
+        parentRuntime: runtime,
+        savedEffort: (providerId, modelId) =>
+          savedThinkingLevelFor(settings, providerId, modelId),
+        resolveRuntime: (providerId, modelId, modelSignal) =>
+          resolveModelRuntime(providerId, modelId, modelSignal, chat.id),
+      })
+    : undefined;
+  let subagentSupervisor: SubagentSupervisor | undefined;
+  const subagentBackgroundBridge =
+    allowSubagents && folderPath && workspace?.id && subagentBackgroundAvailable
+      ? createSubagentBackgroundBridge({
+          store: subagentRunStore,
+          generationId: streamId,
+          chatId: params.chatId,
+          workspace,
+          runtime: { ...runtime, model },
+          thinkingLevel,
+          ownerDocumentId: getOwner().documentId,
+          getOwnerDocumentId: () => getOwner().documentId,
+          permission: workspace.permission,
+          generationPermission: permission,
+          hasPendingEscalation: subagentEscalationsEligible
+            ? (escalationScope, escalationRunId) =>
+                subagentEscalationRegistryMain.getPendingForRun({
+                  chatId: escalationScope.chatId,
+                  workspaceId: escalationScope.workspaceId,
+                  runId: escalationRunId,
+                }) !== undefined
+            : undefined,
+          inheritedCeiling: subagentReadCeiling,
+          writeEnabled: subagentWriteEnabled,
+          webEnabled: subagentWebEnabled,
+          shellEnabled: subagentShellEnabled,
+          shellBinary: subagentShellEnabled ? subagentShellBinary : undefined,
+          mcpInventory: subagentMcpInventory,
+          mcpMutationsEnabled: childMcpMutationsRollout,
+          mcpMutationHost: productionSubagentMcpMutationHost,
+          compactionEngine: compactionEngineFrom(settings.compactionEngine),
+          compactionModelOverrides: settings.compactionModelOverrides,
+          selectChildModel: subagentChildModelResolver,
+          responseModelVerification: subagentResponseModelVerification,
+          lspPrepassEnabled: subagentWatchdogConfig.lspPrepass,
+          ...(createWatchdogControllerForRun
+            ? { createWatchdogController: createWatchdogControllerForRun }
+            : {}),
+          ...(resolveSubagentAgentProfileContext
+            ? { resolveAgentProfileContext: resolveSubagentAgentProfileContext }
+            : {}),
+          requestApproval: (descriptor, approvalSignal, approvalOwnerDocumentId) => {
+            notifySubagentApproval?.();
+            return approvals
+              .request(descriptor, approvalSignal, approvalOwnerDocumentId)
+              .then((outcome) => outcome === "allowed");
+          },
+          currentWorkspace: (workspaceId) => configStore.getWorkspace(workspaceId),
+          validateWorkspace: assertManagedWorktreeAdmission,
+          chatExists: async (id) => Boolean(await chatStore.getMeta(id)),
+          workspaceOperationRegistry,
+          backgroundRuntime: backgroundSubagentMain,
+          worktreeManager: subagentWorktreeManagerMain,
+          notices: backgroundSubagentNoticesMain,
+          isBackgroundEnabled: subagentBackgroundEnabled,
+          isWorktreeEnabled: subagentWorktreeEnabled,
+          ...(subagentAgentsService
+            ? {
+                resolveCustomAgent: (agentName: string, workspaceRoot: string) =>
+                  subagentAgentsService.resolveForLaunch(agentName, workspaceRoot),
+              }
+            : {}),
+          readPriorTranscript: async (runId) => {
+            const transcript = await subagentTranscriptStore.read(params.chatId, runId);
+            if (!transcript) return undefined;
+            return transcript.entries
+              .map((entry) => (entry.kind === "task" ? `Task: ${entry.text}` : entry.text))
+              .filter(Boolean)
+              .join("\n\n");
+          },
+          stopRun: (scope, runId) => subagentControlMainV2.stopForChat(scope, runId),
+          steerRun: async (scope, runId, instruction) => {
+            const res = await subagentControlMainV2.executeForDocument(
+              { ...scope, ownerDocumentId: getOwner().documentId },
+              {
+                version: 2,
+                action: "steer",
+                runId,
+                instruction,
+              },
+            );
+            if (res.action !== "steer") {
+              throw new Error("Subagent steer returned an unexpected result.");
+            }
+            return { snapshot: res.snapshot };
+          },
+          detachForegroundRun: (runId) => subagentSupervisor?.getDetachableForegroundRun(runId),
+          detachRuntimeChild: (scope, runId) =>
+            subagentRuntimeRegistry.detachToBackground(scope, runId),
+          reattachRuntimeChild: (scope, runId) =>
+            subagentRuntimeRegistry.reattachToForeground(scope, runId),
+        })
+      : undefined;
+  subagentSupervisor =
     allowSubagents && folderPath && workspace?.id
       ? new SubagentSupervisor({
           compactionEngine: compactionEngineFrom(settings.compactionEngine),
@@ -2055,6 +2398,154 @@ async function prepareGeneration(
           workspaceRoot: folderPath,
           permission: toolPermission,
           inheritedCeiling: subagentReadCeiling,
+          allowExecution: subagentBackgroundAvailable,
+          defaultExecution: subagentBackgroundAvailable ? "background" : "foreground",
+          allowStructuredOutput: subagentStructuredOutputAvailable,
+          allowAcceptanceGates: subagentAcceptanceGatesAvailable,
+          allowCustomAgents: subagentCustomAgentsAvailable,
+          allowForkMode: subagentForkModeAvailable,
+          allowPipelines: subagentPipelinesAvailable,
+          allowWorkflowScripts: subagentWorkflowScriptsAvailable,
+          allowWorkflowResume: subagentWorkflowResumeAvailable,
+          onWorkflowResumeClaimed: acknowledgeWorkflowResumeClaim,
+          ...(subagentPipelinesAvailable || subagentWorkflowScriptsAvailable
+            ? {
+                workflowStore: subagentRunStore,
+                workflowProcessRegistry: workflowProcessRegistryMain,
+                readBaseGitHeadSha: () => readGitHeadSha(folderPath),
+                inspectWorktree: createWorkflowWorktreeInspector(subagentWorktreeManagerMain),
+              }
+            : {}),
+          ...(subagentWorkflowScriptsAvailable
+            ? { launchWorkflowScriptProcess: launchElectronWorkflowScriptProcess }
+            : {}),
+          ...(subagentWorkflowTrustStore
+            ? { workflowTrustStore: subagentWorkflowTrustStore }
+            : {}),
+          ...(subagentWorkflowScriptsAvailable && subagentShellEnabled && subagentPersistence
+            ? {
+                runWorkflowHostCommand: (hostInput) =>
+                  subagentPersistence.runWorkflowHostCommand(hostInput),
+              }
+            : {}),
+          workspace,
+          worktreeManager: subagentWorktreeManagerMain,
+          persistSkippedWorkflowStage: subagentPersistence
+            ? async (skippedStage) => {
+                const persisted = await subagentPersistence.persistSkippedWorkflowStage(skippedStage);
+                if (persisted) {
+                  sendGeneration(streamId, "chat:subagents", {
+                    streamId,
+                    snapshot: persisted,
+                  });
+                }
+              }
+            : undefined,
+          persistReusedWorkflowStage: subagentPersistence
+            ? async (reusedStage) => {
+                const persisted = await subagentPersistence.persistReusedWorkflowStage(reusedStage);
+                if (persisted) {
+                  sendGeneration(streamId, "chat:subagents", {
+                    streamId,
+                    snapshot: persisted,
+                  });
+                }
+              }
+            : undefined,
+          finalizeLaneWorktreeSummary: subagentPersistence
+            ? async (ownerRunId, summary) => {
+                const updated = await subagentPersistence.finalizeLaneWorktreeSummary(
+                  ownerRunId,
+                  summary,
+                );
+                if (updated) {
+                  sendGeneration(streamId, "chat:subagents", {
+                    streamId,
+                    snapshot: updated,
+                  });
+                }
+              }
+            : undefined,
+          isAttendedWorkspaceChat:
+            !botContext &&
+            !chat.botId &&
+            !assistantMode &&
+            options.unattended !== true &&
+            !isAcpHarnessProvider(runtime.provider.id),
+          readParentSideCallPrefix: () => chatSideCallPrefixes.latest(params.chatId),
+          workspaceRevision: subagentWorkspaceRevisionV2(workspace),
+          resolveWorkspaceRevision: async () => {
+            const liveWorkspace = await configStore.getWorkspace(workspace.id);
+            if (!liveWorkspace || liveWorkspace.permission === "none") return undefined;
+            return subagentWorkspaceRevisionV2(liveWorkspace);
+          },
+          forkOverflowProfileRoot: app.getPath("userData"),
+          ...(subagentAgentsService
+            ? {
+                resolveCustomAgent: (agentName: string, workspaceRoot: string) =>
+                  subagentAgentsService.resolveForLaunch(agentName, workspaceRoot),
+                listCustomAgents: () =>
+                  subagentAgentsService.listApprovedForWorkspace(folderPath),
+              }
+            : {}),
+          ...(subagentAcceptanceGatesAvailable
+            ? {
+                runAcceptanceReviewer: async (reviewInput) => {
+                  const liveWorkspace = await configStore.getWorkspace(
+                    reviewInput.authority.workspaceId,
+                  );
+                  if (!liveWorkspace || liveWorkspace.permission === "none") {
+                    throw new Error(
+                      "Workspace access has been revoked; acceptance reviewer cannot inspect files.",
+                    );
+                  }
+                  const { runProductionSubagentChild } = await import(
+                    "./subagents/subagent-child-runtime.js"
+                  );
+                  const { cloneSubagentContextMessages, createFreshSubagentContext } = await import(
+                    "./subagents/forked-context.js"
+                  );
+                  const fresh = createFreshSubagentContext({
+                    chatId: reviewInput.authority.chatId,
+                    generationId: reviewInput.authority.generationId,
+                  });
+                  return runProductionSubagentChild({
+                    authority: {
+                      generationId: reviewInput.authority.generationId,
+                      chatId: reviewInput.authority.chatId,
+                      workspaceId: reviewInput.authority.workspaceId,
+                    },
+                    execution: "foreground",
+                    runId: reviewInput.reviewerRunId,
+                    childId: `child-${reviewInput.reviewerRunId}`,
+                    groupId: `accept-review-${reviewInput.reviewerRunId}`,
+                    runtime: reviewInput.runtime,
+                    thinkingLevel: reviewInput.thinkingLevel,
+                    responseModelVerification: subagentResponseModelVerification,
+                    workspaceRoot: reviewInput.workspaceRoot,
+                    // Reviewer role + read-only V2 authority lock writes/shell/web/MCP/delegation off;
+                    // "ask" exposes only the read tools in inheritedCeiling while respecting live access.
+                    permission: "ask",
+                    inheritedCeiling: reviewInput.inheritedCeiling,
+                    v2Authority: reviewInput.authority,
+                    currentV2Authority: () =>
+                      reviewInput.signal.aborted ? undefined : reviewInput.authority,
+                    context: {
+                      mode: fresh.mode,
+                      revisionHash: fresh.revisionHash,
+                      messages: cloneSubagentContextMessages(fresh, reviewInput.runtime),
+                    },
+                    request: reviewInput.request,
+                    signal: reviewInput.signal,
+                  });
+                },
+              }
+            : {}),
+          launchBackgroundBatch: subagentBackgroundBridge?.launchBackgroundBatch,
+          manageAction: subagentBackgroundBridge?.manage,
+          ...(subagentEscalationsEligible
+            ? { escalationRegistry: subagentEscalationRegistryMain }
+            : {}),
           loadHelperContext: helperHistory ? async (id, childSignal) => {
             const capture = await loadHelperConversation(params.chatId, id, await helperHistory(),
               (sourceId) => subagentTranscriptStore.read(params.chatId, sourceId), childSignal);
@@ -2082,16 +2573,15 @@ async function prepareGeneration(
             return persisted;
           },
           prepareRun: subagentPersistence?.prepareRun,
-          selectChildModel: subagentModelPolicy
-            ? createSubagentChildModelResolver({
-                policy: subagentModelPolicy,
-                parentRuntime: runtime,
-                savedEffort: (providerId, modelId) =>
-                  savedThinkingLevelFor(settings, providerId, modelId),
-                resolveRuntime: (providerId, modelId, modelSignal) =>
-                  resolveModelRuntime(providerId, modelId, modelSignal, chat.id),
-              })
-            : undefined,
+          selectChildModel: subagentChildModelResolver,
+          responseModelVerification: subagentResponseModelVerification,
+          lspPrepassEnabled: subagentWatchdogConfig.lspPrepass,
+          ...(createWatchdogControllerForRun
+            ? { createWatchdogController: createWatchdogControllerForRun }
+            : {}),
+          ...(resolveSubagentAgentProfileContext
+            ? { resolveAgentProfileContext: resolveSubagentAgentProfileContext }
+            : {}),
           modelOptions: subagentModelOptions,
           healthMetrics: subagentHealthMetrics,
           // One supervisor per reply: a Bot reply's helpers get 60 minutes from
@@ -2219,6 +2709,9 @@ async function prepareGeneration(
   // The person sent in a lead chat: its started chats' endings may wake it
   // again after a Stop (Phase 5, D4). A scheduled run posting here is not them.
   const personWroteTurn = personWroteChatTurn(options.usageSource, turnAudience);
+  if (params.chatId && personWroteTurn) {
+    backgroundSubagentNoticesMain.resumeChat(params.chatId);
+  }
   if (params.chatId && chatLineage && !chatLineage.startedBy && personWroteTurn) {
     (await import("./chat-orchestration/child-chats-main.js")).leadChatResumed(params.chatId);
   }
@@ -2517,6 +3010,15 @@ async function prepareGeneration(
                   .map(({ runId, label, role }) => ({ runId, label, role })) : undefined,
                 mcpMutationsDeclared: childMcpMutationsRollout,
                 modelChoiceDeclared: subagentModelPolicy?.overridesAllowed === true,
+                worktreeDeclared: !botContext && subagentWorktreeEnabled(),
+                backgroundDeclared: subagentBackgroundAvailable,
+                structuredOutputDeclared: subagentStructuredOutputAvailable,
+                acceptanceGatesDeclared: subagentAcceptanceGatesAvailable,
+                customAgentsDeclared: subagentCustomAgentsAvailable,
+                forkModeDeclared: subagentForkModeAvailable,
+                pipelinesDeclared: subagentPipelinesAvailable,
+                workflowScriptsDeclared: subagentWorkflowScriptsAvailable,
+                workflowResumeDeclared: subagentWorkflowResumeAvailable,
               },
             )
         : undefined,
@@ -3626,6 +4128,7 @@ async function prepareGeneration(
     deferred: () => (canvasToolsEntered ? heldCanvasTools : []),
     settleDesignSystemOffer: (delivered) => designNoteOffers.settle(delivered),
   };
+  const turnToolRefusal = firstTurnToolRefusal(turnToolRefusals);
   return {
     runtime: { ...runtime, model },
     agentsInstructions,
@@ -3668,9 +4171,11 @@ async function prepareGeneration(
     formFill,
     skillSnapshot,
     workspaceId: workspace?.id,
+    workspaceRevision: workspace ? subagentWorkspaceRevisionV2(workspace) : undefined,
     /** The folder is the hidden one behind a No workspace chat. */
     noWorkspace: workspace?.noWorkspace === true,
     subagentSupervisor,
+    subagentBackgroundBridge,
     chatBatch,
     showLocalModelReasoning: settings.showLocalModelReasoning,
     compactionEngine: compactionEngineFrom(settings.compactionEngine),
@@ -3683,7 +4188,11 @@ async function prepareGeneration(
     botMutatingToolNames,
     offerHooksTool,
     scheduleOriginChatId,
-    turnToolRefusal: firstTurnToolRefusal(turnToolRefusals),
+    turnToolRefusal,
+    runsWorkflowResume: (workflowId: string) =>
+      subagentWorkflowResumeAvailable &&
+      tools.some((tool) => tool.name === "subagent") &&
+      turnToolRefusal("subagent", { action: "resume_workflow", workflowId }) === undefined,
     leadRunTaint,
     /** Whether a lead whose run held outside content wrote in this started chat. */
     startedChatTrust: startedChatLink
@@ -4097,8 +4606,10 @@ export const llmClient = {
       formFill,
       skillSnapshot: setupSkillSnapshot,
       workspaceId,
+      workspaceRevision,
       noWorkspace,
       subagentSupervisor,
+      subagentBackgroundBridge,
       chatBatch,
       showLocalModelReasoning,
       compactionEngine,
@@ -4114,6 +4625,7 @@ export const llmClient = {
       approvalCeiling,
       scheduleOriginChatId,
       turnToolRefusal,
+      runsWorkflowResume,
       leadRunTaint,
       startedChatTrust,
     } = setup;
@@ -4122,6 +4634,13 @@ export const llmClient = {
       isConnectorTool: (name: string) => [...tools, ...lateMcpDiscovery.tools()]
         .some((tool) => tool.name === name && mcpAgentToolIdentity(tool) !== undefined),
     };
+    const unregisterSubagentDetach =
+      subagentBackgroundBridge && workspaceId
+        ? subagentControlMainV2.registerDetachHandler(
+            { chatId: params.chatId, workspaceId },
+            (runId) => subagentBackgroundBridge.detachRun(runId),
+          )
+        : undefined;
     const attendedAssistant = authoritativeMode === "assistant";
     initialization.computerUse = computerUse;
     const { model } = runtime;
@@ -4412,7 +4931,22 @@ export const llmClient = {
       finalTimeline: ReturnType<GenerationTimelineProjector["snapshot"]>,
       providerFailure?: ProviderFailureV1,
     ) => {
-      const subagents = subagentMessageReference(streamId, subagentSupervisor?.snapshots() ?? []);
+      const foregroundSnapshots = subagentSupervisor?.snapshots() ?? [];
+      const backgroundSnapshots =
+        workspaceId && backgroundSubagentMain.isAvailable()
+          ? (await backgroundSubagentMain.listRunsForChat(params.chatId))
+              .filter(
+                (run) =>
+                  run.snapshot.workspaceId === workspaceId &&
+                  run.snapshot.generationId === streamId,
+              )
+              .flatMap((run) => {
+                const adapted = adaptSubagentRunSnapshotV2ToV1(run.snapshot);
+                return adapted ? [adapted] : [];
+              })
+          : [];
+      const mergedSnapshots = [...foregroundSnapshots, ...backgroundSnapshots];
+      const subagents = subagentMessageReference(streamId, mergedSnapshots);
       const assistantAttachments = uniqueResponseImages(sharedImages, displayedImages);
       if (
         !content.trim() &&
@@ -5434,6 +5968,7 @@ export const llmClient = {
             ledger: chatSideCallPrefixes,
             chatKey: params.chatId,
             approvedMemoryFacts: approvedChatMemoryFacts,
+            ...(workspaceRevision ? { workspaceRevision } : {}),
           })
         : measuredStream;
       const warmedStream = cacheWarmer ? withPiCacheWarming(prefixedStream, cacheWarmer) : prefixedStream;
@@ -6889,6 +7424,7 @@ export const llmClient = {
       cancellationOrigin: initialization.cancellationOrigin,
       rendererDetached: initialization.rendererDetached,
       promptsUnattended: initialization.promptsUnattended,
+      runsWorkflowResume,
       computerUse,
       formFill,
       // The lead steered or queued a message here: if its run held outside
@@ -7381,6 +7917,7 @@ export const llmClient = {
           // child work; nothing may keep acting for it after it settles.
           try {
             runEveryStep([
+              () => unregisterSubagentDetach?.(),
               () => subagentRuntimeRegistry.abortGeneration(streamId),
               () => unregisterAcpHost?.(),
               () => invalidateChatContextJournal(params.chatId),
@@ -7692,8 +8229,10 @@ export const llmClient = {
     subagentRuntimeRegistry.abortGeneration(streamId);
     approvals.cancelStream(streamId);
     logger.info("pi", `Generation ${streamId} cancellation requested (${origin}).`);
-    // The person's Stop in a lead chat also stops the chats it started (Phase 5, D4).
+    // The person's Stop in a lead chat also stops the chats it started (Phase 5, D4)
+    // and quiets pending background subagent notices/wakeups until the person sends again.
     if (origin === "user_stop" && stoppedChatId) {
+      backgroundSubagentNoticesMain.quietChat(stoppedChatId);
       void import("./chat-orchestration/child-chats-main.js")
         .then(({ leadChatStopped }) => leadChatStopped(stoppedChatId))
         .catch((error: unknown) => logger.warn("chat-orchestration", "Could not stop a lead chat's started chats.", error));
@@ -7740,6 +8279,68 @@ export const llmClient = {
   },
 
   /**
+   * Like `admitAgentNotice` for a workflow resume notice: queued only into a
+   * running turn that can call `resume_workflow` for `workflowId`. `busyWith`
+   * any run holding the chat that cannot (an unattended follow-up, a goal
+   * round, another feature's run). Null when nothing runs there.
+   */
+  async admitWorkflowResumeNotice(
+    chatId: string,
+    input: { text: string; notice: AgentNoticeV1; workflowId: string },
+  ): Promise<(ChatRunInputAdmissionResult & { streamId: string }) | { busyWith: string } | null> {
+    const target = agentNoticeRun(
+      [...active.entries()].map(([id, entry]) => [id, { chatId: entry.chatId, cancelRequested: entry.cancelRequested, chatTurn: entry.owedTurn !== undefined }] as const),
+      chatId,
+    );
+    if (!target) return null;
+    if ("busyWith" in target) return target;
+    const { streamId } = target;
+    if (active.get(streamId)?.runsWorkflowResume?.(input.workflowId) !== true) return { busyWith: streamId };
+    // Only this run holds the grant to act on the notice: if it ends while the
+    // notice is saved, the notice is only saved, never owed to an ordinary
+    // successor turn that could not resume the workflow.
+    const admitted = await runInputAdmission.admit({
+      streamId,
+      chatId,
+      mode: "queue",
+      text: input.text,
+      notice: input.notice,
+      onlyThisRun: true,
+    });
+    return { ...admitted, streamId };
+  },
+
+  /**
+   * Waits up to `timeoutMs` for this one generation to end, whoever owns it.
+   * True once it is neither starting nor running; false while it still is.
+   * Unlike `waitForChatIdle`, a later turn in the same chat never counts.
+   */
+  async waitForGenerationEnd(streamId: string, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    // The run may stay registered for a moment after its completion settles:
+    // a settled completion is not raced again, so the wait then yields to the
+    // teardown that removes it.
+    let settled: Promise<void> | undefined;
+    while (active.has(streamId) || initializing.has(streamId)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      const completion = active.get(streamId)?.completion ?? undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const pause = new Promise<"pause">((resolve) => {
+        timer = setTimeout(() => resolve("pause"), Math.min(250, remaining));
+      });
+      if (completion && completion !== settled) {
+        const first = await Promise.race([completion.then(() => "done" as const, () => "done" as const), pause]);
+        if (first === "done") settled = completion;
+      } else {
+        await pause;
+      }
+      clearTimeout(timer);
+    }
+    return true;
+  },
+
+  /**
    * Any work on the chat, including a cancelled subagent still draining (it
    * may be inside a tool call), so deletion, copy, export and workspace moves
    * wait for it.
@@ -7779,10 +8380,12 @@ export const llmClient = {
     return waitForChatSettlement(chatId, () => chatTurnIsHeld(chatId), Math.max(0, timeoutMs));
   },
 
-  /** Stop and drain foreground work before cross-store chat deletion begins. */
+  /** Stop and drain foreground and background work before cross-store chat deletion begins. */
   async cancelChat(chatId: string): Promise<void> {
     await btwService.forget(chatId);
     cancelChatGenerations(chatId, "chat_deletion");
+    backgroundSubagentNoticesMain.chatDeleted(chatId);
+    await backgroundSubagentMain.chatDeleted(chatId);
     if (!(await waitForChatSettlement(chatId, () => this.isChatBusy(chatId)))) {
       throw new Error("Aiden could not stop this chat before deletion.");
     }
@@ -7893,6 +8496,7 @@ export const llmClient = {
 
   /** Stop and drain generations before a workspace authority boundary changes. */
   async cancelWorkspaceAndSettle(workspaceId: string): Promise<void> {
+    await backgroundSubagentMain.workspaceRevoked(workspaceId);
     await cancelWorkspaceGenerationsAndSettle({
       workspaceId,
       initializations: () => initializing,

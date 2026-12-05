@@ -6,6 +6,8 @@ import { parseSpendingLimitsSettings } from "../../renderer/shared/spending.js";
 import { randomBytes } from "node:crypto";
 import { getPresetVariant, normalizeAppearanceConfig, parseAppearanceConfig, type ThemePresetId } from "../../renderer/shared/appearance.js";
 import { appControlPolicy, appControlRevision, type AppControlState } from "./app-controls-core.js";
+import { parseSubagentModelSettingsStrict } from "./subagents/subagent-model-selection.js";
+import { parseSubagentWatchdogSettingsStrict } from "./subagents/watchdog/subagent-watchdog-core.js";
 import { parseAppControlOperation, parseNewChatModelValue, type AppControlOperation } from "../../renderer/shared/app-controls.js";
 // Custom-provider configuration + lightweight app settings persistence.
 // Pi built-ins are derived from its runtime registry, not seeded into this file.
@@ -1233,6 +1235,12 @@ export function createConfigStore(
       if (Object.prototype.hasOwnProperty.call(patch, "agentSlider")) {
         throw new Error("The Agent Slider changes only through its own settings call.");
       }
+      if (Object.prototype.hasOwnProperty.call(patch, "subagentModels")) {
+        throw new Error("Subagent model settings change only through their own settings call.");
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, "subagentWatchdog")) {
+        throw new Error("Subagent watchdog settings change only through their own settings call.");
+      }
       // Aliases live in the portable store, so the alias lookup and the settings
       // write are no longer one transaction. Safe: providerIdAliases is an
       // append-only migration record that a settings change never rewrites. Do
@@ -1311,6 +1319,52 @@ export function createConfigStore(
         config.agentSlider = withResolvedStopProviders(slider, resolveId);
       }, isCurrent);
       return publicSettings((await settingsStore.load()).settings);
+    },
+
+    /**
+     * Replace (or, with null/empty, remove) `subagentModels` in machine-local
+     * settings.json after strict host-side validation (Slice C3).
+     */
+    async setSubagentModels(
+      value: unknown,
+      isCurrent: () => boolean = () => true,
+    ): Promise<AppSettings> {
+      const validated = value === null ? undefined : parseSubagentModelSettingsStrict(value);
+      const saved = await mutateSettings((config) => {
+        if (!validated || Object.keys(validated).length === 0) {
+          delete config.settings.subagentModels;
+        } else {
+          config.settings = {
+            ...config.settings,
+            subagentModels: validated,
+          };
+        }
+        return structuredClone(config.settings);
+      }, isCurrent);
+      return publicSettings(saved);
+    },
+
+    /**
+     * Replace (or, with null/empty, remove) `subagentWatchdog` in machine-local
+     * settings.json after strict host-side validation (Slice B4).
+     */
+    async setSubagentWatchdog(
+      value: unknown,
+      isCurrent: () => boolean = () => true,
+    ): Promise<AppSettings> {
+      const validated = value === null ? undefined : parseSubagentWatchdogSettingsStrict(value);
+      const saved = await mutateSettings((config) => {
+        if (!validated || Object.keys(validated).length === 0) {
+          delete config.settings.subagentWatchdog;
+        } else {
+          config.settings = {
+            ...config.settings,
+            subagentWatchdog: validated,
+          };
+        }
+        return structuredClone(config.settings);
+      }, isCurrent);
+      return publicSettings(saved);
     },
 
     /**

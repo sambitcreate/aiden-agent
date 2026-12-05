@@ -155,15 +155,57 @@ export interface SubagentModelRoleSetting {
   locked?: boolean;
 }
 
+export interface SubagentModelScopeSetting {
+  mode: "all" | "selected";
+  /** Glob patterns (`*` only) plus reserved tokens `"inherit"` and `"slider"`. */
+  patterns?: string[];
+  /** When true, every effective selection (including inherited/configured/custom-agent) must match. */
+  strict?: boolean;
+}
+
 /** Optional `settings.subagentModels`; absent means children inherit the parent. */
 export interface SubagentModelSettings {
   defaultModel?: string;
   defaultEffort?: GenerationThinkingLevel;
   roles?: Partial<Record<SubagentSnapshotRole, SubagentModelRoleSetting>>;
-  /** Keys an agent may request. Absent: the parent plus each provider's default model. */
+  /** Per-custom-agent overrides keyed by exact custom agent slug. */
+  customAgents?: Record<string, SubagentModelRoleSetting>;
+  /** Legacy explicit allowlist; preserved alongside `modelScope` for backward compatibility. */
   allowedModels?: string[];
+  /** Model scope governance (`all` vs `selected` patterns + `inherit`/`slider` + `strict`). */
+  modelScope?: SubagentModelScopeSetting;
   maxEffort?: GenerationThinkingLevel;
   allowCostlierModels?: boolean;
+  /** Verify provider response model IDs on every child turn before tool execution (default true). */
+  verifyResponseModel?: boolean;
+  /** Exact case-sensitive `providerId/modelId -> [observedResponseModelId, ...]` aliases. */
+  modelResponseAliases?: Record<string, string[]>;
+  /** Automatically resume interrupted workflows within 24h on interactive desktop reopen (default true). */
+  autoResumeOnReopen?: boolean;
+}
+
+export type SubagentWatchdogCadence = "boundary" | "mid_run";
+
+/**
+ * Optional `settings.subagentWatchdog` (Track B, Slice B4).
+ * Opt-in second-model subagent review (`enabled` defaults to `false`).
+ * Deterministic workspace LSP pre-pass (`lspPrepass`) defaults to `true`.
+ */
+export interface SubagentWatchdogSettings {
+  /** Opt-in second-model watchdog (defaults to false). */
+  enabled?: boolean;
+  /** Optional `providerId/modelId` override for the watchdog model; absent inherits default/parent. */
+  model?: string;
+  /** Optional reasoning effort level for the watchdog model. */
+  effort?: GenerationThinkingLevel;
+  /** Review cadence: post-turn `"boundary"` (default) or periodic `"mid_run"`. */
+  cadence?: SubagentWatchdogCadence;
+  /** Committed mutating/shell tool calls between mid-run reviews (1..64, default 8). */
+  midRunEveryToolCalls?: number;
+  /** Deterministic workspace LSP pre-pass (Slice B3; default true). */
+  lspPrepass?: boolean;
+  /** When true, watchdog LLM outage rejects acceptance instead of falling back to LSP/gate verdict. */
+  failClosedOnError?: boolean;
 }
 
 /** Persisted lightweight app settings; raw credentials remain main-owned. */
@@ -304,6 +346,8 @@ export interface AppSettings extends AidenLiveSettingsFields {
   providerThinkingByModel?: Record<string, Record<string, GenerationThinkingLevel>>;
   /** Per-subagent model and effort defaults; parsed leniently, absent means children inherit. */
   subagentModels?: SubagentModelSettings;
+  /** Opt-in second-model subagent watchdog & LSP pre-pass settings (Slice B4). */
+  subagentWatchdog?: SubagentWatchdogSettings;
   /** Presentation-only Pi thinking visibility for models running on a local deployment. */
   showLocalModelReasoning?: boolean;
   /** Global skill discovery/invocation gate. Omitted means enabled. */

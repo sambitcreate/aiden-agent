@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-agent-core";
 import type { ToolApprovalPrompt } from "../tool-approval.js";
 import {
+  SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS,
   SubagentApprovalLedgerV2,
   type PrepareSubagentApprovalV2Input,
 } from "./approval-v2.js";
@@ -89,7 +90,12 @@ function authorityAllows(
   authority: SubagentAuthorityV2,
   binding: SubagentOutboundToolBindingV2,
 ): boolean {
-  if (authority.execution !== "foreground") return false;
+  const validExecution =
+    authority.execution === "foreground" ||
+    (authority.execution === "background" &&
+      authority.depth === 1 &&
+      authority.parentRunId === undefined);
+  if (!validExecution) return false;
   if (binding.kind === "web")
     return authority.capabilities.web && binding.mcp === undefined;
   if (!binding.mcp || binding.mcp.tool.effect !== "read") return false;
@@ -219,9 +225,13 @@ export function createSubagentOutboundApprovalBrokerV2(
     if (!authorityAllows(authority, tool)) {
       return blocked("This subagent tool is no longer authorized.");
     }
+    const approvalWindowMs =
+      authority.execution === "background"
+        ? SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS
+        : SUBAGENT_EGRESS_APPROVAL_WINDOW_MS;
     const expiresAt = Math.min(
       authority.expiresAt,
-      now() + SUBAGENT_EGRESS_APPROVAL_WINDOW_MS,
+      now() + approvalWindowMs,
     );
     const exact = (): PrepareSubagentApprovalV2Input => ({
       treeRootId: authority.treeRootId,

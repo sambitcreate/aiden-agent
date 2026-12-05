@@ -18,6 +18,7 @@ import {
 } from "./authority-v2.js";
 import { sameSubagentAuthorityBindingV2 } from "./outbound-approval-v2.js";
 import {
+  SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS,
   canonicalSubagentApprovalArgumentsV2,
   type SubagentApprovalLedgerV2,
 } from "./approval-v2.js";
@@ -234,7 +235,12 @@ function bindingAllowed(
   authority: SubagentAuthorityV2,
   binding: SubagentMcpMutationBindingV2,
 ): boolean {
-  if (authority.execution !== "foreground") return false;
+  const validExecution =
+    authority.execution === "foreground" ||
+    (authority.execution === "background" &&
+      authority.depth === 1 &&
+      authority.parentRunId === undefined);
+  if (!validExecution) return false;
   return authority.capabilities.mcp.some(
     (scope) =>
       scope.serverId === binding.serverId &&
@@ -406,11 +412,16 @@ export function createSubagentMcpMutationBrokerV2(
   const now = input.now ?? Date.now;
   const allocate = input.randomUUID ?? randomUUID;
   const timeoutMs = input.timeoutMs ?? 30_000;
+  const validExecution =
+    input.authority.execution === "foreground" ||
+    (input.authority.execution === "background" &&
+      input.authority.depth === 1 &&
+      input.authority.parentRunId === undefined);
   if (
     !Number.isSafeInteger(timeoutMs) ||
     timeoutMs < 1 ||
     timeoutMs > MAX_SUBAGENT_MCP_MUTATION_TIMEOUT_MS ||
-    input.authority.execution !== "foreground"
+    !validExecution
   ) {
     throw new Error("Subagent MCP mutation authority is unavailable.");
   }
@@ -497,9 +508,13 @@ export function createSubagentMcpMutationBrokerV2(
         argumentDigest,
         effectDigest,
       });
+      const approvalWindowMs =
+        authority.execution === "background"
+          ? SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS
+          : SUBAGENT_MCP_MUTATION_APPROVAL_WINDOW_MS;
       const expiresAt = Math.min(
         authority.expiresAt,
-        now() + SUBAGENT_MCP_MUTATION_APPROVAL_WINDOW_MS,
+        now() + approvalWindowMs,
       );
       if (typeof priorUnknownEffect !== "boolean") {
         throw new Error("Prior MCP mutation outcome lookup was invalid.");
