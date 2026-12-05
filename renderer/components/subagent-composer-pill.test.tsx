@@ -80,6 +80,7 @@ function Harness({
   chatId = "chat-1",
   stopPendingRunIds = [],
   stopErrors,
+  parentIdle,
 }: {
   /** `null` stands for the panel still holding another chat's views. */
   views: SubagentRunView[] | null;
@@ -87,6 +88,7 @@ function Harness({
   chatId?: string;
   stopPendingRunIds?: string[];
   stopErrors?: Record<string, string>;
+  parentIdle?: boolean;
 }) {
   const { model, dismiss } = useSubagentComposerPill(chatId, views, true);
   const [open, setOpen] = React.useState(false);
@@ -117,6 +119,7 @@ function Harness({
       }}
       onDismiss={dismiss}
       shortcut="Command+Shift+S"
+      parentIdle={parentIdle}
     />
       ) : null}
     </>
@@ -125,7 +128,7 @@ function Harness({
 
 function mount(
   views: SubagentRunView[],
-  options: { stopPendingRunIds?: string[]; stopErrors?: Record<string, string> } = {},
+  options: { stopPendingRunIds?: string[]; stopErrors?: Record<string, string>; parentIdle?: boolean } = {},
 ) {
   const calls: Calls = {
     opened: [],
@@ -302,16 +305,16 @@ test("tray actions open runs and the panel, reveal the transcript, and stop fore
 
   let tray = await openTray();
   fireEvent.click(within(tray).getByRole("button", { name: "Stop all" }));
-  // Background runs keep going: only the foreground runs the panel can stop.
+  // Slice A3: both foreground and background V2 runs are stoppable from the tray.
   assert.deepEqual(
     calls.stopped.map((run) => run.runId),
-    ["a", "b"],
+    ["a", "b", "bg"],
   );
 
   fireEvent.click(within(tray).getByRole("button", { name: "Stop Run a" }));
   assert.deepEqual(
     calls.stopped.map((run) => run.runId),
-    ["a", "b", "a"],
+    ["a", "b", "bg", "a"],
   );
 
   await act(async () => {
@@ -557,4 +560,21 @@ test("a collapsed tray row still shows its failed Stop, and its name leaves out 
   // The row shows over a minute of work, but its name does not carry it.
   assert.match(rowA.textContent ?? "", /1m \d+s/u);
   assert.doesNotMatch(rowA.getAttribute("aria-label") ?? "", /\d+s/u);
+});
+
+test("when the parent turn is idle and a background run is active, the tray exposes Stop all", async () => {
+  const { calls } = mount(
+    [runView("bg-only", "running", { execution: "background", updatedAt: Date.now() })],
+    { parentIdle: true },
+  );
+  await act(async () => {
+    fireEvent.click(pillTrigger());
+  });
+  const tray = await screen.findByRole("dialog", { name: "Subagents" });
+  const stopAll = within(tray).getByRole("button", { name: "Stop all" });
+  fireEvent.click(stopAll);
+  assert.deepEqual(
+    calls.stopped.map((run) => run.runId),
+    ["bg-only"],
+  );
 });

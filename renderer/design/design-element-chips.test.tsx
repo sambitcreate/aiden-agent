@@ -454,3 +454,51 @@ test("6a (S398): renders a kind='components' chip with its accessible label and 
   assert.match(item.textContent ?? "", /Component cards/i);
   assert.ok(within(item).getByRole("button", { name: /^Remove /u }));
 });
+
+test("H8: renders kind='handoff' chips with semantic Ready, Needs review, and Draft surfaces and escaped titles", () => {
+  act(() => {
+    addDesignElementChip(CHAT, "ws", {
+      kind: "handoff",
+      id: "h-ready",
+      frameId: "f1",
+      frameTitle: "Pricing",
+      frameKind: "app",
+      appRoot: "web",
+      route: "/pricing",
+      look: "light",
+      readyState: "ready",
+    });
+    addDesignElementChip(CHAT, "ws", {
+      kind: "handoff",
+      id: "h-stale",
+      frameId: "f2",
+      frameTitle: "<img src=x onerror=alert(1)>",
+      frameKind: "component",
+      appRoot: "web",
+      componentFile: "src/Button.canvas.tsx",
+      exportName: "Primary",
+      look: "light",
+      readyState: "stale",
+      staleReasons: ["code-saved"],
+    });
+    addDesignElementChip(CHAT, "ws", {
+      kind: "handoff",
+      id: "h-draft",
+      frameId: "f3",
+      frameTitle: "Landing",
+      frameKind: "file",
+      file: "design/landing.html",
+      look: "light",
+      readyState: "draft",
+    });
+  });
+  const { container } = render(<Row onFocusComposer={() => {}} />);
+  assert.equal(container.querySelector("img"), null);
+  const items = within(screen.getByRole("list", { name: "Design elements for Aiden" })).getAllByRole("listitem");
+  assert.equal(items.length, 3);
+  assert.equal(items[0]!.getAttribute("data-chip-kind"), "handoff");
+  assert.ok(items[0]!.className.includes("bg-status-green-surface"));
+  assert.ok(items[1]!.className.includes("bg-status-warning-surface"));
+  assert.ok(items[2]!.className.includes("bg-status-accent-surface"));
+  assert.ok(within(items[0]!).getByText("Implement & PR: /pricing"));
+});

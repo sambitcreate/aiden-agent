@@ -798,6 +798,15 @@ final class AidenHostConnection {
         [.botTemplates],
         [.approvalPlainWords],
         [.liveVoice],
+        [.agentsWorktrees],
+        [.agentsBackgroundV1],
+        [.agentsControlV1],
+        [.agentsQuestionsV1],
+        [.agentsAcceptanceV1],
+        [.agentsCustomV1],
+        [.agentsUsageV1],
+        [.agentsWatchdogV1],
+        [.agentsWorkflowsV1],
     ]
 
     /// Contract revisions 37 and 39: `bot:handoffs` and `schedule:cards` are

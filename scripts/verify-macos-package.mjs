@@ -206,10 +206,17 @@ async function sha256(file) {
   return hash.digest("hex");
 }
 
-export async function assertRegularFile(file) {
+/**
+ * Throws unless `file` is a regular file reached without any symlink; with
+ * `executable`, also unless some execute bit is set. Returns its lstat.
+ */
+export async function assertRegularFile(file, { executable = false } = {}) {
   const info = await lstat(file);
   if (!info.isFile() || info.isSymbolicLink() || (await realpath(file)) !== file) {
     throw new Error(`Expected a regular non-symlinked package file: ${file}`);
+  }
+  if (executable && (info.mode & 0o111) === 0) {
+    throw new Error(`Expected an executable package file: ${file}`);
   }
   return info;
 }

@@ -5,7 +5,7 @@ import { MAX_IMAGE_BYTES, MAX_TEXT_CHARS } from "../attachments.js";
 import { isImageSha256 } from "../chat-image-store.js";
 import { runtimeSupportsImages } from "../generation-runtime.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
-import { sanitizeSubagentText } from "./safe-text.js";
+import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
 import { isHookBlockedPrompt } from "../hook-blocked-prompt.js";
 import { isRecord } from "../../shared/guards.js";
 import { redactCredentialTokens } from "../../shared/redaction.js";

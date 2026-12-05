@@ -3,6 +3,7 @@
 // and tests share it.
 
 import { DESIGN_COMMENT_DATA_NOTE, describeComment } from "./comments.js";
+import { readyForDevStatus, type ReadyForDevStaleReason } from "./ready-for-dev.js";
 import { DESIGN_CANVAS_LIMITS, isDesignContainer, type DesignCanvas, type DesignFrame } from "./schema.js";
 import { DESIGN_FRESH_VIEWPORT, viewPageId, type DesignChatView } from "./view.js";
 
@@ -273,6 +274,13 @@ export type CanvasFrameSummary = {
    */
   error?: { origin: "page" | "load" | "server"; message: string; source?: string; more?: number };
   openComments?: number;
+  /** H7: Ready for Dev approval status when marked on an app, component card, or file frame. */
+  readyForDev?: {
+    markedAt: string;
+    markedBy: "person" | "aiden";
+    stale?: true;
+    staleReasons?: ReadyForDevStaleReason[];
+  };
 };
 
 export type CanvasPageSummary = { id: string; name: string; frames: number; onScreen: boolean };
@@ -348,7 +356,17 @@ function openCommentCounts(doc: DesignCanvas): Map<string, number> {
   return counts;
 }
 
-export function summarizeFrame(frame: DesignFrame, openComments = 0): CanvasFrameSummary {
+function unresolvedCommentCounts(doc: DesignCanvas): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const comment of doc.comments) {
+    if (comment.state === "resolved" || !comment.frameId) continue;
+    counts.set(comment.frameId, (counts.get(comment.frameId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function summarizeFrame(frame: DesignFrame, openComments = 0, unresolvedComments = openComments): CanvasFrameSummary {
+  const ready = readyForDevStatus(frame, { openComments: unresolvedComments });
   return {
     id: frame.id,
     kind: frame.kind,
@@ -408,6 +426,15 @@ export function summarizeFrame(frame: DesignFrame, openComments = 0): CanvasFram
     // 5b (S235): a Styles frame names its app only; Aiden reads the DESIGN.md with design_system read.
     ...(frame.kind === "styles" && frame.appRoot !== undefined ? { appRoot: frame.appRoot } : {}),
     ...(openComments > 0 ? { openComments } : {}),
+    ...(ready.state !== "none"
+      ? {
+          readyForDev: {
+            markedAt: ready.markedAt,
+            markedBy: ready.markedBy,
+            ...(ready.state === "stale" ? { stale: true as const, staleReasons: ready.reasons } : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -443,6 +470,7 @@ export function describeCanvas(
   const view = options.cursor?.view ?? current;
   const frames = doc.frames.filter((frame) => frame.pageId === page.id);
   const comments = openCommentCounts(doc);
+  const unresolved = unresolvedCommentCounts(doc);
   const { visible, elsewhere } = pagingOrder(frames, view);
   // The frames in view come first, then the rest; the cursor's offset skips that many.
   const start = Math.min(Math.max(0, Math.floor(options.cursor?.offset ?? 0)), frames.length);
@@ -499,10 +527,10 @@ export function describeCanvas(
     ...moved,
     frameCount: frames.length,
     openComments: doc.comments.filter((comment) => comment.state === "open" && comment.pageId === page.id).length,
-    inView: listedInView.map((frame) => summarizeFrame(frame, comments.get(frame.id))),
+    inView: listedInView.map((frame) => summarizeFrame(frame, comments.get(frame.id), unresolved.get(frame.id) ?? 0)),
     outsideView: [...outside.values()],
     outsideFrames: listedOutside.map((frame) => {
-      const summary = summarizeFrame(frame, comments.get(frame.id));
+      const summary = summarizeFrame(frame, comments.get(frame.id), unresolved.get(frame.id) ?? 0);
       return summary.text && summary.text.length > OUTSIDE_TEXT_CHARS
         ? { ...summary, text: `${summary.text.slice(0, OUTSIDE_TEXT_CHARS)}…` }
         : summary;

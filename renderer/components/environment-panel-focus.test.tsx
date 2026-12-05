@@ -379,3 +379,95 @@ test("browser show and device reveal notifications activate dormant lazy loaders
     deviceWorkspace.setAutoFloat(true);
   }
 });
+
+test("cross-chat openSubagentForChat survives releaseSubagents, changedOwner, and async subagents:list hydration", async () => {
+  window.localStorage.setItem("aiden-agent.workspaceId", RETURNING_WORKSPACE.id);
+  let resolveChatBList!: (snapshots: unknown[]) => void;
+  const chatBListPromise = new Promise<unknown[]>((resolve) => {
+    resolveChatBList = resolve;
+  });
+  installBotTestIpc({
+    "workspaces:list": () => [RETURNING_WORKSPACE],
+    "settings:set": () => undefined,
+    "browser:link-preference": () => "ask",
+    "workspace-artifacts:list": () => [],
+    "devices:get-state": () => ({ hostStatus: "stopped", hosts: [], devices: [], sessions: [] }),
+    "subagents:list": (chatId: unknown) => {
+      if (chatId === "chat-b") return chatBListPromise;
+      return [];
+    },
+  });
+
+  let activeWorkspaceId: string | undefined;
+  let panel!: EnvironmentPanelContextValue;
+  await act(async () => {
+    renderWorkbenchWithLazySpies({
+      onPanel: (value) => (panel = value),
+      onActiveWorkspaceId: (id) => (activeWorkspaceId = id),
+      onBrowserLoad: () => {},
+      onDevicesLoad: () => {},
+    });
+  });
+  await waitFor(() => assert.equal(activeWorkspaceId, RETURNING_WORKSPACE.id));
+
+  // Mount Chat A first.
+  await act(async () => {
+    panel.syncSubagents("chat-a", RETURNING_WORKSPACE.id, [], []);
+    await nextFrame();
+  });
+
+  // OS notification click for Chat B arrives BEFORE Chat A unmounts or Chat B mounts.
+  await act(async () => {
+    panel.openSubagentForChat("chat-b", "run-bg-b");
+    panel.releaseSubagents("chat-a", RETURNING_WORKSPACE.id);
+    panel.syncSubagents("chat-b", RETURNING_WORKSPACE.id, [], []);
+    await nextFrame();
+  });
+
+  // Panel is open on Subagents while subagents:list is in flight for Chat B.
+  assert.equal(panel.toolsOpen, true);
+  assert.equal(panel.tab, "subagents");
+
+  // Once Chat B hydrates background runs from main, run-bg-b is automatically selected!
+  await act(async () => {
+    resolveChatBList([
+      {
+        version: 2,
+        runId: "run-bg-b",
+        groupId: "group-b",
+        generationId: "gen-b",
+        childId: "child-b",
+        chatId: "chat-b",
+        workspaceId: RETURNING_WORKSPACE.id,
+        depth: 1,
+        execution: "background",
+        context: "fresh",
+        authorityRevision: 1,
+        revision: 2,
+        role: "scout",
+        label: "Audit logs",
+        taskPreview: "Audit logs in background",
+        state: "needs_attention",
+        activity: "Waiting for approval",
+        startedAt: 1_000,
+        updatedAt: 2_000,
+        modelId: "gpt-test",
+        turns: 1,
+        tools: 1,
+        tokens: 100,
+        warnings: [],
+      },
+    ]);
+    await nextFrame();
+  });
+  await waitFor(() => assert.equal(panel.selectedSubagentRunId, "run-bg-b"));
+
+  // A pending deep link for Chat D is cleared if the user navigates to Chat C instead.
+  await act(async () => {
+    panel.openSubagentForChat("chat-d", "run-bg-d");
+    panel.releaseSubagents("chat-b", RETURNING_WORKSPACE.id);
+    panel.syncSubagents("chat-c", RETURNING_WORKSPACE.id, [], []);
+    await nextFrame();
+  });
+  assert.equal(panel.selectedSubagentRunId, null);
+});
