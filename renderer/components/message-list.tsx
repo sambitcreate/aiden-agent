@@ -126,6 +126,8 @@ interface MessageListProps {
   onStreamHandoffComplete?: () => void;
   timeline: GenerationTimeline | null;
   liveSubagents: readonly SubagentRunSnapshot[];
+  /** Live/retained background snapshots overlaid onto persisted message subagent cards. */
+  backgroundSubagents?: readonly SubagentRunSnapshot[];
   subagentsEnabled: boolean;
   onOpenSubagent: (runId: string, trigger: HTMLButtonElement) => void;
   /** Current active generation phase, derived from real stream/tool state. */
@@ -539,6 +541,7 @@ interface SettledMessageRowProps {
   /** Present only on the latest failed reply. */
   failureActions?: ProviderFailureActions;
   subagentsEnabled: boolean;
+  subagentRuns?: readonly SubagentRunSnapshot[];
   onOpenSubagent: (runId: string, trigger: HTMLButtonElement) => void;
   /** Stable across renders so settled rows stay memoized. */
   onFork?: (messageId: string, position: ChatForkPosition) => void;
@@ -578,6 +581,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
   readAloud,
   failureActions,
   subagentsEnabled,
+  subagentRuns,
   onOpenSubagent,
   onFork,
   onForkWithSummary,
@@ -665,7 +669,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
             imagePlacements={imagePlacements}
             subagentChips={
               subagentsEnabled && message.subagents ? (
-                <SubagentChips reference={message.subagents} chatId={chatId} onOpen={onOpenSubagent} />
+                <SubagentChips reference={message.subagents} runs={subagentRuns} chatId={chatId} onOpen={onOpenSubagent} />
               ) : undefined
             }
             visuals={visuals}
@@ -885,6 +889,7 @@ export function MessageList({
   onStreamHandoffComplete,
   timeline,
   liveSubagents,
+  backgroundSubagents,
   subagentsEnabled,
   onOpenSubagent,
   agentActivity,
@@ -1290,6 +1295,11 @@ export function MessageList({
         readAloud={readAloudMessageId === message.id ? readAloud : undefined}
         failureActions={failureActions?.messageId === message.id ? failureActions : undefined}
         subagentsEnabled={subagentsEnabled}
+        subagentRuns={
+          message.subagents && backgroundSubagents?.length
+            ? backgroundSubagents
+            : undefined
+        }
         onOpenSubagent={onOpenSubagent}
         onFork={forkEnabled && message.id !== unforkablePromptId ? stableOnFork : undefined}
         onForkWithSummary={summaryRows?.has(message.id) ? stableOnForkWithSummary : undefined}
@@ -1306,6 +1316,32 @@ export function MessageList({
   }
 
   if (streamingRowVisible && settlingIndex < 0) transcriptRows.push(liveRow);
+  if (subagentsEnabled && backgroundSubagents && backgroundSubagents.length > 0) {
+    const referencedRunIds = new Set<string>();
+    for (const message of messages) {
+      for (const runId of message.subagents?.runIds ?? []) referencedRunIds.add(runId);
+    }
+    if (streamingRowVisible) {
+      for (const run of liveSubagents) referencedRunIds.add(run.runId);
+    }
+    const byGeneration = new Map<string, SubagentRunSnapshot[]>();
+    for (const snapshot of backgroundSubagents) {
+      if (referencedRunIds.has(snapshot.runId)) continue;
+      const list = byGeneration.get(snapshot.generationId) ?? [];
+      list.push(snapshot);
+      byGeneration.set(snapshot.generationId, list);
+    }
+    for (const [generationId, runs] of byGeneration) {
+      transcriptRows.push(
+        <SubagentChips
+          key={`bg-subagents:${generationId}`}
+          runs={runs}
+          postTurn={!streamingRowVisible}
+          onOpen={onOpenSubagent}
+        />,
+      );
+    }
+  }
   if (interruptedReply && !streamingRowVisible) {
     transcriptRows.push(<InterruptedReplyCallout key="interrupted-reply" actions={interruptedReply} />);
   }

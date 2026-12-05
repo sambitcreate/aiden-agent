@@ -63,6 +63,8 @@ const PROVIDER_CHANNELS = [
   "settings:setGeminiVoiceSetup",
   "settings:setGeminiUsageScope",
   "settings:setAgentSlider",
+  "settings:setSubagentModels",
+  "settings:setSubagentWatchdog",
   "settings:seedAgentSlider",
   "settings:set",
 ] as const;
@@ -449,6 +451,32 @@ const TELEGRAM_CHANNELS = [
 const SUBAGENT_CHANNELS = [
   "subagents:get",
   "subagents:manage",
+  "subagents:list",
+  "subagents:worktreeDiff",
+  "subagents:escalations",
+  "subagents:answerEscalation",
+] as const;
+
+const SUBAGENT_AGENT_CHANNELS = [
+  "subagents:agents:list",
+  "subagents:agents:approve",
+  "subagents:agents:revoke",
+] as const;
+
+const SUBAGENT_MEMORY_REFINEMENT_CHANNELS = [
+  "subagents:memory:get",
+  "subagents:memory:edit",
+  "subagents:refinements:get",
+  "subagents:refinements:suggest",
+  "subagents:refinements:apply",
+  "subagents:refinements:rollback",
+  "subagents:refinements:clear",
+] as const;
+
+const SUBAGENT_WATCHDOG_CHANNELS = [
+  "subagents:watchdog:list",
+  "subagents:watchdog:approve",
+  "subagents:watchdog:revoke",
 ] as const;
 
 const ASSISTANT_LIVE_CHANNELS = [
@@ -761,6 +789,12 @@ export function registerHandlers(
   const capabilities = options?.capabilities ?? hostPlatformCapabilities();
   const createImages = options?.createImages ?? createImagesEnabled();
   const groups: LazyIpcGroup[] = [];
+  /** An IPC owner check: only the main window's current document may call; anything else throws `message`. */
+  const mainWindowOwner = (message: string) => (event: IpcMainInvokeEvent) => {
+    const inactive = () => new Error(message);
+    if (!isMainWindow(event)) throw inactive();
+    return rendererDocumentOwner(event, inactive);
+  };
 
   // Always registered (outside the lazy aiden-remote group) so always-mounted
   // renderer surfaces can skip Remote reads until Remote Access is loaded,
@@ -774,11 +808,7 @@ export function registerHandlers(
 
   registerDiagnosticHandlers();
   registerAnalyticsHandlers<IpcMainInvokeEvent>({
-    owner: (event) => {
-      const inactive = () => new Error("Usage data changes require the active application document.");
-      if (!isMainWindow(event)) throw inactive();
-      return rendererDocumentOwner(event, inactive);
-    },
+    owner: mainWindowOwner("Usage data changes require the active application document."),
     handle: handleIpc,
     analytics: analyticsService(),
   });
@@ -971,9 +1001,7 @@ export function registerHandlers(
             ),
           broadcast: (change) => ipcMain.broadcast(HOOKS_CHANGED_CHANNEL, change),
           requireSender: (event) => {
-            const inactive = () => new Error("Hooks settings need the active window.");
-            if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
-            rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+            mainWindowOwner("Hooks settings need the active window.")(event as IpcMainInvokeEvent);
           },
         });
     }),
@@ -1017,11 +1045,7 @@ export function registerHandlers(
       return () =>
         registerDictationHistoryHandlers<IpcMainInvokeEvent>({
           handle: handleIpc,
-          requireMainWindow: (event) => {
-            const inactive = () => new Error("Dictation history needs the active window.");
-            if (!isMainWindow(event)) throw inactive();
-            rendererDocumentOwner(event, inactive);
-          },
+          requireMainWindow: mainWindowOwner("Dictation history needs the active window."),
           store: dictationHistory,
           retry: retryDictationHistoryEntry,
         });
@@ -1049,6 +1073,58 @@ export function registerHandlers(
     registerLazyIpcGroup("subagents", SUBAGENT_CHANNELS, async () => {
       const { registerSubagentHandlers } = await import("./subagents.js");
       return () => registerSubagentHandlers();
+    }),
+    registerLazyIpcGroup("subagent-agents", SUBAGENT_AGENT_CHANNELS, async () => {
+      const [{ registerSubagentAgentHandlers }, { getSubagentAgentsService }] = await Promise.all([
+        import("./subagent-agents.js"),
+        import("../services/subagents/subagent-agents-service-main.js"),
+      ]);
+      return () =>
+        registerSubagentAgentHandlers({
+          handle: handleIpc,
+          service: getSubagentAgentsService,
+          requireSender: (event) => {
+            const inactive = () => new Error("Subagent settings need the active window.");
+            if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
+            rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+          },
+        });
+    }),
+    registerLazyIpcGroup("subagent-memory-refinements", SUBAGENT_MEMORY_REFINEMENT_CHANNELS, async () => {
+      const [
+        { registerSubagentMemoryRefinementHandlers },
+        { getSubagentMemoryRefinementsService },
+      ] = await Promise.all([
+        import("./subagent-memory-refinements.js"),
+        import("../services/subagents/subagent-memory-refinements-main.js"),
+      ]);
+      return () =>
+        registerSubagentMemoryRefinementHandlers({
+          handle: handleIpc,
+          service: getSubagentMemoryRefinementsService,
+          requireSender: (event) => {
+            const inactive = () => new Error("Subagent settings need the active window.");
+            if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
+            rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+          },
+        });
+    }),
+    registerLazyIpcGroup("subagent-watchdog", SUBAGENT_WATCHDOG_CHANNELS, async () => {
+      const [{ registerSubagentWatchdogHandlers }, { getSubagentWatchdogService }] =
+        await Promise.all([
+          import("./subagent-watchdog.js"),
+          import("../services/subagents/watchdog/subagent-watchdog-service-main.js"),
+        ]);
+      return () =>
+        registerSubagentWatchdogHandlers({
+          handle: handleIpc,
+          service: getSubagentWatchdogService,
+          requireSender: (event) => {
+            const inactive = () => new Error("Watchdog settings need the active window.");
+            if (!isMainWindow(event as IpcMainInvokeEvent)) throw inactive();
+            rendererDocumentOwner(event as IpcMainInvokeEvent, inactive);
+          },
+        });
     }),
     registerLazyIpcGroup("assistant-live", ASSISTANT_LIVE_CHANNELS, async () => {
       const { registerAssistantLiveHandlers } = await import("./assistant-live.js");
@@ -1078,12 +1154,7 @@ export function registerHandlers(
       ]);
       return () =>
         registerAidenMcpHandlers<IpcMainInvokeEvent>({
-          owner: (event) => {
-            const inactive = () =>
-              new Error("Apps using Aiden can be changed only from the active Aiden window.");
-            if (!isMainWindow(event)) throw inactive();
-            return rendererDocumentOwner(event, inactive);
-          },
+          owner: mainWindowOwner("Apps using Aiden can be changed only from the active Aiden window."),
           handle: handleIpc,
           service: {
             status: aidenMcpServerStatus,

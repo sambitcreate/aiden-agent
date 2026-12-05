@@ -53,7 +53,7 @@ import { DesignMdReader } from "./design-canvas/design-md/reader.js";
 import { createDesignMdTurn } from "./design-canvas/design-md/turn.js";
 import { DESIGN_LIVE_KILL_SWITCH, designLiveEnabled } from "./studio/feature-flags.js";
 import type { AppControlContext, AppControlsService } from "./app-controls-core.js";
-import { chatToolOffers, chatTurnAudienceFor, chatTurnToolRefusal, declaresAppTools, declaresWindowTools, windowlessChatTurn, type ChatToolSurface, type ChatTurnAudience, type ChatTurnOwnerScope } from "./chat-turn-tool-policy.js";
+import { chatToolOffers, chatTurnArgsToolRefusal, chatTurnAudienceFor, chatTurnToolRefusal, declaresAppTools, declaresWindowTools, firstTurnToolRefusal, windowlessChatTurn, type ChatToolSurface, type ChatTurnAudience, type ChatTurnOwnerScope } from "./chat-turn-tool-policy.js";
 import { remoteGenerationSurface, scheduledGenerationSurface } from "./conversation-surface-generation.js";
 import { UNATTENDED_FOLLOW_UP_GENERATION } from "./follow-through/notice-delivery.js";
 import { owedTurnStartRequest } from "./chat-owed-turn-start.js";
@@ -772,13 +772,21 @@ describe("prompt prefix stability: tool list identical across turns", () => {
     assert.deepEqual(comparePromptRequests(previous, current), {});
     assert.ok(current.carries("List, propose and test this chat's hooks."), "hooks stays declared");
     assert.ok(current.carries("Start a focused subagent"), "the subagent tool stays declared");
-    const refuse = chatTurnToolRefusal(followUpSurface, followUpAudience);
-    for (const name of ["hooks", "computer_use", "subagent"]) {
-      assert.match(refuse(name) ?? "", /not available in this turn.*follow-up/su, name);
+    const refuse = firstTurnToolRefusal([
+      chatTurnToolRefusal(followUpSurface, followUpAudience),
+      chatTurnArgsToolRefusal(followUpAudience),
+    ]);
+    for (const name of ["hooks", "computer_use"]) {
+      assert.match(refuse(name, {}) ?? "", /not available in this turn.*follow-up/su, name);
     }
-    assert.equal(refuse("read_file"), undefined);
-    const refuseAttended = chatTurnToolRefusal(workspaceSurface, attended);
-    for (const name of ["hooks", "computer_use", "subagent"]) assert.equal(refuseAttended(name), undefined, name);
+    assert.match(refuse("subagent", {}) ?? "", /cannot launch.*follow-up/su, "subagent launch refused");
+    assert.equal(refuse("subagent", { action: "status" }), undefined, "subagent status stays allowed");
+    assert.equal(refuse("read_file", {}), undefined);
+    const refuseAttended = firstTurnToolRefusal([
+      chatTurnToolRefusal(workspaceSurface, attended),
+      chatTurnArgsToolRefusal(attended),
+    ]);
+    for (const name of ["hooks", "computer_use", "subagent"]) assert.equal(refuseAttended(name, {}), undefined, name);
   });
 
   test("an unattended follow-up in a chat with connectors keeps the chat's connector section", async () => {

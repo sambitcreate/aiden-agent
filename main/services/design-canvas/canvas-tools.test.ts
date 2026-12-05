@@ -3303,3 +3303,107 @@ test("6a (S399, m7, m9): canvas_place_frame kind component places grouped cards 
   const refused = await off.call("canvas_place_frame", { kind: "component", title: "Buttons", componentFile: "src/Button.canvas.tsx" });
   assert.equal(refused.status, "error");
 });
+
+test("H7: canvas_update_frame sets and clears readyForDev on eligible frames, refuses notes, and canvas_read reports staleness", async (t) => {
+  const { call, store } = await setup(t, { designLive: true, apps: liveApps() });
+  const placed = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing" });
+  const note = await call("canvas_place_frame", { kind: "note", title: "Scratch", text: "ideas" });
+
+  // Notes cannot be marked ready for dev.
+  const bad = await call("canvas_update_frame", { id: note.frame.id, readyForDev: true });
+  assert.equal(bad.status, "error");
+  assert.match(String(bad.message), /app, component card, or file/u);
+
+  // Mark app frame ready for dev.
+  const marked = await call("canvas_update_frame", { id: placed.frame.id, readyForDev: true });
+  assert.equal(marked.status, "updated");
+  assert.equal(marked.frame.readyForDev.markedBy, "aiden");
+  assert.equal(marked.frame.readyForDev.stale, undefined);
+
+  // Moving/retitling keeps it cleanly ready.
+  await call("canvas_update_frame", { id: placed.frame.id, x: 500, title: "Pricing Final" });
+  const afterMove = await call("canvas_read", {});
+  const movedFrame = afterMove.inView.find((f: { id: string }) => f.id === placed.frame.id);
+  assert.equal(movedFrame.readyForDev.markedBy, "aiden");
+  assert.equal(movedFrame.readyForDev.stale, undefined);
+
+  // Changing colorScheme marks it stale with config-changed; adding an open comment adds open-comments.
+  await call("canvas_update_frame", { id: placed.frame.id, colorScheme: "dark" });
+  await store.update("chat-1", (doc) => ({
+    ...doc,
+    comments: [
+      {
+        id: "cm-1",
+        chatId: "chat-1",
+        pageId: doc.pages[0]!.id,
+        frameId: placed.frame.id,
+        x: 10,
+        y: 10,
+        note: "Check dark contrast",
+        state: "open",
+        anchorState: "anchored",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  }));
+  const staleRead = await call("canvas_read", {});
+  const staleFrame = staleRead.inView.find((f: { id: string }) => f.id === placed.frame.id);
+  assert.equal(staleFrame.readyForDev.stale, true);
+  assert.deepEqual(staleFrame.readyForDev.staleReasons, ["config-changed", "open-comments"]);
+
+  // Clearing readyForDev removes it.
+  const cleared = await call("canvas_update_frame", { id: placed.frame.id, readyForDev: false });
+  assert.equal(cleared.frame.readyForDev, undefined);
+
+  // Another chat's unresolved comment does not mark this chat's canvas_update_frame summary stale.
+  await store.update("chat-1", (doc) => ({
+    ...doc,
+    comments: [
+      {
+        id: "cm-other-chat",
+        chatId: "chat-other",
+        pageId: doc.pages[0]!.id,
+        frameId: placed.frame.id,
+        x: 10,
+        y: 10,
+        note: "Private to another chat",
+        state: "open",
+        anchorState: "anchored",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  }));
+  const reMarked = await call("canvas_update_frame", { id: placed.frame.id, readyForDev: true });
+  assert.equal(reMarked.frame.readyForDev.stale, undefined);
+});
+
+test("H7: canvas_duplicate with variants strips readyForDev from variants while preserving it on the original", async (t) => {
+  const { call, store, workspace } = await setup(t);
+  await fs.mkdir(path.join(workspace, "design"), { recursive: true });
+  await fs.writeFile(path.join(workspace, "design", "hero.html"), "<h1>Hero</h1>");
+  const placed = await call("canvas_place_frame", { kind: "file", title: "Hero", path: "design/hero.html" });
+  const marked = await call("canvas_update_frame", { id: placed.frame.id, dark: true, readyForDev: true });
+  assert.equal(marked.frame.readyForDev.markedBy, "aiden");
+
+  const duped = await call("canvas_duplicate", {
+    id: placed.frame.id,
+    variants: [
+      { label: "Dark copy", dark: true },
+      { label: "Mobile", designWidth: 390 },
+    ],
+  });
+  assert.equal(duped.status, "duplicated");
+  const doc = await store.get("chat-1");
+  const variants = doc.frames.filter((entry) => entry.kind === "file" && entry.id !== placed.frame.id);
+  assert.equal(variants.length, 2);
+  for (const variant of variants) {
+    assert.equal(variant.readyForDev, undefined, "variant must not inherit readyForDev");
+  }
+  const read = await call("canvas_read", {});
+  const original = read.inView.find((entry: { id: string }) => entry.id === placed.frame.id);
+  assert.equal(original?.readyForDev?.markedBy, "aiden");
+  for (const variant of variants) {
+    const summary = [...read.inView, ...read.outsideFrames].find((entry: { id: string }) => entry.id === variant.id);
+    assert.equal(summary?.readyForDev, undefined);
+  }
+});

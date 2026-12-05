@@ -82,8 +82,22 @@ import {
 } from "../lib/environment-panel-layout";
 import { useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { ariaKeyShortcut } from "../shared/keybindings";
-import { browserApi, devicesApi, subagentsApi } from "../lib/ipc";
-import { type SubagentEffectActivityV1, type SubagentRunSnapshot } from "../shared/subagent-runs";
+import {
+  browserApi,
+  devicesApi,
+  onNotification,
+  subagentsApi,
+  type SubagentWorktreeDiffResult,
+} from "../lib/ipc";
+import {
+  parseSubagentRunSnapshot,
+  type SubagentEffectActivityV1,
+  type SubagentRunSnapshot,
+} from "../shared/subagent-runs";
+import {
+  parseSubagentPendingEscalationView,
+  type SubagentPendingEscalationView,
+} from "../shared/subagent-escalations";
 import {
   buildSubagentRunViews,
   captureSubagentDetailRequest,
@@ -203,6 +217,7 @@ interface EnvironmentSubagentContext {
   workspaceId: string | null;
   references: SubagentReferenceMessage[];
   liveSnapshots: SubagentRunSnapshot[];
+  backgroundSnapshots: SubagentRunSnapshot[];
   handoffSnapshots: SubagentRunSnapshot[];
   loadedSnapshots: SubagentRunSnapshot[];
 }
@@ -290,6 +305,7 @@ export interface EnvironmentPanelContextValue {
   ) => void;
   releaseSubagents: (chatId: string, workspaceId: string) => void;
   openSubagent: (runId: string, returnTarget?: HTMLElement | null) => void;
+  openSubagentForChat: (chatId: string, runId: string) => void;
   selectSubagent: (runId: string | null) => void;
   retrySubagentDetail: () => void;
   /**
@@ -302,6 +318,16 @@ export interface EnvironmentPanelContextValue {
   /** Try a failed saved-conversation read again. */
   retrySubagentTranscript: (runId: string) => void;
   stopSubagent: (run: SubagentRunSnapshot) => Promise<void>;
+  steerSubagent: (run: SubagentRunSnapshot, instruction: string) => Promise<void>;
+  detachSubagent: (run: SubagentRunSnapshot) => Promise<void>;
+  retrySubagent: (run: SubagentRunSnapshot) => Promise<void>;
+  discardSubagentWorktree: (run: SubagentRunSnapshot) => Promise<void>;
+  readSubagentWorktreeDiff: (run: SubagentRunSnapshot) => Promise<SubagentWorktreeDiffResult>;
+  subagentEscalations: readonly SubagentPendingEscalationView[];
+  answerSubagentEscalation: (
+    escalation: SubagentPendingEscalationView,
+    reply: string,
+  ) => Promise<void>;
   editorState: FilesEditorState;
   agentBusy: boolean;
   /** A Git operation started from Aiden is running; panel and tool changes wait for it. */
@@ -455,6 +481,7 @@ const EMPTY_SUBAGENT_CONTEXT: EnvironmentSubagentContext = {
   workspaceId: null,
   references: [],
   liveSnapshots: [],
+  backgroundSnapshots: [],
   handoffSnapshots: [],
   loadedSnapshots: [],
 };
@@ -626,6 +653,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   const toolsReturnFocusRef = React.useRef<HTMLElement | null>(null);
   const quickViewReturnFocusRef = React.useRef<HTMLElement | null>(null);
   const returnSubagentRunIdRef = React.useRef<string | null>(null);
+  const pendingSubagentDeepLinkRef = React.useRef<{ chatId: string; runId: string } | null>(null);
   const subagentChatIdRef = React.useRef<string | null>(null);
   const subagentWorkspaceIdRef = React.useRef<string | null>(null);
   const subagentDetailRequestRef = React.useRef<SubagentDetailRequest | undefined>(undefined);
@@ -647,12 +675,14 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
             [
               ...subagents.loadedSnapshots,
               ...subagents.handoffSnapshots,
+              ...subagents.backgroundSnapshots,
               ...subagents.liveSnapshots,
             ],
             subagents.workspaceId,
           )
         : [],
     [
+      subagents.backgroundSnapshots,
       subagents.chatId,
       subagents.handoffSnapshots,
       subagents.liveSnapshots,
@@ -906,15 +936,26 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       subagentChatIdRef.current = chatId;
       subagentWorkspaceIdRef.current = workspaceId;
       const ownerKey = subagentPanelOwnerKey(chatId, workspaceId);
+      const pendingDeepLink = pendingSubagentDeepLinkRef.current;
+      const matchesPendingDeepLink = pendingDeepLink?.chatId === chatId;
       if (changedOwner) {
         commitSubagentStopPending(
           replaceSubagentStopPendingOwner(subagentStopPendingRef.current, ownerKey),
         );
         subagentDetailRequestRef.current = undefined;
         setSubagentEffectDetail(null);
-        setSelectedSubagentRunId(null);
+        setSelectedSubagentRunId(matchesPendingDeepLink ? pendingDeepLink.runId : null);
         setSubagentDetailLoading(false);
         setSubagentDetailError(null);
+        if (pendingDeepLink && !matchesPendingDeepLink) {
+          pendingSubagentDeepLinkRef.current = null;
+        }
+      }
+      if (matchesPendingDeepLink) {
+        returnSubagentRunIdRef.current = pendingDeepLink.runId;
+        setSubagentFocusDetailVersion((version) => version + 1);
+        setSubagentDetailRequestVersion((version) => version + 1);
+        showTools("subagents");
       }
       const terminalRunIds = new Set(
         ownedLiveSnapshots.filter(isSubagentRunSnapshotTerminal).map((snapshot) => snapshot.runId),
@@ -935,11 +976,12 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
           chatId,
           workspaceId,
           references,
+          backgroundSnapshots: changedOwner ? [] : current.backgroundSnapshots,
           ...handoff,
         };
       });
     },
-    [commitSubagentStopPending, commitSubagents, subagentsEnabled],
+    [commitSubagentStopPending, commitSubagents, showTools, subagentsEnabled],
   );
 
   const releaseSubagents = React.useCallback(
@@ -966,6 +1008,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   const openSubagent = React.useCallback(
     (runId: string, returnTarget?: HTMLElement | null) => {
       if (!subagentsEnabled) return;
+      pendingSubagentDeepLinkRef.current = null;
       returnSubagentRunIdRef.current = runId;
       subagentDetailRequestRef.current = undefined;
       setSelectedSubagentRunId(runId);
@@ -984,9 +1027,33 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     [showTools, subagentViews, subagentsEnabled],
   );
 
+  const openSubagentForChat = React.useCallback(
+    (chatId: string, runId: string) => {
+      if (!subagentsEnabled) return;
+      if (subagentChatIdRef.current === chatId) {
+        if (isSubagentSelectionValid(runId, subagentViews)) {
+          openSubagent(runId);
+          return;
+        }
+        // Keep the deep-link pending while background runs hydrate for this chat.
+        pendingSubagentDeepLinkRef.current = { chatId, runId };
+        returnSubagentRunIdRef.current = runId;
+        setSelectedSubagentRunId(runId);
+        setSubagentFocusDetailVersion((version) => version + 1);
+        setSubagentDetailRequestVersion((version) => version + 1);
+        setSubagentDetailError(null);
+        showTools("subagents");
+        return;
+      }
+      pendingSubagentDeepLinkRef.current = { chatId, runId };
+    },
+    [openSubagent, showTools, subagentViews, subagentsEnabled],
+  );
+
   const selectSubagent = React.useCallback(
     (runId: string | null) => {
       if (!subagentsEnabled) return;
+      pendingSubagentDeepLinkRef.current = null;
       subagentDetailRequestRef.current = undefined;
       setSelectedSubagentRunId(runId);
       setSubagentDetailLoading(
@@ -1108,6 +1175,110 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     setSubagentDetailRequestVersion((version) => version + 1);
   }, [selectedSubagentReferenceMessageId, selectedSubagentRunId, subagentsEnabled]);
 
+  // Hydrate persisted/active background subagent runs on chat open or window
+  // reload, and stay subscribed to cross-turn `chat:subagents` broadcasts for
+  // the open chat (strictly chat- and workspace-scoped).
+  React.useEffect(() => {
+    const activeChatId = subagents.chatId;
+    const activeWorkspaceId = subagents.workspaceId;
+    if (!subagentsEnabled || !activeChatId || !activeWorkspaceId) return;
+    let disposed = false;
+
+    const applyBackgroundSnapshot = (snapshot: SubagentRunSnapshot) => {
+      if (
+        snapshot.version !== 2 ||
+        snapshot.execution !== "background" ||
+        snapshot.chatId !== activeChatId ||
+        snapshot.workspaceId !== activeWorkspaceId
+      ) {
+        return;
+      }
+      commitSubagents((current) => {
+        if (current.chatId !== activeChatId || current.workspaceId !== activeWorkspaceId) {
+          return undefined;
+        }
+        return {
+          ...current,
+          backgroundSnapshots: mergeSubagentSnapshots(current.backgroundSnapshots, [snapshot], {
+            chatId: activeChatId,
+            workspaceId: activeWorkspaceId,
+          }),
+        };
+      });
+    };
+
+    const unsubscribe = onNotification<{ snapshot?: unknown }>("chat:subagents", (payload) => {
+      const parsed = parseSubagentRunSnapshot(payload?.snapshot);
+      if (parsed) applyBackgroundSnapshot(parsed);
+    });
+
+    void subagentsApi
+      .list(activeChatId)
+      .then((snapshots) => {
+        if (disposed) return;
+        const pending = pendingSubagentDeepLinkRef.current;
+        if (snapshots.length === 0) {
+          if (pending?.chatId === activeChatId) {
+            pendingSubagentDeepLinkRef.current = null;
+          }
+          return;
+        }
+        commitSubagents((current) => {
+          if (current.chatId !== activeChatId || current.workspaceId !== activeWorkspaceId) {
+            return undefined;
+          }
+          return {
+            ...current,
+            backgroundSnapshots: mergeSubagentSnapshots(current.backgroundSnapshots, snapshots, {
+              chatId: activeChatId,
+              workspaceId: activeWorkspaceId,
+            }),
+          };
+        });
+        if (
+          pending?.chatId === activeChatId &&
+          !snapshots.some((snapshot) => snapshot.runId === pending.runId)
+        ) {
+          pendingSubagentDeepLinkRef.current = null;
+        }
+      })
+      .catch(() => {
+        if (!disposed && pendingSubagentDeepLinkRef.current?.chatId === activeChatId) {
+          pendingSubagentDeepLinkRef.current = null;
+        }
+      });
+
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, [commitSubagents, subagents.chatId, subagents.workspaceId, subagentsEnabled]);
+
+  const applyManagedSnapshot = React.useCallback(
+    (chatId: string, workspaceId: string, snapshot: SubagentRunSnapshot) => {
+      commitSubagents((current) => {
+        if (current.chatId !== chatId || current.workspaceId !== workspaceId) return undefined;
+        if (snapshot.version === 2 && snapshot.execution === "background") {
+          return {
+            ...current,
+            backgroundSnapshots: mergeSubagentSnapshots(current.backgroundSnapshots, [snapshot], {
+              chatId,
+              workspaceId,
+            }),
+          };
+        }
+        return {
+          ...current,
+          liveSnapshots: mergeSubagentSnapshots(current.liveSnapshots, [snapshot], {
+            chatId,
+            workspaceId,
+          }),
+        };
+      });
+    },
+    [commitSubagents],
+  );
+
   const stopSubagent = React.useCallback(
     async (run: SubagentRunSnapshot) => {
       const chatId = subagentChatIdRef.current;
@@ -1115,7 +1286,6 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       if (
         !subagentsEnabled ||
         run.version !== 2 ||
-        run.execution !== "foreground" ||
         !chatId ||
         !workspaceId ||
         run.chatId !== chatId ||
@@ -1141,16 +1311,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
             ),
           );
         }
-        commitSubagents((current) => {
-          if (current.chatId !== chatId || current.workspaceId !== workspaceId) return undefined;
-          return {
-            ...current,
-            liveSnapshots: mergeSubagentSnapshots(current.liveSnapshots, [result.snapshot], {
-              chatId,
-              workspaceId,
-            }),
-          };
-        });
+        applyManagedSnapshot(chatId, workspaceId, result.snapshot);
       } catch (error) {
         const failure = failSubagentStopPending(
           subagentStopPendingRef.current,
@@ -1161,8 +1322,226 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
         if (failure.accepted) commitSubagentStopPending(failure.state);
       }
     },
-    [commitSubagentStopPending, commitSubagents, subagentsEnabled],
+    [applyManagedSnapshot, commitSubagentStopPending, subagentsEnabled],
   );
+
+  const steerSubagent = React.useCallback(
+    async (run: SubagentRunSnapshot, instruction: string) => {
+      const chatId = subagentChatIdRef.current;
+      const workspaceId = subagentWorkspaceIdRef.current;
+      if (
+        !subagentsEnabled ||
+        run.version !== 2 ||
+        !chatId ||
+        !workspaceId ||
+        run.chatId !== chatId ||
+        run.workspaceId !== workspaceId
+      ) {
+        throw new Error("This subagent is no longer available to steer.");
+      }
+      const result = await subagentsApi.steer(chatId, run.runId, instruction);
+      if (result.action !== "steer") {
+        throw new Error("Aiden returned an invalid Steer result.");
+      }
+      applyManagedSnapshot(chatId, workspaceId, result.snapshot);
+    },
+    [applyManagedSnapshot, subagentsEnabled],
+  );
+
+  const detachSubagent = React.useCallback(
+    async (run: SubagentRunSnapshot) => {
+      const chatId = subagentChatIdRef.current;
+      const workspaceId = subagentWorkspaceIdRef.current;
+      if (
+        !subagentsEnabled ||
+        run.version !== 2 ||
+        run.execution !== "foreground" ||
+        !chatId ||
+        !workspaceId ||
+        run.chatId !== chatId ||
+        run.workspaceId !== workspaceId
+      ) {
+        throw new Error("This subagent cannot be detached to the background.");
+      }
+      const result = await subagentsApi.detach(chatId, run.runId);
+      if (result.action !== "detach") {
+        throw new Error("Aiden returned an invalid Detach result.");
+      }
+      applyManagedSnapshot(chatId, workspaceId, result.snapshot);
+      setSelectedSubagentRunId(result.snapshot.runId);
+    },
+    [applyManagedSnapshot, subagentsEnabled],
+  );
+
+  const retrySubagent = React.useCallback(
+    async (run: SubagentRunSnapshot) => {
+      const chatId = subagentChatIdRef.current;
+      const workspaceId = subagentWorkspaceIdRef.current;
+      if (
+        !subagentsEnabled ||
+        run.version !== 2 ||
+        !chatId ||
+        !workspaceId ||
+        run.chatId !== chatId ||
+        run.workspaceId !== workspaceId
+      ) {
+        throw new Error("This subagent cannot be run again.");
+      }
+      const result = await subagentsApi.retry(chatId, run.runId);
+      if (result.action !== "retry") {
+        throw new Error("Aiden returned an invalid Retry result.");
+      }
+      applyManagedSnapshot(chatId, workspaceId, result.snapshot);
+      setSelectedSubagentRunId(result.snapshot.runId);
+    },
+    [applyManagedSnapshot, subagentsEnabled],
+  );
+
+  const discardSubagentWorktree = React.useCallback(
+    async (run: SubagentRunSnapshot) => {
+      const chatId = subagentChatIdRef.current;
+      const workspaceId = subagentWorkspaceIdRef.current;
+      if (
+        !subagentsEnabled ||
+        run.version !== 2 ||
+        !chatId ||
+        !workspaceId ||
+        run.chatId !== chatId ||
+        run.workspaceId !== workspaceId
+      ) {
+        throw new Error("This subagent worktree is no longer available to discard.");
+      }
+      const result = await subagentsApi.discardWorktree(chatId, run.runId);
+      if (result.action !== "discard_worktree") {
+        throw new Error("Aiden returned an invalid Discard worktree result.");
+      }
+      applyManagedSnapshot(chatId, workspaceId, result.snapshot);
+    },
+    [applyManagedSnapshot, subagentsEnabled],
+  );
+
+  const readSubagentWorktreeDiff = React.useCallback(
+    async (run: SubagentRunSnapshot): Promise<SubagentWorktreeDiffResult> => {
+      const chatId = subagentChatIdRef.current;
+      const workspaceId = subagentWorkspaceIdRef.current;
+      if (
+        !subagentsEnabled ||
+        run.version !== 2 ||
+        !chatId ||
+        !workspaceId ||
+        run.chatId !== chatId ||
+        run.workspaceId !== workspaceId
+      ) {
+        throw new Error("This subagent worktree diff is unavailable.");
+      }
+      return subagentsApi.worktreeDiff(chatId, run.runId);
+    },
+    [subagentsEnabled],
+  );
+
+  const [subagentEscalationsState, setSubagentEscalationsState] = React.useState<{
+    chatId: string | null;
+    items: SubagentPendingEscalationView[];
+  }>({ chatId: null, items: [] });
+
+  React.useEffect(() => {
+    const activeChatId = subagents.chatId;
+    const activeWorkspaceId = subagents.workspaceId;
+    if (!subagentsEnabled || !activeChatId || !activeWorkspaceId) {
+      setSubagentEscalationsState({ chatId: null, items: [] });
+      return;
+    }
+
+    let disposed = false;
+    const applyEscalations = (rawList: unknown) => {
+      if (disposed || !Array.isArray(rawList)) return;
+      const next: SubagentPendingEscalationView[] = [];
+      for (const item of rawList) {
+        const parsed = parseSubagentPendingEscalationView(item);
+        if (parsed && parsed.chatId === activeChatId && parsed.workspaceId === activeWorkspaceId) {
+          next.push(parsed);
+        }
+      }
+      setSubagentEscalationsState({ chatId: activeChatId, items: next });
+    };
+
+    const unsubscribe = onNotification<{ chatId?: unknown; escalations?: unknown }>(
+      "chat:subagent-escalations",
+      (payload) => {
+        if (payload?.chatId !== activeChatId) return;
+        if (Array.isArray(payload.escalations)) {
+          applyEscalations(payload.escalations);
+        } else {
+          void subagentsApi.escalations(activeChatId).then(applyEscalations).catch(() => undefined);
+        }
+      },
+    );
+
+    void subagentsApi
+      .escalations(activeChatId)
+      .then((list) => {
+        applyEscalations(list);
+      })
+      .catch(() => {
+        if (!disposed) {
+          setSubagentEscalationsState({ chatId: activeChatId, items: [] });
+        }
+      });
+
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, [subagents.chatId, subagents.workspaceId, subagentsEnabled]);
+
+  const answerSubagentEscalation = React.useCallback(
+    async (escalation: SubagentPendingEscalationView, reply: string) => {
+      const chatId = subagentChatIdRef.current;
+      const workspaceId = subagentWorkspaceIdRef.current;
+      if (
+        !subagentsEnabled ||
+        !chatId ||
+        !workspaceId ||
+        escalation.chatId !== chatId ||
+        escalation.workspaceId !== workspaceId
+      ) {
+        throw new Error("This helper question is no longer available.");
+      }
+      const result = await subagentsApi.answerEscalation({
+        chatId,
+        runId: escalation.runId,
+        escalationId: escalation.escalationId,
+        reply,
+      });
+      if (!result.answered) {
+        setSubagentEscalationsState((current) =>
+          current.chatId === chatId
+            ? {
+                chatId,
+                items: current.items.filter(
+                  (entry) => entry.escalationId !== escalation.escalationId,
+                ),
+              }
+            : current,
+        );
+        throw new Error("This helper question is no longer waiting for a reply.");
+      }
+      setSubagentEscalationsState((current) =>
+        current.chatId === chatId
+          ? {
+              chatId,
+              items: current.items.filter(
+                (entry) => entry.escalationId !== escalation.escalationId,
+              ),
+            }
+          : current,
+      );
+    },
+    [subagentsEnabled],
+  );
+
+  const visibleSubagentEscalations =
+    subagentEscalationsState.chatId === subagents.chatId ? subagentEscalationsState.items : [];
 
   React.useEffect(() => {
     if (!subagents.chatId || !subagents.workspaceId) return;
@@ -1207,6 +1586,20 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
 
   React.useEffect(() => {
     if (!subagentsEnabled) return;
+    const pending = pendingSubagentDeepLinkRef.current;
+    if (pending && subagents.chatId === pending.chatId) {
+      if (isSubagentSelectionValid(pending.runId, subagentViews)) {
+        pendingSubagentDeepLinkRef.current = null;
+        if (selectedSubagentRunId !== pending.runId) {
+          setSelectedSubagentRunId(pending.runId);
+        }
+        return;
+      }
+      // Preserve pending deep-linked selection until hydration resolves for this chat.
+      if (selectedSubagentRunId === pending.runId) {
+        return;
+      }
+    }
     const resolved = resolveSubagentSelection(selectedSubagentRunId ?? undefined, subagentViews);
     if (selectedSubagentRunId && !isSubagentSelectionValid(selectedSubagentRunId, subagentViews)) {
       subagentDetailRequestRef.current = undefined;
@@ -1223,7 +1616,14 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
         ),
       );
     }
-  }, [selectedSubagentRunId, subagentViews, subagentsEnabled, surfaceState.toolsOpen, tab]);
+  }, [
+    selectedSubagentRunId,
+    subagents.chatId,
+    subagentViews,
+    subagentsEnabled,
+    surfaceState.toolsOpen,
+    tab,
+  ]);
 
   React.useEffect(() => {
     if (!subagentsEnabled) return;
@@ -1525,6 +1925,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       syncSubagents,
       releaseSubagents,
       openSubagent,
+      openSubagentForChat,
       selectSubagent,
       retrySubagentDetail,
       refetchSubagentTranscript,
@@ -1534,6 +1935,13 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
           : NO_TRANSCRIPT_REFETCH_FAILURES,
       retrySubagentTranscript,
       stopSubagent,
+      steerSubagent,
+      detachSubagent,
+      retrySubagent,
+      discardSubagentWorktree,
+      readSubagentWorktreeDiff,
+      subagentEscalations: visibleSubagentEscalations,
+      answerSubagentEscalation,
       editorState: activeEditorState,
       agentBusy,
       gitOperationBusy,
@@ -1570,6 +1978,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       openFile,
       openReview,
       openSubagent,
+      openSubagentForChat,
       reportEditorState,
       releaseSubagents,
       reviewMode,
@@ -1580,6 +1989,13 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       reportSurfaceLayout,
       reportDesignDockInset,
       stopSubagent,
+      steerSubagent,
+      detachSubagent,
+      retrySubagent,
+      discardSubagentWorktree,
+      readSubagentWorktreeDiff,
+      visibleSubagentEscalations,
+      answerSubagentEscalation,
       selectSubagent,
       selectedSubagentRunId,
       displayedSubagentSelection.loading,
@@ -1698,8 +2114,11 @@ function HelperAwareSubagentsPanel({
   const expandedRunId = useSubagentHelperChatSelector((state) => state.expandedRunId);
   // A running helper that waits on one of your approvals reads as waiting on you.
   const runs = React.useMemo(
-    () => (scoped ? withSubagentApprovalWaitViews(props.runs, approvals) : props.runs),
-    [approvals, props.runs, scoped],
+    () =>
+      scoped
+        ? withSubagentApprovalWaitViews(props.runs, approvals, props.pendingEscalations)
+        : props.runs,
+    [approvals, props.pendingEscalations, props.runs, scoped],
   );
   const selectedRunSnapshot =
     runs === props.runs
@@ -2045,6 +2464,22 @@ function EnvironmentPanelSurface({
           onSelectedRunChange={panel.selectSubagent}
           onRetryDetail={panel.retrySubagentDetail}
           onStopRun={panel.stopSubagent}
+          onSteerRun={panel.steerSubagent}
+          onDetachRun={panel.detachSubagent}
+          onRetryRun={panel.retrySubagent}
+          onResumeWorkflow={
+            panel.subagents.chatId
+              ? async (workflowId) => {
+                  const targetChatId = panel.subagents.chatId;
+                  if (!targetChatId) return;
+                  await subagentsApi.resumeWorkflow(targetChatId, workflowId);
+                }
+              : undefined
+          }
+          onDiscardWorktree={panel.discardSubagentWorktree}
+          onReadWorktreeDiff={panel.readSubagentWorktreeDiff}
+          pendingEscalations={panel.subagentEscalations}
+          onAnswerEscalation={panel.answerSubagentEscalation}
           stopPendingRunIds={panel.subagentStopPendingRunIds}
           stopErrorsByRunId={panel.subagentStopErrorsByRunId}
           onDetailAnnouncement={panel.announceSubagentDetail}

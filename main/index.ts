@@ -168,6 +168,7 @@ import { ImageQuitCoverage, imageRunsAllowQuit } from "./services/create-images/
 import { registerStudioAssetProtocol } from "./services/studio-assets/protocol.js";
 import { installStudioAssetProtocol, startStudioAssets } from "./services/studio-assets/startup-core.js";
 import { studioAssetGrants, studioAssetStore } from "./services/studio-assets/main.js";
+import { addProtectedAgentConfigRoots } from "./services/protected-agent-config-paths.js";
 import { flushSubagentRuntimeDiagnostics } from "./services/subagents/subagent-runtime-journal.js";
 import { chatStore } from "./services/chat-store.js";
 import { EmptyChatMigrationSnapshotError } from "./services/empty-chat-migration.js";
@@ -228,6 +229,10 @@ const llmClientModule = createLazyModule(() => import("./services/llm-client.js"
 const subagentRuntimeModule = createLazyModule(() => import("./services/subagents/child-agent-runtime.js"));
 const subagentHealthMetricsModule = createLazyModule(() => import("./services/subagents/subagent-health-metrics.js"));
 const subagentRunStoreModule = createLazyModule(() => import("./services/subagents/subagent-run-store.js"));
+const backgroundSubagentModule = createLazyModule(() => import("./services/subagents/background-subagent-main.js"));
+const subagentAgentsServiceModule = createLazyModule(() => import("./services/subagents/subagent-agents-service-main.js"));
+const subagentMemoryRefinementsModule = createLazyModule(() => import("./services/subagents/subagent-memory-refinements-main.js"));
+const subagentWatchdogServiceModule = createLazyModule(() => import("./services/subagents/watchdog/subagent-watchdog-service-main.js"));
 const aidenRemoteModule = createLazyModule(() => import("./services/aiden-remote-service-main.js"));
 const telegramModule = createLazyModule(() => import("./services/telegram/telegram-service.js"));
 const scheduleModule = createLazyModule(() => import("./services/schedule-service.js"));
@@ -519,6 +524,11 @@ function cleanupApplication(): void {
   const geminiLive = peekLoadedSubsystem("geminiLiveService");
   if (geminiLive) void geminiLive.shutdown();
   peekLoadedSubsystem("telegramService")?.stop();
+  const loadedBackgroundSubagent = backgroundSubagentModule.peek();
+  if (loadedBackgroundSubagent) {
+    loadedBackgroundSubagent.backgroundSubagentNoticesMain.dispose();
+    loadedBackgroundSubagent.backgroundSubagentMain.abortAll();
+  }
   const subagentRuntimeRegistry = peekLoadedSubsystem("subagentRuntimeRegistry");
   if (subagentRuntimeRegistry) subagentRuntimeRegistry.abortAll();
   peekLoadedSubsystem("botSkillContentWatcher")?.dispose();
@@ -555,6 +565,8 @@ const SHUTDOWN_BUDGET_MS = {
   // grace; the extra second covers aborting and settling around them.
   parentGenerations: 7_000,
   backgroundJobs: 6_000,
+  // backgroundSubagentMain.shutdown(2_000) bounds its own drain + coordinator shutdown at 2 s.
+  backgroundSubagents: 3_000,
   designViews: 1_000,
   subagentRuntime: 7_000,
   // Each helper conversation's last save; slow saves are left to finish or not.
@@ -614,7 +626,7 @@ const SHUTDOWN_HARD_CEILING_MS = (() => {
   const serial =
     b.lazyIpcLoads +
     b.storageCleanup + b.geminiLive + b.parentGenerations + b.backgroundJobs +
-    b.subagentRuntime + b.subagentConversations + b.spending + b.analytics + b.soakReceipt + b.remoteAccess;
+    b.backgroundSubagents + b.subagentRuntime + b.subagentConversations + b.spending + b.analytics + b.soakReceipt + b.remoteAccess;
   const parallel = Math.max(
     b.providerSignIn,
     b.computerUseStatus,
@@ -759,6 +771,24 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
       loadedFollowThrough.shutdownFollowThrough(),
     );
   }
+  const loadedBackgroundSubagents = await backgroundSubagentModule.peekOrAwaitInFlight();
+  let backgroundSubagentsSettled = true;
+  if (loadedBackgroundSubagents) {
+    const backgroundSubagentShutdown = await settleShutdownStep(
+      "subagents",
+      "Background subagents",
+      SHUTDOWN_BUDGET_MS.backgroundSubagents,
+      () => loadedBackgroundSubagents.backgroundSubagentMain.shutdown(2_000),
+    );
+    backgroundSubagentsSettled =
+      backgroundSubagentShutdown.status === "fulfilled" && backgroundSubagentShutdown.value;
+    if (!backgroundSubagentsSettled) {
+      logger.warn(
+        "main",
+        "Background subagents did not settle before the shutdown deadline; forcing application shutdown.",
+      );
+    }
+  }
   if (designCanvasLoader.beginShutdown()) {
     // Each chat's canvas page and viewports, written at most once a second while running.
     await settleShutdownStep("design", "Design canvas views", SHUTDOWN_BUDGET_MS.designViews, () =>
@@ -770,7 +800,7 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   const subagentRuntimeRegistry =
     peekLoadedSubsystem("subagentRuntimeRegistry") ??
     (await subagentRuntimeModule.peekOrAwaitInFlight())?.subagentRuntimeRegistry;
-  let subagentsSettled = true;
+  let subagentsSettled = backgroundSubagentsSettled;
   if (subagentRuntimeRegistry) {
     const subagentShutdown = await settleShutdownStep(
       "main",
@@ -778,8 +808,9 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
       SHUTDOWN_BUDGET_MS.subagentRuntime,
       () => subagentRuntimeRegistry.shutdown(),
     );
-    subagentsSettled = subagentShutdown.status === "fulfilled" && subagentShutdown.value;
-    if (!subagentsSettled) {
+    const runtimeSettled = subagentShutdown.status === "fulfilled" && subagentShutdown.value;
+    subagentsSettled = subagentsSettled && runtimeSettled;
+    if (!runtimeSettled) {
       logger.warn(
         "main",
         "Subagent work did not settle before the shutdown deadline; forcing application shutdown.",
@@ -2816,7 +2847,7 @@ if (!ownsSingleInstanceLock) {
       // Observed below after reconciliation; never an unhandled rejection.
       initialMainWindow.catch(() => undefined);
       // Independent: each owns its own userData folder (terminal-history,
-      // aiden-live, hooks) and module state, and each failure only warns.
+      // aiden-live, hooks, subagent trust stores) and module state, and each failure only warns.
       // Each step is skipped once a quit has begun, so no service starts after shutdown.
       await Promise.all([
         (async () => {
@@ -2852,9 +2883,22 @@ if (!ownsSingleInstanceLock) {
         (async () => {
           if (shutdownHasBegun()) return;
           try {
-            const { initializeHookService } = await hookServiceModule.load();
+            const [
+              { initializeHookService },
+              { initializeSubagentAgentsService },
+              { initializeSubagentMemoryRefinementsService },
+              { initializeSubagentWatchdogService },
+            ] = await Promise.all([
+              hookServiceModule.load(),
+              subagentAgentsServiceModule.load(),
+              subagentMemoryRefinementsModule.load(),
+              subagentWatchdogServiceModule.load(),
+            ]);
             if (shutdownHasBegun()) return;
             await initializeHookService();
+            await initializeSubagentAgentsService();
+            initializeSubagentMemoryRefinementsService();
+            await initializeSubagentWatchdogService();
           } catch (error) {
             logger.warn(
               "hooks",
@@ -2926,8 +2970,26 @@ if (!ownsSingleInstanceLock) {
           new Error(generativeUiArtifactAvailability.reason),
         );
       }
-      const { subagentRunStore } = await subagentRunStoreModule.load();
+      addProtectedAgentConfigRoots([
+        path.join(app.getPath("userData"), "subagent-forks"),
+        path.join(app.getPath("userData"), "workflow-resources-trust.json"),
+      ]);
+      const [
+        { subagentRunStore },
+        {
+          backgroundSubagentMain,
+          backgroundSubagentNoticesMain,
+          installBackgroundSubagentMainControls,
+          runDesktopStartupWorkflowAutoResume,
+          subagentWorktreeManagerMain,
+        },
+      ] = await Promise.all([
+        subagentRunStoreModule.load(),
+        backgroundSubagentModule.load(),
+      ]);
       await subagentRunStore.initialize();
+      installBackgroundSubagentMainControls();
+      await backgroundSubagentMain.reconcileStartup();
       // Expiry cleanup is not part of reconciliation; let it run alongside
       // the rest of startup instead of delaying the first window.
       void toolOutputStore.pruneExpired().catch(() => {
@@ -2979,6 +3041,8 @@ if (!ownsSingleInstanceLock) {
       designAppRecoveryDone(processRecoveryReady);
       await reconcilePendingChatDeletions(subagentRunStore, (chatId) =>
         designCanvasLoader.track(async () => {
+          backgroundSubagentNoticesMain.chatDeleted(chatId);
+          await subagentWorktreeManagerMain.tombstoneChatWorktrees(chatId);
           await toolOutputStore.deleteByChat(chatId);
           if (displayImageArtifactAvailability.available) {
             await displayImageArtifactStore.deleteChat(chatId);
@@ -3026,6 +3090,11 @@ if (!ownsSingleInstanceLock) {
       ]);
       await chatApplicationService.sweepOrphanedEphemeralChats().catch((error: unknown) => {
         logger.warn("chats", "Could not sweep orphaned temporary chats at startup.", error);
+      });
+      // 24h auto-resume for interrupted workflows on interactive attended desktop reopen (D6).
+      // Suppressed automatically in CI, tests, E2E, smoke, soak, and headless launches.
+      void runDesktopStartupWorkflowAutoResume().catch((error: unknown) => {
+        logger.warn("subagents", "Startup workflow auto-resume failed.", error);
       });
       await workspaceApplicationService.prepareNoWorkspaceChats().catch((error: unknown) => {
         logger.warn("workspace", "No workspace chats could not be prepared; they keep their current folders.", error);
@@ -3370,6 +3439,9 @@ if (!ownsSingleInstanceLock) {
         void import("./services/chat-orchestration/child-chats-main.js")
           .then(({ childChatCompletions }) => childChatCompletions.recoverOwed())
           .catch((error: unknown) => logger.warn("chat-orchestration", "Could not post started chats' owed endings.", error));
+        void backgroundSubagentNoticesMain
+          .recoverUndelivered()
+          .catch((error: unknown) => logger.warn("subagents", "Could not post undelivered background helper notices.", error));
       }
       // Watches runs, jobs and checks to keep the computer awake while Aiden works.
       if (!shutdownHasBegun()) {

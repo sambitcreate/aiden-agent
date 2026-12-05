@@ -10,6 +10,7 @@ import { Button, EmptyState, toast } from "../components/ui";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { noteDesignCanvasView } from "../lib/design-mode";
+import { focusRegionEntry } from "../lib/focus-regions";
 import { browserApi } from "../lib/ipc";
 import { onNotification } from "../lib/ipc-bridge";
 import { designAppApi, designCanvasApi } from "../lib/ipc-design";
@@ -77,12 +78,14 @@ import { addDesignElementChip } from "./element-chip-store";
 import { useAppPageActions } from "./app-page-actions";
 import { useAppAdopt } from "./app-adopt";
 import { addExploreChip } from "./direction-chips";
+import { addHandoffChip } from "./handoff-chips";
+import { canMarkReadyForDev, createReadyForDev, latestSaveEpochMs } from "../shared/design-canvas/ready-for-dev";
 import type { AppDirectionInfo } from "./app-frame-menus";
 import { adoptLockedFrames, directionOf, setDirections } from "../shared/design-canvas/app-directions";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { DESIGN_LIVE_MIN_ZOOM, selectLiveFrames } from "./live-set-core";
 import { useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
-import { frameFeedback, useAnyFrameError } from "./app-frame-feedback";
+import { fileLastChangedEpochMs, frameFeedback, noteFileSaved, useAnyFrameError } from "./app-frame-feedback";
 import { frameProbe, onFrameEvent } from "./frame-probe";
 import { invalidateDesignSystemReads } from "./app-tokens";
 import { stylesFrameRoots, useStylesWatch } from "./styles-frame-data";
@@ -444,22 +447,27 @@ function LoadedDesignCanvas({
     [chatId],
   );
   /** Reloads every frame of these files, except `keep`: a frame of one of them that already shows the change. */
-  const reloadPaths = React.useCallback((paths: readonly string[], keep?: string) => {
-    if (paths.length === 0) return;
-    setVersions((current) => {
-      const next = new Map(current.paths);
-      const kept = new Map(current.kept);
-      for (const path of paths) {
-        const before = next.get(path) ?? 0;
-        next.set(path, before + 1);
-        const shown = kept.get(keep ?? "");
-        // Any later change of the file reloads every frame of it, a kept one too.
-        for (const [frameId, held] of kept) if (held.path === path) kept.delete(frameId);
-        if (keep !== undefined) kept.set(keep, { path, shows: shown?.path === path ? shown.shows : before });
-      }
-      return { paths: next, kept };
-    });
-  }, []);
+  const reloadPaths = React.useCallback(
+    (paths: readonly string[], keep?: string) => {
+      if (paths.length === 0) return;
+      const nowMs = Date.now();
+      for (const path of paths) noteFileSaved(workspaceId, path, nowMs);
+      setVersions((current) => {
+        const next = new Map(current.paths);
+        const kept = new Map(current.kept);
+        for (const path of paths) {
+          const before = next.get(path) ?? 0;
+          next.set(path, before + 1);
+          const shown = kept.get(keep ?? "");
+          // Any later change of the file reloads every frame of it, a kept one too.
+          for (const [frameId, held] of kept) if (held.path === path) kept.delete(frameId);
+          if (keep !== undefined) kept.set(keep, { path, shows: shown?.path === path ? shown.shows : before });
+        }
+        return { paths: next, kept };
+      });
+    },
+    [workspaceId],
+  );
   React.useEffect(
     () =>
       designCanvasApi.onDesignFilesChanged((update) => {
@@ -551,6 +559,14 @@ function LoadedDesignCanvas({
   const versionOf = React.useCallback(
     (path: string | undefined) => (path ? (versions.paths.get(path) ?? 0) : 0),
     [versions],
+  );
+  const fileLastChangedAt = React.useCallback(
+    (path: string | undefined) => {
+      // Touch `versions` so callers re-read after a watched file reloads.
+      void versions;
+      return fileLastChangedEpochMs(workspaceId, path);
+    },
+    [workspaceId, versions],
   );
   const frameVersionOf = React.useCallback(
     (frame: Pick<DesignFrame, "id" | "path">) => {
@@ -842,6 +858,50 @@ function LoadedDesignCanvas({
       return answer === "added" || answer === "already";
     },
     [chatId, workspaceId, announce],
+  );
+  // H7: unresolved comments owned by this chat per frame for Ready for Dev staleness.
+  const unresolvedCommentsByFrame = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const comment of doc.comments ?? []) {
+      if (!comment.frameId || comment.chatId !== chatId || comment.state === "resolved") continue;
+      counts.set(comment.frameId, (counts.get(comment.frameId) ?? 0) + 1);
+    }
+    return counts;
+  }, [doc.comments, chatId]);
+  const unresolvedCommentCount = React.useCallback(
+    (frameId: string) => unresolvedCommentsByFrame.get(frameId) ?? 0,
+    [unresolvedCommentsByFrame],
+  );
+  const appLastSavedAt = React.useCallback(
+    (appRoot: string | undefined): number | null => {
+      const last = boardSaves.saveStateOf(appRoot ?? ".").lastSavedAt;
+      return last > 0 ? last : null;
+    },
+    [boardSaves],
+  );
+  const lastSavedAtForFrame = React.useCallback(
+    (frame: DesignFrame): number | null =>
+      frame.kind === "file"
+        ? fileLastChangedAt(frame.path)
+        : latestSaveEpochMs(frameFeedback(frame.id).lastChangedEpochMs, appLastSavedAt(frame.appRoot)),
+    [fileLastChangedAt, appLastSavedAt],
+  );
+  // H8: one-click Implement & Open PR adds/refreshes a handoff chip; never auto-sends or pushes.
+  const handoffToPr = React.useCallback(
+    (frameId: string) => {
+      const frame = latestDoc.current.frames.find((entry) => entry.id === frameId);
+      const lastSavedAtMs = frame ? lastSavedAtForFrame(frame) : null;
+      const answer = addHandoffChip({
+        chatId,
+        workspaceId,
+        doc: latestDoc.current,
+        frameId,
+        lastSavedAtMs,
+        announce,
+      });
+      return answer === "added" || answer === "replaced";
+    },
+    [chatId, workspaceId, lastSavedAtForFrame, announce],
   );
   const adoptActions = React.useMemo(
     () => ({ confirmAdopt: adopt.confirmAdopt, askAidenToAdopt: adopt.askAidenToAdopt, closeAdopt: adopt.closeAdopt }),
@@ -1811,6 +1871,31 @@ function LoadedDesignCanvas({
     [change],
   );
 
+  // H7: Ready for Dev toggle & re-confirmation on eligible frames.
+  const toggleReadyForDev = React.useCallback(
+    (id: string) => {
+      const frame = latestDoc.current.frames.find((entry) => entry.id === id);
+      if (!frame || !canMarkReadyForDev(frame.kind) || frame.locked) return;
+      if (frame.readyForDev) {
+        update(id, { readyForDev: undefined }, { record: true });
+        announce(`Cleared ready for dev on ${designItemName(frame)}`);
+      } else {
+        update(id, { readyForDev: createReadyForDev(frame, "person") }, { record: true });
+        announce(`Marked ${designItemName(frame)} ready for dev`);
+      }
+    },
+    [update, announce],
+  );
+  const reconfirmReadyForDev = React.useCallback(
+    (id: string) => {
+      const frame = latestDoc.current.frames.find((entry) => entry.id === id);
+      if (!frame || !canMarkReadyForDev(frame.kind) || frame.locked) return;
+      update(id, { readyForDev: createReadyForDev(frame, "person") }, { record: true });
+      announce(`Re-confirmed ${designItemName(frame)} ready for dev`);
+    },
+    [update, announce],
+  );
+
   // Tweaks: a picture of a frame as it shows now, for its versions. The
   // floating Tweaks panel steps aside while it is taken, and only the part of
   // the frame on the canvas is kept.
@@ -2027,6 +2112,12 @@ function LoadedDesignCanvas({
       trashAppPage: pageActions.trashAppPage,
       trashing: dimmed,
       ...(designLive ? { exploreDirections, adoptDirection: adopt.openAdopt } : {}),
+      toggleReadyForDev,
+      reconfirmReadyForDev,
+      handoffToPr,
+      unresolvedCommentCount,
+      fileLastChangedAt,
+      appLastSavedAt,
       directionInfo,
       adoptState: adopt.adoptState,
       adoptActions,
@@ -2071,6 +2162,12 @@ function LoadedDesignCanvas({
       pageActions.trashAppPage,
       dimmed,
       exploreDirections,
+      toggleReadyForDev,
+      reconfirmReadyForDev,
+      handoffToPr,
+      unresolvedCommentCount,
+      fileLastChangedAt,
+      appLastSavedAt,
       adopt.openAdopt,
       directionInfo,
       adopt.adoptState,
@@ -2332,6 +2429,15 @@ function LoadedDesignCanvas({
           reorder={reorder}
           step={stepOrder}
           tweaks={tweakOps}
+          handoff={{
+            onToggleReady: toggleReadyForDev,
+            onReconfirmReady: reconfirmReadyForDev,
+            onHandoffPr: (frameId) => {
+              if (handoffToPr(frameId)) focusRegionEntry("composer")?.focus();
+            },
+            lastSavedAtMs: lastSavedAtForFrame,
+            unresolvedComments: unresolvedCommentCount,
+          }}
           {...(designLive
             ? {
                 arrange: { onTidy: tidy, onCopyImage: copyImage, onRemoveMeasure: removeKept },

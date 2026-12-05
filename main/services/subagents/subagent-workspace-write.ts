@@ -29,7 +29,12 @@ import {
   type WorkspaceOperationAdmission,
   type WorkspaceOperationRegistry,
 } from "../workspace-operation-registry.js";
-import { SubagentApprovalLedgerV2, SubagentRunGrantV2, type PrepareSubagentApprovalV2Input } from "./approval-v2.js";
+import {
+  SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS,
+  SubagentApprovalLedgerV2,
+  SubagentRunGrantV2,
+  type PrepareSubagentApprovalV2Input,
+} from "./approval-v2.js";
 import {
   subagentAuthorityDigestV2,
   type SubagentAuthorityV2,
@@ -130,6 +135,8 @@ export interface SubagentWorkspaceWriteApprovalBrokerV2Input {
   binary?: string;
   runSignal?: AbortSignal;
   implementerRunGrant?: boolean;
+  /** Optional upfront in-memory per-lane grant (bound to this exact authority). */
+  preGrantedRunGrant?: SubagentRunGrantV2;
   registry?: WorkspaceOperationRegistry;
   now?: () => number;
 }
@@ -476,15 +483,22 @@ export function createSubagentWorkspaceWriteApprovalBrokerV2(
   const now = input.now ?? Date.now;
   const grantPermission = input.workspace.permission === "full" &&
     (input.parentPermission ?? input.workspace.permission) === "full" ? "full" : "ask";
-  const runGrant = input.implementerRunGrant
-    ? new SubagentRunGrantV2(input.authority, grantPermission, input.runSignal, now)
-    : undefined;
+  const runGrant = input.preGrantedRunGrant
+    ? input.preGrantedRunGrant
+    : input.implementerRunGrant
+      ? new SubagentRunGrantV2(input.authority, grantPermission, input.runSignal, now)
+      : undefined;
   const registry = input.registry ?? workspaceOperationRegistry;
   const bindings = new Map<string, SubagentWorkspaceWriteToolBindingV2>(
     input.bindings.map((binding) => [binding.toolName, binding]),
   );
+  const validExecution =
+    input.authority.execution === "foreground" ||
+    (input.authority.execution === "background" &&
+      input.authority.depth === 1 &&
+      input.authority.parentRunId === undefined);
   if (
-    input.authority.execution !== "foreground" ||
+    !validExecution ||
     input.authority.capabilities.workspaceWrite !== true ||
     (input.workspace.permission !== "ask" && input.workspace.permission !== "full") ||
     input.workspace.folderPath !== input.workspaceRoot ||
@@ -657,9 +671,13 @@ export function createSubagentWorkspaceWriteApprovalBrokerV2(
             });
       await client.prepare(effect, signal);
       const authority = liveAuthority();
+      const approvalWindowMs =
+        authority.execution === "background"
+          ? SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS
+          : SUBAGENT_WORKSPACE_WRITE_APPROVAL_WINDOW_MS;
       const expiresAt = Math.min(
         authority.expiresAt,
-        now() + SUBAGENT_WORKSPACE_WRITE_APPROVAL_WINDOW_MS,
+        now() + approvalWindowMs,
       );
       pending = {
         approvalId: "",
