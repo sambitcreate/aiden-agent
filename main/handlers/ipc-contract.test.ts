@@ -175,8 +175,6 @@ const DESKTOP_IPC_CALLER_ALLOWLIST: Readonly<Record<string, string>> = {
     "Retained direct payload pairing wrapper over remote:peersPair alongside pairRequest/pairSetupCode/pairLink.",
   "providersApi.listModels":
     "Retained on main/handlers/providers.ts alongside providersApi.test.",
-  "skillsApi.discovered":
-    "Staged skills:discovered discovery surface kept intact per IPC contract scope.",
   "workspacesApi.get":
     "workspaces:get is exercised directly by E2E specs while desktop flows read workspacesApi.list.",
 };

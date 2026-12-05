@@ -233,7 +233,6 @@ const PHASE2_CHANNELS = [
   "skills:remove",
   "skills:catalog",
   "skills:workspaceChoices",
-  "skills:discovered",
   "mcp:list",
   "mcp:presets",
   "mcp:setPresetKey",
