@@ -15,7 +15,8 @@ import { PeerBootstrapTransport } from "./peer-bootstrap-transport.js";
 import { PeerHostManager } from "./peer-host-manager.js";
 import { PeerHostRegistry, type StoredPeerHost } from "./peer-host-registry.js";
 import { startPeerTestHost, type PeerTestHost } from "./peer-pairing-test-host.js";
-import { FakeTimers, hostControls, rendererIpc, type FakeHostEffects } from "./peer-remote-chat-test-host.js";
+import { hostControls, rendererIpc, type FakeHostEffects } from "./peer-remote-chat-test-host.js";
+import { FakeTimers } from "./peer-timers-test-support.js";
 import { PeerTransport } from "./peer-transport.js";
 import type { Workspace } from "./types.js";
 import type { Chat, ChatMessage } from "../../renderer/lib/types.js";
@@ -240,7 +241,7 @@ test("a Mac paired by setup code finds, follows and controls another Mac's work,
   const studio = new StudioMac();
   const host = await startPeerTestHost({ services: studio.services() });
   const registry = registryFor(host);
-  const timers = new FakeTimers();
+  const timers = new FakeTimers(1_000_000);
   const ipc = rendererIpc();
   let manager: PeerHostManager | undefined;
   t.after(async () => {
