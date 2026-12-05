@@ -2552,6 +2552,7 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
     assert.ok(job["timeout-minutes"] > 0, name);
   assert.equal(workflow.jobs.timings["continue-on-error"], true);
   assert.equal(workflow.jobs.timings.permissions.actions, "read");
+  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
 });
 
 test("verify:static, type-check heap limits, and contributor docs stay in parity with ci.yml static and policy gates", async () => {
