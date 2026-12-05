@@ -3,12 +3,7 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { readJsonLines, seedInstalledFakeHub, writeFakeXcrun } from "./device-fixtures";
-import {
-  E2E_ASSISTANT_RESPONSE,
-  expect,
-  finishLmStudioOnboarding,
-  test,
-} from "./fixtures";
+import { E2E_ASSISTANT_RESPONSE, expect, finishLmStudioOnboarding, test } from "./fixtures";
 
 // The device power features against the real local host, proxy, stream client,
 // and viewer. Like the stream spec, only the machine edges are faked: an
@@ -56,7 +51,12 @@ const readHubLog = (): Promise<HubLogEntry[]> => readJsonLines<HubLogEntry>(hubL
 async function simctlVerbs(): Promise<string[]> {
   return (await readFile(xcrunLog, "utf8"))
     .split("\n")
-    .filter((line) => line.startsWith("simctl ") && !line.startsWith("simctl list") && !line.startsWith("simctl ui"))
+    .filter(
+      (line) =>
+        line.startsWith("simctl ") &&
+        !line.startsWith("simctl list") &&
+        !line.startsWith("simctl ui"),
+    )
     .filter((line) => !line.startsWith("simctl help") && !line.startsWith("simctl spawn"));
 }
 
@@ -96,7 +96,10 @@ test.describe("Simulator power features", () => {
 
     // Save screenshot… goes through the save dialog, which main answers here.
     await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = (async () => ({ canceled: false, filePath })) as unknown as typeof dialog.showSaveDialog;
+      dialog.showSaveDialog = (async () => ({
+        canceled: false,
+        filePath,
+      })) as unknown as typeof dialog.showSaveDialog;
     }, savedScreenshot);
     const options = panel.getByRole("button", { name: "Screenshot options" });
     await options.focus();
@@ -127,7 +130,9 @@ test.describe("Simulator power features", () => {
           .map((entry) => entry.body?.type),
       )
       .toEqual(expect.arrayContaining(["begin", "move", "end"]));
-    const begin = (await readHubLog()).find((entry) => entry.tag === MSG_MULTI_TOUCH && entry.body?.type === "begin");
+    const begin = (await readHubLog()).find(
+      (entry) => entry.tag === MSG_MULTI_TOUCH && entry.body?.type === "begin",
+    );
     expect((begin?.body?.x1 ?? 0) + (begin?.body?.x2 ?? 0)).toBeCloseTo(1, 5);
 
     // The accessibility overlay draws frames on the flat screen and names the hovered element.
@@ -142,7 +147,11 @@ test.describe("Simulator power features", () => {
     await page.mouse.move(framed.x + framed.width * 0.5, framed.y + framed.height * 0.27);
     await expect(panel.locator(".device-ax-label")).toContainText("General");
     await expect(panel.locator(".device-ax-label")).toContainText("Button");
-    expect((await readHubLog()).some((entry) => entry.path === `/vendor/serve-sim/helper/${DEVICE_UDID}/ax`)).toBe(true);
+    expect(
+      (await readHubLog()).some(
+        (entry) => entry.path === `/vendor/serve-sim/helper/${DEVICE_UDID}/ax`,
+      ),
+    ).toBe(true);
     await overlaySwitch.click();
     await expect(panel.locator(".device-ax-frame")).toHaveCount(0);
 
@@ -158,12 +167,18 @@ test.describe("Simulator power features", () => {
 
     // A hidden window closes the open event log's feed; showing it again resubscribes.
     const eventLogOpens = async () =>
-      (await readHubLog()).filter((entry) => entry.kind === "http" && entry.path === eventLogPath).length;
+      (await readHubLog()).filter((entry) => entry.kind === "http" && entry.path === eventLogPath)
+        .length;
     const eventLogCloses = async () =>
-      (await readHubLog()).filter((entry) => entry.kind === "sse-close" && entry.path === eventLogPath).length;
+      (await readHubLog()).filter(
+        (entry) => entry.kind === "sse-close" && entry.path === eventLogPath,
+      ).length;
     const setHidden = (hidden: boolean) =>
       page.evaluate((value) => {
-        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (value ? "hidden" : "visible") });
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => (value ? "hidden" : "visible"),
+        });
         document.dispatchEvent(new Event("visibilitychange"));
       }, hidden);
     expect(await eventLogOpens()).toBe(1);
@@ -184,14 +199,19 @@ test.describe("Simulator power features", () => {
     expect((await simctlVerbs()).some((line) => line.startsWith("simctl erase"))).toBe(false);
 
     await panel.getByRole("button", { name: "Erase all content and settings…" }).click();
-    await page.getByRole("alertdialog", { name: `Erase ${DEVICE_NAME}?` }).getByRole("button", { name: "Erase" }).click();
+    await page
+      .getByRole("alertdialog", { name: `Erase ${DEVICE_NAME}?` })
+      .getByRole("button", { name: "Erase" })
+      .click();
     const offer = page.getByRole("dialog", { name: `${DEVICE_NAME} was erased` });
     await expect(offer).toBeVisible();
     expect(await simctlVerbs()).toEqual(
       expect.arrayContaining([`simctl shutdown ${DEVICE_UDID}`, `simctl erase ${DEVICE_UDID}`]),
     );
     const verbs = await simctlVerbs();
-    expect(verbs.indexOf(`simctl shutdown ${DEVICE_UDID}`)).toBeLessThan(verbs.indexOf(`simctl erase ${DEVICE_UDID}`));
+    expect(verbs.indexOf(`simctl shutdown ${DEVICE_UDID}`)).toBeLessThan(
+      verbs.indexOf(`simctl erase ${DEVICE_UDID}`),
+    );
     await offer.getByRole("button", { name: "Boot" }).click();
     await expect(offer).toBeHidden();
     await expect(status).toHaveText("Live");

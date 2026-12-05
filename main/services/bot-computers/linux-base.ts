@@ -24,7 +24,9 @@ export interface PrepareLinuxDiskOptions {
  * `targetBytes`. `cloud-initramfs-growroot` inside Debian expands the GPT
  * partition and ext4 root filesystem on first boot.
  */
-export async function prepareLinuxBaseDisk(options: PrepareLinuxDiskOptions): Promise<{ bytes: number }> {
+export async function prepareLinuxBaseDisk(
+  options: PrepareLinuxDiskOptions,
+): Promise<{ bytes: number }> {
   const targetBytes = options.targetBytes ?? BOT_COMPUTER_LINUX_DISK_BYTES;
   if (!path.isAbsolute(options.sourceImagePath) || !path.isAbsolute(options.targetDiskPath)) {
     throw new BotComputerError("invalid", "Linux disk paths must be absolute.");
@@ -34,7 +36,10 @@ export async function prepareLinuxBaseDisk(options: PrepareLinuxDiskOptions): Pr
     throw new BotComputerError("invalid", "The verified Debian disk image is missing.");
   }
   if (!Number.isSafeInteger(targetBytes) || targetBytes < sourceInfo.size) {
-    throw new BotComputerError("invalid", "Target Linux disk size must be at least as large as the source image.");
+    throw new BotComputerError(
+      "invalid",
+      "Target Linux disk size must be at least as large as the source image.",
+    );
   }
 
   const targetDir = path.dirname(options.targetDiskPath);

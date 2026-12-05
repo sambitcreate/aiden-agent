@@ -13,10 +13,14 @@ import { Readable } from "node:stream";
 import { isPrivateIpAddress } from "../../renderer/shared/scheduled-task-trigger.js";
 import { WatchAddressRefused } from "./bot-routine-events/watch-sources.js";
 
-type Resolve = (hostname: string, callback: (error: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void) => void;
+type Resolve = (
+  hostname: string,
+  callback: (error: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void,
+) => void;
 export type PublicOnlyFetchSurface = "task" | "bot";
 
-const systemResolve: Resolve = (hostname, callback) => dns.lookup(hostname, { all: true, verbatim: true }, callback);
+const systemResolve: Resolve = (hostname, callback) =>
+  dns.lookup(hostname, { all: true, verbatim: true }, callback);
 
 const refused = (host: string, surface: PublicOnlyFetchSurface) =>
   new WatchAddressRefused(
@@ -25,20 +29,27 @@ const refused = (host: string, surface: PublicOnlyFetchSurface) =>
       : `${host} points at this computer or a private network, which a watch Aiden proposed can't check. Set it up yourself in the task editor to watch it.`,
   );
 
-export function createPublicOnlyFetch(options: {
-  resolve?: Resolve;
-  isPrivate?: (address: string) => boolean;
-  surface?: PublicOnlyFetchSurface;
-} = {}) {
+export function createPublicOnlyFetch(
+  options: {
+    resolve?: Resolve;
+    isPrivate?: (address: string) => boolean;
+    surface?: PublicOnlyFetchSurface;
+  } = {},
+) {
   const resolve = options.resolve ?? systemResolve;
   const isPrivate = options.isPrivate ?? isPrivateIpAddress;
   const surface = options.surface ?? "task";
 
   /** `lookup` for the request: only the checked public addresses are handed to the socket. */
-  const lookup = (hostname: string, lookupOptions: { all?: boolean }, callback: (...args: unknown[]) => void) => {
+  const lookup = (
+    hostname: string,
+    lookupOptions: { all?: boolean },
+    callback: (...args: unknown[]) => void,
+  ) => {
     resolve(hostname, (error, addresses) => {
       if (error) return callback(error);
-      if (!addresses.length || addresses.some((entry) => isPrivate(entry.address))) return callback(refused(hostname, surface));
+      if (!addresses.length || addresses.some((entry) => isPrivate(entry.address)))
+        return callback(refused(hostname, surface));
       if (lookupOptions.all) return callback(null, addresses);
       return callback(null, addresses[0]!.address, addresses[0]!.family);
     });
@@ -50,27 +61,36 @@ export function createPublicOnlyFetch(options: {
     if (isIP(literal) && isPrivate(literal)) return Promise.reject(refused(target.host, surface));
     const client = target.protocol === "https:" ? https : http;
     return new Promise((resolveResponse, reject) => {
-      const request = client.request(target, {
-        method: "GET",
-        headers: { accept: "*/*" },
-        agent: false,
-        lookup: lookup as never,
-        ...(init.signal ? { signal: init.signal } : {}),
-      }, (response) => {
-        const status = response.statusCode ?? 0;
-        if (status < 200 || status > 599) {
-          response.resume();
-          reject(new Error(`Unexpected status ${status}.`));
-          return;
-        }
-        const headers = new Headers();
-        for (let index = 0; index + 1 < response.rawHeaders.length; index += 2) {
-          headers.append(response.rawHeaders[index]!, response.rawHeaders[index + 1]!);
-        }
-        const empty = status === 204 || status === 205 || status === 304;
-        if (empty) response.resume();
-        resolveResponse(new Response(empty ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>), { status, headers }));
-      });
+      const request = client.request(
+        target,
+        {
+          method: "GET",
+          headers: { accept: "*/*" },
+          agent: false,
+          lookup: lookup as never,
+          ...(init.signal ? { signal: init.signal } : {}),
+        },
+        (response) => {
+          const status = response.statusCode ?? 0;
+          if (status < 200 || status > 599) {
+            response.resume();
+            reject(new Error(`Unexpected status ${status}.`));
+            return;
+          }
+          const headers = new Headers();
+          for (let index = 0; index + 1 < response.rawHeaders.length; index += 2) {
+            headers.append(response.rawHeaders[index]!, response.rawHeaders[index + 1]!);
+          }
+          const empty = status === 204 || status === 205 || status === 304;
+          if (empty) response.resume();
+          resolveResponse(
+            new Response(empty ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>), {
+              status,
+              headers,
+            }),
+          );
+        },
+      );
       request.on("error", reject);
       request.end();
     });

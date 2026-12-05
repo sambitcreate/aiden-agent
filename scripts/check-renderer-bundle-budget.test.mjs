@@ -21,7 +21,7 @@ async function fixture(t) {
       'import { preload } from "./preload-helper.js";',
       'import "./static-dep.js";',
       'preload(async () => { const { startApp } = await import("./app.js"); return { startApp }; }, __vite__mapDeps([0, 1, 2]), import.meta.url);',
-      "export const openDialog = () => preload(() => import(\"./lazy-dialog.js\"), __vite__mapDeps([3, 4]), import.meta.url);\n",
+      'export const openDialog = () => preload(() => import("./lazy-dialog.js"), __vite__mapDeps([3, 4]), import.meta.url);\n',
       "export const value = 1;\n".repeat(400),
     ].join("\n"),
     "preload-helper.js": "export function preload(fn) { return fn(); }\n",
@@ -43,9 +43,12 @@ async function fixture(t) {
     "lazy-dep.js": "w".repeat(20_000),
     "styles.css": "body { color: red; }\n",
   };
-  for (const [name, contents] of Object.entries(files)) await writeFile(path.join(root, "assets", name), contents);
+  for (const [name, contents] of Object.entries(files))
+    await writeFile(path.join(root, "assets", name), contents);
   const html = path.join(root, "main-window.html");
-  await writeFile(html, `<!doctype html><html><head>
+  await writeFile(
+    html,
+    `<!doctype html><html><head>
     <script type="module" crossorigin src="./assets/entry.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/runtime.js">
     <link rel="modulepreload" href="./assets/vendor.js">
@@ -53,7 +56,8 @@ async function fixture(t) {
     <link rel="prefetch" href="./assets/lazy-settings.js">
     <link rel="stylesheet" href="./assets/styles.css">
     <script src="https://cdn.example.test/remote.js"></script>
-  </head></html>`);
+  </head></html>`,
+  );
   return { html, files };
 }
 
@@ -70,9 +74,18 @@ test("initial JS counts entry tags, transitive static imports, and unconditional
     "preloaded-shared.js",
     "transitive-dep.js",
   ];
-  assert.deepEqual(measurement.files.map((file) => path.basename(file.source)), eager);
-  assert.equal(measurement.raw, eager.reduce((total, name) => total + Buffer.byteLength(files[name]), 0));
-  assert.ok(measurement.gzip > 0 && measurement.gzip < measurement.raw, "repetitive code compresses");
+  assert.deepEqual(
+    measurement.files.map((file) => path.basename(file.source)),
+    eager,
+  );
+  assert.equal(
+    measurement.raw,
+    eager.reduce((total, name) => total + Buffer.byteLength(files[name]), 0),
+  );
+  assert.ok(
+    measurement.gzip > 0 && measurement.gzip < measurement.raw,
+    "repetitive code compresses",
+  );
 });
 
 test("the budget fails on either raw or gzip growth and passes at the limit", async (t) => {

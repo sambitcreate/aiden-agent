@@ -127,7 +127,12 @@ test("reusing an ownerless page in the background preserves foreground guest and
   ];
 
   // Background chat-b matches the shared ownerless page without changing its owner.
-  const reused = findReusableBrowserTab(tabs, "http://localhost:3000/docs", "chat-b", sameBrowserPage);
+  const reused = findReusableBrowserTab(
+    tabs,
+    "http://localhost:3000/docs",
+    "chat-b",
+    sameBrowserPage,
+  );
   assert.equal(reused?.id, "shared-docs");
   assert.equal(reused?.presentationChatId, undefined);
 
@@ -253,7 +258,12 @@ test("newer foreground intent overrides A-owned visible tab until B restores", (
   assert.equal(selectedTabIdByChat["chat-a"], "tab-a2");
 
   // Background chat-a also reuses another A-owned tab via `open_link`.
-  const reused = findReusableBrowserTab(tabs, "http://localhost:3000/a3", "chat-a", sameBrowserPage);
+  const reused = findReusableBrowserTab(
+    tabs,
+    "http://localhost:3000/a3",
+    "chat-a",
+    sameBrowserPage,
+  );
   assert.equal(reused?.id, "tab-a3");
   const openLinkPlan = applyActivation(reused!.id, true, "chat-a");
   assert.equal(openLinkPlan.preserveForeground, true);
@@ -561,7 +571,10 @@ test("ownerless popup activates in foreground when its presenting chat is still 
     presentedByChatId: "chat-a",
   });
   const foregroundPopupPlan = planBrowserTabActivation({
-    target: { id: "shared-popup-a", presentationChatId: foregroundPopupPresentation.presentationChatId },
+    target: {
+      id: "shared-popup-a",
+      presentationChatId: foregroundPopupPresentation.presentationChatId,
+    },
     previous: {
       id: "shared-a",
       visible: true,

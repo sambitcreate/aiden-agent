@@ -7,7 +7,12 @@
  * visible in its argv.
  */
 export type LinuxPasteTool = "xdotool" | "ydotool" | "wtype" | "dotool";
-export const LINUX_PASTE_TOOLS: readonly LinuxPasteTool[] = ["xdotool", "wtype", "dotool", "ydotool"];
+export const LINUX_PASTE_TOOLS: readonly LinuxPasteTool[] = [
+  "xdotool",
+  "wtype",
+  "dotool",
+  "ydotool",
+];
 
 export type LinuxSessionType = "x11" | "wayland" | "unknown";
 export type LinuxDesktop = "kde" | "gnome" | "other";

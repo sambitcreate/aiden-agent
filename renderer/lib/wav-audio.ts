@@ -32,7 +32,10 @@ export function encodeMonoPcm16Wav(samples: Float32Array, sampleRate: number): U
 }
 
 /** WAV around samples already in PCM16 (the on-device recorder's output); no float round trip. */
-export function encodeMonoInt16Wav(samples: Int16Array, sampleRate: number): Uint8Array<ArrayBuffer> {
+export function encodeMonoInt16Wav(
+  samples: Int16Array,
+  sampleRate: number,
+): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(44 + samples.length * 2);
   const view = new DataView(bytes.buffer);
   const header = encodeMonoPcm16Wav(new Float32Array(0), sampleRate);

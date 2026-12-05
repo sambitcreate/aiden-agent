@@ -1,4 +1,7 @@
-import type { CompactionEngine, CompactionModelOverrides } from "../../../renderer/shared/compaction.js";
+import type {
+  CompactionEngine,
+  CompactionModelOverrides,
+} from "../../../renderer/shared/compaction.js";
 import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 import type { AssistantMessage, Tool } from "@earendil-works/pi-ai";
 import type {
@@ -40,10 +43,7 @@ import {
   type SubagentContextCapture,
   type SubagentContextMode,
 } from "./forked-context.js";
-import {
-  buildCachedForkFramePrompt,
-  buildCachedForkTools,
-} from "./forked-context-cached.js";
+import { buildCachedForkFramePrompt, buildCachedForkTools } from "./forked-context-cached.js";
 import type { SideCallPrefix } from "../side-call-prefix.js";
 import { normalizeSubagentModelText } from "./model-text.js";
 import { sanitizePartialFindingsForParent } from "./subagent-work-text-filter.js";
@@ -104,11 +104,23 @@ import {
   type SubagentStructuredOutputCollector,
 } from "./subagent-structured-output.js";
 
-import { SUBAGENT_PARTIAL_WORK_NOTE, SUBAGENT_TIME_LIMIT_WARNING, type SubagentTimeLimit, DEFAULT_SUBAGENT_CHILD_DEADLINE_MS, DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS, MAX_SUBAGENT_CHILD_TURNS, MAX_SUBAGENT_CHILD_TOOL_CALLS, MAX_SUBAGENT_CHILD_EVENTS, MAX_SUBAGENT_CHILD_OUTPUT_CHARS, MAX_SUBAGENT_CHILD_PROTOCOL_CHARS } from "./subagent-child-policy.js";
+import {
+  SUBAGENT_PARTIAL_WORK_NOTE,
+  SUBAGENT_TIME_LIMIT_WARNING,
+  type SubagentTimeLimit,
+  DEFAULT_SUBAGENT_CHILD_DEADLINE_MS,
+  DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS,
+  MAX_SUBAGENT_CHILD_TURNS,
+  MAX_SUBAGENT_CHILD_TOOL_CALLS,
+  MAX_SUBAGENT_CHILD_EVENTS,
+  MAX_SUBAGENT_CHILD_OUTPUT_CHARS,
+  MAX_SUBAGENT_CHILD_PROTOCOL_CHARS,
+} from "./subagent-child-policy.js";
 export * from "./subagent-child-policy.js";
 const SAFE_CHILD_PROVIDER_FAILURE = "The model provider returned an error.";
 const CHILD_TURN_LIMIT_WARNING = "The child reached its turn limit.";
-const CHILD_REPORT_INSTRUCTION = "Your remaining allowance is for one text-only final report. No tools or further actions are available. Report only what the settled history supports: partial findings, checks actually run and their observed results, remaining checks and blockers. Work is incomplete and unverified; do not claim task acceptance or that interrupted/unknown effects succeeded. Keep the report concise.";
+const CHILD_REPORT_INSTRUCTION =
+  "Your remaining allowance is for one text-only final report. No tools or further actions are available. Report only what the settled history supports: partial findings, checks actually run and their observed results, remaining checks and blockers. Work is incomplete and unverified; do not claim task acceptance or that interrupted/unknown effects succeeded. Keep the report concise.";
 
 export interface SubagentChildRunnerPolicy {
   deadlineMs?: number;
@@ -139,7 +151,7 @@ export interface SubagentChildRunnerDependencies {
     transformRuntime?: SubagentRuntimeTransform;
     thinkingLevel: ThinkingLevel;
     compactionEngine?: CompactionEngine;
-  compactionModelOverrides?: CompactionModelOverrides;
+    compactionModelOverrides?: CompactionModelOverrides;
     systemPrompt: string;
     tools: AgentTool[];
     initialMessages: AgentMessage[];
@@ -412,12 +424,14 @@ export function subagentPartialWorkNotes(
     const listed = changedFiles.slice(0, MAX_PARTIAL_CHANGED_FILES_LISTED);
     const more = changedFiles.length - listed.length + untrackedChangedFiles;
     // One path per line: a name can itself contain ", " or " and ".
-    notes.push([
-      "Files it changed:",
-      ...listed.map((path) => `- ${path}`),
-      ...(more > 0 ? [`- and ${more} more`] : []),
-      ...(options.mayBeIncomplete ? [CHANGED_FILES_MAY_BE_INCOMPLETE_NOTE] : []),
-    ].join("\n"));
+    notes.push(
+      [
+        "Files it changed:",
+        ...listed.map((path) => `- ${path}`),
+        ...(more > 0 ? [`- and ${more} more`] : []),
+        ...(options.mayBeIncomplete ? [CHANGED_FILES_MAY_BE_INCOMPLETE_NOTE] : []),
+      ].join("\n"),
+    );
   }
   if (ranCommands) notes.push(RAN_COMMANDS_NOTE);
   return notes;
@@ -425,7 +439,10 @@ export function subagentPartialWorkNotes(
 
 const TOKEN_REPORT_WARNING = "The helper reserved its remaining token allowance for this report.";
 
-function timedOutResult(request: SubagentTaskRequest, timeLimit: SubagentTimeLimit): SubagentTaskResult {
+function timedOutResult(
+  request: SubagentTaskRequest,
+  timeLimit: SubagentTimeLimit,
+): SubagentTaskResult {
   return {
     role: request.role,
     label: request.label,
@@ -781,13 +798,11 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     let committedMutatingToolCalls = 0;
     const recentToolEvents: SubagentWatchdogToolEventSummary[] = [];
     let lastWatchdogStatus: SubagentWatchdogStatus | undefined;
-    let watchdogFailure:
-      | {
-          readonly status: "blocked" | "unavailable";
-          readonly reason: string;
-          readonly blockers?: readonly string[];
-        }
-      | null = null;
+    let watchdogFailure: {
+      readonly status: "blocked" | "unavailable";
+      readonly reason: string;
+      readonly blockers?: readonly string[];
+    } | null = null;
     const recordCommittedMutation = async (toolName: string, args: unknown): Promise<void> => {
       committedMutatingToolCalls += 1;
       input.watchdog?.noteCommittedMutation?.(committedMutatingToolCalls);
@@ -831,8 +846,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           input.transcript?.cancelling();
           child?.cancel(new Error(reason));
         } else if (outcome.action === "unavailable_fail") {
-          const reason =
-            outcome.warning ?? "Subagent watchdog is unavailable (fail-closed).";
+          const reason = outcome.warning ?? "Subagent watchdog is unavailable (fail-closed).";
           watchdogFailure = {
             status: "unavailable",
             reason,
@@ -1169,27 +1183,35 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         // Only a Bot reply's limit is a real deadline worth reporting against;
         // the chat limit is a 24-hour safety net.
         const tokenLimit = input.policy?.maxTokens;
-        const reserveReport = tokenLimit !== undefined &&
+        const reserveReport =
+          tokenLimit !== undefined &&
           usedTokens + Math.max(lastRequestTokens * 2, tokenLimit * 0.2) >= tokenLimit;
-        if (reserveReport || turns >= policy.maxTurns - 1 || toolCalls >= policy.maxToolCalls ||
+        if (
+          reserveReport ||
+          turns >= policy.maxTurns - 1 ||
+          toolCalls >= policy.maxToolCalls ||
           (policy.timeLimit === "bot" &&
-            now() >= deadlineAt - Math.min(30_000, policy.deadlineMs * 0.1))) {
+            now() >= deadlineAt - Math.min(30_000, policy.deadlineMs * 0.1))
+        ) {
           reportingWarning ??= reserveReport
             ? TOKEN_REPORT_WARNING
             : turns >= policy.maxTurns - 1
-            ? CHILD_TURN_LIMIT_WARNING
-            : toolCalls >= policy.maxToolCalls
-              ? "The child reached its tool-call limit."
-              : "The child reserved its remaining deadline for reporting.";
+              ? CHILD_TURN_LIMIT_WARNING
+              : toolCalls >= policy.maxToolCalls
+                ? "The child reached its tool-call limit."
+                : "The child reserved its remaining deadline for reporting.";
           return {
             context: {
               ...context,
               tools: cachedFork ? context.tools : [],
-              messages: [...context.messages, {
-                role: "user",
-                content: [{ type: "text", text: CHILD_REPORT_INSTRUCTION }],
-                timestamp: Date.now(),
-              }],
+              messages: [
+                ...context.messages,
+                {
+                  role: "user",
+                  content: [{ type: "text", text: CHILD_REPORT_INSTRUCTION }],
+                  timestamp: Date.now(),
+                },
+              ],
             },
           };
         }
@@ -1197,7 +1219,7 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       },
       // A noncompliant model can still emit a stale tool name. End after this
       // one report response, and deny it before any approval or effect dispatch.
-      finishTurn: () => reportingWarning ? { action: "end" } : undefined,
+      finishTurn: () => (reportingWarning ? { action: "end" } : undefined),
       beforeToolCall: async (context, signal) => {
         // Declared-but-disallowed parent tools in a `"full"` cached fork MUST be
         // blocked synchronously on every turn before any approval or dispatch.
@@ -1244,7 +1266,12 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
               reason: modelVerificationFailure.message,
             };
           }
-          if (reportingWarning) return { block: true, terminate: true, reason: "Only a final text report is permitted." };
+          if (reportingWarning)
+            return {
+              block: true,
+              terminate: true,
+              reason: "Only a final text report is permitted.",
+            };
           const workspaceResult = await workspaceWriteApproval?.beforeToolCall(context, signal);
           if (workspaceResult !== undefined) return workspaceResult;
           const mutationResult = await mcpMutationApproval?.beforeToolCall(context, signal);
@@ -1297,8 +1324,12 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         { mayBeIncomplete: cleanupPending },
       );
       if (partialReports.length === 0 && inspectedFiles.size > 0) {
-        notes.push(["Files read before stopping (no conclusions recorded):",
-          ...[...inspectedFiles].map((path) => "- " + path)].join("\n"));
+        notes.push(
+          [
+            "Files read before stopping (no conclusions recorded):",
+            ...[...inspectedFiles].map((path) => "- " + path),
+          ].join("\n"),
+        );
       }
       if (partialReports.length === 0 && notes.length === 0) return undefined;
       const reports = notes.length > 0 ? [...partialReports, notes.join("\n")] : partialReports;
@@ -1401,7 +1432,11 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           return;
         }
         toolCalls += 1;
-        if (event.toolName === "read_file" && typeof event.args?.path === "string" && inspectedFiles.size < 12) {
+        if (
+          event.toolName === "read_file" &&
+          typeof event.args?.path === "string" &&
+          inspectedFiles.size < 12
+        ) {
           pendingReads.set(event.toolCallId, event.args.path.slice(0, 1024));
         }
         input.telemetry?.toolStarted(event.toolName);
@@ -1532,7 +1567,8 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       // A stopped helper hands its settled partial work to the supervisor,
       // which keeps it under the stop or time-limit status it decides.
       const partial = partialWork();
-      if (partial) return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
+      if (partial)
+        return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
       throwIfParentAborted(input.signal);
       throw new Error("Parent generation cancelled.");
     }
@@ -1544,11 +1580,14 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         child.markCleanupPending?.();
         reportCleanupFailure(input);
       }
-      return withRunUsage(withStructuredMeta(withPartial(timedOutResult(input.request, policy.timeLimit))));
+      return withRunUsage(
+        withStructuredMeta(withPartial(timedOutResult(input.request, policy.timeLimit))),
+      );
     }
     if (input.signal?.aborted) {
       const partial = partialWork();
-      if (partial) return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
+      if (partial)
+        return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
     }
     throwIfParentAborted(input.signal);
     // Every unfinished ending hands over the settled partial work. Source paths
@@ -1557,7 +1596,9 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
     // even if an earlier submit_result call succeeded.
     const verificationFailure = modelVerificationFailure as SubagentModelVerificationError | null;
     if (verificationFailure) {
-      return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, verificationFailure.message))));
+      return withRunUsage(
+        withStructuredMeta(withPartial(safeFailure(input.request, verificationFailure.message))),
+      );
     }
     const settledWatchdogFailure = watchdogFailure as {
       readonly status: "blocked" | "unavailable";
@@ -1578,33 +1619,57 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
         ),
       );
     }
-    if (limitWarning) return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, limitWarning))));
-    if (outcome.kind === "failed") return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request))));
+    if (limitWarning)
+      return withRunUsage(
+        withStructuredMeta(withPartial(safeFailure(input.request, limitWarning))),
+      );
+    if (outcome.kind === "failed")
+      return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request))));
     if (outcome.runtimeOutcome.kind === "host_failed") {
       return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request))));
     }
     if (outcome.runtimeOutcome.kind === "provider_failed") {
-      return withRunUsage(withStructuredMeta(withPartial(safeFailure(
-        input.request,
-        outcome.runtimeOutcome.reason === "output-limit"
-          ? "The child reached its output limit."
-          : SAFE_CHILD_PROVIDER_FAILURE,
-      ))));
+      return withRunUsage(
+        withStructuredMeta(
+          withPartial(
+            safeFailure(
+              input.request,
+              outcome.runtimeOutcome.reason === "output-limit"
+                ? "The child reached its output limit."
+                : SAFE_CHILD_PROVIDER_FAILURE,
+            ),
+          ),
+        ),
+      );
     }
-    if (outcome.runtimeOutcome.kind === "app_cancelled") return withRunUsage(withStructuredMeta(withPartial(interruptedResult())));
-    if (terminalError) return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, terminalError))));
+    if (outcome.runtimeOutcome.kind === "app_cancelled")
+      return withRunUsage(withStructuredMeta(withPartial(interruptedResult())));
+    if (terminalError)
+      return withRunUsage(
+        withStructuredMeta(withPartial(safeFailure(input.request, terminalError))),
+      );
     if (terminalAborted) return withRunUsage(withStructuredMeta(withPartial(interruptedResult())));
     if (reportingWarning) {
       if (reportingWarning === TOKEN_REPORT_WARNING) {
-        return withRunUsage(withStructuredMeta(withPartial({ ...interruptedResult(), warning: reportingWarning })));
+        return withRunUsage(
+          withStructuredMeta(withPartial({ ...interruptedResult(), warning: reportingWarning })),
+        );
       }
       if (!observedTerminalAssistant || !terminalOutput.trim()) {
-        return withRunUsage(withStructuredMeta(withPartial(safeFailure(
-          input.request,
-          `${reportingWarning} The child did not provide a final text report.`,
-        ))));
+        return withRunUsage(
+          withStructuredMeta(
+            withPartial(
+              safeFailure(
+                input.request,
+                `${reportingWarning} The child did not provide a final text report.`,
+              ),
+            ),
+          ),
+        );
       }
-      return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, reportingWarning))));
+      return withRunUsage(
+        withStructuredMeta(withPartial(safeFailure(input.request, reportingWarning))),
+      );
     }
     const runPostEditLspPrepass = async (): Promise<
       Pick<SubagentTaskResult, "lspBlockerCount" | "lspBlockers">
@@ -1655,18 +1720,24 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
           structuredOutputCollector.status === "invalid"
             ? `The child did not submit a valid structured result matching outputSchema (${structuredOutputCollector.lastError ?? "validation failed"}).`
             : "The child finished without calling submit_result to provide a valid structured result matching outputSchema.";
-        return withRunUsage(withStructuredMeta(withPartial(safeFailure(input.request, schemaWarning))));
+        return withRunUsage(
+          withStructuredMeta(withPartial(safeFailure(input.request, schemaWarning))),
+        );
       }
       if (!observedTerminalAssistant) {
-        return withRunUsage(withStructuredMeta(withPartial(safeFailure(
-          input.request,
-          "The child completed without a terminal assistant turn.",
-        ))));
+        return withRunUsage(
+          withStructuredMeta(
+            withPartial(
+              safeFailure(input.request, "The child completed without a terminal assistant turn."),
+            ),
+          ),
+        );
       }
       const lspFields = await runPostEditLspPrepass();
       if (input.signal?.aborted) {
         const partial = partialWork();
-        if (partial) return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
+        if (partial)
+          return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
         throwIfParentAborted(input.signal);
       }
       return withRunUsage({
@@ -1681,15 +1752,17 @@ export async function runSubagentChild(input: RunSubagentChildInput): Promise<Su
       });
     }
     if (!observedTerminalAssistant || !terminalOutput.trim()) {
-      return withRunUsage(withPartial(safeFailure(
-        input.request,
-        "The child completed without a textual assistant result.",
-      )));
+      return withRunUsage(
+        withPartial(
+          safeFailure(input.request, "The child completed without a textual assistant result."),
+        ),
+      );
     }
     const lspFields = await runPostEditLspPrepass();
     if (input.signal?.aborted) {
       const partial = partialWork();
-      if (partial) return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
+      if (partial)
+        return withRunUsage(withStructuredMeta(withPartial(interruptedResult(), partial)));
       throwIfParentAborted(input.signal);
     }
     return withRunUsage({

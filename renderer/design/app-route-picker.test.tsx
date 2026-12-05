@@ -7,7 +7,13 @@ import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-c
 import type { DesignAppsSnapshot } from "../shared/design-app";
 import type { AppRouteList } from "../shared/design-canvas/app-routes";
 import { emptyDesignCanvas } from "../shared/design-canvas/schema";
-import { AppRoutePicker, appRoutePlacer, type AppRoutePlaceAnswer, type AppRoutesAnswer, type AppRouteSource } from "./app-route-picker";
+import {
+  AppRoutePicker,
+  appRoutePlacer,
+  type AppRoutePlaceAnswer,
+  type AppRoutesAnswer,
+  type AppRouteSource,
+} from "./app-route-picker";
 import { resetDesignAppChipForTests } from "./design-app-chip";
 import { DesignToolbar } from "./design-toolbar";
 
@@ -31,7 +37,10 @@ async function until<T>(get: () => T, tries = 100): Promise<T> {
   }
 }
 
-function list(routes: AppRouteList["routes"], source: AppRouteList["source"] = "discovered"): AppRouteList {
+function list(
+  routes: AppRouteList["routes"],
+  source: AppRouteList["source"] = "discovered",
+): AppRouteList {
   return { appRoot: ".", framework: "next", source, truncated: false, routes };
 }
 
@@ -43,13 +52,22 @@ const ROUTES = list([
   { route: "/[org]/p/[id]", pattern: "/[org]/p/[id]", source: "discovered" },
 ]);
 
-function fakeSource(options: { answer?: AppRoutesAnswer | ((appRoot?: string) => AppRoutesAnswer); place?: AppRoutePlaceAnswer } = {}) {
+function fakeSource(
+  options: {
+    answer?: AppRoutesAnswer | ((appRoot?: string) => AppRoutesAnswer);
+    place?: AppRoutePlaceAnswer;
+  } = {},
+) {
   const loads: Array<string | undefined> = [];
   const places: Array<[string, string]> = [];
   const source: AppRouteSource = {
     load: async (appRoot) => {
       loads.push(appRoot);
-      const answer = options.answer ?? { apps: [{ appRoot: ".", label: "Next.js" }], appRoot: ".", list: ROUTES };
+      const answer = options.answer ?? {
+        apps: [{ appRoot: ".", label: "Next.js" }],
+        appRoot: ".",
+        list: ROUTES,
+      };
       return typeof answer === "function" ? answer(appRoot) : answer;
     },
     place: async (appRoot, route) => {
@@ -61,7 +79,13 @@ function fakeSource(options: { answer?: AppRoutesAnswer | ((appRoot?: string) =>
 }
 
 function Picker({ source, onClose }: { source: AppRouteSource; onClose?: () => void }) {
-  return <AppRoutePicker open onOpenChange={(open) => (open ? undefined : onClose?.())} source={source} />;
+  return (
+    <AppRoutePicker
+      open
+      onOpenChange={(open) => (open ? undefined : onClose?.())}
+      source={source}
+    />
+  );
 }
 
 const optionTexts = () => screen.getAllByRole("option").map((option) => option.textContent ?? "");
@@ -104,7 +128,9 @@ test("Add waits for the canvas's pending save, then places on the page on screen
       return true;
     },
     place: async (request) => {
-      log.push(`place ${request.appRoot} ${request.route} ${request.pageId} ${request.viewSize?.w ?? "-"}`);
+      log.push(
+        `place ${request.appRoot} ${request.route} ${request.pageId} ${request.viewSize?.w ?? "-"}`,
+      );
       return { placed: "f", pageId: request.pageId };
     },
     pageId: () => "page-2",
@@ -153,7 +179,9 @@ test("a dynamic row takes its value, prefilled from canvas.json, and refuses an 
   await key(slug, "Enter");
   await until(() => assert.deepEqual(places, [[".", "/blog/hello-world"]]));
   assert.deepEqual(
-    within(screen.getAllByRole("option")[4]!).getAllByRole("textbox").map((field) => field.getAttribute("aria-label")),
+    within(screen.getAllByRole("option")[4]!)
+      .getAllByRole("textbox")
+      .map((field) => field.getAttribute("aria-label")),
     ["org", "id"],
     "two parameters, two fields",
   );
@@ -174,7 +202,10 @@ test("a typed concrete route that isn't listed can be added; a malformed one can
 test("with two apps a root picker shows and switching it reloads the list; the source line says where routes came from", async () => {
   const { source, loads: switched } = fakeSource({
     answer: (appRoot) => ({
-      apps: [{ appRoot: "apps/a", label: "a" }, { appRoot: "apps/b", label: "b" }],
+      apps: [
+        { appRoot: "apps/a", label: "a" },
+        { appRoot: "apps/b", label: "b" },
+      ],
       appRoot: appRoot ?? "apps/a",
       list: list([{ route: "/", source: "discovered" }], "fallback"),
     }),
@@ -216,7 +247,13 @@ test("main's refusals show in the dialog, which stays open", async () => {
 });
 
 test("a route from the app's files is shown as text, never as markup", async () => {
-  const { source } = fakeSource({ answer: { apps: [{ appRoot: ".", label: "App" }], appRoot: ".", list: list([{ route: "/<img src=x>", source: "config" }], "config") } });
+  const { source } = fakeSource({
+    answer: {
+      apps: [{ appRoot: ".", label: "App" }],
+      appRoot: ".",
+      list: list([{ route: "/<img src=x>", source: "config" }], "config"),
+    },
+  });
   render(<Picker source={source} />);
   await until(() => assert.deepEqual(optionTexts(), ["/<img src=x>"]));
   assert.equal(document.querySelector("img"), null);
@@ -234,9 +271,13 @@ test("Escape closes the dialog without placing anything", async () => {
 
 test("a list main cut short says so, and points to typing a path or canvas.json", async () => {
   const cut = { ...list([{ route: "/", source: "discovered" }]), truncated: true };
-  const { source } = fakeSource({ answer: { apps: [{ appRoot: ".", label: "App" }], appRoot: ".", list: cut } });
+  const { source } = fakeSource({
+    answer: { apps: [{ appRoot: ".", label: "App" }], appRoot: ".", list: cut },
+  });
   render(<Picker source={source} />);
-  await until(() => screen.getByText("Not every route is listed: type /path, or list routes in .aiden/canvas.json"));
+  await until(() =>
+    screen.getByText("Not every route is listed: type /path, or list routes in .aiden/canvas.json"),
+  );
   cleanup();
   render(<Picker source={fakeSource().source} />);
   await until(() => optionTexts());
@@ -244,13 +285,22 @@ test("a list main cut short says so, and points to typing a path or canvas.json"
 });
 
 test("a load still reading when the dialog closes never replaces the list of the next opening", async () => {
-  const apps = [{ appRoot: "apps/a", label: "a" }, { appRoot: "apps/b", label: "b" }];
-  const answerFor = (appRoot: string): AppRoutesAnswer => ({ apps, appRoot, list: list([{ route: appRoot === "apps/a" ? "/from-a" : "/from-b", source: "discovered" }]) });
+  const apps = [
+    { appRoot: "apps/a", label: "a" },
+    { appRoot: "apps/b", label: "b" },
+  ];
+  const answerFor = (appRoot: string): AppRoutesAnswer => ({
+    apps,
+    appRoot,
+    list: list([{ route: appRoot === "apps/a" ? "/from-a" : "/from-b", source: "discovered" }]),
+  });
   let releaseB: () => void = () => undefined;
   const places: Array<[string, string]> = [];
   const source: AppRouteSource = {
     load: (appRoot) =>
-      appRoot === "apps/b" ? new Promise((resolve) => (releaseB = () => resolve(answerFor("apps/b")))) : Promise.resolve(answerFor("apps/a")),
+      appRoot === "apps/b"
+        ? new Promise((resolve) => (releaseB = () => resolve(answerFor("apps/b"))))
+        : Promise.resolve(answerFor("apps/a")),
     place: async (appRoot, route) => {
       places.push([appRoot, route]);
       return { placed: "f", pageId: "p" };
@@ -303,7 +353,9 @@ test("a catch-all in the middle of a pattern prefills only its own segments", as
     },
   });
   render(<Picker source={source} />);
-  const rest = (await until(() => screen.getByRole("textbox", { name: "rest" }))) as HTMLInputElement;
+  const rest = (await until(() =>
+    screen.getByRole("textbox", { name: "rest" }),
+  )) as HTMLInputElement;
   assert.equal(rest.value, "guide/intro");
   await key(rest, "Enter");
   await until(() => assert.deepEqual(places, [[".", "/docs/guide/intro/edit"]]));
@@ -345,12 +397,21 @@ test("arrow keys bring the active row into view, and a pointer passing over anot
 // ── The Add menu ──
 
 function snapshot(overrides: Partial<DesignAppsSnapshot> = {}): DesignAppsSnapshot {
-  return { workspaceId: "ws", target: "single", apps: [], candidates: [{ appRoot: ".", framework: "next", frameworkLabel: "Next.js" }], chosen: [], ...overrides };
+  return {
+    workspaceId: "ws",
+    target: "single",
+    apps: [],
+    candidates: [{ appRoot: ".", framework: "next", frameworkLabel: "Next.js" }],
+    chosen: [],
+    ...overrides,
+  };
 }
 
 function Toolbar({ designLive, source }: { designLive: boolean; source: AppRouteSource }) {
   return (
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive }}
+    >
       <DesignToolbar
         doc={emptyDesignCanvas()}
         chatId="chat-1"
@@ -389,11 +450,17 @@ async function addMenu(designLive: boolean, read: DesignAppsSnapshot) {
   return { menu, fake };
 }
 
-const pageFromApp = (menu: HTMLElement) => within(menu).queryByRole("menuitem", { name: /Page from app…/u });
+const pageFromApp = (menu: HTMLElement) =>
+  within(menu).queryByRole("menuitem", { name: /Page from app…/u });
 
 test("the Add menu offers Page from app… only with live frames, enabled when the workspace has an app", async () => {
   const off = await addMenu(false, snapshot());
-  assert.deepEqual(within(off.menu).getAllByRole("menuitem").map((item) => item.textContent), ["Group", "File…", "Image…"]);
+  assert.deepEqual(
+    within(off.menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent),
+    ["Group", "File…", "Image…"],
+  );
   cleanup();
   resetDesignAppChipForTests();
 
@@ -401,7 +468,21 @@ test("the Add menu offers Page from app… only with live frames, enabled when t
     ["single", snapshot(), true],
     [
       "attached only",
-      snapshot({ target: "none", candidates: [], apps: [{ workspaceId: "ws", appRoot: "web", source: "attached", frameworkLabel: "App", phase: "running", since: 0, revision: 1 }] }),
+      snapshot({
+        target: "none",
+        candidates: [],
+        apps: [
+          {
+            workspaceId: "ws",
+            appRoot: "web",
+            source: "attached",
+            frameworkLabel: "App",
+            phase: "running",
+            since: 0,
+            revision: 1,
+          },
+        ],
+      }),
       true,
     ],
     ["no app", snapshot({ target: "none", candidates: [] }), false],

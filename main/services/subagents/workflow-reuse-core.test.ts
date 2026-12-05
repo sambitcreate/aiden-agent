@@ -64,7 +64,10 @@ function createInMemoryStorage(initialJson?: string): SubagentRunStoreStorage {
 }
 
 function makeStep(overrides: Partial<WorkflowStepJournalEntryV2> = {}): WorkflowStepJournalEntryV2 {
-  const definitionDigest = computeWorkflowDefinitionDigest({ kind: "pipeline", payload: { lanes: [] } });
+  const definitionDigest = computeWorkflowDefinitionDigest({
+    kind: "pipeline",
+    payload: { lanes: [] },
+  });
   const fingerprint = computeWorkflowStepFingerprint({
     definitionDigest,
     laneId: "lane-api",
@@ -99,7 +102,10 @@ function makeStep(overrides: Partial<WorkflowStepJournalEntryV2> = {}): Workflow
 }
 
 function makeWorkflowRecord(overrides: Partial<WorkflowRunRecordV2> = {}): WorkflowRunRecordV2 {
-  const definitionDigest = computeWorkflowDefinitionDigest({ kind: "pipeline", payload: { lanes: [] } });
+  const definitionDigest = computeWorkflowDefinitionDigest({
+    kind: "pipeline",
+    payload: { lanes: [] },
+  });
   return {
     version: WORKFLOW_RECORD_VERSION_V2,
     workflowId: "wf_reuse_core_1",
@@ -142,10 +148,7 @@ test("workflow-reuse-core parses valid WorkflowRunRecordV2 and rejects reusableA
   );
 
   // Rejects unknown top-level key
-  assert.equal(
-    parseWorkflowRunRecordV2({ ...valid, extraKey: "smuggled" }),
-    undefined,
-  );
+  assert.equal(parseWorkflowRunRecordV2({ ...valid, extraKey: "smuggled" }), undefined);
 
   // Rejects resumeChainDepth > 16
   assert.equal(
@@ -208,11 +211,16 @@ test("replay summary and structured JSON sanitizers redact secrets, neutralize X
   assert.ok(truncated);
   assert.ok(Buffer.byteLength(truncated, "utf8") <= MAX_WORKFLOW_REPLAY_BYTES);
 
-  const smallJson = sanitizeWorkflowReplayStructuredJson({ status: "ok", key: "ghp_1234567890abcdefghijklmnopqrstuvwxyz" });
+  const smallJson = sanitizeWorkflowReplayStructuredJson({
+    status: "ok",
+    key: "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+  });
   assert.ok(smallJson);
   assert.ok(!smallJson.includes("ghp_1234567890"));
 
-  const hugeJson = sanitizeWorkflowReplayStructuredJson({ blob: "Z".repeat(MAX_WORKFLOW_REPLAY_BYTES + 100) });
+  const hugeJson = sanitizeWorkflowReplayStructuredJson({
+    blob: "Z".repeat(MAX_WORKFLOW_REPLAY_BYTES + 100),
+  });
   assert.equal(hugeJson, undefined);
 });
 
@@ -489,7 +497,11 @@ test("workflowHasUncompletedMutatingSteps detects unstarted downstream mutating 
       {
         laneId: "lane-a",
         stages: [
-          { key: "s0", role: "scout", task: "Inspect with sk-ant-api03-1234567890abcdefghijklmnop" },
+          {
+            key: "s0",
+            role: "scout",
+            task: "Inspect with sk-ant-api03-1234567890abcdefghijklmnop",
+          },
           {
             key: "s1",
             role: "implementer",
@@ -559,7 +571,10 @@ test("workflowHasUncompletedMutatingSteps detects unstarted downstream mutating 
     descriptor: {
       version: WORKFLOW_RECORD_VERSION_V2,
       kind: "pipeline",
-      definitionDigest: computeWorkflowDefinitionDigest({ kind: "pipeline", payload: readOnlyPayload }),
+      definitionDigest: computeWorkflowDefinitionDigest({
+        kind: "pipeline",
+        payload: readOnlyPayload,
+      }),
       isolation: "shared",
       sanitizedPayloadJson: sanitizeWorkflowDescriptorPayloadJson(readOnlyPayload),
       reusableAuthority: false,
@@ -578,7 +593,10 @@ test("workflowHasUncompletedMutatingSteps detects unstarted downstream mutating 
     descriptor: {
       version: WORKFLOW_RECORD_VERSION_V2,
       kind: "pipeline",
-      definitionDigest: computeWorkflowDefinitionDigest({ kind: "pipeline", payload: rootWebPayload }),
+      definitionDigest: computeWorkflowDefinitionDigest({
+        kind: "pipeline",
+        payload: rootWebPayload,
+      }),
       isolation: "shared",
       sanitizedPayloadJson: sanitizeWorkflowDescriptorPayloadJson(rootWebPayload),
       reusableAuthority: false,
@@ -592,7 +610,9 @@ test("workflowHasUncompletedMutatingSteps detects unstarted downstream mutating 
     lanes: [
       {
         laneId: "lane-mcp",
-        stages: [{ key: "s0", role: "scout", task: "Query issues", capabilities: { workspaceRead: true } }],
+        stages: [
+          { key: "s0", role: "scout", task: "Query issues", capabilities: { workspaceRead: true } },
+        ],
       },
     ],
   };
@@ -601,7 +621,10 @@ test("workflowHasUncompletedMutatingSteps detects unstarted downstream mutating 
     descriptor: {
       version: WORKFLOW_RECORD_VERSION_V2,
       kind: "pipeline",
-      definitionDigest: computeWorkflowDefinitionDigest({ kind: "pipeline", payload: rootMcpPayload }),
+      definitionDigest: computeWorkflowDefinitionDigest({
+        kind: "pipeline",
+        payload: rootMcpPayload,
+      }),
       isolation: "shared",
       sanitizedPayloadJson: sanitizeWorkflowDescriptorPayloadJson(rootMcpPayload),
       reusableAuthority: false,
@@ -727,8 +750,26 @@ test("SubagentRunStoreV2 preserves activeClaim against unrelated upserts (#268-5
     contextRevision: "fresh",
     authorityRevision: 1,
     expiresAt: now + 60_000,
-    capabilities: { workspaceRead: true, workspaceWrite: false, shell: false, web: false, delegation: false, mcp: [] },
-    budgets: { maxTurns: 4, maxToolCalls: 8, maxOutputChars: 10_000, maxTokens: 20_000, maxNetworkOperations: 2, deadlineMs: 30_000, maxLaunches: 1, maxDepth: 1, maxActive: 1, maxQueued: 1 },
+    capabilities: {
+      workspaceRead: true,
+      workspaceWrite: false,
+      shell: false,
+      web: false,
+      delegation: false,
+      mcp: [],
+    },
+    budgets: {
+      maxTurns: 4,
+      maxToolCalls: 8,
+      maxOutputChars: 10_000,
+      maxTokens: 20_000,
+      maxNetworkOperations: 2,
+      deadlineMs: 30_000,
+      maxLaunches: 1,
+      maxDepth: 1,
+      maxActive: 1,
+      maxQueued: 1,
+    },
   });
   await store.upsert(snap, {
     version: 2,

@@ -47,7 +47,11 @@ export interface PermissionDenyLayer {
     origin: string,
     details: Electron.PermissionCheckHandlerHandlerDetails,
   ): boolean;
-  denyRequest?(webContents: Electron.WebContents, permission: string, details: Electron.PermissionRequest): boolean;
+  denyRequest?(
+    webContents: Electron.WebContents,
+    permission: string,
+    details: Electron.PermissionRequest,
+  ): boolean;
   denyDisplay?(request: Electron.DisplayMediaRequestHandlerHandlerRequest): boolean;
   denyDevice?(details: Electron.DevicePermissionHandlerHandlerDetails): boolean;
 }
@@ -75,7 +79,10 @@ export interface DefaultSessionPermissions {
 export type PermissionTarget = {
   setPermissionCheckHandler(handler: CheckHandler | null): void;
   setPermissionRequestHandler(handler: RequestHandler | null): void;
-  setDisplayMediaRequestHandler(handler: DisplayHandler | null, options?: Electron.DisplayMediaRequestHandlerOpts): void;
+  setDisplayMediaRequestHandler(
+    handler: DisplayHandler | null,
+    options?: Electron.DisplayMediaRequestHandlerOpts,
+  ): void;
   setDevicePermissionHandler(handler: DeviceHandler | null): void;
   on(event: string, listener: (...args: any[]) => void): unknown;
   removeListener(event: string, listener: (...args: any[]) => void): unknown;
@@ -113,7 +120,9 @@ export function claimDefaultSessionPermissions(
   options: { guardSetters?: boolean } = {},
 ): DefaultSessionPermissions {
   if (claimed.has(target)) {
-    throw new Error("The default session's permissions are already owned by default-session-permissions.ts.");
+    throw new Error(
+      "The default session's permissions are already owned by default-session-permissions.ts.",
+    );
   }
   claimed.add(target);
   const set = {
@@ -128,7 +137,9 @@ export function claimDefaultSessionPermissions(
         configurable: true,
         writable: true,
         value: () => {
-          throw new Error("Use default-session-permissions.ts to change the default session's permission handlers.");
+          throw new Error(
+            "Use default-session-permissions.ts to change the default session's permission handlers.",
+          );
         },
       });
     }
@@ -146,7 +157,11 @@ export function claimDefaultSessionPermissions(
 
   const composedCheck: CheckHandler = (webContents, permission, origin, details) => {
     for (const layer of layers.values()) {
-      if (layer.denyCheck && denies(() => layer.denyCheck!(webContents, permission, origin, details))) return false;
+      if (
+        layer.denyCheck &&
+        denies(() => layer.denyCheck!(webContents, permission, origin, details))
+      )
+        return false;
     }
     return owner.check ? owner.check(webContents, permission, origin, details) : true;
   };
@@ -221,11 +236,15 @@ export function claimDefaultSessionPermissions(
   };
 
   type Listener = (...args: any[]) => void;
-  function eventSubscribers<H>(events: ReadonlyArray<readonly [string, unknown]>, listenerFor: (list: Array<{ name: string; handler: H }>, extra: unknown) => Listener) {
+  function eventSubscribers<H>(
+    events: ReadonlyArray<readonly [string, unknown]>,
+    listenerFor: (list: Array<{ name: string; handler: H }>, extra: unknown) => Listener,
+  ) {
     const list: Array<{ name: string; handler: H }> = [];
     const listeners = events.map(([event, extra]) => [event, listenerFor(list, extra)] as const);
     return (name: string, handler: H) => {
-      if (list.some((entry) => entry.name === name)) throw new Error(`A default-session subscriber named "${name}" already exists.`);
+      if (list.some((entry) => entry.name === name))
+        throw new Error(`A default-session subscriber named "${name}" already exists.`);
       const entry = { name, handler };
       list.push(entry);
       if (list.length === 1) for (const [event, listener] of listeners) target.on(event, listener);
@@ -234,27 +253,35 @@ export function claimDefaultSessionPermissions(
         if (removed) return;
         removed = true;
         list.splice(list.indexOf(entry), 1);
-        if (list.length === 0) for (const [event, listener] of listeners) target.removeListener(event, listener);
+        if (list.length === 0)
+          for (const [event, listener] of listeners) target.removeListener(event, listener);
       };
     };
   }
 
-  const onWillDownload = eventSubscribers<WillDownloadHandler>([["will-download", null]], (list) =>
-    ((event: Electron.Event, item: Electron.DownloadItem, webContents: Electron.WebContents, frame?: Electron.WebFrameMain | null) => {
-      for (const { handler } of list.slice()) {
-        let verdict: "cancel" | undefined;
-        try {
-          verdict = handler(item, webContents, frame ?? null);
-        } catch {
-          verdict = "cancel";
+  const onWillDownload = eventSubscribers<WillDownloadHandler>(
+    [["will-download", null]],
+    (list) =>
+      ((
+        event: Electron.Event,
+        item: Electron.DownloadItem,
+        webContents: Electron.WebContents,
+        frame?: Electron.WebFrameMain | null,
+      ) => {
+        for (const { handler } of list.slice()) {
+          let verdict: "cancel" | undefined;
+          try {
+            verdict = handler(item, webContents, frame ?? null);
+          } catch {
+            verdict = "cancel";
+          }
+          if (verdict === "cancel") {
+            event.preventDefault();
+            item.cancel();
+            return;
+          }
         }
-        if (verdict === "cancel") {
-          event.preventDefault();
-          item.cancel();
-          return;
-        }
-      }
-    }) as Listener,
+      }) as Listener,
   );
   const chooseFor = (
     list: ReadonlyArray<{ handler: SelectDeviceHandler }>,
@@ -279,18 +306,35 @@ export function claimDefaultSessionPermissions(
   };
   // Electron 43: HID and USB are (event, details, callback); serial is
   // (event, portList, webContents, callback), with no frame.
-  const onSelectDevice = eventSubscribers<SelectDeviceHandler>(CHOOSER_EVENTS, (list, kind) =>
-    (kind === "serial"
-      ? (event: Electron.Event, _ports: unknown, webContents: Electron.WebContents, callback: (id: string) => void) =>
-          chooseFor(list, "serial", event, { frame: null, webContents }, callback)
-      : (event: Electron.Event, details: { frame?: Electron.WebFrameMain | null }, callback: (id: string) => void) =>
-          chooseFor(list, kind as DeviceChooserKind, event, { frame: details?.frame ?? null }, callback)) as Listener,
+  const onSelectDevice = eventSubscribers<SelectDeviceHandler>(
+    CHOOSER_EVENTS,
+    (list, kind) =>
+      (kind === "serial"
+        ? (
+            event: Electron.Event,
+            _ports: unknown,
+            webContents: Electron.WebContents,
+            callback: (id: string) => void,
+          ) => chooseFor(list, "serial", event, { frame: null, webContents }, callback)
+        : (
+            event: Electron.Event,
+            details: { frame?: Electron.WebFrameMain | null },
+            callback: (id: string) => void,
+          ) =>
+            chooseFor(
+              list,
+              kind as DeviceChooserKind,
+              event,
+              { frame: details?.frame ?? null },
+              callback,
+            )) as Listener,
   );
 
   const dispatcher: DefaultSessionPermissions = {
     ownerSlot,
     addDenyLayer(name, layer) {
-      if (layers.has(name)) throw new Error(`A default-session deny layer named "${name}" already exists.`);
+      if (layers.has(name))
+        throw new Error(`A default-session deny layer named "${name}" already exists.`);
       layers.set(name, layer);
       apply();
       let removed = false;

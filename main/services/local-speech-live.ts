@@ -11,7 +11,8 @@ import { isModelInstalled, specFor } from "./local-speech-models.js";
 import { openLocalSpeechStream, transcribeLocalPcm16 } from "./local-speech.js";
 
 export const localLivePreviews = new LivePreviewManager({
-  supportsLivePreview: (modelId) => specFor(modelId)?.livePreview === true && isModelInstalled(modelId),
+  supportsLivePreview: (modelId) =>
+    specFor(modelId)?.livePreview === true && isModelInstalled(modelId),
   decode: (pcm, modelId) => transcribeLocalPcm16(pcm, modelId),
   supportsStreaming: (modelId) => specFor(modelId)?.streaming === true && isModelInstalled(modelId),
   openStream: openLocalSpeechStream,

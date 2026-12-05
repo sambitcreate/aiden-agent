@@ -54,7 +54,15 @@
 //   guest's screen (it reads the run's `--vnc-password` from the fake state).
 //   Unset, the listener only greets and hangs up.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { connect, createServer } from "node:net";
 import path from "node:path";
 import process from "node:process";
@@ -101,7 +109,8 @@ const fail = (message, code = 1) => {
   process.exit(code);
 };
 
-const DEFAULT_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKfakeHostKeyForAidenBotComputerTests0123456789";
+const DEFAULT_HOST_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKfakeHostKeyForAidenBotComputerTests0123456789";
 
 const VALUE_OPTIONS = new Set([
   "--storage",
@@ -198,7 +207,10 @@ function swiftJson(value) {
 function details(storage, name, vm) {
   const running = isRunning(vm);
   const template = JSON.parse(
-    readFileSync(path.join(fixtures, running ? "lume-get-running.json" : "lume-get-stopped.json"), "utf8"),
+    readFileSync(
+      path.join(fixtures, running ? "lume-get-running.json" : "lume-get-stopped.json"),
+      "utf8",
+    ),
   )[0];
   const stale = staleNames().has(name);
   const host = process.env.AIDEN_FAKE_LUME_VNC_HOST ?? "127.0.0.1";
@@ -211,7 +223,10 @@ function details(storage, name, vm) {
     ...(vm.display !== undefined ? { display: vm.display } : {}),
     status: stale ? "provisioning (stale)" : running ? "running" : "stopped",
     provisioningOperation: stale ? "unattended_setup" : null,
-    vncUrl: running && !stale && !vm.vncDisabled && vm.port ? `vnc://:${vm.vncPassword}@${host}:${vm.port}` : null,
+    vncUrl:
+      running && !stale && !vm.vncDisabled && vm.port
+        ? `vnc://:${vm.vncPassword}@${host}:${vm.port}`
+        : null,
     ipAddress: running && !stale ? vm.ip : null,
     sshAvailable: running && !stale ? true : null,
     locationName: storage,
@@ -243,7 +258,9 @@ async function vncChild(storage, name, port) {
       socket.pipe(guest);
       guest.pipe(socket);
     });
-    await new Promise((resolve) => server.listen(port, process.env.AIDEN_FAKE_LUME_VNC_BIND ?? "127.0.0.1", resolve));
+    await new Promise((resolve) =>
+      server.listen(port, process.env.AIDEN_FAKE_LUME_VNC_BIND ?? "127.0.0.1", resolve),
+    );
     boundPort = server.address().port;
   }
   const state = readState(storage);
@@ -253,7 +270,12 @@ async function vncChild(storage, name, port) {
   vm.pid = process.pid;
   vm.status = "running";
   writeState(storage, state);
-  log({ kind: "vnc", name, pid: process.pid, ...(boundPort !== undefined ? { port: boundPort } : { vncDisabled: true }) });
+  log({
+    kind: "vnc",
+    name,
+    pid: process.pid,
+    ...(boundPort !== undefined ? { port: boundPort } : { vncDisabled: true }),
+  });
   const deadline = Date.now() + 10 * 60_000;
   // Exit once stopped or replaced, or after ten minutes, so no test leaves it
   // behind. Like a real detached VM, it keeps running if its storage is
@@ -300,8 +322,10 @@ async function main() {
   }
   let storage;
   if (op === "clone") {
-    if (!options["--source-storage"] || !options["--dest-storage"]) fail("clone needs --source-storage and --dest-storage", 72);
-    if (options["--source-storage"] !== options["--dest-storage"]) fail("fake lume keeps one storage directory", 72);
+    if (!options["--source-storage"] || !options["--dest-storage"])
+      fail("clone needs --source-storage and --dest-storage", 72);
+    if (options["--source-storage"] !== options["--dest-storage"])
+      fail("fake lume keeps one storage directory", 72);
     storage = options["--source-storage"];
   } else {
     if (!options["--storage"]) fail(`${op} needs --storage`, 72);
@@ -320,13 +344,16 @@ async function main() {
     case "create": {
       const [, name] = positionals;
       const osKind = (options["--os"] ?? "macOS").toLowerCase();
-      if (osKind !== "macos" && osKind !== "linux") fail(`Unsupported operating system: ${options["--os"]}`, 74);
+      if (osKind !== "macos" && osKind !== "linux")
+        fail(`Unsupported operating system: ${options["--os"]}`, 74);
       if (osKind === "linux") {
-        if (options["--unattended"] !== undefined) fail("--unattended is only supported for macOS VMs", 74);
+        if (options["--unattended"] !== undefined)
+          fail("--unattended is only supported for macOS VMs", 74);
         if (options["--ipsw"] !== undefined) fail("IPSW path not supported for Linux VM", 74);
         if (options["--disk-size"]) {
           const gb = Number(/^(\d+)(?:GB)?$/iu.exec(options["--disk-size"])?.[1] ?? "0");
-          if (gb < 10) fail(`Disk size ${gb}GB is too small. Minimum recommended size for linux is 10GB.`, 74);
+          if (gb < 10)
+            fail(`Disk size ${gb}GB is too small. Minimum recommended size for linux is 10GB.`, 74);
         }
       } else {
         if (options["--unattended"] !== "tahoe") fail("unexpected create options", 74);
@@ -340,7 +367,11 @@ async function main() {
         process.exit(1);
       }
       const createLimit = Number(process.env.AIDEN_FAKE_LUME_LIMIT ?? "0");
-      if (osKind === "macos" && createLimit > 0 && Object.values(state.vms).filter(isRunning).length >= createLimit) {
+      if (
+        osKind === "macos" &&
+        createLimit > 0 &&
+        Object.values(state.vms).filter(isRunning).length >= createLimit
+      ) {
         process.stderr.write(readFileSync(path.join(fixtures, "lume-error-vm-limit.txt"), "utf8"));
         process.exit(1);
       }
@@ -376,7 +407,8 @@ async function main() {
       if (cloneDelay > 0) {
         await sleep(cloneDelay);
         const copied = readState(storage);
-        if (copied.vms[source] && isRunning(copied.vms[source])) fail(`fake lume: ${source} started while its disk was being copied`);
+        if (copied.vms[source] && isRunning(copied.vms[source]))
+          fail(`fake lume: ${source} started while its disk was being copied`);
         Object.assign(state, copied);
       }
       const count = Object.keys(state.vms).length;
@@ -399,7 +431,8 @@ async function main() {
       const [, name] = positionals;
       const vm = state.vms[name];
       if (!vm) fail(`Virtual machine not found: ${name}`);
-      if (!flags.has("--detach") || options["--display"] !== "none") fail("Aiden always runs detached with no display", 75);
+      if (!flags.has("--detach") || options["--display"] !== "none")
+        fail("Aiden always runs detached with no display", 75);
       if (!flags.has("--no-audio-device") || !flags.has("--no-clipboard-device")) {
         fail("Aiden always disables host audio and clipboard devices", 75);
       }
@@ -420,7 +453,11 @@ async function main() {
         }
       }
       const shared = options["--shared-dir"] ?? "";
-      if (!shared.endsWith(":rw") || !path.isAbsolute(shared.slice(0, -3)) || !existsSync(shared.slice(0, -3))) {
+      if (
+        !shared.endsWith(":rw") ||
+        !path.isAbsolute(shared.slice(0, -3)) ||
+        !existsSync(shared.slice(0, -3))
+      ) {
         fail("shared directory must be an existing absolute path tagged :rw", 76);
       }
       const vncPolicy = options["--vnc"] ?? "enabled";
@@ -429,7 +466,8 @@ async function main() {
       }
       const vncDisabled = vncPolicy === "disabled";
       if (vncDisabled) {
-        if (options["--vnc-password"]) fail("Aiden does not pass --vnc-password when --vnc disabled", 77);
+        if (options["--vnc-password"])
+          fail("Aiden does not pass --vnc-password when --vnc disabled", 77);
       } else if (!options["--vnc-password"]) {
         fail("Aiden always sets a VNC password", 77);
       }
@@ -440,7 +478,10 @@ async function main() {
       if (listed("AIDEN_FAKE_LUME_LOW_DISK", name)) {
         if (logFile) {
           mkdirSync(path.dirname(logFile), { recursive: true });
-          appendFileSync(logFile, readFileSync(path.join(fixtures, "lume-error-low-disk.txt"), "utf8"));
+          appendFileSync(
+            logFile,
+            readFileSync(path.join(fixtures, "lume-error-low-disk.txt"), "utf8"),
+          );
         }
         if (returnDelay > 0) await sleep(returnDelay);
         process.stdout.write(`Started '${name}' in the background (PID 1).\nLog: ${logFile}\n`);
@@ -452,7 +493,10 @@ async function main() {
         // The real detached child fails after `run` returned; its error lands in the log.
         if (logFile) {
           mkdirSync(path.dirname(logFile), { recursive: true });
-          appendFileSync(logFile, readFileSync(path.join(fixtures, "lume-error-vm-limit.txt"), "utf8"));
+          appendFileSync(
+            logFile,
+            readFileSync(path.join(fixtures, "lume-error-vm-limit.txt"), "utf8"),
+          );
         }
         if (returnDelay > 0) await sleep(returnDelay);
         process.stdout.write(`Started '${name}' in the background (PID 1).\nLog: ${logFile}\n`);
@@ -464,11 +508,15 @@ async function main() {
       vm.status = "starting";
       vm.pid = undefined;
       writeState(storage, state);
-      const child = spawn(process.execPath, [self, "__vnc", storage, name, vncDisabled ? "-1" : "0"], {
-        detached: true,
-        stdio: "ignore",
-        env: process.env,
-      });
+      const child = spawn(
+        process.execPath,
+        [self, "__vnc", storage, name, vncDisabled ? "-1" : "0"],
+        {
+          detached: true,
+          stdio: "ignore",
+          env: process.env,
+        },
+      );
       child.unref();
       log({ kind: "spawned", name, pid: child.pid });
       // Without a boot delay the VM is up within moments, and `run` waits for it so a `get` right after sees it.
@@ -482,7 +530,9 @@ async function main() {
       if (listed("AIDEN_FAKE_LUME_RUN_FAILS_LATE", name)) {
         fail(`fake lume: '${name}' was launched, then run failed`);
       }
-      process.stdout.write(`Started '${name}' in the background (PID ${child.pid}).\nLog: ${logFile}\n`);
+      process.stdout.write(
+        `Started '${name}' in the background (PID ${child.pid}).\nLog: ${logFile}\n`,
+      );
       return;
     }
     case "get": {
@@ -506,10 +556,12 @@ async function main() {
       const vm = state.vms[name];
       if (!vm) fail(`Virtual machine not found: ${name}`);
       if (!isRunning(vm)) {
-        if (vm.status === "starting" && listed("AIDEN_FAKE_LUME_STOP_FAILS_BOOTING", name)) fail(`Failed to stop virtual machine: ${name}`);
+        if (vm.status === "starting" && listed("AIDEN_FAKE_LUME_STOP_FAILS_BOOTING", name))
+          fail(`Failed to stop virtual machine: ${name}`);
         fail(`Virtual machine not running: ${name}`);
       }
-      if (listed("AIDEN_FAKE_LUME_STOP_FAILS", name)) fail(`Failed to stop virtual machine: ${name}`);
+      if (listed("AIDEN_FAKE_LUME_STOP_FAILS", name))
+        fail(`Failed to stop virtual machine: ${name}`);
       const stopDelay = Number(process.env.AIDEN_FAKE_LUME_STOP_DELAY_MS ?? "0");
       if (stopDelay > 0) await sleep(stopDelay);
       // Re-read: other Lume calls may have changed the state while this one waited.

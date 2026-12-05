@@ -5,16 +5,30 @@
 // session, so Undo goes through the real history.
 
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
-import { emitBotTestNotification, installBotTestIpc, type BotTestIpcCall } from "../main/bots/test-dom";
+import {
+  emitBotTestNotification,
+  installBotTestIpc,
+  type BotTestIpcCall,
+} from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import * as React from "react";
 import { toast, Toaster } from "../components/ui";
 import type { DesignAdoptPlan, DesignAdoptResult } from "../lib/ipc";
-import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import {
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignFrame,
+} from "../shared/design-canvas/schema";
 import { clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
-import { ADOPT_STILL_FINISHING, adoptMessage, useAppAdopt, type AdoptState, type AppAdopt } from "./app-adopt";
+import {
+  ADOPT_STILL_FINISHING,
+  adoptMessage,
+  useAppAdopt,
+  type AdoptState,
+  type AppAdopt,
+} from "./app-adopt";
 import { pageActionWrote, resetFrameFeedbackForTests } from "./app-frame-feedback";
 import { TRASH_UNDO_WAIT_MS, UNSAVED } from "./app-page-actions";
 import { useDesignCanvas } from "./use-design-canvas";
@@ -39,7 +53,18 @@ function app(id: string, route: string, extra: Partial<DesignFrame> = {}): Desig
   };
 }
 function note(id: string, x = 0): DesignFrame {
-  return { id, kind: "note", title: id, x, y: 0, w: 200, h: 120, text: id, pageId: "page-1", createdBy: "person" };
+  return {
+    id,
+    kind: "note",
+    title: id,
+    x,
+    y: 0,
+    w: 200,
+    h: 120,
+    text: id,
+    pageId: "page-1",
+    createdBy: "person",
+  };
 }
 function canvas(revision: number, ...frames: DesignFrame[]): DesignCanvas {
   return { ...emptyDesignCanvas(), revision, frames };
@@ -73,14 +98,18 @@ const PLANS_PLAN: DesignAdoptPlan = {
   views: 0,
 };
 const adopted = (revision: number): DesignAdoptResult => ({
-  adopted: { original: "src/routes/pricing.tsx", trashed: ["src/routes/pricing-v2.tsx", "src/routes/pricing-v3.tsx"] },
+  adopted: {
+    original: "src/routes/pricing.tsx",
+    trashed: ["src/routes/pricing-v2.tsx", "src/routes/pricing-v3.tsx"],
+  },
   originalFrameId: "o",
   removed: ["v2", "v3"],
   revision,
   n: 2,
 });
 const ADOPTED_TEXT = /^Adopted v2 into src\/routes\/pricing\.tsx\. Moved 2 files to the Trash\.$/u;
-const HINT_TEXT = /^Adopted v2 into src\/routes\/pricing\.tsx\. Moved 2 files to the Trash\. Press (⌘Z|Ctrl\+Z) to undo\.$/u;
+const HINT_TEXT =
+  /^Adopted v2 into src\/routes\/pricing\.tsx\. Moved 2 files to the Trash\. Press (⌘Z|Ctrl\+Z) to undo\.$/u;
 // Round 1 (n1): the same count of files once the scope has ended, with no Undo and no ⌘Z hint.
 const DEAD_TEXT = "Adopted v2 into src/routes/pricing.tsx. Moved 2 files to the Trash.";
 
@@ -103,7 +132,13 @@ let said: string[];
 let flushes: number;
 let flushAnswer: () => Promise<boolean>;
 
-function Probe({ chatId = "chat-1", workspaceId = "workspace-1" }: { chatId?: string; workspaceId?: string }) {
+function Probe({
+  chatId = "chat-1",
+  workspaceId = "workspace-1",
+}: {
+  chatId?: string;
+  workspaceId?: string;
+}) {
   session = useDesignCanvas(workspaceId, chatId);
   const doc = session.doc ?? canvas(0);
   const latestDoc = React.useRef(doc);
@@ -141,8 +176,18 @@ async function mount(props: { chatId?: string; workspaceId?: string } = {}) {
 
 /** Main's Adopt step lands: the direction frames leave, as the person's step `app-adopt:<revision>`. */
 async function landStep(revision: number, chatId = "chat-1") {
-  stored = canvas(revision, ...stored.frames.filter((frame) => frame.id !== "v2" && frame.id !== "v3"));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId, revision, step: `app-adopt:${revision}` }));
+  stored = canvas(
+    revision,
+    ...stored.frames.filter((frame) => frame.id !== "v2" && frame.id !== "v3"),
+  );
+  await act(async () =>
+    emitBotTestNotification("designCanvas:updated", {
+      workspaceId: "workspace-1",
+      chatId,
+      revision,
+      step: `app-adopt:${revision}`,
+    }),
+  );
   await settle();
 }
 
@@ -191,10 +236,18 @@ test("openAdopt flushes, shows checking, then ready with main's plan", async () 
   assert.deepEqual(hook.adoptState, { frameId: "v2", opener: "header", status: "checking" });
   await settle();
   assert.equal(flushes, 1, "the pending save is flushed first");
-  assert.deepEqual(planCalls().map((call) => call.args), [["chat-1", { frameId: "v2" }]]);
+  assert.deepEqual(
+    planCalls().map((call) => call.args),
+    [["chat-1", { frameId: "v2" }]],
+  );
   await act(async () => plan.resolve({ plan: PLAN }));
   await settle();
-  assert.deepEqual(hook.adoptState, { frameId: "v2", opener: "header", status: "ready", plan: PLAN });
+  assert.deepEqual(hook.adoptState, {
+    frameId: "v2",
+    opener: "header",
+    status: "ready",
+    plan: PLAN,
+  });
 });
 
 test("a refused plan shows its refusal, with the route or file main names", async () => {
@@ -202,12 +255,27 @@ test("a refused plan shows its refusal, with the route or file main names", asyn
   planReplies.push(() => ({ error: "relative-imports" }));
   act(() => hook.openAdopt("v2", "menu"));
   await settle();
-  assert.deepEqual(hook.adoptState, { frameId: "v2", opener: "menu", status: "refused", error: "relative-imports" });
+  assert.deepEqual(hook.adoptState, {
+    frameId: "v2",
+    opener: "menu",
+    status: "refused",
+    error: "relative-imports",
+  });
   act(() => hook.closeAdopt());
-  planReplies.push(() => ({ error: "not-regular", file: "src/routes/pricing-v2.tsx", extra: "ignored" }));
+  planReplies.push(() => ({
+    error: "not-regular",
+    file: "src/routes/pricing-v2.tsx",
+    extra: "ignored",
+  }));
   act(() => hook.openAdopt("v2", "menu"));
   await settle();
-  assert.deepEqual(hook.adoptState, { frameId: "v2", opener: "menu", status: "refused", error: "not-regular", at: { file: "src/routes/pricing-v2.tsx" } });
+  assert.deepEqual(hook.adoptState, {
+    frameId: "v2",
+    opener: "menu",
+    status: "refused",
+    error: "not-regular",
+    at: { file: "src/routes/pricing-v2.tsx" },
+  });
 });
 
 test("a plan that lands after a chat switch, a workspace change or a same-mount round trip is dropped", async () => {
@@ -249,8 +317,18 @@ test("a plan for a frame that was retargeted meanwhile is dropped", async () => 
   act(() => hook.openAdopt("v2", "menu"));
   await settle();
   // Another writer points the frame at another route while main plans.
-  stored = canvas(5, ...stored.frames.map((frame) => (frame.id === "v2" ? { ...frame, route: "/about" } : frame)));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-b", revision: 5, aidenTurn: "reply-b" }));
+  stored = canvas(
+    5,
+    ...stored.frames.map((frame) => (frame.id === "v2" ? { ...frame, route: "/about" } : frame)),
+  );
+  await act(async () =>
+    emitBotTestNotification("designCanvas:updated", {
+      workspaceId: "workspace-1",
+      chatId: "chat-b",
+      revision: 5,
+      aidenTurn: "reply-b",
+    }),
+  );
   await settle();
   await act(async () => plan.resolve({ plan: PLAN }));
   await settle();
@@ -270,14 +348,21 @@ test("a plan that lands after Esc, or after Adopt was opened on another directio
 
   const pricing = deferred<unknown>();
   const plans = deferred<unknown>();
-  planReplies.push(() => pricing.promise, () => plans.promise);
+  planReplies.push(
+    () => pricing.promise,
+    () => plans.promise,
+  );
   act(() => hook.openAdopt("v2", "menu"));
   await settle();
   act(() => hook.openAdopt("q2", "header"));
   await settle();
   await act(async () => pricing.resolve({ plan: PLAN }));
   await settle();
-  assert.deepEqual(hook.adoptState, { frameId: "q2", opener: "header", status: "checking" }, "the other dialog is left alone");
+  assert.deepEqual(
+    hook.adoptState,
+    { frameId: "q2", opener: "header", status: "checking" },
+    "the other dialog is left alone",
+  );
   await act(async () => plans.resolve({ plan: PLANS_PLAN }));
   await settle();
   const state = hook.adoptState as AdoptState;
@@ -309,14 +394,28 @@ test("confirmAdopt sends main's plan files as expect, dims the direction frames,
   adoptReplies.push(() => reply.promise);
   act(() => hook.confirmAdopt());
   assert.equal(hook.adoptState?.status, "adopting");
-  assert.deepEqual([...hook.dimming].sort(), ["v2", "v3"], "every direction frame of the set dims at once");
+  assert.deepEqual(
+    [...hook.dimming].sort(),
+    ["v2", "v3"],
+    "every direction frame of the set dims at once",
+  );
   await settle();
-  assert.deepEqual(adoptCalls().map((call) => call.args), [
+  assert.deepEqual(
+    adoptCalls().map((call) => call.args),
     [
-      "chat-1",
-      { frameId: "v2", workspaceId: "workspace-1", expect: { original: "src/routes/pricing.tsx", trashed: ["src/routes/pricing-v2.tsx", "src/routes/pricing-v3.tsx"] } },
+      [
+        "chat-1",
+        {
+          frameId: "v2",
+          workspaceId: "workspace-1",
+          expect: {
+            original: "src/routes/pricing.tsx",
+            trashed: ["src/routes/pricing-v2.tsx", "src/routes/pricing-v3.tsx"],
+          },
+        },
+      ],
     ],
-  ]);
+  );
   assert.equal(flushes, 2, "the confirm flushes again");
   await act(async () => reply.resolve({ error: "io" }));
   await settle();
@@ -335,7 +434,11 @@ test("round 1 (M1), round 2 (mi1): from the click, the app's saves are Adopt's o
   await act(async () => reply.resolve(adopted(5)));
   await settle();
   assert.equal(at(), true, "still Adopt's after the reply, for the saves it caused");
-  assert.equal(pageActionWrote("workspace-1", ".", performance.now() + 60_000), false, "the reply set the end: its own time plus 4b's window");
+  assert.equal(
+    pageActionWrote("workspace-1", ".", performance.now() + 60_000),
+    false,
+    "the reply set the end: its own time plus 4b's window",
+  );
 
   // Round 2 (mi1): main wrote, failed and rolled back; the rollback's saves land after the reply and mustn't toast over the error.
   resetFrameFeedbackForTests();
@@ -344,7 +447,11 @@ test("round 1 (M1), round 2 (mi1): from the click, the app's saves are Adopt's o
   act(() => hook.confirmAdopt());
   await settle();
   assert.equal(at(), true, "an error reply keeps the window for the rollback's saves");
-  assert.equal(pageActionWrote("workspace-1", ".", performance.now() + 60_000), false, "and ends it a save window after the reply");
+  assert.equal(
+    pageActionWrote("workspace-1", ".", performance.now() + 60_000),
+    false,
+    "and ends it a save window after the reply",
+  );
 
   // A flush that fails sends nothing, so the app's next saves are the person's own again.
   resetFrameFeedbackForTests();
@@ -364,12 +471,21 @@ test("confirm moves to adopting; a changed reply returns to ready with the new p
   act(() => hook.confirmAdopt());
   assert.equal(hook.adoptState?.status, "adopting");
   await settle();
-  assert.deepEqual(hook.adoptState, { frameId: "v2", opener: "menu", status: "ready", plan: fresh, changed: true });
+  assert.deepEqual(hook.adoptState, {
+    frameId: "v2",
+    opener: "menu",
+    status: "ready",
+    plan: fresh,
+    changed: true,
+  });
   assert.equal(screen.queryByText(adoptMessage("changed")) === null, true, "no toast");
   // The second confirm sends the new plan.
   act(() => hook.confirmAdopt());
   await settle();
-  assert.deepEqual((adoptCalls()[1]!.args[1] as { expect: unknown }).expect, { original: "src/routes/pricing.tsx", trashed: ["src/routes/pricing-v2.tsx"] });
+  assert.deepEqual((adoptCalls()[1]!.args[1] as { expect: unknown }).expect, {
+    original: "src/routes/pricing.tsx",
+    trashed: ["src/routes/pricing-v2.tsx"],
+  });
   assert.equal(hook.adoptState, null, "success closes the dialog");
 });
 
@@ -459,7 +575,10 @@ test("onConfirmed runs only on a dialog-current success, not on changed, an erro
 test("unrestored names each file in the error toast", async () => {
   await mount();
   await openReady();
-  adoptReplies.push(() => ({ error: "io", unrestored: ["src/routes/pricing-v3.tsx", "src/routes/pricing.tsx"] }));
+  adoptReplies.push(() => ({
+    error: "io",
+    unrestored: ["src/routes/pricing-v3.tsx", "src/routes/pricing.tsx"],
+  }));
   act(() => hook.confirmAdopt());
   await settle();
   assert.ok(
@@ -474,13 +593,21 @@ test("the Undo button appears only once stepEntry('app-adopt:<rev>') exists, and
   await openReady();
   act(() => hook.confirmAdopt());
   await settle();
-  assert.equal(screen.queryByText(ADOPTED_TEXT) === null, true, "no toast before the canvas holds the step");
+  assert.equal(
+    screen.queryByText(ADOPTED_TEXT) === null,
+    true,
+    "no toast before the canvas holds the step",
+  );
   await landStep(5);
   assert.ok(await screen.findByText(ADOPTED_TEXT));
   const undo = await screen.findByRole("button", { name: "Undo" });
   act(() => undo.click());
   await settle();
-  assert.deepEqual(ids(session.doc).sort(), ids(canvas(4, note("n"), ...SET)).sort(), "the Adopt step is undone");
+  assert.deepEqual(
+    ids(session.doc).sort(),
+    ids(canvas(4, note("n"), ...SET)).sort(),
+    "the Adopt step is undone",
+  );
 });
 
 test("a success whose step already removed the frame from latestDoc still gets Undo, selection and focus", async () => {
@@ -510,7 +637,12 @@ test("a dialog-current success toast has Undo only once its step's entry is the 
   await settle();
   await landStep(5);
   // The person moves a note before the reply: the history's top is that edit now.
-  await act(async () => session.change((doc) => ({ ...doc, frames: doc.frames.map((frame) => (frame.id === "n" ? { ...frame, x: 50 } : frame)) })));
+  await act(async () =>
+    session.change((doc) => ({
+      ...doc,
+      frames: doc.frames.map((frame) => (frame.id === "n" ? { ...frame, x: 50 } : frame)),
+    })),
+  );
   await act(async () => reply.resolve(adopted(5)));
   await settle();
   assert.ok(await screen.findByText(HINT_TEXT));
@@ -541,13 +673,26 @@ test("a local edit after Adopt's step makes the toast's Undo answer 'Undo isn't 
   await landStep(5);
   const undo = await screen.findByRole("button", { name: "Undo" });
   // A recorded edit, still in its save debounce: the revision hasn't moved.
-  await act(async () => session.change((doc) => ({ ...doc, frames: doc.frames.map((frame) => (frame.id === "n" ? { ...frame, x: 50 } : frame)) })));
+  await act(async () =>
+    session.change((doc) => ({
+      ...doc,
+      frames: doc.frames.map((frame) => (frame.id === "n" ? { ...frame, x: 50 } : frame)),
+    })),
+  );
   assert.equal(session.doc?.revision, 5);
   act(() => undo.click());
   await settle();
-  assert.ok(await screen.findByText(/^Undo isn't available here\. Press (⌘Z|Ctrl\+Z) to undo the Adopt step\.$/u));
+  assert.ok(
+    await screen.findByText(
+      /^Undo isn't available here\. Press (⌘Z|Ctrl\+Z) to undo the Adopt step\.$/u,
+    ),
+  );
   assert.deepEqual(ids(session.doc), ["n", "o", "q", "q2"], "nothing was undone");
-  assert.equal(session.doc?.frames.find((frame) => frame.id === "n")?.x, 50, "the person's edit stays");
+  assert.equal(
+    session.doc?.frames.find((frame) => frame.id === "n")?.x,
+    50,
+    "the person's edit stays",
+  );
 });
 
 test("pressing an Adopt toast's Undo after a chat switch, or after a refetch carried the history over, undoes nothing in either canvas", async () => {
@@ -575,7 +720,14 @@ test("pressing an Adopt toast's Undo after a chat switch, or after a refetch car
   await landStep(7);
   const second = await screen.findByRole("button", { name: "Undo" });
   stored = canvas(8, ...stored.frames, note("b", 900));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-b", revision: 8, aidenTurn: "reply-b" }));
+  await act(async () =>
+    emitBotTestNotification("designCanvas:updated", {
+      workspaceId: "workspace-1",
+      chatId: "chat-b",
+      revision: 8,
+      aidenTurn: "reply-b",
+    }),
+  );
   await settle();
   act(() => second.click());
   await settle();
@@ -751,7 +903,11 @@ test("busy and dimming from before a switch don't block or dim anything after it
   assert.equal(adoptCalls().length, 2, "the new scope's Adopt isn't blocked by the old one");
   await act(async () => reply.resolve(adopted(5)));
   await settle();
-  assert.deepEqual([...hook.dimming].sort(), ["v2", "v3"], "the old reply doesn't undim the new Adopt's frames");
+  assert.deepEqual(
+    [...hook.dimming].sort(),
+    ["v2", "v3"],
+    "the old reply doesn't undim the new Adopt's frames",
+  );
   await act(async () => second.resolve({ error: "io" }));
   await settle();
   assert.equal(hook.dimming.size, 0);
@@ -761,13 +917,22 @@ test("a dialog whose frame another writer removed closes; ⌘Z bringing the fram
   await mount();
   await openReady();
   stored = canvas(5, ...stored.frames.filter((frame) => frame.id !== "v2"));
-  await act(async () => emitBotTestNotification("designCanvas:updated", { workspaceId: "workspace-1", chatId: "chat-b", revision: 5, aidenTurn: "reply-b" }));
+  await act(async () =>
+    emitBotTestNotification("designCanvas:updated", {
+      workspaceId: "workspace-1",
+      chatId: "chat-b",
+      revision: 5,
+      aidenTurn: "reply-b",
+    }),
+  );
   await settle();
   assert.equal(hook.adoptState, null);
 
   // The person's own removal, then ⌘Z: the frame is back, the dialog isn't.
   await openReady("v3");
-  await act(async () => session.change((doc) => ({ ...doc, frames: doc.frames.filter((frame) => frame.id !== "v3") })));
+  await act(async () =>
+    session.change((doc) => ({ ...doc, frames: doc.frames.filter((frame) => frame.id !== "v3") })),
+  );
   await settle();
   assert.equal(hook.adoptState, null);
   await act(async () => session.undo());
@@ -792,7 +957,10 @@ test("askAidenToAdopt adds an adopt chip with the refusal's reason and focuses t
   assert.equal(chips.length, 1);
   const chip = chips[0]!;
   assert.equal(chip.kind, "adopt");
-  assert.deepEqual(chip.kind === "adopt" ? [chip.reason, chip.original.frameId, chip.direction.n] : null, ["relative-imports", "o", 2]);
+  assert.deepEqual(
+    chip.kind === "adopt" ? [chip.reason, chip.original.frameId, chip.direction.n] : null,
+    ["relative-imports", "o", 2],
+  );
   assert.ok(document.activeElement === message, "focus is in the composer");
   assert.equal(hook.adoptState, null);
   assert.ok(said.some((text) => text.startsWith("Added")));
@@ -823,27 +991,69 @@ test("adoptMessage words every refusal, moved and changed included", () => {
     "read-only",
   ] as const;
   const words = refusals.map((error) => adoptMessage(error));
-  for (const [index, text] of words.entries()) assert.ok(text.length > 0 && text.endsWith("."), refusals[index]);
+  for (const [index, text] of words.entries())
+    assert.ok(text.length > 0 && text.endsWith("."), refusals[index]);
   assert.equal(new Set(words).size, words.length, "each says something of its own");
-  assert.equal(adoptMessage("not-direction"), "This frame isn't a direction of a page on this canvas.");
-  assert.equal(adoptMessage("convention"), "This direction and its page are made by different kinds of route files.");
-  assert.equal(adoptMessage("changed"), "The page's files changed since you opened this. Check again.");
-  assert.equal(adoptMessage("moved"), "This chat moved to another workspace, so nothing was changed.");
+  assert.equal(
+    adoptMessage("not-direction"),
+    "This frame isn't a direction of a page on this canvas.",
+  );
+  assert.equal(
+    adoptMessage("convention"),
+    "This direction and its page are made by different kinds of route files.",
+  );
+  assert.equal(
+    adoptMessage("changed"),
+    "The page's files changed since you opened this. Check again.",
+  );
+  assert.equal(
+    adoptMessage("moved"),
+    "This chat moved to another workspace, so nothing was changed.",
+  );
   assert.match(adoptMessage("config-router"), /so this direction can't be adopted from here\.$/u);
   // Round 1 (m5): Adopt's own sentences, naming the route or file main found the refusal at.
-  assert.equal(adoptMessage("not-regular"), "One of these page files is a link or not a regular file, so Adopt can't change it.");
+  assert.equal(
+    adoptMessage("not-regular"),
+    "One of these page files is a link or not a regular file, so Adopt can't change it.",
+  );
   assert.equal(
     adoptMessage("not-regular", { file: "src/routes/pricing-v2.tsx" }),
     "src/routes/pricing-v2.tsx is a link or not a regular file, so Adopt can't change it.",
   );
-  assert.equal(adoptMessage("no-file", { route: "/pricing-v3" }), "No single file in the app makes /pricing-v3.");
+  assert.equal(
+    adoptMessage("no-file", { route: "/pricing-v3" }),
+    "No single file in the app makes /pricing-v3.",
+  );
   assert.equal(adoptMessage("no-file"), "No single file in the app makes one of these pages.");
-  assert.equal(adoptMessage("dynamic", { route: "/blog/$slug" }), "/blog/$slug comes from a dynamic route, so its file serves other pages too.");
-  assert.equal(adoptMessage("layout", { route: "/pricing" }), "The file that makes /pricing is also the layout of the pages under it.");
-  assert.equal(adoptMessage("several-files", { route: "/pricing-v2" }), "More than one file makes /pricing-v2, so it isn't clear which one to use.");
-  assert.equal(adoptMessage("too-large", { file: "src/routes/pricing.tsx" }), "src/routes/pricing.tsx is too large to be adopted here.");
-  assert.equal(adoptMessage("too-many"), "This page has more directions than Adopt can take at once.");
-  for (const error of ["layout", "no-file", "several-files", "dynamic", "not-regular", "too-many", "truncated"] as const) {
+  assert.equal(
+    adoptMessage("dynamic", { route: "/blog/$slug" }),
+    "/blog/$slug comes from a dynamic route, so its file serves other pages too.",
+  );
+  assert.equal(
+    adoptMessage("layout", { route: "/pricing" }),
+    "The file that makes /pricing is also the layout of the pages under it.",
+  );
+  assert.equal(
+    adoptMessage("several-files", { route: "/pricing-v2" }),
+    "More than one file makes /pricing-v2, so it isn't clear which one to use.",
+  );
+  assert.equal(
+    adoptMessage("too-large", { file: "src/routes/pricing.tsx" }),
+    "src/routes/pricing.tsx is too large to be adopted here.",
+  );
+  assert.equal(
+    adoptMessage("too-many"),
+    "This page has more directions than Adopt can take at once.",
+  );
+  for (const error of [
+    "layout",
+    "no-file",
+    "several-files",
+    "dynamic",
+    "not-regular",
+    "too-many",
+    "truncated",
+  ] as const) {
     assert.doesNotMatch(adoptMessage(error), /this page's|left alone|copies/u, error);
   }
 });
@@ -886,6 +1096,13 @@ test("a late Adopt reply after a workspace switch dismisses only the originating
   await settle();
   assert.ok(await screen.findByText(ADOPTED_TEXT));
   await new Promise((resolve) => setTimeout(resolve, 350));
-  assert.equal(screen.queryByText("ws-1 saved · 1 frame updated"), null, "originating workspace's save toast is dismissed");
-  assert.ok(screen.queryByText("ws-2 saved · 1 frame updated"), "replacement workspace's unrelated save toast is preserved");
+  assert.equal(
+    screen.queryByText("ws-1 saved · 1 frame updated"),
+    null,
+    "originating workspace's save toast is dismissed",
+  );
+  assert.ok(
+    screen.queryByText("ws-2 saved · 1 frame updated"),
+    "replacement workspace's unrelated save toast is preserved",
+  );
 });

@@ -9,18 +9,17 @@ export type BotSecretServiceFailureReason =
   | "secret-service-missing-libsecret"
   | "secret-service-helper-unavailable";
 
-export const BOT_SECRET_SERVICE_GUIDANCE: Readonly<
-  Record<BotSecretServiceFailureReason, string>
-> = {
-  "secret-service-locked":
-    "Your desktop keyring is locked. Unlock your Secret Service keyring (for example GNOME Keyring) and restart Aiden to use Bots.",
-  "secret-service-unavailable":
-    "No desktop Secret Service keyring is running. Start a Secret Service keyring (for example GNOME Keyring) and restart Aiden to use Bots.",
-  "secret-service-missing-libsecret":
-    "Aiden's Bot keyring helper requires libsecret (libsecret-1.so.0). Install libsecret and restart Aiden to use Bots.",
-  "secret-service-helper-unavailable":
-    "Aiden's Bot keyring helper couldn't start. Check that your Secret Service keyring is installed and running, then restart Aiden.",
-};
+export const BOT_SECRET_SERVICE_GUIDANCE: Readonly<Record<BotSecretServiceFailureReason, string>> =
+  {
+    "secret-service-locked":
+      "Your desktop keyring is locked. Unlock your Secret Service keyring (for example GNOME Keyring) and restart Aiden to use Bots.",
+    "secret-service-unavailable":
+      "No desktop Secret Service keyring is running. Start a Secret Service keyring (for example GNOME Keyring) and restart Aiden to use Bots.",
+    "secret-service-missing-libsecret":
+      "Aiden's Bot keyring helper requires libsecret (libsecret-1.so.0). Install libsecret and restart Aiden to use Bots.",
+    "secret-service-helper-unavailable":
+      "Aiden's Bot keyring helper couldn't start. Check that your Secret Service keyring is installed and running, then restart Aiden.",
+  };
 
 const SAFE_GUIDANCE_MESSAGES = new Set<string>(Object.values(BOT_SECRET_SERVICE_GUIDANCE));
 

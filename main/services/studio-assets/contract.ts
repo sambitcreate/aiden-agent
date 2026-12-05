@@ -84,7 +84,10 @@ export function holderKey(holder: StudioAssetHolder): string {
 
 export function parseHolderKey(key: string): StudioAssetHolder {
   const separator = key.indexOf(":");
-  const holder = { kind: key.slice(0, separator), id: key.slice(separator + 1) } as StudioAssetHolder;
+  const holder = {
+    kind: key.slice(0, separator),
+    id: key.slice(separator + 1),
+  } as StudioAssetHolder;
   holderKey(holder);
   return holder;
 }

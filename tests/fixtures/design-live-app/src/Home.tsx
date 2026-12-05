@@ -10,8 +10,21 @@ export function Home() {
         Count {count}
       </button>
       <p>
-        <a id="to-pricing" href="/pricing">Pricing</a> · <a id="to-login" href="/go-login">Sign in</a> ·{" "}
-        <a id="to-out" href="/go-out">Out</a> · <a id="to-framed" href="/framed">Framed</a>
+        <a id="to-pricing" href="/pricing">
+          Pricing
+        </a>{" "}
+        ·{" "}
+        <a id="to-login" href="/go-login">
+          Sign in
+        </a>{" "}
+        ·{" "}
+        <a id="to-out" href="/go-out">
+          Out
+        </a>{" "}
+        ·{" "}
+        <a id="to-framed" href="/framed">
+          Framed
+        </a>
       </p>
     </main>
   );

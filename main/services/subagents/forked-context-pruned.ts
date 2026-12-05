@@ -1,16 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  open,
-  readdir,
-  realpath,
-  rename,
-  rm,
-  unlink,
-} from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, unlink } from "node:fs/promises";
 import * as path from "node:path";
 import { isSafeSubagentIdentifier } from "../../../renderer/shared/subagent-runs.js";
 import { MAX_IMAGE_BYTES, MAX_TEXT_CHARS } from "../attachments.js";
@@ -132,10 +122,7 @@ function sliceUtf8Bytes(text: string, maxBytes: number): string {
  * Redact credentials, control characters, private absolute home paths, and
  * hidden state/memory envelopes before any text enters a pruned fork or overflow sidecar.
  */
-export function redactPrunedForkText(
-  value: string,
-  excludedLines?: readonly string[],
-): string {
+export function redactPrunedForkText(value: string, excludedLines?: readonly string[]): string {
   // Strip hidden state/memory envelopes (paired AND unclosed), stray frame tags,
   // and explicitly excluded lines BEFORE path sanitization so closing XML tags
   // (`</state_update>`) are never rewritten into path placeholders before removal.
@@ -153,8 +140,10 @@ export function redactPrunedForkText(
         .join("\n");
     }
   }
-  return redactCredentialTokens(sanitizeSubagentText(stripped), "[credential redacted]")
-    .replace(/\/(?:Users|home)\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@+,:=-]+)+/gu, "[private path redacted]");
+  return redactCredentialTokens(sanitizeSubagentText(stripped), "[credential redacted]").replace(
+    /\/(?:Users|home)\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._@+,:=-]+)+/gu,
+    "[private path redacted]",
+  );
 }
 
 function assertPrivateIdentity(value: unknown, field: string): string {
@@ -658,10 +647,7 @@ function assertContainedPath(rootReal: string, candidateReal: string): void {
 }
 
 async function readBoundedFileNoFollow(filePath: string, maxBytes: number): Promise<string> {
-  const handle = await open(
-    filePath,
-    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
-  );
+  const handle = await open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
   try {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -754,10 +740,7 @@ export async function writePrunedForkOverflowSidecar(input: {
   );
   const handle = await open(
     tmpPath,
-    fsConstants.O_WRONLY |
-      fsConstants.O_CREAT |
-      fsConstants.O_EXCL |
-      (fsConstants.O_NOFOLLOW ?? 0),
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0),
     0o600,
   );
   try {
@@ -831,10 +814,7 @@ export async function readPrunedForkOverflowSidecar(
  * Remove a single `<profileRoot>/subagent-forks/<runId>/` directory during
  * pre-launch rollback so partial batch failures leave zero orphaned sidecars.
  */
-export async function deleteForkOverflowRun(
-  profileRoot: string,
-  runId: string,
-): Promise<void> {
+export async function deleteForkOverflowRun(profileRoot: string, runId: string): Promise<void> {
   if (!path.isAbsolute(profileRoot) || !isSafeSubagentIdentifier(runId)) return;
   const forksRoot = subagentForksRootDir(profileRoot);
   let forksRootReal: string;
@@ -864,10 +844,7 @@ export async function deleteForkOverflowRun(
  * `chatId`. Called inside `subagentRunStore.deleteChat` and `completeChatDeletion`
  * tombstone cleanup so deleted chats leave zero orphaned overflow files.
  */
-export async function deleteChatForkOverflows(
-  profileRoot: string,
-  chatId: string,
-): Promise<void> {
+export async function deleteChatForkOverflows(profileRoot: string, chatId: string): Promise<void> {
   if (!path.isAbsolute(profileRoot)) return;
   assertPrivateIdentity(chatId, "chat id");
   const forksRoot = subagentForksRootDir(profileRoot);

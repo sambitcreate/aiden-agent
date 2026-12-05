@@ -21,8 +21,14 @@ const HEADINGS: Record<DesignAppFrameError["origin"], string> = {
   server: "The app's dev server stopped",
 };
 
-export type ErrorCardSource = { state: "pending" } | { state: "found"; text: string } | { state: "missing" };
-export type ErrorCardLogs = { state: "loading" } | { state: "lines"; lines: readonly string[] } | { state: "unseen" };
+export type ErrorCardSource =
+  | { state: "pending" }
+  | { state: "found"; text: string }
+  | { state: "missing" };
+export type ErrorCardLogs =
+  | { state: "loading" }
+  | { state: "lines"; lines: readonly string[] }
+  | { state: "unseen" };
 
 export type AppFrameErrorCardProps = {
   error: DesignAppFrameError;
@@ -42,15 +48,39 @@ export type AppFrameErrorCardProps = {
 
 const stop = (event: React.SyntheticEvent) => event.stopPropagation();
 
-function CardButton({ children, onClick, variant = "muted" }: { children: React.ReactNode; onClick(): void; variant?: "muted" | "filled" }) {
+function CardButton({
+  children,
+  onClick,
+  variant = "muted",
+}: {
+  children: React.ReactNode;
+  onClick(): void;
+  variant?: "muted" | "filled";
+}) {
   return (
-    <Button variant={variant} size="small" className="nodrag nopan" onPointerDown={stop} onDoubleClick={stop} onClick={onClick}>
+    <Button
+      variant={variant}
+      size="small"
+      className="nodrag nopan"
+      onPointerDown={stop}
+      onDoubleClick={stop}
+      onClick={onClick}
+    >
       {children}
     </Button>
   );
 }
 
-export function AppFrameErrorCard({ error, source, logs, onFix, onCopy, onShowPage, onReload, onRetry }: AppFrameErrorCardProps) {
+export function AppFrameErrorCard({
+  error,
+  source,
+  logs,
+  onFix,
+  onCopy,
+  onShowPage,
+  onReload,
+  onRetry,
+}: AppFrameErrorCardProps) {
   const headingId = React.useId();
   // Show all belongs to one message: another error in its place starts clamped.
   const [all, setAll] = React.useState<string | null>(null);
@@ -71,7 +101,10 @@ export function AppFrameErrorCard({ error, source, logs, onFix, onCopy, onShowPa
       </span>
       <span
         data-clamped={long && !expanded ? "" : undefined}
-        className={cn("whitespace-pre-wrap break-words text-small text-primary", long && !expanded && "line-clamp-6")}
+        className={cn(
+          "whitespace-pre-wrap break-words text-small text-primary",
+          long && !expanded && "line-clamp-6",
+        )}
       >
         {error.message}
       </span>
@@ -89,8 +122,12 @@ export function AppFrameErrorCard({ error, source, logs, onFix, onCopy, onShowPa
         </Button>
       ) : null}
       {more > 0 ? <span className="text-small text-secondary">{`+${more} more`}</span> : null}
-      {error.origin === "page" && source?.state === "found" ? <span className="break-all font-mono text-small text-secondary">{source.text}</span> : null}
-      {error.origin === "page" && source?.state === "missing" ? <span className="text-small text-secondary">Source not found in the app's files.</span> : null}
+      {error.origin === "page" && source?.state === "found" ? (
+        <span className="break-all font-mono text-small text-secondary">{source.text}</span>
+      ) : null}
+      {error.origin === "page" && source?.state === "missing" ? (
+        <span className="text-small text-secondary">Source not found in the app's files.</span>
+      ) : null}
       {error.origin === "server" && logs?.state === "lines" && logs.lines.length > 0 ? (
         <div
           role="region"
@@ -108,15 +145,23 @@ export function AppFrameErrorCard({ error, source, logs, onFix, onCopy, onShowPa
       {error.origin === "server" && logs?.state === "unseen" ? (
         <span className="text-small text-secondary">Aiden can't see this server's output.</span>
       ) : null}
-      {error.origin === "page" ? <span className="text-small text-secondary">Reported by the page.</span> : null}
+      {error.origin === "page" ? (
+        <span className="text-small text-secondary">Reported by the page.</span>
+      ) : null}
       <div className="flex flex-wrap gap-2 pt-1">
         <CardButton variant="filled" onClick={onFix}>
           Fix with Aiden
         </CardButton>
         <CardButton onClick={onCopy}>Copy</CardButton>
-        {onReload && error.origin === "load" ? <CardButton onClick={onReload}>Reload</CardButton> : null}
-        {onShowPage && error.origin !== "server" ? <CardButton onClick={onShowPage}>Show page</CardButton> : null}
-        {onRetry && error.origin === "server" ? <CardButton onClick={onRetry}>Retry</CardButton> : null}
+        {onReload && error.origin === "load" ? (
+          <CardButton onClick={onReload}>Reload</CardButton>
+        ) : null}
+        {onShowPage && error.origin !== "server" ? (
+          <CardButton onClick={onShowPage}>Show page</CardButton>
+        ) : null}
+        {onRetry && error.origin === "server" ? (
+          <CardButton onClick={onRetry}>Retry</CardButton>
+        ) : null}
       </div>
     </div>
   );

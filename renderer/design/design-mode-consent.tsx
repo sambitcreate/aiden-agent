@@ -6,7 +6,11 @@
 import { PencilRuler } from "lucide-react";
 import * as React from "react";
 import { Button, Callout, toast } from "../components/ui";
-import { answerDesignModeConsent, onDesignModeConsent, onDesignModeConsentClosed } from "../lib/ipc";
+import {
+  answerDesignModeConsent,
+  onDesignModeConsent,
+  onDesignModeConsentClosed,
+} from "../lib/ipc";
 import { forgetPendingDesignEntry, notePendingDesignEntry } from "../lib/design-mode";
 
 export type DesignModeConsentRequest = { requestId: string; chatId: string; reason: string };
@@ -99,8 +103,12 @@ export function DesignModeConsentCard({ request }: { request: DesignModeConsentR
           <PencilRuler className="mt-0.5 size-3.5 shrink-0 text-secondary" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <p className="text-small font-medium text-primary">Open design mode?</p>
-            {request.reason ? <p className="mt-0.5 text-small text-secondary">{request.reason}</p> : null}
-            <p className="mt-0.5 text-small text-tertiary">A design canvas opens beside this chat. You can leave it any time.</p>
+            {request.reason ? (
+              <p className="mt-0.5 text-small text-secondary">{request.reason}</p>
+            ) : null}
+            <p className="mt-0.5 text-small text-tertiary">
+              A design canvas opens beside this chat. You can leave it any time.
+            </p>
           </div>
         </div>
         <div className="mt-2 flex flex-wrap justify-end gap-1.5">

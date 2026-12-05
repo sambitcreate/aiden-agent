@@ -6,10 +6,7 @@ const DBUS_FILE_MANAGER_NAME = "org.freedesktop.FileManager1";
 const DBUS_PROBE_TIMEOUT_MS = 1_500;
 const DBUS_PROBE_MAX_BUFFER = 256 * 1024;
 
-export type ProbeCommand = (
-  file: string,
-  args: readonly string[],
-) => Promise<string>;
+export type ProbeCommand = (file: string, args: readonly string[]) => Promise<string>;
 
 export interface RevealInFolderDependencies {
   platform?: NodeJS.Platform;
@@ -78,7 +75,10 @@ export async function hasLinuxFileManagerDbusService(
       "--method",
       "org.freedesktop.DBus.ListActivatableNames",
     ]);
-    return activatable.includes(`'${DBUS_FILE_MANAGER_NAME}'`) || activatable.includes(`"${DBUS_FILE_MANAGER_NAME}"`);
+    return (
+      activatable.includes(`'${DBUS_FILE_MANAGER_NAME}'`) ||
+      activatable.includes(`"${DBUS_FILE_MANAGER_NAME}"`)
+    );
   } catch (error) {
     if (!isMissingExecutable(error)) return false;
   }

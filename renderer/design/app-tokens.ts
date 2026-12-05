@@ -26,7 +26,13 @@ import { registerDesignGlobalCacheClearer } from "./design-cache-reset";
 import { type DesignSystemReply } from "../lib/ipc";
 import { designCanvasApi } from "../lib/ipc-design";
 import type { AppScanReply, AppTokensReply } from "../shared/design-canvas/app-scan-messages";
-import { buildTokenSet, type AppCssVar, type DesignMdTokenWire, type ScanGroup, type TokenSet } from "../shared/design-canvas/design-tokens";
+import {
+  buildTokenSet,
+  type AppCssVar,
+  type DesignMdTokenWire,
+  type ScanGroup,
+  type TokenSet,
+} from "../shared/design-canvas/design-tokens";
 import type { DesignFrame } from "../shared/design-canvas/schema";
 import { frameProbe, onFrameEvent, requestFromFrame } from "./frame-probe";
 
@@ -51,7 +57,13 @@ export type FrameTokenRead = {
 
 export type FrameTokenState =
   | { status: "loading" }
-  | ({ status: "ready"; frameId: string; appRoot: string; set: TokenSet; scheme: TokenScheme } & FrameTokenRead)
+  | ({
+      status: "ready";
+      frameId: string;
+      appRoot: string;
+      set: TokenSet;
+      scheme: TokenScheme;
+    } & FrameTokenRead)
   | { status: "unavailable" };
 
 export type TokenApi = Pick<typeof designCanvasApi, "designSystem">;
@@ -81,7 +93,8 @@ const designMdListeners = new Set<{ appRoot: string; refresh(): void }>();
  */
 export function invalidateDesignSystemReads(appRoot: string): void {
   for (const [key, set] of sets) if (set.appRoot === appRoot) sets.delete(key);
-  for (const listener of [...designMdListeners]) if (listener.appRoot === appRoot) listener.refresh();
+  for (const listener of [...designMdListeners])
+    if (listener.appRoot === appRoot) listener.refresh();
 }
 
 /** Forgets every cached set and scan (tests; design mode off; a chat's workspace move, through `noteConsistencyWorkspace`). */
@@ -93,22 +106,42 @@ registerDesignGlobalCacheClearer(clearFrameTokenCache);
 
 /** The DESIGN.md tokens that count: only an `ok` file's (S216). */
 export function designMdTokensOf(reply: DesignSystemReply | null | undefined): DesignMdTokenWire[] {
-  return reply && !("error" in reply) && reply.status === "ok" && Array.isArray(reply.tokens) ? reply.tokens : [];
+  return reply && !("error" in reply) && reply.status === "ok" && Array.isArray(reply.tokens)
+    ? reply.tokens
+    : [];
 }
 
-function liveAppFrame(frame: DesignFrame | undefined): frame is DesignFrame & { kind: "app" | "component"; appRoot: string } {
-  return (frame?.kind === "app" || frame?.kind === "component") && typeof frame.appRoot === "string";
+function liveAppFrame(
+  frame: DesignFrame | undefined,
+): frame is DesignFrame & { kind: "app" | "component"; appRoot: string } {
+  return (
+    (frame?.kind === "app" || frame?.kind === "component") && typeof frame.appRoot === "string"
+  );
 }
 
 /** Reads one live app frame's root variables, or null when the page didn't answer. */
-export async function readPageTokens(frameId: string, request: Request = requestFromFrame): Promise<AppTokensReply | null> {
-  const reply = await request<AppTokensReply>(frameId, { type: "tokens-read", requestId: crypto.randomUUID() }, APP_TOKENS_TIMING.tokensMs);
+export async function readPageTokens(
+  frameId: string,
+  request: Request = requestFromFrame,
+): Promise<AppTokensReply | null> {
+  const reply = await request<AppTokensReply>(
+    frameId,
+    { type: "tokens-read", requestId: crypto.randomUUID() },
+    APP_TOKENS_TIMING.tokensMs,
+  );
   return reply && reply.type === "tokens" ? reply : null;
 }
 
 /** Scans one live app frame's visible elements, or null when the page didn't answer. */
-export async function scanPage(frameId: string, request: Request = requestFromFrame): Promise<AppScanReply | null> {
-  const reply = await request<AppScanReply>(frameId, { type: "scan", requestId: crypto.randomUUID() }, APP_TOKENS_TIMING.scanMs);
+export async function scanPage(
+  frameId: string,
+  request: Request = requestFromFrame,
+): Promise<AppScanReply | null> {
+  const reply = await request<AppScanReply>(
+    frameId,
+    { type: "scan", requestId: crypto.randomUUID() },
+    APP_TOKENS_TIMING.scanMs,
+  );
   return reply && reply.type === "scanned" ? reply : null;
 }
 
@@ -120,16 +153,30 @@ export async function scanPage(frameId: string, request: Request = requestFromFr
 export async function readFrameTokens(
   chatId: string,
   frame: DesignFrame,
-  options: { signal?: AbortSignal; api?: TokenApi; request?: Request; designMd?: Promise<DesignSystemReply> } = {},
+  options: {
+    signal?: AbortSignal;
+    api?: TokenApi;
+    request?: Request;
+    designMd?: Promise<DesignSystemReply>;
+  } = {},
 ): Promise<FrameTokenRead | null> {
   if (!liveAppFrame(frame)) return null;
   const pageKey = frameProbe(frame.id)?.pageKey;
   if (pageKey === undefined) return null;
   const api = options.api ?? designCanvasApi;
-  const designMd = options.designMd ?? api.designSystem(chatId, frame.appRoot).catch((): DesignSystemReply => ({ error: "unavailable" }));
+  const designMd =
+    options.designMd ??
+    api
+      .designSystem(chatId, frame.appRoot)
+      .catch((): DesignSystemReply => ({ error: "unavailable" }));
   const [reply, tokens] = await Promise.all([designMd, readPageTokens(frame.id, options.request)]);
   if (options.signal?.aborted || frameProbe(frame.id)?.pageKey !== pageKey) return null;
-  return { designMd: reply, ...(tokens ? { vars: tokens.vars } : {}), rootFontSize: tokens?.rootFontSize ?? 16, pageKey };
+  return {
+    designMd: reply,
+    ...(tokens ? { vars: tokens.vars } : {}),
+    rootFontSize: tokens?.rootFontSize ?? 16,
+    pageKey,
+  };
 }
 
 /**
@@ -199,7 +246,11 @@ export function useFrameTokenSet(input: {
       const scanKey = `${frameId}|${pageKey}|${scheme}`;
       const wantsScan = withFrequency && !scans.has(scanKey);
       const [tokens, scanned] = await Promise.all([
-        readFrameTokens(chatId, { ...(frame as DesignFrame), id: frameId, kind: "app", appRoot }, { designMd, ...(request ? { request } : {}) }),
+        readFrameTokens(
+          chatId,
+          { ...(frame as DesignFrame), id: frameId, kind: "app", appRoot },
+          { designMd, ...(request ? { request } : {}) },
+        ),
         wantsScan ? scanPage(frameId, request) : Promise.resolve(null),
       ]);
       if (!active || mine !== generation || !tokens || tokens.pageKey !== pageKey) return;
@@ -231,7 +282,8 @@ export function useFrameTokenSet(input: {
           hmrTimer = null;
           // A hot update can change the page's values: its scan is read again.
           const pageKey = frameProbe(frameId)?.pageKey;
-          if (pageKey !== undefined) for (const scheme of ["light", "dark"]) scans.delete(`${frameId}|${pageKey}|${scheme}`);
+          if (pageKey !== undefined)
+            for (const scheme of ["light", "dark"]) scans.delete(`${frameId}|${pageKey}|${scheme}`);
           void read();
         }, APP_TOKENS_TIMING.hmrDelayMs);
       } else if (event.type === "scheme") {

@@ -16,8 +16,14 @@ afterEach(() => {
 
 function renderCommands(children: React.ReactNode) {
   const snapshot = { overrides: undefined, effective: effectiveBindings(undefined), global: [] };
-  installBotTestIpc({ "shortcut:get": () => snapshot, "app:renderer-ready": () => null, "app:setMenuCommands": () => true });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } } });
+  installBotTestIpc({
+    "shortcut:get": () => snapshot,
+    "app:renderer-ready": () => null,
+    "app:setMenuCommands": () => true,
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: Infinity } },
+  });
   clients.push(client);
   client.setQueryData(["shortcuts"], snapshot);
   return render(
@@ -34,7 +40,8 @@ function Handlers({ ran, canvas }: { ran: string[]; canvas: boolean }) {
 }
 
 // The renderer's default platform is "other", where Command is the Control key.
-const commandF = (target: Element) => fireEvent.keyDown(target, { key: "f", code: "KeyF", ctrlKey: true });
+const commandF = (target: Element) =>
+  fireEvent.keyDown(target, { key: "f", code: "KeyF", ctrlKey: true });
 
 test("4c: ⌘F inside the canvas region with no Find a frame handler registered runs Find in chat", () => {
   const ran: string[] = [];

@@ -1,5 +1,8 @@
 import { parseCompactionModelOverrides } from "../../../renderer/shared/compaction.js";
-import type { CompactionEngine, CompactionModelOverrides } from "../../../renderer/shared/compaction.js";
+import type {
+  CompactionEngine,
+  CompactionModelOverrides,
+} from "../../../renderer/shared/compaction.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import type { SubagentRuntimeTransform } from "./subagent-runtime-authority.js";
 import type { Workspace, WorkspacePermission } from "../types.js";
@@ -98,10 +101,7 @@ import type {
   SubagentMcpMutationBindingV2,
   SubagentMcpMutationGateV2,
 } from "./subagent-mcp-mutation.js";
-import type {
-  SubagentShellGateV2,
-  SubagentShellToolBindingV2,
-} from "./subagent-shell.js";
+import type { SubagentShellGateV2, SubagentShellToolBindingV2 } from "./subagent-shell.js";
 import { fenceAsData } from "../../../renderer/shared/agent-notices.js";
 import { MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS } from "../../../renderer/shared/subagent-escalations.js";
 import {
@@ -130,10 +130,7 @@ import {
   type SubagentPipelineRequest,
 } from "./workflow-lanes-core.js";
 import { MAX_WORKFLOW_SCRIPT_CHILD_CALLS } from "./workflow-script-ast.js";
-import {
-  resolveWorkflowResource,
-  type WorkflowResourceTrustStore,
-} from "./workflow-resources.js";
+import { resolveWorkflowResource, type WorkflowResourceTrustStore } from "./workflow-resources.js";
 import type { LaunchWorkflowScriptProcess } from "./workflow-script-process.js";
 import {
   executeWorkflowScript,
@@ -293,9 +290,7 @@ export interface PreparedSubagentRun {
    * Publish a terminal result only if control has not already made `stopped`
    * canonical. A stopped disposition fences every late child settlement.
    */
-  complete(
-    result: SubagentTaskResult,
-  ): "accepted" | "stopped" | Promise<"accepted" | "stopped">;
+  complete(result: SubagentTaskResult): "accepted" | "stopped" | Promise<"accepted" | "stopped">;
 }
 
 export type SubagentTranscriptFactory = (input: {
@@ -312,7 +307,9 @@ export type SubagentTranscriptFactory = (input: {
 export const SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS = 250;
 
 /** A stopped or timed-out helper's open steps were cancelled, not failed. */
-export function transcriptStatus(status: SubagentTaskResult["status"]): SubagentTranscriptFinishStatus {
+export function transcriptStatus(
+  status: SubagentTaskResult["status"],
+): SubagentTranscriptFinishStatus {
   if (status === "completed") return "completed";
   if (status === "interrupted" || status === "timed_out") return "cancelled";
   return "failed";
@@ -349,7 +346,14 @@ export class SubagentTranscriptRecordings {
       let recorder: SubagentTranscriptRecorder | undefined;
       try {
         recorder = input.runId
-          ? this.transcripts({ runId: input.runId, chatId: input.authority.chatId, task: input.request.task, ...(input.request.previousRunId ? { previousRunId: input.request.previousRunId } : {}) })
+          ? this.transcripts({
+              runId: input.runId,
+              chatId: input.authority.chatId,
+              task: input.request.task,
+              ...(input.request.previousRunId
+                ? { previousRunId: input.request.previousRunId }
+                : {}),
+            })
           : undefined;
       } catch {
         recorder = undefined;
@@ -379,7 +383,11 @@ export class SubagentTranscriptRecordings {
     while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
   }
 
-  private settleRecorder(runId: string, recorder: SubagentTranscriptRecorder, status: SubagentTranscriptFinishStatus): void {
+  private settleRecorder(
+    runId: string,
+    recorder: SubagentTranscriptRecorder,
+    status: SubagentTranscriptFinishStatus,
+  ): void {
     if (this.live.get(runId) === recorder) this.live.delete(runId);
     // The recorder reports its own save failures; finish never rejects in
     // practice, but a throw here must not reach the child's result.
@@ -424,7 +432,9 @@ function toCanonicalPipelineInput(pipeline: SubagentPipelineRequest): Record<str
         ...(stage.outputSchema !== undefined ? { outputSchema: stage.outputSchema } : {}),
         ...(stage.acceptance !== undefined ? { acceptance: stage.acceptance } : {}),
         handoff: stage.handoff,
-        ...(stage.blockOnVerdicts.length > 0 ? { blockOnVerdicts: [...stage.blockOnVerdicts] } : {}),
+        ...(stage.blockOnVerdicts.length > 0
+          ? { blockOnVerdicts: [...stage.blockOnVerdicts] }
+          : {}),
       })),
     })),
   };
@@ -477,7 +487,15 @@ export interface SubagentSupervisorInput {
   permission: WorkspacePermission;
   inheritedCeiling: readonly SubagentReadToolName[];
   /** Main-owned persisted read. Called exactly once for each forked batch. */
-  loadHelperContext?: (runId: string, signal: AbortSignal) => Promise<{ capture: SubagentContextCapture; runId: string; label: string; role: SubagentTaskRequest["role"] }>;
+  loadHelperContext?: (
+    runId: string,
+    signal: AbortSignal,
+  ) => Promise<{
+    capture: SubagentContextCapture;
+    runId: string;
+    label: string;
+    role: SubagentTaskRequest["role"];
+  }>;
   loadPersistedChatForFork?: (signal?: AbortSignal) => Promise<unknown>;
   /** Allow optional `forkMode` (`"auto" | "full" | "pruned"`) on `context: "fork"`. Defaults to enabled on non-Bot V2 runs. */
   allowForkMode?: boolean;
@@ -652,7 +670,11 @@ export interface SubagentSupervisorInput {
   /** Managed worktree manager for `isolation: "lane-worktree"` declarative pipelines. */
   worktreeManager?: Pick<
     SubagentWorktreeManager,
-    "isGitRepository" | "allocateForRun" | "validateAllocatedWorktree" | "rollbackPreLaunch" | "finalizeWorktree"
+    | "isGitRepository"
+    | "allocateForRun"
+    | "validateAllocatedWorktree"
+    | "rollbackPreLaunch"
+    | "finalizeWorktree"
   >;
   /** Persist a terminal skipped downstream pipeline stage without launching a child or minting live authority. */
   persistSkippedWorkflowStage?: (stage: {
@@ -687,10 +709,7 @@ export interface SubagentSupervisorInput {
     readonly signal?: AbortSignal;
   }) => Promise<string>;
   /** Host bridge for management actions (`status|wait|stop|steer|retry|resume|detach`). */
-  manageAction?: (
-    action: SubagentManagementToolAction,
-    signal?: AbortSignal,
-  ) => Promise<string>;
+  manageAction?: (action: SubagentManagementToolAction, signal?: AbortSignal) => Promise<string>;
   /**
    * Opt-in escalation registry for `contact_supervisor` (`interview_request` /
    * `progress_update`) on eligible attended depth-1 foreground workspace chats.
@@ -703,10 +722,7 @@ export interface SubagentSupervisorInput {
 }
 
 function unionCapabilities(authorities: readonly SubagentAuthorityV2[]) {
-  const scopes = new Map<
-    string,
-    SubagentAuthorityV2["capabilities"]["mcp"][number]
-  >();
+  const scopes = new Map<string, SubagentAuthorityV2["capabilities"]["mcp"][number]>();
   for (const authority of authorities) {
     for (const scope of authority.capabilities.mcp) {
       const key = `${scope.serverId}\0${scope.connectionFingerprint}`;
@@ -715,21 +731,14 @@ function unionCapabilities(authorities: readonly SubagentAuthorityV2[]) {
         scopes.set(key, structuredClone(scope));
         continue;
       }
-      const tools = new Map(
-        existing.tools.map((tool) => [JSON.stringify(tool), tool]),
-      );
-      for (const tool of scope.tools)
-        tools.set(JSON.stringify(tool), structuredClone(tool));
+      const tools = new Map(existing.tools.map((tool) => [JSON.stringify(tool), tool]));
+      for (const tool of scope.tools) tools.set(JSON.stringify(tool), structuredClone(tool));
       scopes.set(key, { ...existing, tools: [...tools.values()] });
     }
   }
   return {
-    workspaceRead: authorities.some(
-      ({ capabilities }) => capabilities.workspaceRead,
-    ),
-    workspaceWrite: authorities.some(
-      ({ capabilities }) => capabilities.workspaceWrite,
-    ),
+    workspaceRead: authorities.some(({ capabilities }) => capabilities.workspaceRead),
+    workspaceWrite: authorities.some(({ capabilities }) => capabilities.workspaceWrite),
     shell: authorities.some(({ capabilities }) => capabilities.shell),
     web: authorities.some(({ capabilities }) => capabilities.web),
     delegation: authorities.some(({ capabilities }) => capabilities.delegation),
@@ -753,9 +762,9 @@ function logicalToolCeiling(authority: SubagentAuthorityV2): string[] {
   ].sort();
 }
 
-function childModelBinding(
-  model: SubagentChildModel<ResolvedModelRuntime> | undefined,
-): { childModel?: SubagentChildModelBinding } {
+function childModelBinding(model: SubagentChildModel<ResolvedModelRuntime> | undefined): {
+  childModel?: SubagentChildModelBinding;
+} {
   return model
     ? { childModel: { runtime: model.runtime, thinkingLevel: model.selection.effort } }
     : {};
@@ -834,20 +843,18 @@ function withPartialWork(
 
 class HelperBudgetLimit extends Error {}
 
-function safeInterruptedResult(
-  request: SubagentTaskRequest,
-  reason?: unknown,
-): SubagentTaskResult {
+function safeInterruptedResult(request: SubagentTaskRequest, reason?: unknown): SubagentTaskResult {
   return {
     role: request.role,
     label: request.label,
     status: "interrupted",
     summary: "",
     warning:
-      reason instanceof HelperBudgetLimit ? reason.message :
-      reason instanceof SubagentUserGuidanceStop
-        ? "The child was stopped because the user sent new guidance. Read it before relaunching this task."
-        : "The child was interrupted before completion.",
+      reason instanceof HelperBudgetLimit
+        ? reason.message
+        : reason instanceof SubagentUserGuidanceStop
+          ? "The child was stopped because the user sent new guidance. Read it before relaunching this task."
+          : "The child was interrupted before completion.",
   };
 }
 
@@ -879,10 +886,7 @@ function truncateResultSection(text: string, maximum: number): string {
   return `${text.slice(0, head)}${marker}${text.slice(-(available - head))}`;
 }
 
-function fairSectionBudgets(
-  lengths: readonly number[],
-  total: number,
-): number[] {
+function fairSectionBudgets(lengths: readonly number[], total: number): number[] {
   const budgets = new Array<number>(lengths.length).fill(0);
   const remaining = new Set(lengths.map((_length, index) => index));
   let available = Math.max(0, total);
@@ -902,9 +906,7 @@ function fairSectionBudgets(
   return budgets;
 }
 
-function modelResultLines(
-  model: SubagentChildModel<ResolvedModelRuntime> | undefined,
-): string[] {
+function modelResultLines(model: SubagentChildModel<ResolvedModelRuntime> | undefined): string[] {
   if (!model) return [];
   const { selection } = model;
   return [
@@ -924,9 +926,7 @@ function formatStructuredSectionWithinBudget(
     `Role: ${result.role}`,
     ...modelResultLines(model),
     `Status: ${result.status}`,
-    ...(result.acceptanceStatus !== undefined
-      ? [`Acceptance: ${result.acceptanceStatus}`]
-      : []),
+    ...(result.acceptanceStatus !== undefined ? [`Acceptance: ${result.acceptanceStatus}`] : []),
     result.structuredOutputSource === "host_gate"
       ? `Structured Output (host_gate): ${result.structuredOutputStatus ?? "valid"}`
       : `Structured Output: ${result.structuredOutputStatus ?? "valid"}`,
@@ -995,9 +995,7 @@ function formatResults(
       `Role: ${result.role}`,
       ...modelResultLines(models[index]),
       `Status: ${result.status}`,
-      ...(result.acceptanceStatus !== undefined
-        ? [`Acceptance: ${result.acceptanceStatus}`]
-        : []),
+      ...(result.acceptanceStatus !== undefined ? [`Acceptance: ${result.acceptanceStatus}`] : []),
       ...(result.structuredOutputStatus !== undefined
         ? [
             result.structuredOutputSource === "host_gate"
@@ -1044,10 +1042,7 @@ function formatResults(
     .map((section, index) => {
       const result = results[index]!;
       const budget = budgets[index]!;
-      if (
-        result.structuredOutputStatus === "valid" &&
-        result.structuredOutput !== undefined
-      ) {
+      if (result.structuredOutputStatus === "valid" && result.structuredOutput !== undefined) {
         return formatStructuredSectionWithinBudget(result, index, models[index], budget);
       }
       return truncateResultSection(section, budget);
@@ -1078,9 +1073,7 @@ export class SubagentSupervisor {
   private readonly cancellationGraceMs: number;
   private readonly launchBudget: number;
   private readonly recordings: SubagentTranscriptRecordings | undefined;
-  private readonly runChild: (
-    input: RunSubagentChildInput,
-  ) => Promise<SubagentTaskResult>;
+  private readonly runChild: (input: RunSubagentChildInput) => Promise<SubagentTaskResult>;
   private readonly randomUUID: () => string;
   private readonly terminalHealthRuns = new Set<string>();
   /** Children whose SubagentStop hooks already fired. */
@@ -1095,23 +1088,25 @@ export class SubagentSupervisor {
   private pendingUserGuidance?: () => boolean;
 
   constructor(private readonly input: SubagentSupervisorInput) {
-    this.input = { ...input, compactionModelOverrides: input.compactionModelOverrides
-      ? parseCompactionModelOverrides(input.compactionModelOverrides) : undefined };
+    this.input = {
+      ...input,
+      compactionModelOverrides: input.compactionModelOverrides
+        ? parseCompactionModelOverrides(input.compactionModelOverrides)
+        : undefined,
+    };
     this.now = input.now ?? (() => performance.now());
     this.timeLimit = input.policy?.timeLimit ?? "chat";
     this.clock = input.policy?.replyClock ?? new SubagentReplyClock();
-    this.childDeadlineMs =
-      input.policy?.childDeadlineMs ?? SUBAGENT_TIME_LIMIT_MS[this.timeLimit];
-    this.treeDeadlineMs =
-      input.policy?.treeDeadlineMs ?? SUBAGENT_TIME_LIMIT_MS[this.timeLimit];
+    this.childDeadlineMs = input.policy?.childDeadlineMs ?? SUBAGENT_TIME_LIMIT_MS[this.timeLimit];
+    this.treeDeadlineMs = input.policy?.treeDeadlineMs ?? SUBAGENT_TIME_LIMIT_MS[this.timeLimit];
     this.cancellationGraceMs =
-      input.policy?.cancellationGraceMs ??
-      DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS;
-    this.launchBudget =
-      input.policy?.launchBudget ?? MAX_SUBAGENT_LAUNCHES_PER_GENERATION;
+      input.policy?.cancellationGraceMs ?? DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS;
+    this.launchBudget = input.policy?.launchBudget ?? MAX_SUBAGENT_LAUNCHES_PER_GENERATION;
     this.randomUUID = input.randomUUID ?? randomUUID;
     if (!input.runChild) throw new Error("A subagent child runner must be injected.");
-    this.recordings = input.transcripts ? new SubagentTranscriptRecordings(input.transcripts) : undefined;
+    this.recordings = input.transcripts
+      ? new SubagentTranscriptRecordings(input.transcripts)
+      : undefined;
     this.runChild = this.recordings ? this.recordings.wrap(input.runChild) : input.runChild;
     const maxAllowedLaunchBudget =
       input.allowPipelines === true || input.allowWorkflowScripts === true
@@ -1152,7 +1147,10 @@ export class SubagentSupervisor {
    * saves carry on afterwards, while run snapshots are always awaited.
    */
   async flush(options: { transcriptWaitMs?: number } = {}): Promise<void> {
-    await Promise.all([this.input.projector?.flush(), this.flushTranscripts(options.transcriptWaitMs)]);
+    await Promise.all([
+      this.input.projector?.flush(),
+      this.flushTranscripts(options.transcriptWaitMs),
+    ]);
   }
 
   private async flushTranscripts(waitMs: number | undefined): Promise<void> {
@@ -1206,7 +1204,9 @@ export class SubagentSupervisor {
       // No model policy here: a requested model or effort would otherwise be
       // dropped silently, so the batch fails before any child launches.
       if (tasks.some((task) => task.model !== undefined || task.effort !== undefined)) {
-        throw new Error("Subagent model and effort overrides are not available for this response; omit them to use the current model.");
+        throw new Error(
+          "Subagent model and effort overrides are not available for this response; omit them to use the current model.",
+        );
       }
       return tasks.map(() => inheritFrom);
     }
@@ -1231,19 +1231,20 @@ export class SubagentSupervisor {
     this.input.projector?.finish(runId, result);
     if (!this.stoppedRuns.has(runId)) {
       this.stoppedRuns.add(runId);
-      this.input.stopHooks?.observe("SubagentStop", {
-        stop_hook_active: false,
-        agent_id: runId,
-        agent_type: result.role,
-        aiden_label: result.label,
-        aiden_status: result.status,
-        last_assistant_message: result.summary.slice(0, SUBAGENT_STOP_HOOK_SUMMARY_CHARS),
-      }, { idempotencyKey: `SubagentStop:${this.input.generationId}:${runId}` });
+      this.input.stopHooks?.observe(
+        "SubagentStop",
+        {
+          stop_hook_active: false,
+          agent_id: runId,
+          agent_type: result.role,
+          aiden_label: result.label,
+          aiden_status: result.status,
+          last_assistant_message: result.summary.slice(0, SUBAGENT_STOP_HOOK_SUMMARY_CHARS),
+        },
+        { idempotencyKey: `SubagentStop:${this.input.generationId}:${runId}` },
+      );
     }
-    if (
-      result.status !== "interrupted" &&
-      !this.terminalHealthRuns.has(runId)
-    ) {
+    if (result.status !== "interrupted" && !this.terminalHealthRuns.has(runId)) {
       this.terminalHealthRuns.add(runId);
       try {
         this.input.healthMetrics?.terminal(result.status);
@@ -1254,11 +1255,7 @@ export class SubagentSupervisor {
   }
 
   private allocateSafePrefixedId(prefix: string): string {
-    for (
-      let attempt = 0;
-      attempt < MAX_SUBAGENT_IDENTIFIER_ALLOCATION_ATTEMPTS;
-      attempt += 1
-    ) {
+    for (let attempt = 0; attempt < MAX_SUBAGENT_IDENTIFIER_ALLOCATION_ATTEMPTS; attempt += 1) {
       const candidate = `${prefix}-${this.randomUUID()}`;
       if (isSafeSubagentIdentifier(candidate)) {
         return candidate;
@@ -1268,18 +1265,11 @@ export class SubagentSupervisor {
   }
 
   private allocateSafeRunIdentity(): { runId: string; childId: string } {
-    for (
-      let attempt = 0;
-      attempt < MAX_SUBAGENT_IDENTIFIER_ALLOCATION_ATTEMPTS;
-      attempt += 1
-    ) {
+    for (let attempt = 0; attempt < MAX_SUBAGENT_IDENTIFIER_ALLOCATION_ATTEMPTS; attempt += 1) {
       const nonce = this.randomUUID();
       const runId = `run-${nonce}`;
       const childId = `child-${nonce}`;
-      if (
-        isSafeSubagentIdentifier(runId) &&
-        isSafeSubagentIdentifier(childId)
-      ) {
+      if (isSafeSubagentIdentifier(runId) && isSafeSubagentIdentifier(childId)) {
         return { runId, childId };
       }
     }
@@ -1306,16 +1296,15 @@ export class SubagentSupervisor {
       allowCustomAgents: false,
       allowForkMode: false,
     });
-    if (request.tasks.some((task) => task.previousRunId)) throw new Error("Only the main chat can continue a helper.");
+    if (request.tasks.some((task) => task.previousRunId))
+      throw new Error("Only the main chat can continue a helper.");
     if (request.context === "fork") {
       if (
         !input.forkContext ||
         input.forkContext.mode !== "fork" ||
         input.forkContext.chatId !== this.input.chatId
       ) {
-        throw new Error(
-          "Nested fork context was not captured at the parent tool boundary.",
-        );
+        throw new Error("Nested fork context was not captured at the parent tool boundary.");
       }
     } else if (input.forkContext) {
       throw new Error("Fresh nested context cannot carry a fork capture.");
@@ -1330,19 +1319,14 @@ export class SubagentSupervisor {
       liveParent.execution !== "foreground" ||
       liveParent.capabilities.delegation !== true
     ) {
-      throw new Error(
-        "Nested subagent parent authority was revoked before launch.",
-      );
+      throw new Error("Nested subagent parent authority was revoked before launch.");
     }
-    if (!this.input.prepareRun)
-      throw new Error("Nested V2 persistence is unavailable.");
+    if (!this.input.prepareRun) throw new Error("Nested V2 persistence is unavailable.");
     const liveDeadlineMs = Math.floor(
       Math.min(input.deadlineMs, input.parentAuthority.expiresAt - Date.now()),
     );
     if (liveDeadlineMs <= 0) {
-      throw new Error(
-        "Nested subagent parent authority expired before launch.",
-      );
+      throw new Error("Nested subagent parent authority expired before launch.");
     }
     const childModels = await this.resolveChildModels(
       request.tasks,
@@ -1357,9 +1341,7 @@ export class SubagentSupervisor {
     });
     const controllers = request.tasks.map(() => new AbortController());
     const signals = controllers.map((controller) =>
-      input.signal
-        ? AbortSignal.any([input.signal, controller.signal])
-        : controller.signal,
+      input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal,
     );
     const context =
       request.context === "fork"
@@ -1376,10 +1358,7 @@ export class SubagentSupervisor {
           this.input.prepareRun!({
             identity: identities[index]!,
             task,
-            requestedCapabilities: effectiveSubagentTaskCapabilities(
-              request,
-              task,
-            ),
+            requestedCapabilities: effectiveSubagentTaskCapabilities(request, task),
             contextMode: context.mode,
             contextRevision: context.revisionHash,
             deadlineMs: liveDeadlineMs,
@@ -1387,8 +1366,7 @@ export class SubagentSupervisor {
             parentAuthority: input.parentAuthority,
             ...childModelBinding(childModels[index]),
             stop: (reason = new Error("Nested subagent run stopped.")) => {
-              if (!controllers[index]!.signal.aborted)
-                controllers[index]!.abort(reason);
+              if (!controllers[index]!.signal.aborted) controllers[index]!.abort(reason);
               input.lease.cancelRun(identities[index]!.runId, reason);
             },
             steer: (instruction: string) => {
@@ -1402,17 +1380,13 @@ export class SubagentSupervisor {
         ),
       );
       preparationResults.forEach((result, index) => {
-        if (result.status === "fulfilled")
-          prepared.set(identities[index]!.runId, result.value);
+        if (result.status === "fulfilled") prepared.set(identities[index]!.runId, result.value);
       });
       const failed = preparationResults.find(
-        (result): result is PromiseRejectedResult =>
-          result.status === "rejected",
+        (result): result is PromiseRejectedResult => result.status === "rejected",
       );
       if (failed) throw failed.reason;
-      const authorities = identities.map(
-        ({ runId }) => prepared.get(runId)?.authority,
-      );
+      const authorities = identities.map(({ runId }) => prepared.get(runId)?.authority);
       if (authorities.some((authority) => !authority)) {
         throw new Error("Nested V2 authority preparation was incomplete.");
       }
@@ -1456,8 +1430,7 @@ export class SubagentSupervisor {
           request.tasks.map((task, index) => ({
             node: nodes[index]!,
             deployment:
-              (childModels[index]?.runtime ?? this.input.runtime).provider
-                .deployment === "local"
+              (childModels[index]?.runtime ?? this.input.runtime).provider.deployment === "local"
                 ? "local"
                 : "hosted",
             cancelledResult: safeInterruptedResult(task),
@@ -1471,12 +1444,9 @@ export class SubagentSupervisor {
                 const authority = await preparedRun.revalidateAuthority?.();
                 if (
                   !authority ||
-                  JSON.stringify(authority) !==
-                    JSON.stringify(authorities[index])
+                  JSON.stringify(authority) !== JSON.stringify(authorities[index])
                 ) {
-                  throw new Error(
-                    "Nested authority changed before provider dispatch.",
-                  );
+                  throw new Error("Nested authority changed before provider dispatch.");
                 }
                 const dispatchDeadlineMs = Math.floor(
                   Math.min(
@@ -1486,9 +1456,7 @@ export class SubagentSupervisor {
                   ),
                 );
                 if (dispatchDeadlineMs <= 0) {
-                  throw new Error(
-                    "Nested subagent authority expired before provider dispatch.",
-                  );
+                  throw new Error("Nested subagent authority expired before provider dispatch.");
                 }
                 result = await this.runChild({
                   authority: {
@@ -1520,11 +1488,7 @@ export class SubagentSupervisor {
                   currentV2Authority: preparedRun.currentAuthority,
                   consumeNetworkOperation: preparedRun.consumeNetworkOperation
                     ? (currentAuthority) => {
-                        if (
-                          preparedRun.consumeNetworkOperation?.(
-                            currentAuthority,
-                          ) !== true
-                        ) {
+                        if (preparedRun.consumeNetworkOperation?.(currentAuthority) !== true) {
                           return false;
                         }
                         try {
@@ -1548,10 +1512,8 @@ export class SubagentSupervisor {
                       }
                     : undefined,
                   prepareOutboundApproval: preparedRun.prepareOutboundApproval,
-                  prepareWorkspaceWriteApproval:
-                    preparedRun.prepareWorkspaceWriteApproval,
-                  prepareMcpMutationApproval:
-                    preparedRun.prepareMcpMutationApproval,
+                  prepareWorkspaceWriteApproval: preparedRun.prepareWorkspaceWriteApproval,
+                  prepareMcpMutationApproval: preparedRun.prepareMcpMutationApproval,
                   prepareShellApproval: preparedRun.prepareShellApproval,
                   context: {
                     mode: context.mode,
@@ -1568,13 +1530,14 @@ export class SubagentSupervisor {
                     maxTokens: tokenShare,
                     timeLimit: this.timeLimit,
                     cancellationGraceMs: this.cancellationGraceMs,
-                    maxTurns: Math.min(task.maxTurns ?? MAX_SUBAGENT_CHILD_TURNS, authority.budgets.maxTurns),
+                    maxTurns: Math.min(
+                      task.maxTurns ?? MAX_SUBAGENT_CHILD_TURNS,
+                      authority.budgets.maxTurns,
+                    ),
                   },
                   telemetry: {
-                    starting: () =>
-                      this.input.projector?.starting(identity.runId),
-                    running: () =>
-                      this.input.projector?.running(identity.runId),
+                    starting: () => this.input.projector?.starting(identity.runId),
+                    running: () => this.input.projector?.running(identity.runId),
                     turnStarted: () => {
                       try {
                         input.ledger.consumeUsage({
@@ -1611,10 +1574,7 @@ export class SubagentSupervisor {
                             : new Error("Subagent tree budget exhausted."),
                         );
                       }
-                      this.input.projector?.toolStarted(
-                        identity.runId,
-                        toolName,
-                      );
+                      this.input.projector?.toolStarted(identity.runId, toolName);
                     },
                     textDelta: (delta) => {
                       try {
@@ -1694,7 +1654,9 @@ export class SubagentSupervisor {
                       input.chargeTokens(tokens);
                       nestedTokens += tokens;
                       if (nestedTokens >= tokenShare) {
-                        controllers[index]!.abort(new HelperBudgetLimit("This helper reached its token allowance."));
+                        controllers[index]!.abort(
+                          new HelperBudgetLimit("This helper reached its token allowance."),
+                        );
                       }
                       this.input.projector?.usage(identity.runId, message);
                     },
@@ -1707,20 +1669,20 @@ export class SubagentSupervisor {
               }
               this.liveChildren.delete(identity.runId);
               if (signals[index]?.reason instanceof HelperBudgetLimit) {
-                result = withPartialWork(safeInterruptedResult(task, signals[index]!.reason), result);
+                result = withPartialWork(
+                  safeInterruptedResult(task, signals[index]!.reason),
+                  result,
+                );
               }
               const disposition = await preparedRun.complete(result);
-              if (disposition !== "stopped")
-                this.finishRun(identity.runId, result);
+              if (disposition !== "stopped") this.finishRun(identity.runId, result);
               return result;
             },
           })),
         );
       } catch (error) {
         const reason =
-          error instanceof Error
-            ? error
-            : new Error("Nested subagent reservation failed.");
+          error instanceof Error ? error : new Error("Nested subagent reservation failed.");
         throw reason;
       }
       try {
@@ -1741,23 +1703,15 @@ export class SubagentSupervisor {
         releaseStart();
       } catch (error) {
         const reason =
-          error instanceof Error
-            ? error
-            : new Error("Nested projection durability failed.");
+          error instanceof Error ? error : new Error("Nested projection durability failed.");
         rejectStart(reason);
         input.abortTree(reason);
         await Promise.allSettled([nestedExecution]);
         throw reason;
       }
-      return formatResults(
-        (await nestedExecution) as SubagentTaskResult[],
-        childModels,
-      );
+      return formatResults((await nestedExecution) as SubagentTaskResult[], childModels);
     } catch (error) {
-      const reason =
-        error instanceof Error
-          ? error
-          : new Error("Nested subagent launch failed.");
+      const reason = error instanceof Error ? error : new Error("Nested subagent launch failed.");
       await Promise.allSettled(
         identities
           .map((identity, index) => ({
@@ -1765,17 +1719,13 @@ export class SubagentSupervisor {
             task: request.tasks[index]!,
             prepared: prepared.get(identity.runId),
           }))
-          .filter(
-            ({ identity, prepared }) =>
-              projected.has(identity.runId) && prepared,
-          )
+          .filter(({ identity, prepared }) => projected.has(identity.runId) && prepared)
           .map(async ({ identity, task, prepared }) => {
             const result = input.signal?.aborted
               ? safeInterruptedResult(task)
               : safeFailedResult(task);
             const disposition = await prepared!.complete(result);
-            if (disposition !== "stopped")
-              this.finishRun(identity.runId, result);
+            if (disposition !== "stopped") this.finishRun(identity.runId, result);
           }),
       );
       await Promise.allSettled(
@@ -1787,10 +1737,7 @@ export class SubagentSupervisor {
     }
   }
 
-  async manage(
-    action: SubagentManagementToolAction,
-    signal?: AbortSignal,
-  ): Promise<string> {
+  async manage(action: SubagentManagementToolAction, signal?: AbortSignal): Promise<string> {
     if (signal?.aborted) {
       throw signal.reason instanceof Error
         ? signal.reason
@@ -2147,16 +2094,17 @@ export class SubagentSupervisor {
       (this.input.allowAcceptanceGates ?? true) && subagentAcceptanceGatesEnabled();
     const allowCustomAgents =
       (this.input.allowCustomAgents ?? true) && subagentCustomAgentsEnabled();
-    const allowForkMode =
-      (this.input.allowForkMode ?? true) && subagentForkModeV2Enabled();
+    const allowForkMode = (this.input.allowForkMode ?? true) && subagentForkModeV2Enabled();
 
     const workflowId = this.allocateSafePrefixedId("wf");
     const groupId = this.allocateSafePrefixedId("group");
     const treeRootId = this.allocateSafePrefixedId("tree");
     const startedAt = this.clock.start(this.now());
     const baseGitHeadSha = await this.input.readBaseGitHeadSha?.().catch(() => undefined);
-    const { sanitizedPayloadJson: pipelinePayloadJson, definitionDigest: pipelineDefinitionDigest } =
-      computeCanonicalWorkflowPayloadAndDigest("pipeline", toCanonicalPipelineInput(pipeline));
+    const {
+      sanitizedPayloadJson: pipelinePayloadJson,
+      definitionDigest: pipelineDefinitionDigest,
+    } = computeCanonicalWorkflowPayloadAndDigest("pipeline", toCanonicalPipelineInput(pipeline));
     let reusePreparation: PreparedWorkflowResumeV2 | undefined;
     let activeReusedSteps = resumeOptions?.reusedSteps;
     let effectiveResumeChainDepth = resumeOptions?.resumeChainDepth ?? 0;
@@ -2519,10 +2467,7 @@ export class SubagentSupervisor {
           }
 
           let hasOverflowSidecar = false;
-          if (
-            prunedSpilledEntries.length > 0 &&
-            this.input.forkOverflowProfileRoot
-          ) {
+          if (prunedSpilledEntries.length > 0 && this.input.forkOverflowProfileRoot) {
             try {
               await writePrunedForkOverflowSidecar({
                 profileRoot: this.input.forkOverflowProfileRoot,
@@ -2583,8 +2528,7 @@ export class SubagentSupervisor {
               };
               const agentProfileContext = this.input.resolveAgentProfileContext
                 ? await this.input.resolveAgentProfileContext({
-                    agentName:
-                      resolvedCustomAgent?.resolved.definition.name ?? normalizedTask.role,
+                    agentName: resolvedCustomAgent?.resolved.definition.name ?? normalizedTask.role,
                     source: resolvedCustomAgent?.resolved.source ?? "builtin",
                     customAgentMemoryEnabled:
                       resolvedCustomAgent?.resolved.definition.memory?.enabled === true,
@@ -2618,9 +2562,9 @@ export class SubagentSupervisor {
               const shouldRunForegroundAcceptance =
                 Boolean(
                   acceptancePolicy &&
-                    (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
-                    (acceptancePolicy.explicit ||
-                      Boolean(preparedRun.acceptanceHostShell || this.input.runAcceptanceReviewer)),
+                  (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
+                  (acceptancePolicy.explicit ||
+                    Boolean(preparedRun.acceptanceHostShell || this.input.runAcceptanceReviewer)),
                 ) || Boolean(watchdogController?.boundaryRunner);
               const acceptanceAttestationRequired =
                 shouldRunForegroundAcceptance &&
@@ -2763,8 +2707,7 @@ export class SubagentSupervisor {
                     ...(this.input.lspPrepassEnabled !== undefined
                       ? {
                           isLspPrepassEnabled: () =>
-                            this.input.lspPrepassEnabled !== false &&
-                            subagentLspPrepassEnabled(),
+                            this.input.lspPrepassEnabled !== false && subagentLspPrepassEnabled(),
                         }
                       : {}),
                     onMilestone: (milestone) => {
@@ -3044,10 +2987,9 @@ export class SubagentSupervisor {
       // Clean up any prepared stage that never reached onStageSettled.
       for (const [runId, entry] of preparedByRunId) {
         if (entry.hasOverflowSidecar && this.input.forkOverflowProfileRoot) {
-          await deleteForkOverflowRun(
-            this.input.forkOverflowProfileRoot,
-            runId,
-          ).catch(() => undefined);
+          await deleteForkOverflowRun(this.input.forkOverflowProfileRoot, runId).catch(
+            () => undefined,
+          );
         }
         await entry.prepared.abortPreparation(new Error("Pipeline ended before stage settled."));
       }
@@ -3345,7 +3287,9 @@ export class SubagentSupervisor {
     };
 
     let laneWorktree:
-      | Awaited<ReturnType<NonNullable<SubagentSupervisorInput["worktreeManager"]>["allocateForRun"]>>
+      | Awaited<
+          ReturnType<NonNullable<SubagentSupervisorInput["worktreeManager"]>["allocateForRun"]>
+        >
       | undefined;
     let laneWorktreeOwnerRunId: string | undefined;
     let laneWorktreeSummary: SubagentWorktreeSummary | undefined;
@@ -3445,7 +3389,13 @@ export class SubagentSupervisor {
         processRegistry: this.input.workflowProcessRegistry,
         signal: combinedSignal,
         runHostCommand: wrappedHostCommand,
-        runChildCall: async ({ workflowId: wfId, workflowLabel, callIndex, call, signal: callSignal }) => {
+        runChildCall: async ({
+          workflowId: wfId,
+          workflowLabel,
+          callIndex,
+          call,
+          signal: callSignal,
+        }) => {
           if (laneWorktree && this.input.worktreeManager && usedLaneWorktree) {
             await this.input.worktreeManager.validateAllocatedWorktree(
               laneWorktree.effectiveWorkspace,
@@ -3730,7 +3680,13 @@ export class SubagentSupervisor {
                 deployment,
                 cancelledResult: {
                   result: safeInterruptedResult(normalizedTask),
-                  usage: { tokens: 0, toolCalls: 0, outputChars: 0, turns: 0, networkOperations: 0 },
+                  usage: {
+                    tokens: 0,
+                    toolCalls: 0,
+                    outputChars: 0,
+                    turns: 0,
+                    networkOperations: 0,
+                  },
                 },
                 execute: async (lease) => {
                   this.input.projector?.begin(
@@ -3784,11 +3740,11 @@ export class SubagentSupervisor {
                   const shouldRunForegroundAcceptance =
                     Boolean(
                       acceptancePolicy &&
-                        (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
-                        (acceptancePolicy.explicit ||
-                          Boolean(
-                            preparedRun.acceptanceHostShell || this.input.runAcceptanceReviewer,
-                          )),
+                      (acceptancePolicy.mode !== "none" || acceptancePolicy.reviewRequired) &&
+                      (acceptancePolicy.explicit ||
+                        Boolean(
+                          preparedRun.acceptanceHostShell || this.input.runAcceptanceReviewer,
+                        )),
                     ) || Boolean(watchdogController?.boundaryRunner);
                   const acceptanceAttestationRequired =
                     shouldRunForegroundAcceptance &&
@@ -3912,7 +3868,11 @@ export class SubagentSupervisor {
                     }
 
                     finalResult = rawResult;
-                    if (shouldRunForegroundAcceptance && acceptancePolicy && preparedRun.authority) {
+                    if (
+                      shouldRunForegroundAcceptance &&
+                      acceptancePolicy &&
+                      preparedRun.authority
+                    ) {
                       const gated = await evaluateSubagentAcceptanceGate({
                         policy: acceptancePolicy,
                         authority: preparedRun.authority,
@@ -4063,8 +4023,12 @@ export class SubagentSupervisor {
                   delegation: Boolean(effCaps.delegate),
                 },
                 ...(baseGitHeadSha !== undefined ? { baseGitHeadSha } : {}),
-                ...(stepWorktreeHeadSha !== undefined ? { worktreeHeadSha: stepWorktreeHeadSha } : {}),
-                ...(replaySummary !== undefined && replaySummary.length > 0 ? { replaySummary } : {}),
+                ...(stepWorktreeHeadSha !== undefined
+                  ? { worktreeHeadSha: stepWorktreeHeadSha }
+                  : {}),
+                ...(replaySummary !== undefined && replaySummary.length > 0
+                  ? { replaySummary }
+                  : {}),
                 ...(replayStructuredOutputJson !== undefined ? { replayStructuredOutputJson } : {}),
                 recordedAt: this.now(),
               });
@@ -4074,7 +4038,9 @@ export class SubagentSupervisor {
           } finally {
             if (!settled) {
               await Promise.resolve(
-                preparedRun.abortPreparation(new Error("Workflow child aborted before settlement.")),
+                preparedRun.abortPreparation(
+                  new Error("Workflow child aborted before settlement."),
+                ),
               ).catch(() => undefined);
             }
           }
@@ -4164,9 +4130,7 @@ export class SubagentSupervisor {
       this.timeLimit !== "bot" &&
       subagentCustomAgentsEnabled();
     const allowForkMode =
-      (this.input.allowForkMode ?? true) &&
-      this.timeLimit !== "bot" &&
-      subagentForkModeV2Enabled();
+      (this.input.allowForkMode ?? true) && this.timeLimit !== "bot" && subagentForkModeV2Enabled();
     const parsedRequest = parseSubagentToolRequest(input, {
       allowExecution: this.input.allowExecution,
       defaultExecution: this.input.defaultExecution,
@@ -4191,10 +4155,7 @@ export class SubagentSupervisor {
           throw new Error("Custom subagents are unavailable for this run.");
         }
         const callerOmittedCapabilities = task.capabilities === undefined;
-        const resolved = await this.input.resolveCustomAgent(
-          task.agent,
-          this.input.workspaceRoot,
-        );
+        const resolved = await this.input.resolveCustomAgent(task.agent, this.input.workspaceRoot);
         const narrowed = applyCustomAgentNarrowing({
           definition: resolved.definition,
           requestedRole: task.role,
@@ -4225,7 +4186,8 @@ export class SubagentSupervisor {
       ...parsedRequest,
       tasks: normalizedTasks,
     };
-    const renewed = renewedByUser && request.tasks.length === 1 && Boolean(request.tasks[0]?.previousRunId);
+    const renewed =
+      renewedByUser && request.tasks.length === 1 && Boolean(request.tasks[0]?.previousRunId);
     if (this.pendingUserGuidance?.()) {
       // The user's guidance lands when this tool call returns. Launch nothing
       // and charge no budget, so a retry after reading it can still run.
@@ -4277,9 +4239,7 @@ export class SubagentSupervisor {
     // boundary so an otherwise valid launch cannot fail before admission.
     // The reply's clock starts at its first helper launch.
     const replyStartedAt = this.clock.start(this.now());
-    const remainingTreeMs = Math.floor(
-      this.treeDeadlineMs - (this.now() - replyStartedAt),
-    );
+    const remainingTreeMs = Math.floor(this.treeDeadlineMs - (this.now() - replyStartedAt));
     if (remainingTreeMs <= 0) {
       this.clock.expire();
       if (this.timeLimit === "bot") return BOT_SUBAGENT_LIMIT_REACHED_RESULT;
@@ -4290,12 +4250,8 @@ export class SubagentSupervisor {
       }
       // Preserve the legacy deterministic timeout result when no run lifecycle
       // exists, while sealing the tree against repeated unbounded calls.
-      const results = request.tasks.map((task) =>
-        safeTimedOutResult(task, this.timeLimit),
-      );
-      results.forEach((result, index) =>
-        this.finishRun(identities[index]!.runId, result),
-      );
+      const results = request.tasks.map((task) => safeTimedOutResult(task, this.timeLimit));
+      results.forEach((result, index) => this.finishRun(identities[index]!.runId, result));
       return formatResults(results);
     }
     const deadlineMs = Math.min(this.childDeadlineMs, remainingTreeMs);
@@ -4313,7 +4269,8 @@ export class SubagentSupervisor {
       if (!childrenLaunched) return 0;
       let stopped = 0;
       childControllers.forEach((controller, index) => {
-        if (detachedChildren.has(index) || controller.signal.aborted || settledChildren.has(index)) return;
+        if (detachedChildren.has(index) || controller.signal.aborted || settledChildren.has(index))
+          return;
         // Abort only. A queued child still dispatches and settles through
         // runPreparedTask, so its run and control records reach a terminal state.
         controller.abort(reason);
@@ -4321,7 +4278,9 @@ export class SubagentSupervisor {
       });
       return stopped;
     };
-    const drainMs = this.cancellationGraceMs + Math.min(1000, Math.max(50, Math.ceil(this.cancellationGraceMs / 4)));
+    const drainMs =
+      this.cancellationGraceMs +
+      Math.min(1000, Math.max(50, Math.ceil(this.cancellationGraceMs / 4)));
     let cancellationKind: "timed_out" | "interrupted" | undefined;
     let treeTimer: ReturnType<typeof setTimeout> | undefined;
     let settlementTimer: ReturnType<typeof setTimeout> | undefined;
@@ -4338,10 +4297,7 @@ export class SubagentSupervisor {
       }
     };
     let resolveSettlementSeal:
-      | ((value: {
-          kind: "sealed";
-          state: "timed_out" | "interrupted";
-        }) => void)
+      | ((value: { kind: "sealed"; state: "timed_out" | "interrupted" }) => void)
       | undefined;
     const settlementSeal = new Promise<{
       kind: "sealed";
@@ -4365,25 +4321,25 @@ export class SubagentSupervisor {
     // race this sentinel. Keep the rejection observed while retaining it as a
     // fail-fast branch for capture and pre-admission checks.
     void executionCancelled.catch(() => undefined);
-    const abortExecution = (
-      kind: "timed_out" | "interrupted",
-      reason: Error,
-    ) => {
+    const abortExecution = (kind: "timed_out" | "interrupted", reason: Error) => {
       // A budget stop must settle every admitted row through its normal return
       // path. Cancelling the scheduler rejects the batch and discards those reports.
       if (childrenLaunched && reason instanceof SubagentTreeBudgetExhaustedError) {
         this.treeBudgetExhausted = true;
         childControllers.forEach((controller, index) => {
           if (detachedChildren.has(index)) return;
-          controller.abort(new HelperBudgetLimit(startedChildren.has(index)
-            ? `The shared ${reason.dimension} allowance was exhausted.`
-            : `This helper never started because the shared ${reason.dimension} allowance was exhausted.`));
+          controller.abort(
+            new HelperBudgetLimit(
+              startedChildren.has(index)
+                ? `The shared ${reason.dimension} allowance was exhausted.`
+                : `This helper never started because the shared ${reason.dimension} allowance was exhausted.`,
+            ),
+          );
         });
         return;
       }
       cancellationKind ??= kind;
-      if (!executionController.signal.aborted)
-        executionController.abort(reason);
+      if (!executionController.signal.aborted) executionController.abort(reason);
       childControllers.forEach((controller, index) => {
         if (!detachedChildren.has(index) && !controller.signal.aborted) {
           controller.abort(reason);
@@ -4502,9 +4458,7 @@ export class SubagentSupervisor {
         const loadPersistedOnce = async (): Promise<unknown> => {
           const load = this.input.loadPersistedChatForFork;
           if (!load) {
-            throw new Error(
-              "Forked subagent context is unavailable for this generation.",
-            );
+            throw new Error("Forked subagent context is unavailable for this generation.");
           }
           return Promise.race([load(executionController.signal), executionCancelled]);
         };
@@ -4513,9 +4467,7 @@ export class SubagentSupervisor {
           const persisted = await loadPersistedOnce();
           const captured = capturePersistedSubagentContext(persisted);
           if (captured.chatId !== this.input.chatId) {
-            throw new Error(
-              "Forked subagent context does not belong to this chat.",
-            );
+            throw new Error("Forked subagent context does not belong to this chat.");
           }
           freshOrLegacyCapture = captured;
           batchContextRevision = captured.revisionHash;
@@ -4533,9 +4485,7 @@ export class SubagentSupervisor {
             const persisted = await loadPersistedOnce();
             const captured = capturePrunedSubagentContext(persisted);
             if (captured.chatId !== this.input.chatId) {
-              throw new Error(
-                "Forked subagent context does not belong to this chat.",
-              );
+              throw new Error("Forked subagent context does not belong to this chat.");
             }
             prunedCapture = captured;
             return captured;
@@ -4556,22 +4506,13 @@ export class SubagentSupervisor {
             const attendedWorkspaceChat = this.input.isAttendedWorkspaceChat === true;
             const parentPrefix =
               attendedWorkspaceChat && this.input.readParentSideCallPrefix
-                ? await Promise.race([
-                    this.input.readParentSideCallPrefix(),
-                    executionCancelled,
-                  ])
+                ? await Promise.race([this.input.readParentSideCallPrefix(), executionCancelled])
                 : undefined;
             const liveWorkspaceRevision = this.input.resolveWorkspaceRevision
-              ? await Promise.race([
-                  this.input.resolveWorkspaceRevision(),
-                  executionCancelled,
-                ])
+              ? await Promise.race([this.input.resolveWorkspaceRevision(), executionCancelled])
               : this.input.workspaceRevision;
 
-            const requiredToolsForTask = (
-              task: SubagentTaskRequest,
-              index: number,
-            ): string[] => {
+            const requiredToolsForTask = (task: SubagentTaskRequest, index: number): string[] => {
               const required = new Set<string>();
               const effectiveCaps = effectiveSubagentTaskCapabilities(request, task);
               const customEntry = resolvedCustomAgents.get(index);
@@ -4583,7 +4524,8 @@ export class SubagentSupervisor {
                 required.add("agent_memory");
               }
               if (effectiveCaps.workspaceRead && this.input.permission !== "none") {
-                const ceiling = customEntry?.narrowed.readToolCeiling ?? this.input.inheritedCeiling;
+                const ceiling =
+                  customEntry?.narrowed.readToolCeiling ?? this.input.inheritedCeiling;
                 for (const toolName of ceiling) required.add(toolName);
               }
               if (effectiveCaps.workspaceWrite) {
@@ -4656,18 +4598,14 @@ export class SubagentSupervisor {
               }
             }
 
-            const uniqueHashes = new Set(
-              resolvedTaskForks.map((entry) => entry!.revisionHash),
-            );
+            const uniqueHashes = new Set(resolvedTaskForks.map((entry) => entry!.revisionHash));
             batchContextRevision =
               uniqueHashes.size === 1
                 ? resolvedTaskForks[0]!.revisionHash
                 : createHash("sha256")
                     .update(
                       JSON.stringify({
-                        batchForkRevisions: resolvedTaskForks.map(
-                          (entry) => entry!.revisionHash,
-                        ),
+                        batchForkRevisions: resolvedTaskForks.map((entry) => entry!.revisionHash),
                       }),
                     )
                     .digest("hex");
@@ -4695,23 +4633,33 @@ export class SubagentSupervisor {
       // conversation instead of fresh context. It carries evidence only: the
       // child is admitted under fresh authority like any other task.
       helperCaptures = await Promise.race([
-        Promise.all(request.tasks.map(async (task) => {
-          if (!task.previousRunId) return undefined;
-          if (!this.input.loadHelperContext || request.context === "fork") {
-            throw new Error("A helper follow-up requires its own saved conversation.");
-          }
-          const prior = await this.input.loadHelperContext(task.previousRunId, executionController.signal);
-          if (prior.capture.chatId !== this.input.chatId) throw new Error("Helper belongs to another chat.");
-          if (task.role !== prior.role) throw new Error("Use the same role when following up with a helper.");
-          task.previousRunId = prior.runId;
-          task.label = prior.label;
-          return prior.capture;
-        })),
+        Promise.all(
+          request.tasks.map(async (task) => {
+            if (!task.previousRunId) return undefined;
+            if (!this.input.loadHelperContext || request.context === "fork") {
+              throw new Error("A helper follow-up requires its own saved conversation.");
+            }
+            const prior = await this.input.loadHelperContext(
+              task.previousRunId,
+              executionController.signal,
+            );
+            if (prior.capture.chatId !== this.input.chatId)
+              throw new Error("Helper belongs to another chat.");
+            if (task.role !== prior.role)
+              throw new Error("Use the same role when following up with a helper.");
+            task.previousRunId = prior.runId;
+            task.label = prior.label;
+            return prior.capture;
+          }),
+        ),
         executionCancelled,
       ]);
       if (executionController.signal.aborted) await executionCancelled;
-      const priorRuns = request.tasks.flatMap((task) => task.previousRunId ? [task.previousRunId] : []);
-      if (new Set(priorRuns).size !== priorRuns.length) throw new Error("A helper can take only one follow-up per batch.");
+      const priorRuns = request.tasks.flatMap((task) =>
+        task.previousRunId ? [task.previousRunId] : [],
+      );
+      if (new Set(priorRuns).size !== priorRuns.length)
+        throw new Error("A helper can take only one follow-up per batch.");
 
       if (this.input.prepareRun) {
         const batchConcurrentWriters = request.tasks.reduce((count, task) => {
@@ -4730,10 +4678,7 @@ export class SubagentSupervisor {
             this.input.prepareRun!({
               identity: identities[index]!,
               task,
-              requestedCapabilities: effectiveSubagentTaskCapabilities(
-                request,
-                task,
-              ),
+              requestedCapabilities: effectiveSubagentTaskCapabilities(request, task),
               contextMode: helperCaptures[index]?.mode ?? batchContextMode,
               contextRevision: helperCaptures[index]?.revisionHash ?? batchContextRevision,
               deadlineMs,
@@ -4773,8 +4718,7 @@ export class SubagentSupervisor {
           ),
         );
         const preparationFailure = preparations.find(
-          (preparation): preparation is PromiseRejectedResult =>
-            preparation.status === "rejected",
+          (preparation): preparation is PromiseRejectedResult => preparation.status === "rejected",
         );
         preparations.forEach((preparation, index) => {
           if (preparation.status === "fulfilled") {
@@ -4791,9 +4735,7 @@ export class SubagentSupervisor {
               ? preparationFailure.reason
               : executionController.signal.reason instanceof Error
                 ? executionController.signal.reason
-                : new Error(
-                    "A prepared subagent run was stopped before launch.",
-                  );
+                : new Error("A prepared subagent run was stopped before launch.");
           throw reason;
         }
       }
@@ -4825,11 +4767,7 @@ export class SubagentSupervisor {
       // settled, then await the canonical initial durability barrier.
       for (const [index, task] of request.tasks.entries()) {
         const identity = identities[index]!;
-        this.input.projector?.begin(
-          identity,
-          task,
-          childModelProjection(childModels[index]),
-        );
+        this.input.projector?.begin(identity, task, childModelProjection(childModels[index]));
         projectedRunIds.add(identity.runId);
       }
       // Once projection starts, do not let cancellation race past this exact
@@ -4910,20 +4848,37 @@ export class SubagentSupervisor {
         const acceptanceAttestationRequired =
           shouldRunForegroundAcceptance &&
           (acceptancePolicy.mode === "attested" || acceptancePolicy.mode === "checked");
-        const tokenShare = tree ? Math.floor(tree.ledger.limits.maxTokens / request.tasks.length) : undefined;
+        const tokenShare = tree
+          ? Math.floor(tree.ledger.limits.maxTokens / request.tasks.length)
+          : undefined;
         if (tokenShare === 0) {
-          childControllers[index]!.abort(new HelperBudgetLimit("This helper never started because the shared token allowance was exhausted."));
+          childControllers[index]!.abort(
+            new HelperBudgetLimit(
+              "This helper never started because the shared token allowance was exhausted.",
+            ),
+          );
         }
         let childTokens = 0;
         const chargeTokens = (tokens: number) => {
           childTokens += tokens;
           try {
-            tree?.ledger.consumeUsage({ tokens, toolCalls: 0, outputChars: 0, turns: 0, networkOperations: 0 });
+            tree?.ledger.consumeUsage({
+              tokens,
+              toolCalls: 0,
+              outputChars: 0,
+              turns: 0,
+              networkOperations: 0,
+            });
             if (tokenShare !== undefined && childTokens >= tokenShare) {
-              childControllers[index]!.abort(new HelperBudgetLimit("This helper reached its token allowance."));
+              childControllers[index]!.abort(
+                new HelperBudgetLimit("This helper reached its token allowance."),
+              );
             }
           } catch (error) {
-            abortExecution("interrupted", error instanceof Error ? error : new Error("Subagent budget exhausted."));
+            abortExecution(
+              "interrupted",
+              error instanceof Error ? error : new Error("Subagent budget exhausted."),
+            );
           }
         };
         // Set when the child's own completed report arrived before any stop
@@ -4943,12 +4898,9 @@ export class SubagentSupervisor {
             if (
               preparedRun?.authority &&
               (!revalidated ||
-                JSON.stringify(revalidated) !==
-                  JSON.stringify(preparedRun.authority))
+                JSON.stringify(revalidated) !== JSON.stringify(preparedRun.authority))
             ) {
-              throw new Error(
-                "Subagent authority changed before provider dispatch.",
-              );
+              throw new Error("Subagent authority changed before provider dispatch.");
             }
             // A Bot helper that waited for a free slot gets only what is left
             // of the reply, so its report reserve lands before the reply limit.
@@ -4980,15 +4932,11 @@ export class SubagentSupervisor {
               ...(this.input.lspPrepassEnabled !== undefined
                 ? { lspPrepassEnabled: this.input.lspPrepassEnabled }
                 : {}),
-              ...(watchdogController?.childHook
-                ? { watchdog: watchdogController.childHook }
-                : {}),
-              thinkingLevel:
-                childModels[index]?.selection.effort ?? this.input.thinkingLevel,
+              ...(watchdogController?.childHook ? { watchdog: watchdogController.childHook } : {}),
+              thinkingLevel: childModels[index]?.selection.effort ?? this.input.thinkingLevel,
               compactionEngine: this.input.compactionEngine,
-                  compactionModelOverrides: this.input.compactionModelOverrides,
-              workspaceRoot:
-                preparedRun?.workspaceRoot ?? this.input.workspaceRoot,
+              compactionModelOverrides: this.input.compactionModelOverrides,
+              workspaceRoot: preparedRun?.workspaceRoot ?? this.input.workspaceRoot,
               permission: this.input.permission,
               inheritedCeiling:
                 resolvedCustomAgents.get(index)?.narrowed.readToolCeiling ??
@@ -5020,11 +4968,7 @@ export class SubagentSupervisor {
               currentV2Authority: preparedRun?.currentAuthority,
               consumeNetworkOperation: preparedRun?.consumeNetworkOperation
                 ? (currentAuthority) => {
-                    if (
-                      preparedRun.consumeNetworkOperation?.(
-                        currentAuthority,
-                      ) !== true
-                    ) {
+                    if (preparedRun.consumeNetworkOperation?.(currentAuthority) !== true) {
                       return false;
                     }
                     try {
@@ -5049,10 +4993,8 @@ export class SubagentSupervisor {
                   }
                 : undefined,
               prepareOutboundApproval: preparedRun?.prepareOutboundApproval,
-              prepareWorkspaceWriteApproval:
-                preparedRun?.prepareWorkspaceWriteApproval,
-              prepareMcpMutationApproval:
-                preparedRun?.prepareMcpMutationApproval,
+              prepareWorkspaceWriteApproval: preparedRun?.prepareWorkspaceWriteApproval,
+              prepareMcpMutationApproval: preparedRun?.prepareMcpMutationApproval,
               prepareShellApproval: preparedRun?.prepareShellApproval,
               executeNested:
                 tree && preparedRun?.authority?.capabilities.delegation === true
@@ -5071,8 +5013,7 @@ export class SubagentSupervisor {
                         remainingBranchTokens: Math.max(0, (tokenShare ?? 0) - childTokens),
                         chargeTokens,
                         deadlineMs: dispatchDeadlineMs,
-                        abortTree: (reason) =>
-                          abortExecution("interrupted", reason),
+                        abortTree: (reason) => abortExecution("interrupted", reason),
                       })
                   : undefined,
               nestedModelOptions: this.input.modelOptions,
@@ -5120,7 +5061,9 @@ export class SubagentSupervisor {
                 ),
               },
               onCleanupFailure: () => recordCleanupFailure(identity.runId),
-              ...(this.input.escalationRegistry && this.timeLimit !== "bot" && preparedRun?.authority
+              ...(this.input.escalationRegistry &&
+              this.timeLimit !== "bot" &&
+              preparedRun?.authority
                 ? {
                     contactSupervisor: (hooks) =>
                       createContactSupervisorTool({
@@ -5172,9 +5115,7 @@ export class SubagentSupervisor {
                     this.treeBudgetExhausted = true;
                     abortExecution(
                       "interrupted",
-                      error instanceof Error
-                        ? error
-                        : new Error("Subagent tree budget exhausted."),
+                      error instanceof Error ? error : new Error("Subagent tree budget exhausted."),
                     );
                   }
                   this.input.projector?.turnStarted(identity.runId);
@@ -5192,9 +5133,7 @@ export class SubagentSupervisor {
                     this.treeBudgetExhausted = true;
                     abortExecution(
                       "interrupted",
-                      error instanceof Error
-                        ? error
-                        : new Error("Subagent tree budget exhausted."),
+                      error instanceof Error ? error : new Error("Subagent tree budget exhausted."),
                     );
                   }
                   this.input.projector?.toolStarted(identity.runId, toolName);
@@ -5212,9 +5151,7 @@ export class SubagentSupervisor {
                     this.treeBudgetExhausted = true;
                     abortExecution(
                       "interrupted",
-                      error instanceof Error
-                        ? error
-                        : new Error("Subagent tree budget exhausted."),
+                      error instanceof Error ? error : new Error("Subagent tree budget exhausted."),
                     );
                   }
                   this.input.projector?.textDelta(identity.runId, delta);
@@ -5232,9 +5169,7 @@ export class SubagentSupervisor {
                     this.treeBudgetExhausted = true;
                     abortExecution(
                       "interrupted",
-                      error instanceof Error
-                        ? error
-                        : new Error("Subagent tree budget exhausted."),
+                      error instanceof Error ? error : new Error("Subagent tree budget exhausted."),
                     );
                   }
                 },
@@ -5251,9 +5186,7 @@ export class SubagentSupervisor {
                     this.treeBudgetExhausted = true;
                     abortExecution(
                       "interrupted",
-                      error instanceof Error
-                        ? error
-                        : new Error("Subagent tree budget exhausted."),
+                      error instanceof Error ? error : new Error("Subagent tree budget exhausted."),
                     );
                   }
                 },
@@ -5270,9 +5203,7 @@ export class SubagentSupervisor {
                     this.treeBudgetExhausted = true;
                     abortExecution(
                       "interrupted",
-                      error instanceof Error
-                        ? error
-                        : new Error("Subagent tree budget exhausted."),
+                      error instanceof Error ? error : new Error("Subagent tree budget exhausted."),
                     );
                   }
                 },
@@ -5293,8 +5224,7 @@ export class SubagentSupervisor {
                 !executionController.signal.aborted &&
                 !signal?.aborted &&
                 !cancellationKind &&
-                (!childStop?.aborted ||
-                  childStop.reason instanceof SubagentUserGuidanceStop);
+                (!childStop?.aborted || childStop.reason instanceof SubagentUserGuidanceStop);
           } catch {
             result = detachedChildren.has(index)
               ? childControllers[index]?.signal.aborted
@@ -5319,8 +5249,7 @@ export class SubagentSupervisor {
           kind: "detached";
           detachedRunId: string;
         }>((resolve) => {
-          resolveDetached = (detachedRunId) =>
-            resolve({ kind: "detached", detachedRunId });
+          resolveDetached = (detachedRunId) => resolve({ kind: "detached", detachedRunId });
         });
         if (preparedRun?.authority) {
           const auth = preparedRun.authority;
@@ -5330,8 +5259,7 @@ export class SubagentSupervisor {
             authority: auth,
             task,
             runtime: childModels[index]?.runtime ?? this.input.runtime,
-            thinkingLevel:
-              childModels[index]?.selection.effort ?? this.input.thinkingLevel,
+            thinkingLevel: childModels[index]?.selection.effort ?? this.input.thinkingLevel,
             workspaceRoot: preparedRun.workspaceRoot ?? this.input.workspaceRoot,
             hasAllocatedWorktree: Boolean(preparedRun.hasAllocatedWorktree),
             ...(preparedRun.worktreeSummary
@@ -5374,9 +5302,9 @@ export class SubagentSupervisor {
                   identity.runId,
                   transcriptStatus(finalDetachedResult.status),
                 );
-                await Promise.resolve(
-                  preparedRun.complete(finalDetachedResult),
-                ).catch(() => undefined);
+                await Promise.resolve(preparedRun.complete(finalDetachedResult)).catch(
+                  () => undefined,
+                );
                 return finalDetachedResult;
               } finally {
                 bgSignal.removeEventListener("abort", onBgAbort);
@@ -5387,9 +5315,7 @@ export class SubagentSupervisor {
             },
             cancel: (reason?: Error) => {
               if (!childControllers[index]!.signal.aborted) {
-                childControllers[index]!.abort(
-                  reason ?? new Error("Background subagent stopped."),
-                );
+                childControllers[index]!.abort(reason ?? new Error("Background subagent stopped."));
               }
             },
             markDetached: (detachedRunId: string) => {
@@ -5409,7 +5335,10 @@ export class SubagentSupervisor {
         const budgetSeal = new Promise<{ kind: "sealed"; state: "interrupted" }>((resolve) => {
           onStop = () => {
             if (stop.reason instanceof HelperBudgetLimit) {
-              budgetTimer = setTimeout(() => resolve({ kind: "sealed", state: "interrupted" }), drainMs);
+              budgetTimer = setTimeout(
+                () => resolve({ kind: "sealed", state: "interrupted" }),
+                drainMs,
+              );
             }
           };
           if (stop.aborted) onStop();
@@ -5440,10 +5369,7 @@ export class SubagentSupervisor {
           this.now() - replyStartedAt - totalTreePausedMs >= this.treeDeadlineMs
         ) {
           this.clock.expire();
-          abortExecution(
-            "timed_out",
-            new Error("Subagent tree deadline elapsed."),
-          );
+          abortExecution("timed_out", new Error("Subagent tree deadline elapsed."));
         }
         // A stopped or timed-out child still hands over the partial work its
         // runner settled (already filtered for the parent), marked unverified.
@@ -5467,8 +5393,7 @@ export class SubagentSupervisor {
         // A sealed child's runner may never return, so its conversation is
         // closed from this outcome; a recording already closed ignores it.
         const rawFinalResult =
-          preparedRun?.worktreeWarning &&
-          !result.warning?.includes(preparedRun.worktreeWarning)
+          preparedRun?.worktreeWarning && !result.warning?.includes(preparedRun.worktreeWarning)
             ? {
                 ...result,
                 warning: result.warning
@@ -5585,34 +5510,23 @@ export class SubagentSupervisor {
           }
         }
         this.liveChildren.delete(identity.runId);
-        this.recordings?.settle(
-          identity.runId,
-          transcriptStatus(finalResult.status),
-        );
+        this.recordings?.settle(identity.runId, transcriptStatus(finalResult.status));
         const disposition = await preparedRun?.complete(finalResult);
-        if (disposition !== "stopped")
-          this.finishRun(identity.runId, finalResult);
+        if (disposition !== "stopped") this.finishRun(identity.runId, finalResult);
         return finalResult;
       };
 
-      const authorities = identities.map(
-        ({ runId }) => preparedRuns.get(runId)?.authority,
-      );
+      const authorities = identities.map(({ runId }) => preparedRuns.get(runId)?.authority);
       if (
-        authorities.every(
-          (authority): authority is SubagentAuthorityV2 =>
-            authority !== undefined,
-        )
+        authorities.every((authority): authority is SubagentAuthorityV2 => authority !== undefined)
       ) {
         const first = authorities[0]!;
         const firstSharedWorkspaceRevision = authorities.find(
-          (authority) =>
-            preparedRuns.get(authority.runId)?.workspaceRoot === undefined,
+          (authority) => preparedRuns.get(authority.runId)?.workspaceRoot === undefined,
         )?.workspaceRevision;
         if (
           authorities.some((authority) => {
-            const isolated =
-              preparedRuns.get(authority.runId)?.workspaceRoot !== undefined;
+            const isolated = preparedRuns.get(authority.runId)?.workspaceRoot !== undefined;
             return (
               authority.treeRootId !== first.treeRootId ||
               authority.generationId !== first.generationId ||
@@ -5628,9 +5542,7 @@ export class SubagentSupervisor {
             );
           })
         ) {
-          throw new Error(
-            "Prepared subagent tree ceilings do not share one exact root.",
-          );
+          throw new Error("Prepared subagent tree ceilings do not share one exact root.");
         }
         const root = createSubagentTreeRootV2({
           treeRootId: first.treeRootId,
@@ -5654,16 +5566,11 @@ export class SubagentSupervisor {
             context: {
               mode: first.context,
               revision: first.contextRevision,
-              maxInputTokens: Math.max(
-                1,
-                this.input.runtime.model.contextWindow ?? 1_000_000,
-              ),
+              maxInputTokens: Math.max(1, this.input.runtime.model.contextWindow ?? 1_000_000),
             },
           },
           capabilities: unionCapabilities(authorities),
-          toolNames: [
-            ...new Set(authorities.flatMap(logicalToolCeiling)),
-          ].sort(),
+          toolNames: [...new Set(authorities.flatMap(logicalToolCeiling))].sort(),
         });
         const nodes = authorities.map((authority) =>
           createSubagentTreeDescendantV2(root, {
@@ -5683,18 +5590,22 @@ export class SubagentSupervisor {
           Math.min(...authorities.map(({ budgets }) => budgets.maxToolCalls)) -
           (renewed ? 0 : this.v2ToolCallsUsed);
         const remainingOutputChars =
-          Math.min(
-            ...authorities.map(({ budgets }) => budgets.maxOutputChars),
-          ) - (renewed ? 0 : this.v2OutputCharsUsed);
+          Math.min(...authorities.map(({ budgets }) => budgets.maxOutputChars)) -
+          (renewed ? 0 : this.v2OutputCharsUsed);
         // Every admitted child contributes its own bounded turn ceiling. A
         // sibling with the default 24 must not silently clamp a 72-turn scout.
-        const nextTurnAllowance = this.v2TurnAllowance +
+        const nextTurnAllowance =
+          this.v2TurnAllowance +
           authorities.reduce((total, authority) => total + authority.budgets.maxTurns, 0);
         const remainingTurns = nextTurnAllowance - this.v2TurnsUsed;
         // Network operations accumulate the same way: each admitted child may
         // spend its own authority's operations, so siblings do not share one.
-        const nextNetworkOperationAllowance = this.v2NetworkOperationAllowance +
-          authorities.reduce((total, authority) => total + authority.budgets.maxNetworkOperations, 0);
+        const nextNetworkOperationAllowance =
+          this.v2NetworkOperationAllowance +
+          authorities.reduce(
+            (total, authority) => total + authority.budgets.maxNetworkOperations,
+            0,
+          );
         const remainingNetworkOperations =
           nextNetworkOperationAllowance - this.v2NetworkOperationsUsed;
         const needsNetworkOperations = authorities.some(
@@ -5717,12 +5628,8 @@ export class SubagentSupervisor {
         const ledger = new SubagentTreeBudgetLedgerV2(first.treeRootId, {
           maxDepth: 2,
           maxLaunches: remainingLaunches,
-          maxActive: Math.min(
-            ...authorities.map(({ budgets }) => budgets.maxActive),
-          ),
-          maxQueued: Math.min(
-            ...authorities.map(({ budgets }) => budgets.maxQueued),
-          ),
+          maxActive: Math.min(...authorities.map(({ budgets }) => budgets.maxActive)),
+          maxQueued: Math.min(...authorities.map(({ budgets }) => budgets.maxQueued)),
           maxTokens: remainingTokens,
           maxToolCalls: remainingToolCalls,
           maxTurns: remainingTurns,
@@ -5749,8 +5656,7 @@ export class SubagentSupervisor {
             request.tasks.map((task, index) => ({
               node: nodes[index]!,
               deployment:
-                (childModels[index]?.runtime ?? this.input.runtime).provider
-                  .deployment === "local"
+                (childModels[index]?.runtime ?? this.input.runtime).provider.deployment === "local"
                   ? "local"
                   : "hosted",
               cancelledResult: safeInterruptedResult(task),
@@ -5784,9 +5690,7 @@ export class SubagentSupervisor {
       }
     } catch (error) {
       const reason =
-        error instanceof Error
-          ? error
-          : new Error("Subagent launch preflight failed.");
+        error instanceof Error ? error : new Error("Subagent launch preflight failed.");
       await Promise.allSettled(
         identities
           .map((identity, index) => ({
@@ -5794,10 +5698,7 @@ export class SubagentSupervisor {
             task: request.tasks[index]!,
             prepared: preparedRuns.get(identity.runId),
           }))
-          .filter(
-            ({ identity, prepared }) =>
-              projectedRunIds.has(identity.runId) && prepared,
-          )
+          .filter(({ identity, prepared }) => projectedRunIds.has(identity.runId) && prepared)
           .map(async ({ identity, task, prepared }) => {
             const result =
               cancellationKind === "timed_out"
@@ -5806,8 +5707,7 @@ export class SubagentSupervisor {
                   ? safeInterruptedResult(task)
                   : safeFailedResult(task);
             const disposition = await prepared!.complete(result);
-            if (disposition !== "stopped")
-              this.finishRun(identity.runId, result);
+            if (disposition !== "stopped") this.finishRun(identity.runId, result);
           }),
       );
       await Promise.allSettled(

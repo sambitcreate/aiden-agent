@@ -18,7 +18,8 @@ import { BOT_COMPUTER_LINUX_APT_SNAPSHOT } from "./release.js";
 import { BotComputerError } from "./types.js";
 
 const SECTOR = 2048;
-const TEST_SSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAidenKeyForBotComputerLinuxBaseTests0123456789";
+const TEST_SSH_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAidenKeyForBotComputerLinuxBaseTests0123456789";
 
 interface ParsedIsoRecord {
   isoId: string;
@@ -83,7 +84,10 @@ function parseIso9660Root(iso: Buffer): {
     while (cursor < sectorStart + SECTOR) {
       const len = rootBuf[cursor] ?? 0;
       if (len === 0) break;
-      assert.ok(cursor + len <= sectorStart + SECTOR, "directory record never crosses a sector boundary");
+      assert.ok(
+        cursor + len <= sectorStart + SECTOR,
+        "directory record never crosses a sector boundary",
+      );
       const extentLba = rootBuf.readUInt32LE(cursor + 2);
       assert.equal(rootBuf.readUInt32BE(cursor + 6), extentLba);
       const dataLength = rootBuf.readUInt32LE(cursor + 10);
@@ -91,7 +95,12 @@ function parseIso9660Root(iso: Buffer): {
       const flags = rootBuf[cursor + 25] ?? 0;
       const idLen = rootBuf[cursor + 32] ?? 0;
       const idBytes = rootBuf.subarray(cursor + 33, cursor + 33 + idLen);
-      const isoId = idLen === 1 && idBytes[0] === 0 ? "." : idLen === 1 && idBytes[0] === 1 ? ".." : idBytes.toString("ascii");
+      const isoId =
+        idLen === 1 && idBytes[0] === 0
+          ? "."
+          : idLen === 1 && idBytes[0] === 1
+            ? ".."
+            : idBytes.toString("ascii");
 
       let sysCursor = cursor + 33 + idLen + (idLen % 2 === 0 ? 1 : 0);
       let rockRidgeName: string | undefined;
@@ -130,7 +139,11 @@ function parseIso9660Root(iso: Buffer): {
     volumeSpaceSectors,
     records,
     readFile(name: string) {
-      const match = records.find((entry) => !entry.isDirectory && (entry.rockRidgeName === name || entry.isoId === `${name.toUpperCase()};1`));
+      const match = records.find(
+        (entry) =>
+          !entry.isDirectory &&
+          (entry.rockRidgeName === name || entry.isoId === `${name.toUpperCase()};1`),
+      );
       assert.ok(match, `file ${name} exists in ISO root`);
       return iso.subarray(match.extentLba * SECTOR, match.extentLba * SECTOR + match.dataLength);
     },
@@ -148,7 +161,10 @@ test("sha512Crypt matches Ulrich Drepper's glibc SHA-512 crypt reference vectors
     "$6$toolongsaltstrin$lQ8jolhgVRVhY4b5pZKaysCLi0QBxGoNeKQzQ3glMhwllF7oGDZxUhx1yxdYcz/e1JSbq3y6JMxxl8audkUEm0",
   );
   assert.equal(
-    sha512Crypt("a very much longer text to encrypt.  This one even stretches over morethan one line.", "anotherlongsalts"),
+    sha512Crypt(
+      "a very much longer text to encrypt.  This one even stretches over morethan one line.",
+      "anotherlongsalts",
+    ),
     "$6$anotherlongsalts$zCB2J77iwc/56nB80mcnR6gCDELuiqcwDzPCm3OZnzRQyxT9pVMJ2vfOf0YI0AvrvfVu.AqASga4nxwhEPO7Z0",
   );
 });
@@ -189,7 +205,10 @@ test("buildCloudInitSeedIso produces a valid CIDATA ISO 9660 + Rock Ridge image 
   assert.match(networkConfig, /dhcp-identifier: mac/u);
 
   const metaData = parsed.readFile("meta-data").toString("utf8");
-  assert.equal(metaData, renderCloudInitMetaData({ instanceId: "aiden-base-20261123", hostname: "aiden-base" }));
+  assert.equal(
+    metaData,
+    renderCloudInitMetaData({ instanceId: "aiden-base-20261123", hostname: "aiden-base" }),
+  );
   assert.match(metaData, /^instance-id: "aiden-base-20261123"$/mu);
   assert.match(metaData, /^local-hostname: "aiden-base"$/mu);
 
@@ -201,16 +220,22 @@ test("buildCloudInitSeedIso produces a valid CIDATA ISO 9660 + Rock Ridge image 
   assert.ok(userData.includes(BOT_COMPUTER_LINUX_APT_SNAPSHOT.archiveUrl));
   assert.ok(userData.includes(BOT_COMPUTER_LINUX_APT_SNAPSHOT.securityUrl));
   assert.match(userData, /passwd: "\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}"/u);
-  assert.equal(userData.includes(secretPassword), false, "plaintext guest password must never appear in the ISO");
+  assert.equal(
+    userData.includes(secretPassword),
+    false,
+    "plaintext guest password must never appear in the ISO",
+  );
 
   // On Linux hosts with blkid/file, verify OS-level ISO9660 + CIDATA detection.
   if (existsSync("/usr/sbin/blkid")) {
     const dir = mkdtempSync(path.join(tmpdir(), "aiden-cidata-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const filePath = path.join(dir, "seed.iso");
-    const written = execFileSync("/bin/sh", ["-c", "cat > \"$1\"", "--", filePath], { input: iso });
+    const written = execFileSync("/bin/sh", ["-c", 'cat > "$1"', "--", filePath], { input: iso });
     assert.ok(written);
-    const blkid = execFileSync("/usr/sbin/blkid", ["-p", "-o", "export", filePath], { encoding: "utf8" });
+    const blkid = execFileSync("/usr/sbin/blkid", ["-p", "-o", "export", filePath], {
+      encoding: "utf8",
+    });
     assert.match(blkid, /^LABEL=CIDATA$/mu);
     assert.match(blkid, /^TYPE=iso9660$/mu);
   }
@@ -243,11 +268,18 @@ test("writeCloudInitSeedIso writes an owner-only 0600 file and multi-sector root
 
 test("ISO and cloud-init writers reject invalid labels, filenames, keys, URLs, and package names", () => {
   const invalid = (fn: () => unknown) =>
-    assert.throws(fn, (error: unknown) => error instanceof BotComputerError && error.code === "invalid");
+    assert.throws(
+      fn,
+      (error: unknown) => error instanceof BotComputerError && error.code === "invalid",
+    );
 
-  invalid(() => buildIso9660Image({ volumeLabel: "bad label!", files: [{ name: "a", content: "x" }] }));
+  invalid(() =>
+    buildIso9660Image({ volumeLabel: "bad label!", files: [{ name: "a", content: "x" }] }),
+  );
   invalid(() => buildIso9660Image({ volumeLabel: "CIDATA", files: [] }));
-  invalid(() => buildIso9660Image({ volumeLabel: "CIDATA", files: [{ name: "../escape", content: "x" }] }));
+  invalid(() =>
+    buildIso9660Image({ volumeLabel: "CIDATA", files: [{ name: "../escape", content: "x" }] }),
+  );
   invalid(() =>
     buildIso9660Image({
       volumeLabel: "CIDATA",
@@ -261,7 +293,11 @@ test("ISO and cloud-init writers reject invalid labels, filenames, keys, URLs, a
   invalid(() =>
     renderCloudInitUserData({
       sshAuthorizedKey: TEST_SSH_KEY,
-      snapshot: { codename: "trixie", archiveUrl: "http://insecure.example/debian", securityUrl: "https://snapshot.debian.org/s" },
+      snapshot: {
+        codename: "trixie",
+        archiveUrl: "http://insecure.example/debian",
+        securityUrl: "https://snapshot.debian.org/s",
+      },
     }),
   );
   // WHATWG `new URL()` silently strips \r/\n/\t and percent-encodes spaces; we must reject them to prevent YAML injection.
@@ -275,10 +311,19 @@ test("ISO and cloud-init writers reject invalid labels, filenames, keys, URLs, a
     invalid(() =>
       renderCloudInitUserData({
         sshAuthorizedKey: TEST_SSH_KEY,
-        snapshot: { codename: "trixie", archiveUrl: badUrl, securityUrl: "https://snapshot.debian.org/s" },
+        snapshot: {
+          codename: "trixie",
+          archiveUrl: badUrl,
+          securityUrl: "https://snapshot.debian.org/s",
+        },
       }),
     );
   }
-  invalid(() => renderCloudInitUserData({ sshAuthorizedKey: TEST_SSH_KEY, packages: ["valid-pkg", "bad;rm -rf /"] }));
+  invalid(() =>
+    renderCloudInitUserData({
+      sshAuthorizedKey: TEST_SSH_KEY,
+      packages: ["valid-pkg", "bad;rm -rf /"],
+    }),
+  );
   invalid(() => renderCloudInitUserData({ sshAuthorizedKey: TEST_SSH_KEY, username: "Root!" }));
 });

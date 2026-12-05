@@ -24,7 +24,8 @@ export function botComputerVmName(botId: string): string {
  * `aiden-vm-<16hex>` derived from `computerId` for dedicated computers (G17).
  */
 export function botComputerPoolVmName(computerId: string): string {
-  if (typeof computerId !== "string" || computerId.length === 0) throw new Error("A computer id is required.");
+  if (typeof computerId !== "string" || computerId.length === 0)
+    throw new Error("A computer id is required.");
   if (computerId === "shared") return BOT_COMPUTER_SHARED_VM;
   return `${DEDICATED_VM_PREFIX}${createHash("sha256").update(computerId, "utf8").digest("hex").slice(0, 16)}`;
 }

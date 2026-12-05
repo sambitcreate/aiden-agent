@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BotCapabilityValidationError } from "../../renderer/shared/bot-capabilities.js";
 import { BotRuntimeInventoryLeaseInvalidError } from "../services/bot-runtime-inventory-lease.js";
-import { BotCapabilityRevisionConflictError, BotCapabilityUnavailableError } from "../services/bot-capability-store-core.js";
+import {
+  BotCapabilityRevisionConflictError,
+  BotCapabilityUnavailableError,
+} from "../services/bot-capability-store-core.js";
 import { BOT_SECRET_SERVICE_GUIDANCE } from "../../renderer/shared/bot-secret-service-errors.js";
 import {
   botAccessUpdateRendererError,
@@ -27,7 +30,10 @@ test("a Bot create that loses every inventory race asks for a retry, not a revie
 test("create and access saves share the remaining recovery guidance", () => {
   const validation = new BotCapabilityValidationError("Choose a model this Bot can use.");
   assert.equal(message(botCreateRendererError(validation)), "Choose a model this Bot can use.");
-  assert.equal(message(botAccessUpdateRendererError(validation)), "Choose a model this Bot can use.");
+  assert.equal(
+    message(botAccessUpdateRendererError(validation)),
+    "Choose a model this Bot can use.",
+  );
   assert.equal(
     message(botCreateRendererError(new BotCapabilityRevisionConflictError("revision:1"))),
     "This Bot changed. Refresh it before trying again.",

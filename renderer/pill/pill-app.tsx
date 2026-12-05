@@ -143,7 +143,10 @@ interface RetryAttempt {
  * cloud model, and the recording itself when History keeps it (PCM as WAV,
  * cloud audio as recorded).
  */
-async function captureReport(held: HeldAudio, outcome: "result" | "error"): Promise<DictationCaptureReport> {
+async function captureReport(
+  held: HeldAudio,
+  outcome: "result" | "error",
+): Promise<DictationCaptureReport> {
   const report: DictationCaptureReport = { durationSeconds: held.audioSeconds };
   if (held.voice.provider !== "local") {
     report.modelId = resolveCloudVoiceModel(held.voice.provider, held.voiceModel);
@@ -167,6 +170,34 @@ function formatElapsed(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function abortActiveCapture(
+  active: ActiveRecording,
+  options?: { cancelBatch?: boolean },
+): Promise<void> | undefined {
+  active.cancelled = true;
+  active.transcriptionController.abort();
+  const liveCancel = active.liveStart?.then((live) => live?.cancel()).catch(() => {});
+  if (options?.cancelBatch && active.batchOperationId && active.batchProvider) {
+    void cancelTranscription(active.batchProvider, active.batchOperationId);
+  }
+  return liveCancel;
+}
+
+function cancelDictationButton(label: string) {
+  return (
+    <Button
+      variant="transparent"
+      size="small"
+      iconOnly
+      aria-label={label}
+      onClick={() => void dictationApi.cancel()}
+      className="shrink-0 text-tertiary hover:text-primary"
+    >
+      <X className="size-3.5" aria-hidden="true" />
+    </Button>
+  );
 }
 
 export function PillApp() {
@@ -376,9 +407,7 @@ export function PillApp() {
         };
         liveTranscriptRef.current = { committed: "", tentative: "" };
         setLiveTranscript(liveTranscriptRef.current);
-        if (
-          shouldUseGeminiLiveTranscription(voice.provider, settings.voiceModel)
-        ) {
+        if (shouldUseGeminiLiveTranscription(voice.provider, settings.voiceModel)) {
           active.liveStart = GeminiLiveCapture.start(stream, publishLiveTranscript).catch(
             () => undefined,
           );
@@ -521,7 +550,11 @@ export function PillApp() {
               setErrorMessage(message);
               setPhase("error");
               await dictationApi
-                .reportError(operationId, message, held ? await captureReport(held, "error") : undefined)
+                .reportError(
+                  operationId,
+                  message,
+                  held ? await captureReport(held, "error") : undefined,
+                )
                 .catch(() => {});
             } finally {
               endSlowLoad(active);
@@ -537,9 +570,7 @@ export function PillApp() {
         pendingRecorder = null;
         operationGateRef.current.finishStart(token);
         if (!operationGateRef.current.isCurrent(token)) {
-          active.cancelled = true;
-          active.transcriptionController.abort();
-          void active.liveStart?.then((live) => live?.cancel()).catch(() => {});
+          void abortActiveCapture(active);
           if (active.recorder.state !== "inactive") active.recorder.stop();
           else releaseRecording(active);
           return;
@@ -571,9 +602,7 @@ export function PillApp() {
       } catch (error) {
         const active = recordingRef.current;
         if (active) {
-          active.cancelled = true;
-          active.transcriptionController.abort();
-          await active.liveStart?.then((live) => live?.cancel()).catch(() => {});
+          await abortActiveCapture(active);
           if (active.recorder.state !== "inactive") active.recorder.stop();
           releaseRecording(active);
         }
@@ -657,14 +686,18 @@ export function PillApp() {
             });
       if (retryRef.current !== attempt) return;
       const report =
-        held.historyCapture !== undefined && text.trim() ? await captureReport(held, "result") : undefined;
+        held.historyCapture !== undefined && text.trim()
+          ? await captureReport(held, "result")
+          : undefined;
       await dictationApi.reportResult(operationId, text, report);
     } catch (error) {
       if (retryRef.current !== attempt) return;
       const message = voiceErrorMessage(error);
       setErrorMessage(message);
       setPhase("error");
-      await dictationApi.reportError(operationId, message, await captureReport(held, "error")).catch(() => {});
+      await dictationApi
+        .reportError(operationId, message, await captureReport(held, "error"))
+        .catch(() => {});
     } finally {
       if (retryRef.current === attempt) retryRef.current = null;
     }
@@ -680,12 +713,7 @@ export function PillApp() {
     clearStopTimer();
     const active = recordingRef.current;
     if (active) {
-      active.cancelled = true;
-      active.transcriptionController.abort();
-      void active.liveStart?.then((live) => live?.cancel()).catch(() => {});
-      if (active.batchOperationId && active.batchProvider) {
-        void cancelTranscription(active.batchProvider, active.batchOperationId);
-      }
+      void abortActiveCapture(active, { cancelBatch: true });
       if (active.recorder.state !== "inactive") active.recorder.stop();
       else releaseRecording(active);
     }
@@ -693,18 +721,20 @@ export function PillApp() {
     if (active) endSlowLoad(active);
     if (transcribing) endSlowLoad(transcribing);
     if (transcribing && transcribing !== active) {
-      transcribing.cancelled = true;
-      transcribing.transcriptionController.abort();
-      void transcribing.liveStart?.then((live) => live?.cancel()).catch(() => {});
-      if (transcribing.batchOperationId && transcribing.batchProvider) {
-        void cancelTranscription(transcribing.batchProvider, transcribing.batchOperationId);
-      }
+      void abortActiveCapture(transcribing, { cancelBatch: true });
       transcriptionRef.current = null;
     }
     operationIdRef.current = null;
     stopWaveform();
     setPhase("idle");
-  }, [abortRetry, clearStopTimer, endSlowLoad, recordedRetryConsent, releaseRecording, stopWaveform]);
+  }, [
+    abortRetry,
+    clearStopTimer,
+    endSlowLoad,
+    recordedRetryConsent,
+    releaseRecording,
+    stopWaveform,
+  ]);
 
   React.useEffect(() => {
     let active = true;
@@ -753,7 +783,9 @@ export function PillApp() {
           if (inflight) {
             inflight.transcriptionController.abort();
             if (inflight.batchOperationId && inflight.batchProvider) {
-              void cancelTranscription(inflight.batchProvider, inflight.batchOperationId).catch(() => {});
+              void cancelTranscription(inflight.batchProvider, inflight.batchOperationId).catch(
+                () => {},
+              );
             }
           }
           stopWaveform();
@@ -786,7 +818,14 @@ export function PillApp() {
       active = false;
       unsubscribe();
     };
-  }, [abortRetry, discardRecording, recordedRetryConsent, startRecording, stopRecording, stopWaveform]);
+  }, [
+    abortRetry,
+    discardRecording,
+    recordedRetryConsent,
+    startRecording,
+    stopRecording,
+    stopWaveform,
+  ]);
 
   // Keyboard: Enter retries and Escape dismisses a retryable failure.
   React.useEffect(() => {
@@ -813,9 +852,7 @@ export function PillApp() {
       if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
       const active = recordingRef.current;
       if (active) {
-        active.cancelled = true;
-        active.transcriptionController.abort();
-        void active.liveStart?.then((live) => live?.cancel()).catch(() => {});
+        void abortActiveCapture(active);
         if (!(active.recorder instanceof PcmRecorder)) active.recorder.ondataavailable = null;
         active.recorder.onstop = null;
         if (active.recorder.state !== "inactive") active.recorder.stop();
@@ -823,12 +860,7 @@ export function PillApp() {
       }
       const transcribing = transcriptionRef.current;
       if (transcribing) {
-        transcribing.cancelled = true;
-        transcribing.transcriptionController.abort();
-        void transcribing.liveStart?.then((live) => live?.cancel()).catch(() => {});
-        if (transcribing.batchOperationId && transcribing.batchProvider) {
-          void cancelTranscription(transcribing.batchProvider, transcribing.batchOperationId);
-        }
+        void abortActiveCapture(transcribing, { cancelBatch: true });
       }
     },
     [abortRetry, recordedRetryConsent, releaseRecording],
@@ -876,16 +908,7 @@ export function PillApp() {
               <span className="text-mini tabular-nums text-secondary">
                 {formatElapsed(elapsed)}
               </span>
-              <Button
-                variant="transparent"
-                size="small"
-                iconOnly
-                aria-label="Cancel dictation"
-                onClick={() => void dictationApi.cancel()}
-                className="shrink-0 text-tertiary hover:text-primary"
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </Button>
+              {cancelDictationButton("Cancel dictation")}
             </>
           ) : phase === "fallback-consent" ? (
             <>
@@ -899,16 +922,7 @@ export function PillApp() {
               >
                 Retry
               </Button>
-              <Button
-                variant="transparent"
-                size="small"
-                iconOnly
-                aria-label="Cancel paid Gemini retry"
-                onClick={() => void dictationApi.cancel()}
-                className="shrink-0 text-tertiary hover:text-primary"
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </Button>
+              {cancelDictationButton("Cancel paid Gemini retry")}
             </>
           ) : phase === "finalizing" || phase === "fallback" || phase === "delivering" ? (
             <>
@@ -917,21 +931,12 @@ export function PillApp() {
                 {loadingModel && phase !== "delivering"
                   ? "Loading model…"
                   : phase === "finalizing"
-                  ? "Finishing transcript…"
-                  : phase === "fallback"
-                    ? "Retrying with recorded audio…"
-                    : "Pasting…"}
+                    ? "Finishing transcript…"
+                    : phase === "fallback"
+                      ? "Retrying with recorded audio…"
+                      : "Pasting…"}
               </span>
-              <Button
-                variant="transparent"
-                size="small"
-                iconOnly
-                aria-label="Cancel dictation"
-                onClick={() => void dictationApi.cancel()}
-                className="shrink-0 text-tertiary hover:text-primary"
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </Button>
+              {cancelDictationButton("Cancel dictation")}
             </>
           ) : phase === "pasted" ? (
             <>

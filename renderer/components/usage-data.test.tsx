@@ -7,7 +7,8 @@ import { analyticsRegistryView } from "../../main/handlers/analytics";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import type { AnalyticsStatusView } from "../shared/analytics";
 import type { OnboardingSnapshot } from "../shared/onboarding";
-import { OnboardingFlow, waitForOnboardingActiveCheck } from "./onboarding-flow";
+import { OnboardingFlow } from "./onboarding-flow";
+import { waitForOnboardingActiveCheck } from "./onboarding-gate";
 import { Toaster } from "./ui";
 import { UsageDataNotice, UsageDataOnboardingRow, UsageDataSettings } from "./usage-data";
 
@@ -35,7 +36,11 @@ test("the Settings switch shows the saved choice and turns usage data off", asyn
   const control = screen.getByRole("switch", SWITCH);
   assert.equal(control.getAttribute("aria-checked"), "true");
   fireEvent.click(control);
-  assert.equal(control.getAttribute("aria-checked"), "false", "the switch moves before main answers");
+  assert.equal(
+    control.getAttribute("aria-checked"),
+    "false",
+    "the switch moves before main answers",
+  );
   await flush();
 
   assert.deepEqual(channelCalls(calls, "analytics:setEnabled"), [[false]]);
@@ -61,7 +66,10 @@ test("a failed save puts the switch back and says so once", async () => {
   await flush();
 
   assert.equal(screen.getByRole("switch", SWITCH).getAttribute("aria-checked"), "true");
-  assert.equal((await screen.findAllByText("Aiden could not save the usage data setting.")).length, 1);
+  assert.equal(
+    (await screen.findAllByText("Aiden could not save the usage data setting.")).length,
+    1,
+  );
 });
 
 test("an environment opt-out shows the switch off and locked, naming both variables", async () => {
@@ -98,7 +106,10 @@ test("What's sent lists the real events and their allowed values", async () => {
   assert.ok(within(events).getByText("web_search_used"));
   const crashes = within(sheet).getByRole("region", { name: "Crash and error reports" });
   assert.ok(within(crashes).getByText("app_crashed"));
-  assert.match(within(sheet).getByRole("region", { name: "With every event" }).textContent ?? "", /app_version/u);
+  assert.match(
+    within(sheet).getByRole("region", { name: "With every event" }).textContent ?? "",
+    /app_version/u,
+  );
   assert.match(sheet.textContent ?? "", /Never sent: chats, prompts, replies/u);
 });
 
@@ -139,7 +150,10 @@ for (const [button, choice] of [
     await flush();
 
     assert.deepEqual(channelCalls(calls, "analytics:markNoticeShown"), [[choice]]);
-    assert.equal(screen.queryByRole("region", { name: "Aiden now shares anonymous usage data" }), null);
+    assert.equal(
+      screen.queryByRole("region", { name: "Aiden now shares anonymous usage data" }),
+      null,
+    );
   });
 }
 
@@ -149,7 +163,8 @@ test("changing the Settings switch while the notice is open closes it without an
   let saved = status({ noticePending: true });
   const calls = installBotTestIpc({
     "analytics:status": () => saved,
-    "analytics:setEnabled": (enabled) => (saved = status({ enabled: enabled as boolean, noticePending: false })),
+    "analytics:setEnabled": (enabled) =>
+      (saved = status({ enabled: enabled as boolean, noticePending: false })),
   });
   render(
     <>
@@ -158,7 +173,8 @@ test("changing the Settings switch while the notice is open closes it without an
     </>,
   );
   await flush();
-  const notice = () => screen.queryByRole("region", { name: "Aiden now shares anonymous usage data" });
+  const notice = () =>
+    screen.queryByRole("region", { name: "Aiden now shares anonymous usage data" });
   assert.ok(notice());
 
   fireEvent.click(screen.getByRole("switch", SWITCH));
@@ -176,19 +192,59 @@ test("the notice stays hidden when main has nothing pending", async () => {
   assert.equal(screen.queryByRole("region"), null);
 });
 
-function onboardingSnapshot(outcome: OnboardingSnapshot["outcome"]): OnboardingSnapshot {
-  return { version: 2, outcome, lastSatisfiedStep: outcome === "incomplete" ? "none" : "tour", profileReady: true, providerReady: true };
+function onboardingSnapshot(
+  outcome: OnboardingSnapshot["outcome"],
+  ready = outcome !== "incomplete",
+): OnboardingSnapshot {
+  return {
+    version: 2,
+    outcome,
+    lastSatisfiedStep: outcome === "incomplete" ? "none" : "tour",
+    profileReady: ready,
+    providerReady: ready,
+  };
 }
 
-function renderOnboarding(outcome: OnboardingSnapshot["outcome"], readStatus = () => status({ noticePending: true }) as AnalyticsStatusView | Promise<AnalyticsStatusView>) {
+function renderOnboarding(
+  outcome: OnboardingSnapshot["outcome"],
+  readStatus = () =>
+    status({ noticePending: true }) as AnalyticsStatusView | Promise<AnalyticsStatusView>,
+  ready = outcome !== "incomplete",
+) {
+  const readyGoogleProvider = {
+    id: "google",
+    kind: "google",
+    label: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com",
+    models: ["gemini-2.5-pro"],
+    defaultModel: "gemini-2.5-pro",
+    needsKey: true,
+    hasKey: true,
+    isBuiltin: true,
+    authMethods: [{ type: "api_key", label: "API key", configured: true, canLogin: true }],
+  };
   const calls = installBotTestIpc({
-    "app:getOnboardingState": () => onboardingSnapshot(outcome),
-    "app:setOnboardingOutcome": () => onboardingSnapshot("incomplete"),
+    "app:getOnboardingState": () => onboardingSnapshot(outcome, ready),
+    "app:setOnboardingProgress": (step, providerId) => ({
+      version: 2,
+      outcome: "incomplete",
+      lastSatisfiedStep: step as OnboardingSnapshot["lastSatisfiedStep"],
+      ...(typeof providerId === "string" ? { selectedProviderId: providerId } : {}),
+      profileReady: true,
+      providerReady: step === "provider",
+    }),
+    "app:setOnboardingOutcome": (nextOutcome) =>
+      onboardingSnapshot((nextOutcome as OnboardingSnapshot["outcome"]) ?? "incomplete", true),
     "profile:get": () => ({ name: "Ada" }),
+    "profile:setName": (nextName) => ({ name: String(nextName) }),
+    "providers:list": () => [readyGoogleProvider],
+    "settings:get": () => ({}),
     "analytics:status": readStatus,
     "analytics:markNoticeShown": () => status(),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   render(
     <QueryClientProvider client={client}>
       <OnboardingFlow />
@@ -241,24 +297,50 @@ for (const [label, read, displayed] of [
 ] as const) {
   test(`finishing onboarding with usage data ${label} acknowledges only a displayed on switch`, async () => {
     const calls = renderOnboarding("incomplete", read);
-    const finish = await screen.findByRole("button", { name: "Start using Aiden" });
+    const nameInput = await screen.findByPlaceholderText("Your name");
     await flush();
-    assert.equal(screen.getByRole("switch", SWITCH).getAttribute("aria-checked"), String(displayed));
+    assert.equal(
+      screen.getByRole("switch", SWITCH).getAttribute("aria-checked"),
+      String(displayed),
+    );
+
+    fireEvent.change(nameInput, { target: { value: "Ada" } });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/u }));
+    await screen.findByRole("heading", { name: "Connect your AI" });
+    fireEvent.click(screen.getByRole("button", { name: "Use this connection: Google Gemini" }));
+    const finish = await screen.findByRole("button", { name: /Start using Aiden/u });
     fireEvent.click(finish);
     await flush();
+
     assert.equal(channelCalls(calls, "app:setOnboardingOutcome").length, 1);
     assert.deepEqual(channelCalls(calls, "analytics:markNoticeShown"), displayed ? [["ok"]] : []);
   });
 }
 
+test("resuming onboarding directly on Step 3 without displaying Step 1 does not acknowledge the usage notice", async () => {
+  const calls = renderOnboarding("incomplete", () => status({ noticePending: true }), true);
+  const finish = await screen.findByRole("button", { name: /Start using Aiden/u });
+  await flush();
+  assert.equal(screen.queryByRole("switch", SWITCH), null);
+  fireEvent.click(finish);
+  await flush();
+  assert.equal(channelCalls(calls, "app:setOnboardingOutcome").length, 1);
+  assert.deepEqual(channelCalls(calls, "analytics:markNoticeShown"), []);
+});
+
 test("waitForOnboardingActiveCheck waits for the initial main-process check before unblocking navigation", async () => {
   let resolveState!: (snapshot: OnboardingSnapshot) => void;
   installBotTestIpc({
-    "app:getOnboardingState": () => new Promise<OnboardingSnapshot>((resolve) => { resolveState = resolve; }),
+    "app:getOnboardingState": () =>
+      new Promise<OnboardingSnapshot>((resolve) => {
+        resolveState = resolve;
+      }),
     "profile:get": () => ({ name: "Ada" }),
     "analytics:status": () => status(),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   render(
     <QueryClientProvider client={client}>
       <OnboardingFlow />
@@ -266,7 +348,9 @@ test("waitForOnboardingActiveCheck waits for the initial main-process check befo
   );
 
   // While the check is in flight, the DOM marks onboarding as checking.
-  assert.ok(document.querySelector("[data-onboarding-active='true'][data-onboarding-checking='true']"));
+  assert.ok(
+    document.querySelector("[data-onboarding-active='true'][data-onboarding-checking='true']"),
+  );
   let settled: boolean | null = null;
   const checkPromise = waitForOnboardingActiveCheck(2000).then((value) => {
     settled = value;

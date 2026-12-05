@@ -241,7 +241,8 @@ struct ContentView: View {
             guard connectScheduler == nil else { return }
             let scheduler = AidenHostConnectScheduler(
                 registry: coordinator.hosts,
-                pathChanges: AidenNetworkPathMonitor.shared.pathChanges()
+                pathChanges: AidenNetworkPathMonitor.shared.pathChanges(),
+                interfaceSwitches: AidenNetworkPathMonitor.shared.interfaceSwitches()
             )
             connectScheduler = scheduler
             inboxStore.connectScheduler = scheduler
@@ -371,7 +372,7 @@ struct ContentView: View {
                 }
                 Task { await connectScheduler?.foregrounded() }
             case .suspend:
-                inboxStore.stop()
+                inboxStore.suspend()
                 connectScheduler?.backgrounded()
                 externalNewChats.invalidate()
                 newChatConsent.invalidate()

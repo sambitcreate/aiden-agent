@@ -7,7 +7,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { DesignAppsSnapshot } from "../../../renderer/shared/design-app.js";
-import { DESIGN_CANVAS_LIMITS, emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../../../renderer/shared/design-canvas/schema.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignFrame,
+} from "../../../renderer/shared/design-canvas/schema.js";
 import { DesignCanvasStore, DesignChatCanvases, type DesignCanvasUpdated } from "./store.js";
 import { placeDraftedStylesFrame, placeStylesFrame } from "./styles-frames.js";
 import { designTurnPages } from "./views.js";
@@ -17,14 +22,37 @@ let next = 0;
 const newId = () => `s${++next}`;
 
 function twoPages(...frames: DesignFrame[]): DesignCanvas {
-  return { ...emptyDesignCanvas(), pages: [{ id: "page-1", name: "One" }, { id: "page-2", name: "Two" }], frames };
+  return {
+    ...emptyDesignCanvas(),
+    pages: [
+      { id: "page-1", name: "One" },
+      { id: "page-2", name: "Two" },
+    ],
+    frames,
+  };
 }
 
-const place = (doc: DesignCanvas, appRoot: string, pageId = "page-1", createdBy: "person" | "aiden" = "person") =>
+const place = (
+  doc: DesignCanvas,
+  appRoot: string,
+  pageId = "page-1",
+  createdBy: "person" | "aiden" = "person",
+) =>
   placeStylesFrame(doc, { appRoot, title: `Styles of ${appRoot}`, pageId, createdBy, view, newId });
 
 test("places a 960 × 720 frame on the page beside the view", () => {
-  const note: DesignFrame = { id: "n", kind: "note", title: "n", text: "", x: 100, y: 100, w: 240, h: 160, pageId: "page-1", createdBy: "person" };
+  const note: DesignFrame = {
+    id: "n",
+    kind: "note",
+    title: "n",
+    text: "",
+    x: 100,
+    y: 100,
+    w: 240,
+    h: 160,
+    pageId: "page-1",
+    createdBy: "person",
+  };
   const { doc, result } = place(twoPages(note), "apps/web", "page-1", "aiden");
   assert.ok("placed" in result);
   assert.equal(result.pageId, "page-1");
@@ -33,7 +61,11 @@ test("places a 960 × 720 frame on the page beside the view", () => {
     [frame.kind, frame.title, frame.appRoot, frame.w, frame.h, frame.createdBy, frame.pageId],
     ["styles", "Styles of apps/web", "apps/web", 960, 720, "aiden", "page-1"],
   );
-  assert.deepEqual([frame.x, frame.y], [note.x + note.w + 64, note.y], "right of the last frame in view, as every placement goes");
+  assert.deepEqual(
+    [frame.x, frame.y],
+    [note.x + note.w + 64, note.y],
+    "right of the last frame in view, as every placement goes",
+  );
 });
 
 test("a second for the same app root on that page is already", () => {
@@ -55,9 +87,21 @@ test("another app root, or another page, places a new one", () => {
 
 test("a full canvas answers full", () => {
   const full = twoPages(
-    ...Array.from({ length: DESIGN_CANVAS_LIMITS.framesPerPage }, (_, index): DesignFrame => ({
-      id: `n${index}`, kind: "note", title: "n", text: "", x: index * 10, y: 0, w: 40, h: 40, pageId: "page-1", createdBy: "person",
-    })),
+    ...Array.from(
+      { length: DESIGN_CANVAS_LIMITS.framesPerPage },
+      (_, index): DesignFrame => ({
+        id: `n${index}`,
+        kind: "note",
+        title: "n",
+        text: "",
+        x: index * 10,
+        y: 0,
+        w: 40,
+        h: 40,
+        pageId: "page-1",
+        createdBy: "person",
+      }),
+    ),
   );
   const { doc, result } = place(full, "apps/web");
   assert.deepEqual(result, { error: "full" });
@@ -71,7 +115,11 @@ test("an Aiden placement on a page with one for that app root is already and cha
   assert.deepEqual(aidens.result, { already: theirs.result.placed, pageId: "page-1" });
   assert.equal(aidens.doc, theirs.doc);
   const id = theirs.result.placed;
-  assert.equal(aidens.doc.frames.find((frame) => frame.id === id)!.createdBy, "person", "the person's frame stays theirs");
+  assert.equal(
+    aidens.doc.frames.find((frame) => frame.id === id)!.createdBy,
+    "person",
+    "the person's frame stays theirs",
+  );
 });
 
 // 5b (S241): the frame Aiden places after a draft, through the real chat canvases.
@@ -81,7 +129,10 @@ async function draftedCanvas(t: test.TestContext) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-styles-drafted-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   let workspaceOfChat: string | null = "ws-1";
-  const store = new DesignChatCanvases({ store: new DesignCanvasStore({ root: () => root }), workspaceIdOf: async () => workspaceOfChat });
+  const store = new DesignChatCanvases({
+    store: new DesignCanvasStore({ root: () => root }),
+    workspaceIdOf: async () => workspaceOfChat,
+  });
   const broadcasts: DesignCanvasUpdated[] = [];
   const focused: { pageId: string; frameIds: readonly string[] }[] = [];
   const snapshot = {
@@ -92,7 +143,9 @@ async function draftedCanvas(t: test.TestContext) {
     chosen: [],
   } as unknown as DesignAppsSnapshot;
   let nextId = 0;
-  const input = (overrides: Partial<Parameters<typeof placeDraftedStylesFrame>[0]> = {}): Parameters<typeof placeDraftedStylesFrame>[0] => ({
+  const input = (
+    overrides: Partial<Parameters<typeof placeDraftedStylesFrame>[0]> = {},
+  ): Parameters<typeof placeDraftedStylesFrame>[0] => ({
     chatId: "chat-1",
     workspaceId: "ws-1",
     appRoot: "apps/web",
@@ -134,7 +187,10 @@ test("after a draft, Aiden's Styles frame lands on the turn's page titled with t
   // A root the snapshot doesn't know is titled with the root itself.
   const other = await placeDraftedStylesFrame(canvas.input({ appRoot: "packages/site" }));
   assert.ok("placed" in other);
-  assert.equal((await canvas.read()).frames.find((entry) => entry.id === other.placed)!.title, "packages/site");
+  assert.equal(
+    (await canvas.read()).frames.find((entry) => entry.id === other.placed)!.title,
+    "packages/site",
+  );
 });
 
 test("after a draft, a page that already has one for the app is focused and nothing is saved", async (t) => {
@@ -147,7 +203,10 @@ test("after a draft, a page that already has one for the app is focused and noth
   assert.deepEqual(again, { already: first.placed, pageId: first.pageId });
   assert.equal((await canvas.read()).revision, before.revision, "no save");
   assert.equal(canvas.broadcasts.length, broadcasts, "no broadcast");
-  assert.deepEqual(canvas.focused[canvas.focused.length - 1], { pageId: first.pageId, frameIds: [first.placed] });
+  assert.deepEqual(canvas.focused[canvas.focused.length - 1], {
+    pageId: first.pageId,
+    frameIds: [first.placed],
+  });
 });
 
 test("after a draft, leaving design mode while it waits places nothing, and nothing is focused", async (t) => {
@@ -197,9 +256,21 @@ test("after a draft, a full page answers full and saves nothing", async (t) => {
     "chat-1",
     (doc) => ({
       ...doc,
-      frames: Array.from({ length: DESIGN_CANVAS_LIMITS.framesPerPage }, (_, index): DesignFrame => ({
-        id: `n${index}`, kind: "note", title: "n", text: "", x: index * 10, y: 0, w: 40, h: 40, pageId: doc.pages[0]!.id, createdBy: "person",
-      })),
+      frames: Array.from(
+        { length: DESIGN_CANVAS_LIMITS.framesPerPage },
+        (_, index): DesignFrame => ({
+          id: `n${index}`,
+          kind: "note",
+          title: "n",
+          text: "",
+          x: index * 10,
+          y: 0,
+          w: 40,
+          h: 40,
+          pageId: doc.pages[0]!.id,
+          createdBy: "person",
+        }),
+      ),
     }),
     { workspaceId: "ws-1" },
   );

@@ -3,14 +3,7 @@ import { ChevronLeft, Search, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { BotAvatar } from "../../components/bot-avatar";
 import { LiveGuard } from "../../components/live-guard";
-import {
-  Button,
-  Input,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  toast,
-} from "../../components/ui";
+import { Button, Input, Popover, PopoverContent, PopoverTrigger, toast } from "../../components/ui";
 import { invalidateBotCanonicalPhotos } from "../../lib/bot-canonical-photo-cache";
 import { useShortcutBinding, useShortcutLabel } from "../../lib/command-system";
 import { isEscapeKey } from "../../lib/dismiss-key";
@@ -149,7 +142,9 @@ export function BotPanelHeader({
   }, [editingName]);
 
   const settingsNameCleared = isSettingsTab && draftName !== null && !draftName.trim();
-  const shownName = settingsNameCleared ? "Unnamed Bot" : (isSettingsTab ? draftName : null)?.trim() || bot?.name || "Bot";
+  const shownName = settingsNameCleared
+    ? "Unnamed Bot"
+    : (isSettingsTab ? draftName : null)?.trim() || bot?.name || "Bot";
 
   const finishNameEdit = (restoreFocus: boolean) => {
     restoreNameFocusRef.current = restoreFocus;
@@ -293,7 +288,10 @@ export function BotPanelHeader({
             {closeButton}
           </div>
 
-          <div className="no-drag mt-1 flex flex-col items-center px-5" data-bot-panel-hero={bot?.id}>
+          <div
+            className="no-drag mt-1 flex flex-col items-center px-5"
+            data-bot-panel-hero={bot?.id}
+          >
             {bot ? (
               <LiveGuard guard="you">
                 <div className="flex w-full flex-col items-center">
@@ -313,7 +311,11 @@ export function BotPanelHeader({
                         />
                       </button>
                     </PopoverTrigger>
-                    <PopoverContent align="center" aria-label={`${bot.name}’s look`} className="flex w-72 flex-col gap-3 p-3">
+                    <PopoverContent
+                      align="center"
+                      aria-label={`${bot.name}’s look`}
+                      className="flex w-72 flex-col gap-3 p-3"
+                    >
                       <BotLookPicker avatar={bot.avatar} onChange={saveLook} />
                       <div className="flex flex-wrap gap-2">
                         <Button
@@ -324,10 +326,20 @@ export function BotPanelHeader({
                         >
                           Default look
                         </Button>
-                        <Button size="small" variant="filled" disabled={photoBusy} onClick={() => photoInputRef.current?.click()}>
+                        <Button
+                          size="small"
+                          variant="filled"
+                          disabled={photoBusy}
+                          onClick={() => photoInputRef.current?.click()}
+                        >
                           Choose photo
                         </Button>
-                        <Button size="small" variant="transparent" disabled={photoBusy} onClick={() => void removePhoto()}>
+                        <Button
+                          size="small"
+                          variant="transparent"
+                          disabled={photoBusy}
+                          onClick={() => void removePhoto()}
+                        >
                           Remove photo
                         </Button>
                       </div>
@@ -431,7 +443,9 @@ export function BotPanelHeader({
                           ? 0
                           : event.key === "End"
                             ? BOT_PANEL_PRIMARY_TABS.length - 1
-                            : (index + (event.key === "ArrowRight" ? 1 : -1) + BOT_PANEL_PRIMARY_TABS.length) %
+                            : (index +
+                                (event.key === "ArrowRight" ? 1 : -1) +
+                                BOT_PANEL_PRIMARY_TABS.length) %
                               BOT_PANEL_PRIMARY_TABS.length;
                       onSelectTab(BOT_PANEL_PRIMARY_TABS[next]!.id);
                     }}

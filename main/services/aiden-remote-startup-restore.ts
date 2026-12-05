@@ -23,7 +23,10 @@ type StateRead = { kind: "absent" } | { kind: "refused" } | { kind: "text"; text
 async function readStateFile(statePath: string): Promise<StateRead> {
   let handle: fsp.FileHandle | undefined;
   try {
-    handle = await fsp.open(statePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    handle = await fsp.open(
+      statePath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > AIDEN_REMOTE_STATE_MAX_BYTES) return { kind: "refused" };
     const buffer = Buffer.alloc(AIDEN_REMOTE_STATE_MAX_BYTES + 1);
@@ -31,7 +34,9 @@ async function readStateFile(statePath: string): Promise<StateRead> {
     if (bytesRead > AIDEN_REMOTE_STATE_MAX_BYTES) return { kind: "refused" };
     return { kind: "text", text: buffer.subarray(0, bytesRead).toString("utf8") };
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "refused" };
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? { kind: "absent" }
+      : { kind: "refused" };
   } finally {
     await handle?.close().catch(() => undefined);
   }

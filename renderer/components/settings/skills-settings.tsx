@@ -149,7 +149,12 @@ export function SkillsSettings() {
               {i > 0 ? <Separator className="mx-4 w-auto" /> : null}
               <div className="flex items-center gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
-                  <Text variant="strong" truncate title={s.name || "Untitled skill"} className="block">
+                  <Text
+                    variant="strong"
+                    truncate
+                    title={s.name || "Untitled skill"}
+                    className="block"
+                  >
                     {s.name || "Untitled skill"}
                   </Text>
                   <Text variant="small" color="tertiary" truncate className="mt-0.5 block">
@@ -185,7 +190,9 @@ export function SkillsSettings() {
           title="Built-in and discovered skills"
           hint={
             <InfoHint topic="discovered skills">
-              Aiden includes the aiden-app skill. Others come from SKILL.md files in .agents, .claude/skills and .aiden/skill or .aiden/skills folders, plus enabled Claude Code plugins named plugin:name.
+              Aiden includes the aiden-app skill. Others come from SKILL.md files in .agents,
+              .claude/skills and .aiden/skill or .aiden/skills folders, plus enabled Claude Code
+              plugins named plugin:name.
             </InfoHint>
           }
           action={

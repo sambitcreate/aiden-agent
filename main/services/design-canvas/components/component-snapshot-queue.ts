@@ -65,7 +65,10 @@ function boardKey(workspaceId: string, appRoot: string): string {
 }
 
 export function createComponentSnapshotQueue(deps: {
-  render(req: ComponentSnapshotRenderRequest, signal: AbortSignal): Promise<ComponentSnapshotRenderResult>;
+  render(
+    req: ComponentSnapshotRenderRequest,
+    signal: AbortSignal,
+  ): Promise<ComponentSnapshotRenderResult>;
 }): ComponentSnapshotQueue {
   const queue: QueuedEntry[] = [];
   let active: QueuedEntry | null = null;
@@ -86,7 +89,10 @@ export function createComponentSnapshotQueue(deps: {
     entry.controller?.abort();
   };
 
-  const cancelMatching = (predicate: (job: ComponentSnapshotJobInput) => boolean, reason: "superseded" | "canceled"): void => {
+  const cancelMatching = (
+    predicate: (job: ComponentSnapshotJobInput) => boolean,
+    reason: "superseded" | "canceled",
+  ): void => {
     for (let i = queue.length - 1; i >= 0; i -= 1) {
       const entry = queue[i]!;
       if (!predicate(entry.job)) continue;
@@ -225,7 +231,10 @@ export function createComponentSnapshotQueue(deps: {
     },
 
     cancelBoard(workspaceId, appRoot) {
-      cancelMatching((job) => job.workspaceId === workspaceId && job.appRoot === appRoot, "canceled");
+      cancelMatching(
+        (job) => job.workspaceId === workspaceId && job.appRoot === appRoot,
+        "canceled",
+      );
       runningBoards.delete(boardKey(workspaceId, appRoot));
     },
 
@@ -248,14 +257,21 @@ export function createComponentSnapshotQueue(deps: {
       for (const board of snapshot.boards) {
         seenRoots.add(board.appRoot);
         const key = boardKey(snapshot.workspaceId, board.appRoot);
-        const nextRun = board.phase === "running" && board.origin ? `${board.origin}#${board.since}` : null;
+        const nextRun =
+          board.phase === "running" && board.origin ? `${board.origin}#${board.since}` : null;
         const prevRun = runningBoards.get(key) ?? null;
         if (nextRun === null) {
           runningBoards.delete(key);
-          cancelMatching((job) => job.workspaceId === snapshot.workspaceId && job.appRoot === board.appRoot, "canceled");
+          cancelMatching(
+            (job) => job.workspaceId === snapshot.workspaceId && job.appRoot === board.appRoot,
+            "canceled",
+          );
         } else {
           if (prevRun !== null && prevRun !== nextRun) {
-            cancelMatching((job) => job.workspaceId === snapshot.workspaceId && job.appRoot === board.appRoot, "canceled");
+            cancelMatching(
+              (job) => job.workspaceId === snapshot.workspaceId && job.appRoot === board.appRoot,
+              "canceled",
+            );
           }
           runningBoards.set(key, nextRun);
         }
@@ -267,7 +283,10 @@ export function createComponentSnapshotQueue(deps: {
         const appRoot = key.slice(prefix.length);
         if (!seenRoots.has(appRoot)) {
           runningBoards.delete(key);
-          cancelMatching((job) => job.workspaceId === snapshot.workspaceId && job.appRoot === appRoot, "canceled");
+          cancelMatching(
+            (job) => job.workspaceId === snapshot.workspaceId && job.appRoot === appRoot,
+            "canceled",
+          );
         }
       }
     },

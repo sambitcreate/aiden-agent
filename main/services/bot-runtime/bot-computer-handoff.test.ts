@@ -7,9 +7,16 @@ import test from "node:test";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { BOT_COMPUTER_GIVE_BACK_NOTE, createBotComputerControl } from "../bot-computers/control.js";
 import type { BotComputerArgs } from "../bot-computers/computer-schema.js";
-import { createBotComputerTool, createBotComputerToolState } from "../bot-computers/computer-tool.js";
+import {
+  createBotComputerTool,
+  createBotComputerToolState,
+} from "../bot-computers/computer-tool.js";
 import { guestDriverSuspendScript } from "../bot-computers/guest-driver-install.js";
-import type { BotComputerConnection, BotComputerGuestCommandResult, BotComputerScreen } from "../bot-computers/types.js";
+import type {
+  BotComputerConnection,
+  BotComputerGuestCommandResult,
+  BotComputerScreen,
+} from "../bot-computers/types.js";
 import {
   botComputerSignInOpenScript,
   botComputerStopShellUserScript,
@@ -32,7 +39,11 @@ function ok(): BotComputerGuestCommandResult {
 }
 
 function setup(
-  options: { enabled?: boolean; hasComputer?: boolean; failOn?: "suspend" | "stopShellUser" | "open" } = {},
+  options: {
+    enabled?: boolean;
+    hasComputer?: boolean;
+    failOn?: "suspend" | "stopShellUser" | "open";
+  } = {},
 ) {
   const control = createBotComputerControl();
   const handoffs = createBotHandoffs();
@@ -46,7 +57,8 @@ function setup(
   const stopShellScript = botComputerStopShellUserScript();
   const open = createBotComputerHandoffOpener({
     host: {
-      computer: async () => (options.hasComputer === false ? undefined : ({ state: "stopped" } as never)),
+      computer: async () =>
+        options.hasComputer === false ? undefined : ({ state: "stopped" } as never),
       ensureRunning: async (_botId, { reason }) => {
         starts.push(reason);
         return CONNECTION;
@@ -54,8 +66,10 @@ function setup(
       runGuestCommand: async (_botId, command) => {
         commands.push(command);
         heldDuring.push(control.controller(BOT));
-        if (command === suspendScript) return options.failOn === "suspend" ? { ...ok(), exitCode: 255 } : ok();
-        if (command === stopShellScript) return options.failOn === "stopShellUser" ? { ...ok(), exitCode: 76 } : ok();
+        if (command === suspendScript)
+          return options.failOn === "suspend" ? { ...ok(), exitCode: 255 } : ok();
+        if (command === stopShellScript)
+          return options.failOn === "stopShellUser" ? { ...ok(), exitCode: 76 } : ok();
         beforeOpen?.();
         return options.failOn === "open" ? { ...ok(), exitCode: 1 } : ok();
       },
@@ -102,13 +116,21 @@ test("Open takes the computer over, stops the screen helper and aiden-bot proces
   const h = setup();
   h.ask("wait-1");
   assert.equal(await h.open(BOT, "wait-1", ORIGIN), true);
-  assert.deepEqual(h.starts, ["viewer"], "the person's Open starts the computer, as opening its Computer tab does");
+  assert.deepEqual(
+    h.starts,
+    ["viewer"],
+    "the person's Open starts the computer, as opening its Computer tab does",
+  );
   assert.deepEqual(h.commands, [
     guestDriverSuspendScript(),
     botComputerStopShellUserScript(),
     botComputerSignInOpenScript(ORIGIN),
   ]);
-  assert.deepEqual(h.heldDuring, ["person", "person", "person"], "the person holds the computer before anything opens on it");
+  assert.deepEqual(
+    h.heldDuring,
+    ["person", "person", "person"],
+    "the person holds the computer before anything opens on it",
+  );
   assert.equal(h.control.controller(BOT), "person");
   assert.equal(h.control.takenOverBy(BOT), "sign_in");
 });
@@ -164,7 +186,12 @@ test("if the helper can't be stopped or the page can't open, nothing opens and t
     assert.equal(await h.open(BOT, "wait-1", ORIGIN), false, failOn);
     assert.equal(h.control.controller(BOT), "bot", failOn);
     assert.equal(h.errors.length, 1);
-    if (failOn === "suspend") assert.deepEqual(h.commands, [guestDriverSuspendScript()], "the page never opens on a computer whose helper still runs");
+    if (failOn === "suspend")
+      assert.deepEqual(
+        h.commands,
+        [guestDriverSuspendScript()],
+        "the page never opens on a computer whose helper still runs",
+      );
   }
 });
 
@@ -197,7 +224,14 @@ test("while the person signs in, the Bot's computer call waits and sees nothing;
   const screen: BotComputerScreen = {
     capture: async ({ maxWidth }) => {
       captures += 1;
-      return { image: Buffer.from("jpeg"), mimeType: "image/jpeg", width: maxWidth, height: 800, framebufferWidth: 2560, framebufferHeight: 1600 };
+      return {
+        image: Buffer.from("jpeg"),
+        mimeType: "image/jpeg",
+        width: maxWidth,
+        height: 800,
+        framebufferWidth: 2560,
+        framebufferHeight: 1600,
+      };
     },
     pointer: async () => undefined,
     key: async () => undefined,
@@ -207,7 +241,11 @@ test("while the person signs in, the Bot's computer call waits and sees nothing;
     BOT,
     {
       host: { ensureRunning: async () => CONNECTION, touch: () => undefined },
-      sessions: { screen: async () => screen, recordPointer: () => undefined, setActivity: () => undefined },
+      sessions: {
+        screen: async () => screen,
+        recordPointer: () => undefined,
+        setActivity: () => undefined,
+      },
       control: h.control,
       state,
       botName: async () => "Ada",
@@ -217,7 +255,9 @@ test("while the person signs in, the Bot's computer call waits and sees nothing;
   );
   const card = h.ask("wait-1");
   await h.open(BOT, "wait-1", ORIGIN);
-  const call = tool.execute("c1", { action: "capture" } as unknown as BotComputerArgs) as Promise<AgentToolResult<unknown>>;
+  const call = tool.execute("c1", { action: "capture" } as unknown as BotComputerArgs) as Promise<
+    AgentToolResult<unknown>
+  >;
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(captures, 0, "no capture while the person signs in");
   h.handoffs.answer(BOT, "wait-1", { outcome: "done" });
@@ -283,11 +323,15 @@ test("Linux open script launches Chromium detached on DISPLAY=:0 with quoted URL
   assert.equal(missing.status, 127);
 
   // Stop-shell-user script fails closed (exit 76) if the target user doesn't exist, and rejects invalid names.
-  const nonexistent = spawnSync("/bin/sh", ["-c", botComputerStopShellUserScript("aiden-nonexistent-user-xyz")], {
-    env: { PATH: "/usr/bin:/bin" },
-    encoding: "utf8",
-    timeout: 10_000,
-  });
+  const nonexistent = spawnSync(
+    "/bin/sh",
+    ["-c", botComputerStopShellUserScript("aiden-nonexistent-user-xyz")],
+    {
+      env: { PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+      timeout: 10_000,
+    },
+  );
   assert.equal(nonexistent.status, 76);
   assert.throws(() => botComputerStopShellUserScript("bad;user"), /Invalid Linux shell user/u);
 });
@@ -301,18 +345,17 @@ test("two Bots sharing one VM keep person sign-in control until both sign-in car
   const handoffs = createBotHandoffs();
   const open = createBotComputerHandoffOpener({
     host: {
-      computer: async (botId) =>
-        ({
-          botId,
-          vmName: "aiden-vm-shared",
-          computerId: "shared",
-          computerName: "Shared computer",
-          shared: true,
-          state: "running",
-          baseBuild: "20261123-2671",
-          outdated: false,
-          controller: control.controller(botId),
-        }),
+      computer: async (botId) => ({
+        botId,
+        vmName: "aiden-vm-shared",
+        computerId: "shared",
+        computerName: "Shared computer",
+        shared: true,
+        state: "running",
+        baseBuild: "20261123-2671",
+        outdated: false,
+        controller: control.controller(botId),
+      }),
       ensureRunning: async () => CONNECTION,
       runGuestCommand: async () => ok(),
     },
@@ -522,7 +565,11 @@ test("mid-boot withdrawal never takes over, mid-boot reassignment tracks the new
   assert.equal(control.controllerForScope("shared"), "person");
   assignments.set("bot:ada", "vm-3");
   assert.equal(await open("bot:ada", "wait-open-again", ORIGIN), true);
-  assert.equal(control.controllerForScope("shared"), "bot", "previous scope released on Open again");
+  assert.equal(
+    control.controllerForScope("shared"),
+    "bot",
+    "previous scope released on Open again",
+  );
   assert.equal(control.controllerForScope("vm-3"), "person");
   handoffs.answer("bot:ada", "wait-open-again", { outcome: "done" });
   await openAgain.answer;

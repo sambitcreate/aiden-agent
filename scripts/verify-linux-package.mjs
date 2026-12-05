@@ -85,8 +85,7 @@ async function nativeModules(directory) {
       if (entry.isDirectory()) pending.push(candidate);
       else if (
         entry.isFile() &&
-        (entry.name.endsWith(".node") ||
-          /\.so(?:\.[0-9]+)*$/u.test(entry.name)) &&
+        (entry.name.endsWith(".node") || /\.so(?:\.[0-9]+)*$/u.test(entry.name)) &&
         (await isElfFile(candidate))
       ) {
         result.push(candidate);
@@ -117,17 +116,10 @@ async function isElfFile(file) {
   }
 }
 
-export function assertGlibcSymbolBaseline(
-  file,
-  symbolTable,
-  maximum = MAXIMUM_GLIBC_VERSION,
-) {
+export function assertGlibcSymbolBaseline(file, symbolTable, maximum = MAXIMUM_GLIBC_VERSION) {
   for (const match of symbolTable.matchAll(/GLIBC_(\d+)\.(\d+)/gu)) {
     const version = [Number(match[1]), Number(match[2])];
-    if (
-      version[0] > maximum[0] ||
-      (version[0] === maximum[0] && version[1] > maximum[1])
-    ) {
+    if (version[0] > maximum[0] || (version[0] === maximum[0] && version[1] > maximum[1])) {
       throw new Error(
         `${file} requires GLIBC_${version.join(".")}; Linux packages must remain compatible with GLIBC_${maximum.join(".")}.`,
       );
@@ -158,9 +150,7 @@ async function verifyActiveNodePty(resources, architecture) {
       if (error?.code !== "ENOENT") throw error;
     }
   }
-  throw new Error(
-    `No Linux ${architecture} node-pty native module was found under ${root}.`,
-  );
+  throw new Error(`No Linux ${architecture} node-pty native module was found under ${root}.`);
 }
 
 /**
@@ -193,7 +183,12 @@ export async function verifyLinuxSpeechEngine(appAsar, architecture) {
       throw new Error(`Packaged Linux speech engine file is empty: ${entryPath}`);
     }
   }
-  const engine = path.join(`${appAsar}.unpacked`, "node_modules", "@transcribe-cpp", `linux-${architecture}-cpu-vulkan`);
+  const engine = path.join(
+    `${appAsar}.unpacked`,
+    "node_modules",
+    "@transcribe-cpp",
+    `linux-${architecture}-cpu-vulkan`,
+  );
   const cpuBackends = (await readdir(engine)).filter((name) => /^libggml-cpu-.+\.so$/u.test(name));
   if (cpuBackends.length === 0) {
     throw new Error(`The Linux speech engine has no CPU backend under ${engine}.`);
@@ -223,14 +218,19 @@ export function assertLinuxBuildConfiguration(packageJson) {
   }
   const files = new Set((build.files ?? []).filter((entry) => typeof entry === "string"));
   for (const rule of DESIGN_MD_BUILD_FILE_RULES) {
-    if (!files.has(rule)) throw new Error(`build.files must leave out the DESIGN.md CLI files: ${rule} is missing.`);
+    if (!files.has(rule))
+      throw new Error(`build.files must leave out the DESIGN.md CLI files: ${rule} is missing.`);
   }
   // Design mode's design app template (3d, S105): shared extraResources, with
   // its dotfiles named, because a packed template without .npmrc would run
   // its dependencies' install scripts.
-  const template = (build.extraResources ?? []).find((entry) => entry?.from === "resources/design-app-template");
+  const template = (build.extraResources ?? []).find(
+    (entry) => entry?.from === "resources/design-app-template",
+  );
   if (!template || template.to !== "design-app-template") {
-    throw new Error("build.extraResources must copy resources/design-app-template to design-app-template.");
+    throw new Error(
+      "build.extraResources must copy resources/design-app-template to design-app-template.",
+    );
   }
   for (const dotfile of [".npmrc", ".gitignore"]) {
     if (!(template.filter ?? []).includes(dotfile)) {
@@ -239,17 +239,19 @@ export function assertLinuxBuildConfiguration(packageJson) {
   }
   // Design mode v2 Phase 6b (S421, m3): bundled Next.js board runner resources
   // must ship with `.npmrc` explicitly listed so install scripts stay off.
-  const boardRunner = (build.extraResources ?? []).find((entry) => entry?.from === "resources/design-board-runner");
+  const boardRunner = (build.extraResources ?? []).find(
+    (entry) => entry?.from === "resources/design-board-runner",
+  );
   if (!boardRunner || boardRunner.to !== "design-board-runner") {
-    throw new Error("build.extraResources must copy resources/design-board-runner to design-board-runner.");
+    throw new Error(
+      "build.extraResources must copy resources/design-board-runner to design-board-runner.",
+    );
   }
   if (!(boardRunner.filter ?? []).includes(".npmrc")) {
     throw new Error("The design board runner's extraResources filter must name .npmrc.");
   }
   if (build.toolsets?.appimage !== "1.0.3") {
-    throw new Error(
-      "Linux AppImage packages must use the pinned static runtime toolset.",
-    );
+    throw new Error("Linux AppImage packages must use the pinned static runtime toolset.");
   }
   const debDependencies = new Set(build.deb?.depends ?? []);
   for (const dependency of [
@@ -266,9 +268,7 @@ export function assertLinuxBuildConfiguration(packageJson) {
       throw new Error(`RPM package dependency ${dependency} is missing.`);
     }
   }
-  const helperDestinations = new Set(
-    (linux.extraFiles ?? []).map((entry) => entry.to),
-  );
+  const helperDestinations = new Set((linux.extraFiles ?? []).map((entry) => entry.to));
   for (const helper of [...REQUIRED_HELPERS, LINUX_PACKAGE_INSTALL_HELPER]) {
     if (!helperDestinations.has(`Helpers/${helper}`)) {
       throw new Error(`Linux package config is missing ${helper}.`);
@@ -289,7 +289,10 @@ export function assertLinuxBuildConfiguration(packageJson) {
     if (!(build.asarUnpack ?? []).some((pattern) => pattern.includes(prefix))) {
       throw new Error(`Linux ${label} native packages are not unpacked.`);
     }
-    const excluded = (build.files ?? []).find((pattern) => typeof pattern === "string" && pattern.startsWith("!") && pattern.includes(prefix));
+    const excluded = (build.files ?? []).find(
+      (pattern) =>
+        typeof pattern === "string" && pattern.startsWith("!") && pattern.includes(prefix),
+    );
     if (excluded) {
       throw new Error(`Linux ${label} native packages are left out of the package: ${excluded}`);
     }
@@ -297,11 +300,7 @@ export function assertLinuxBuildConfiguration(packageJson) {
   if (!(build.asarUnpack ?? []).includes(PACKAGED_DESIGN_BOARD_RUNNER_ENTRY)) {
     throw new Error(`build.asarUnpack must include ${PACKAGED_DESIGN_BOARD_RUNNER_ENTRY}.`);
   }
-  if (
-    (build.extraResources ?? []).some((entry) =>
-      String(entry.from).includes("computer-use"),
-    )
-  ) {
+  if ((build.extraResources ?? []).some((entry) => String(entry.from).includes("computer-use"))) {
     throw new Error("Computer Use resources must not be global package resources.");
   }
   if (
@@ -374,7 +373,9 @@ export async function verifyLinuxPackage(appDirectory) {
     });
   }
   // Root runs this to install DEB/RPM updates; it must ship executable.
-  await assertRegularFile(path.join(root, "Helpers", LINUX_PACKAGE_INSTALL_HELPER), { executable: true });
+  await assertRegularFile(path.join(root, "Helpers", LINUX_PACKAGE_INSTALL_HELPER), {
+    executable: true,
+  });
   for (const forbidden of [
     path.join(root, "Helpers", "CuaDriver.app"),
     path.join(root, "Helpers", "Aiden Foundation Models Helper.app"),
@@ -418,9 +419,7 @@ export async function verifyLinuxPackage(appDirectory) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === modulePath) {
-  const packageJson = JSON.parse(
-    readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
-  );
+  const packageJson = JSON.parse(readFileSync(path.join(repositoryRoot, "package.json"), "utf8"));
   assertLinuxBuildConfiguration(packageJson);
   let appDirectory;
   if (process.argv[2]) {

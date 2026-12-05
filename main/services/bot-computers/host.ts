@@ -1,6 +1,16 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, realpath, rm, stat, type FileHandle } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  type FileHandle,
+} from "node:fs/promises";
 import path from "node:path";
 import {
   BOT_COMPUTER_SHARED_DEFAULT_NAME,
@@ -23,7 +33,11 @@ import { CUA_DRIVER_VERSION } from "../computer-use/contract.js";
 import type { CuaDriverHostFactory, CuaDriverSessionLike } from "../computer-use/controller.js";
 import { writeCloudInitSeedIso } from "./cloud-init-iso.js";
 import { createBotComputerControl, type BotComputerControlRegistry } from "./control.js";
-import { createGuestCuaDriverHostFactory, guestDriverSshBridge, type GuestDriverBridgeCommand } from "./guest-driver.js";
+import {
+  createGuestCuaDriverHostFactory,
+  guestDriverSshBridge,
+  type GuestDriverBridgeCommand,
+} from "./guest-driver.js";
 import {
   installGuestDriver,
   LINUX_GUEST_DRIVER_PIN,
@@ -31,8 +45,21 @@ import {
 } from "./guest-driver-install.js";
 import { guestDriverReady, probeGuestDriver } from "./guest-driver-readiness.js";
 import { prepareLinuxBaseDisk } from "./linux-base.js";
-import { lumeEnvironment, runLume, type LumeCommand, type LumeInvocation, type LumeRunResult } from "./lume-cli.js";
-import { classifyLumeError, isLoopbackHost, parseLumeVmInfo, parseLumeVmList, type LumeErrorKind, type LumeVmInfo } from "./lume-output.js";
+import {
+  lumeEnvironment,
+  runLume,
+  type LumeCommand,
+  type LumeInvocation,
+  type LumeRunResult,
+} from "./lume-cli.js";
+import {
+  classifyLumeError,
+  isLoopbackHost,
+  parseLumeVmInfo,
+  parseLumeVmList,
+  type LumeErrorKind,
+  type LumeVmInfo,
+} from "./lume-output.js";
 import {
   BOT_COMPUTER_LINUX_DESKTOP_PACKAGES,
   BOT_COMPUTER_LINUX_VNC_SOCKET,
@@ -53,7 +80,12 @@ import {
   BOT_COMPUTER_LINUX_MEMORY_GB,
   BOT_COMPUTER_LINUX_MIN_MEMORY_BYTES,
 } from "./release.js";
-import { allocatedBytes, requireResources, systemResourceProbe, type BotComputerResourceProbe } from "./resources.js";
+import {
+  allocatedBytes,
+  requireResources,
+  systemResourceProbe,
+  type BotComputerResourceProbe,
+} from "./resources.js";
 import { createRestoreImageDownloader, type RestoreImagePin } from "./restore-image-download.js";
 import { createBotComputerActivity, type BotComputerActivity } from "./sessions.js";
 import {
@@ -187,8 +219,13 @@ export function botComputerMigrationNoteWriter(
   apply: BotComputerMigrationNoteApply,
 ): (botId: string, note: string) => Promise<void> {
   return async (botId, note) => {
-    const result = await apply(botId, "memory", [{ action: "add", content: note }], { addOnly: true });
-    if (!result.ok) throw new Error(`Bot memory did not save the Linux migration note (${result.code}): ${result.error}`);
+    const result = await apply(botId, "memory", [{ action: "add", content: note }], {
+      addOnly: true,
+    });
+    if (!result.ok)
+      throw new Error(
+        `Bot memory did not save the Linux migration note (${result.code}): ${result.error}`,
+      );
   };
 }
 
@@ -233,7 +270,8 @@ interface Runtime {
   waiters: QueueWaiter[];
 }
 
-const hasOwn = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
+const hasOwn = (record: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(record, key);
 const LINUX_BASE_BUILD_PATTERN = /^\d{8}-\d+$/u;
 const SAFE_BOT_WORKSPACE_DIR_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const GUEST_SHARED_BOTS_MOUNT = "/mnt/aiden-shared/Computer/bots";
@@ -263,7 +301,8 @@ const LOG_TAIL_BYTES = 16_384;
 
 function vncPassword(): string {
   let value = "";
-  for (let index = 0; index < 32; index += 1) value += VNC_PASSWORD_ALPHABET[randomInt(VNC_PASSWORD_ALPHABET.length)];
+  for (let index = 0; index < 32; index += 1)
+    value += VNC_PASSWORD_ALPHABET[randomInt(VNC_PASSWORD_ALPHABET.length)];
   return value;
 }
 
@@ -325,7 +364,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
   const exposed = deps.vncExposed ?? ((port: number) => vncReachableBeyondLoopback(port));
   const openVncTunnel =
     deps.openVncTunnel ??
-    ((target: GuestSshTarget, remoteSocket: string, options: { timeoutMs?: number; signal?: AbortSignal; onExit?: () => void }) =>
+    ((
+      target: GuestSshTarget,
+      remoteSocket: string,
+      options: { timeoutMs?: number; signal?: AbortSignal; onExit?: () => void },
+    ) =>
       openGuestVncTunnel(target, remoteSocket, options, {
         paths: sshPaths,
         env: guestSshEnvironment(deps.env ?? process.env, dirs.home),
@@ -360,8 +403,9 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     return state;
   };
   const readState = async (): Promise<BotComputersState> => syncAssignmentCache(await store.read());
-  const updateState = async (change: (draft: BotComputersState) => void): Promise<BotComputersState> =>
-    syncAssignmentCache(await store.update(change));
+  const updateState = async (
+    change: (draft: BotComputersState) => void,
+  ): Promise<BotComputersState> => syncAssignmentCache(await store.update(change));
   const assignedBotsFromCache = (computerId: string): string[] => {
     const out: string[] = [];
     for (const [botId, assignedId] of assignmentCache) {
@@ -395,7 +439,9 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
    */
   const copies = new Set<Promise<unknown>>();
   const guestHostFor =
-    deps.guestDriverHost ?? ((bridge: () => Promise<GuestDriverBridgeCommand>) => createGuestCuaDriverHostFactory({ bridge }));
+    deps.guestDriverHost ??
+    ((bridge: () => Promise<GuestDriverBridgeCommand>) =>
+      createGuestCuaDriverHostFactory({ bridge }));
 
   const emit = (botId?: string) => {
     diskCache = undefined;
@@ -424,16 +470,21 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     return found;
   };
   const occupied = () =>
-    [...runtimes.values()].filter((entry) => SLOT_STATES.has(entry.state)).length + (baseHoldsSlot ? 1 : 0);
+    [...runtimes.values()].filter((entry) => SLOT_STATES.has(entry.state)).length +
+    (baseHoldsSlot ? 1 : 0);
   /** Count only already-running VMs so concurrent cold starts don't double-count unallocated RAM. */
-  const runningCount = () => [...runtimes.values()].filter((entry) => entry.state === "running").length;
+  const runningCount = () =>
+    [...runtimes.values()].filter((entry) => entry.state === "running").length;
 
   /** Upper bound on concurrent Linux Bot computers: 1–4 based on host available memory. */
   async function currentMaxRunningLimit(): Promise<BotComputerMaxRunning> {
     try {
       const available = await resources.availableMemoryBytes();
       const effective = available + runningCount() * BOT_COMPUTER_LINUX_MEMORY_BYTES;
-      return Math.max(1, Math.min(4, Math.floor(effective / BOT_COMPUTER_LINUX_MEMORY_BYTES))) as BotComputerMaxRunning;
+      return Math.max(
+        1,
+        Math.min(4, Math.floor(effective / BOT_COMPUTER_LINUX_MEMORY_BYTES)),
+      ) as BotComputerMaxRunning;
     } catch {
       return 2;
     }
@@ -468,13 +519,25 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     const resolved = await invocation();
     await mkdir(dirs.vms, { recursive: true, mode: 0o700 });
     await mkdir(dirs.home, { recursive: true, mode: 0o700 });
-    return runLume(resolved, command, { storage: dirs.vms, env: lumeEnv(), timeoutMs, signal, onSpawn, killOnAbort });
+    return runLume(resolved, command, {
+      storage: dirs.vms,
+      env: lumeEnv(),
+      timeoutMs,
+      signal,
+      onSpawn,
+      killOnAbort,
+    });
   }
 
   const failureKind = (result: LumeRunResult): LumeErrorKind =>
     classifyLumeError(`${result.stderr}\n${result.stdout}`, result.exitCode);
 
-  async function lumeOrThrow(command: LumeCommand, timeoutMs: number, message: string, signal?: AbortSignal): Promise<LumeRunResult> {
+  async function lumeOrThrow(
+    command: LumeCommand,
+    timeoutMs: number,
+    message: string,
+    signal?: AbortSignal,
+  ): Promise<LumeRunResult> {
     const result = await lume(command, timeoutMs, signal);
     if (result.exitCode !== 0) {
       log(`lume ${command.op} failed: ${result.stderr.slice(-600)}`);
@@ -504,8 +567,15 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
    * `owner` ("Ada's") names the computer when even the forced stop fails, so a start that needed
    * its place says whose computer it was.
    */
-  async function stopVm(vmName: string, force: boolean, owner = "the"): Promise<"stopped" | "not_running" | "not_found"> {
-    const result = await lume({ op: "stop", name: vmName, force, timeoutSeconds: force ? 0 : 30 }, force ? 30_000 : 75_000);
+  async function stopVm(
+    vmName: string,
+    force: boolean,
+    owner = "the",
+  ): Promise<"stopped" | "not_running" | "not_found"> {
+    const result = await lume(
+      { op: "stop", name: vmName, force, timeoutSeconds: force ? 0 : 30 },
+      force ? 30_000 : 75_000,
+    );
     if (result.exitCode === 0) return "stopped";
     const kind = failureKind(result);
     if (kind === "not_running" || kind === "not_found") return kind;
@@ -554,7 +624,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         );
       case "not_found":
       case "stale":
-        return new BotComputerError("stale", `${owner} computer is missing or incomplete. Reset it in the Bot's profile.`);
+        return new BotComputerError(
+          "stale",
+          `${owner} computer is missing or incomplete. Reset it in the Bot's profile.`,
+        );
       default:
         return new BotComputerError("start_failed", `${owner} computer didn't start.`);
     }
@@ -570,7 +643,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
    */
   async function stopFailedStart(vmName: string, launchLog?: string): Promise<boolean> {
     const watchUntil = launchLog === undefined ? 0 : performance.now() + launchSettleMs;
-    const watching = async () => launchLog !== undefined && performance.now() < watchUntil && !LUME_LOG_ERROR.test(await logTail(launchLog));
+    const watching = async () =>
+      launchLog !== undefined &&
+      performance.now() < watchUntil &&
+      !LUME_LOG_ERROR.test(await logTail(launchLog));
     for (;;) {
       try {
         // Lume turned off what came up, or has no such VM: nothing else this start launched can run.
@@ -604,7 +680,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     onLeftRunning?: () => void,
     mount?: string,
     vncDisabled = false,
-  ): Promise<{ info: LumeVmInfo & { ip: string; vnc?: { host: string; port: number } }; password: string }> {
+  ): Promise<{
+    info: LumeVmInfo & { ip: string; vnc?: { host: string; port: number } };
+    password: string;
+  }> {
     const password = vncDisabled ? "" : vncPassword();
     await mkdir(dirs.logs, { recursive: true, mode: 0o700 });
     const logFile = path.join(dirs.logs, `${vmName}.log`);
@@ -613,7 +692,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     /** `none` until Lume's `run` has started; `ended` once its launch is known to have failed. */
     let launch = "none" as "none" | "launching" | "ended";
     try {
-      if (signal?.aborted) throw new BotComputerError("cancelled", "Starting the computer was cancelled.");
+      if (signal?.aborted)
+        throw new BotComputerError("cancelled", "Starting the computer was cancelled.");
       // `run --detach` launches the VM in the background before it returns, and the VM can
       // come up after that. So a cancel doesn't cut it short, which could stop it partway
       // through launching: it is bounded, and the cancel is honoured once it returns. Quit does
@@ -622,8 +702,22 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       // still have launched the VM: the catch turns it off.
       const started = await lume(
         vncDisabled
-          ? { op: "run", name: vmName, vnc: "disabled", sharedDir, ...(mount ? { mount } : {}), logFile }
-          : { op: "run", name: vmName, vncPassword: password, sharedDir, ...(mount ? { mount } : {}), logFile },
+          ? {
+              op: "run",
+              name: vmName,
+              vnc: "disabled",
+              sharedDir,
+              ...(mount ? { mount } : {}),
+              logFile,
+            }
+          : {
+              op: "run",
+              name: vmName,
+              vncPassword: password,
+              sharedDir,
+              ...(mount ? { mount } : {}),
+              logFile,
+            },
         60_000,
         quitting.signal,
         () => {
@@ -635,8 +729,15 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       // Lume refused this VM (it has none by that name, it is still being made, the host lacks
       // disk space, or macOS's limit is reached): nothing is coming up. Any other failure may have
       // launched it.
-      if (refusal === "not_found" || refusal === "stale" || refusal === "vm_limit" || refusal === "low_disk") launch = "ended";
-      if (signal?.aborted) throw new BotComputerError("cancelled", "Starting the computer was cancelled.");
+      if (
+        refusal === "not_found" ||
+        refusal === "stale" ||
+        refusal === "vm_limit" ||
+        refusal === "low_disk"
+      )
+        launch = "ended";
+      if (signal?.aborted)
+        throw new BotComputerError("cancelled", "Starting the computer was cancelled.");
       if (refusal !== undefined) throw startFailure(refusal, owner);
       const deadline = now() + startTimeoutMs;
       for (;;) {
@@ -644,16 +745,30 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         const info = await getVm(vmName, signal);
         if (!info) throw startFailure("not_found", owner);
         if (info.stale) throw startFailure("stale", owner);
-        if (info.state === "running" && info.ip && (vncDisabled || info.vnc) && (!requireSsh || info.sshAvailable === true)) {
+        if (
+          info.state === "running" &&
+          info.ip &&
+          (vncDisabled || info.vnc) &&
+          (!requireSsh || info.sshAvailable === true)
+        ) {
           if (!vncDisabled) {
             if (!info.vnc || !isLoopbackHost(info.vnc.host)) {
-              throw new BotComputerError("vnc_not_loopback", `${owner} computer offered its screen beyond this Mac, so Aiden stopped it.`);
+              throw new BotComputerError(
+                "vnc_not_loopback",
+                `${owner} computer offered its screen beyond this Mac, so Aiden stopped it.`,
+              );
             }
             if (await exposed(info.vnc.port)) {
-              throw new BotComputerError("vnc_not_loopback", `${owner} computer's screen was reachable from the network, so Aiden stopped it.`);
+              throw new BotComputerError(
+                "vnc_not_loopback",
+                `${owner} computer's screen was reachable from the network, so Aiden stopped it.`,
+              );
             }
           }
-          return { info: { ...info, ip: info.ip, ...(info.vnc ? { vnc: info.vnc } : {}) }, password };
+          return {
+            info: { ...info, ip: info.ip, ...(info.vnc ? { vnc: info.vnc } : {}) },
+            password,
+          };
         }
         if (info.state !== "running" && polls > 1) {
           const tail = await logTail(logFile);
@@ -663,12 +778,17 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
             throw startFailure(classifyLumeError(tail, 1), owner);
           }
         }
-        if (now() > deadline) throw new BotComputerError("start_failed", `${owner} computer didn't start in time.`);
+        if (now() > deadline)
+          throw new BotComputerError("start_failed", `${owner} computer didn't start in time.`);
         await delay(pollMs, signal);
       }
     } catch (error) {
       // A Lume that never started (missing, or refused by the OS) launched nothing.
-      if (launch !== "none" && (await stopFailedStart(vmName, launch === "launching" ? logFile : undefined))) onLeftRunning?.();
+      if (
+        launch !== "none" &&
+        (await stopFailedStart(vmName, launch === "launching" ? logFile : undefined))
+      )
+        onLeftRunning?.();
       throw error;
     }
   }
@@ -687,7 +807,12 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     let candidate: { computerId: string; lastUsedAt: number } | undefined;
     const current = now();
     for (const [computerId, entry] of runtimes) {
-      if (computerId === exceptComputerId || entry.state !== "running" || isVmBusy(computerId, entry)) continue;
+      if (
+        computerId === exceptComputerId ||
+        entry.state !== "running" ||
+        isVmBusy(computerId, entry)
+      )
+        continue;
       const lastUsedAt = entry.lastUsedAt ?? 0;
       if (current - lastUsedAt < ACTIVE_USE_MS) continue;
       if (!candidate || lastUsedAt < candidate.lastUsedAt) candidate = { computerId, lastUsedAt };
@@ -695,9 +820,15 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     return candidate?.computerId;
   }
 
-  async function acquireSlot(computerId: string, entry: Runtime, signal: AbortSignal, onProgress?: (text: string) => void): Promise<void> {
+  async function acquireSlot(
+    computerId: string,
+    entry: Runtime,
+    signal: AbortSignal,
+    onProgress?: (text: string) => void,
+  ): Promise<void> {
     for (;;) {
-      if (signal.aborted) throw new BotComputerError("cancelled", "Starting the computer was cancelled.");
+      if (signal.aborted)
+        throw new BotComputerError("cancelled", "Starting the computer was cancelled.");
       if (shuttingDown) throw new BotComputerError("busy", "Aiden is quitting.");
       const { settings } = await readState();
       const cap = Math.min(settings.maxRunning, await currentMaxRunningLimit());
@@ -739,7 +870,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
    */
   async function acquireBaseSlot(signal: AbortSignal): Promise<void> {
     for (;;) {
-      if (signal.aborted) throw new BotComputerError("cancelled", "Setting up Bot computers was cancelled.");
+      if (signal.aborted)
+        throw new BotComputerError("cancelled", "Setting up Bot computers was cancelled.");
       if (shuttingDown) throw new BotComputerError("busy", "Aiden is quitting.");
       const { settings } = await readState();
       const cap = Math.min(settings.maxRunning, await currentMaxRunningLimit());
@@ -832,7 +964,9 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         armIdle(computerId, entry, minutes);
         return;
       }
-      void stopVmRuntime(computerId, "idle").catch((error: unknown) => log("Idle stop did not finish.", error));
+      void stopVmRuntime(computerId, "idle").catch((error: unknown) =>
+        log("Idle stop did not finish.", error),
+      );
     }, minutes * 60_000);
   }
 
@@ -854,7 +988,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     if (changed) emitVm(computerId);
   }
 
-  function clearQueue(computerId: string, message: string, options?: { forceActive?: boolean }): void {
+  function clearQueue(
+    computerId: string,
+    message: string,
+    options?: { forceActive?: boolean },
+  ): void {
     const entry = runtimes.get(computerId);
     if (!entry) return;
     const waiters = entry.waiters.splice(0);
@@ -889,7 +1027,15 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       entry.activeCount = 1;
       entry.activeLeaseAbort = new AbortController();
       emitVm(computerId);
-      next.resolve(makeLeaseRelease(computerId, entry, next.botId, entry.leaseEpoch, entry.activeLeaseAbort.signal));
+      next.resolve(
+        makeLeaseRelease(
+          computerId,
+          entry,
+          next.botId,
+          entry.leaseEpoch,
+          entry.activeLeaseAbort.signal,
+        ),
+      );
     } else {
       entry.activeBotId = undefined;
       entry.activeCount = 0;
@@ -901,7 +1047,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
 
   function releaseOrphanedControlScope(computerId: string, state: BotComputersState): void {
     if (assignedBotsInState(state, computerId).length > 0) return;
-    if (control.controllerForScope(computerId) === "person" && control.takenOverByScope(computerId) !== "sign_in") {
+    if (
+      control.controllerForScope(computerId) === "person" &&
+      control.takenOverByScope(computerId) !== "sign_in"
+    ) {
       control.giveBackScope(computerId);
     }
   }
@@ -910,7 +1059,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     try {
       const info = await lstat(target);
       if (info.isSymbolicLink() || !info.isDirectory()) {
-        throw new BotComputerError("invalid", "The Bot's Computer folder contains an unsafe symbolic link or non-directory.");
+        throw new BotComputerError(
+          "invalid",
+          "The Bot's Computer folder contains an unsafe symbolic link or non-directory.",
+        );
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
@@ -928,7 +1080,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
 
   function isVmLive(computerId: string): boolean {
     const entry = runtimes.get(computerId);
-    return entry !== undefined && (SLOT_STATES.has(entry.state) || entry.start !== undefined || entry.stopping !== undefined);
+    return (
+      entry !== undefined &&
+      (SLOT_STATES.has(entry.state) || entry.start !== undefined || entry.stopping !== undefined)
+    );
   }
 
   async function runGuestWorkspaceScript(computerId: string, script: string): Promise<void> {
@@ -977,7 +1132,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         const rootInfo = await lstat(rootDir);
         const botsInfo = await lstat(botsRoot);
         const botInfo = await lstat(botDir);
-        if (rootInfo.isSymbolicLink() || botsInfo.isSymbolicLink() || botInfo.isSymbolicLink()) return;
+        if (rootInfo.isSymbolicLink() || botsInfo.isSymbolicLink() || botInfo.isSymbolicLink())
+          return;
         const realBotsRoot = await realpath(botsRoot);
         const realBotDir = await realpath(botDir);
         if (!realBotDir.startsWith(`${realBotsRoot}${path.sep}`)) return;
@@ -1054,12 +1210,17 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         (primaryBotId && botComputerVmName(primaryBotId) === vm.id ? primaryBotId : undefined) ??
         primaryBotId ??
         assignedBotIds[0];
-      dir = ownerBot ? await deps.botComputerDir(ownerBot) : path.join(dirs.computers, vm.id, "Computer");
+      dir = ownerBot
+        ? await deps.botComputerDir(ownerBot)
+        : path.join(dirs.computers, vm.id, "Computer");
     } else {
       dir = path.join(dirs.computers, vm.id, "Computer");
     }
     if (!path.isAbsolute(dir) || dir.includes(":")) {
-      throw new BotComputerError("invalid", "The Bot's Computer folder path can't contain a colon.");
+      throw new BotComputerError(
+        "invalid",
+        "The Bot's Computer folder path can't contain a colon.",
+      );
     }
     await assertNotSymlinkDir(dir);
     await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
@@ -1072,7 +1233,9 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         .map((botId) => botComputerWorkspaceDirName(botId))
         .filter((entry) => SAFE_BOT_WORKSPACE_DIR_PATTERN.test(entry) && !entry.includes(".."));
       if (dirsToCreate.length > 0 && runtimes.get(vm.id)?.state === "running") {
-        const quoted = dirsToCreate.map((entry) => quoteRemoteArg(`${GUEST_SHARED_BOTS_MOUNT}/${entry}`)).join(" ");
+        const quoted = dirsToCreate
+          .map((entry) => quoteRemoteArg(`${GUEST_SHARED_BOTS_MOUNT}/${entry}`))
+          .join(" ");
         await runGuestWorkspaceScript(
           vm.id,
           `if [ ! -L ${quoteRemoteArg(GUEST_SHARED_BOTS_MOUNT)} ]; then mkdir -p -- ${quoted} && chmod 777 -- ${quoteRemoteArg(GUEST_SHARED_BOTS_MOUNT)} ${quoted}; fi`,
@@ -1087,7 +1250,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     await mkdir(botsRoot, { recursive: true, mode: 0o777 });
     const realBotsRoot = await realpath(botsRoot);
     if (!realBotsRoot.startsWith(`${realDir}${path.sep}`)) {
-      throw new BotComputerError("invalid", "The Bot's Computer folder escaped its root directory.");
+      throw new BotComputerError(
+        "invalid",
+        "The Bot's Computer folder escaped its root directory.",
+      );
     }
     await chmod(realBotsRoot, 0o777);
     for (const botId of botDirs) {
@@ -1096,7 +1262,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       await mkdir(botDir, { recursive: true, mode: 0o777 });
       const realBotDir = await realpath(botDir);
       if (!realBotDir.startsWith(`${realBotsRoot}${path.sep}`)) {
-        throw new BotComputerError("invalid", "The Bot's workspace folder escaped its root directory.");
+        throw new BotComputerError(
+          "invalid",
+          "The Bot's workspace folder escaped its root directory.",
+        );
       }
       await chmod(realBotDir, 0o777);
     }
@@ -1107,7 +1276,12 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     computerId: string,
     record: BotComputerVmRecord,
     entry: Runtime,
-    options: { reason: BotComputerStartReason; signal: AbortSignal; onProgress?(text: string): void; botId?: string },
+    options: {
+      reason: BotComputerStartReason;
+      signal: AbortSignal;
+      onProgress?(text: string): void;
+      botId?: string;
+    },
   ): Promise<BotComputerConnection> {
     const owner = options.botId ? await possessive(options.botId) : `${record.name}'s`;
     let leftRunning = false;
@@ -1119,10 +1293,13 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       await requireResources(resources, {
         dir: root,
         diskBytes: START_DISK_BYTES,
-        memoryBytes: occupied() <= 1 ? BOT_COMPUTER_LINUX_MIN_MEMORY_BYTES : BOT_COMPUTER_LINUX_MEMORY_BYTES,
+        memoryBytes:
+          occupied() <= 1 ? BOT_COMPUTER_LINUX_MIN_MEMORY_BYTES : BOT_COMPUTER_LINUX_MEMORY_BYTES,
         signal: options.signal,
       });
-      options.onProgress?.(`Starting ${record.kind === "shared" ? record.name : `${owner} computer`}…`);
+      options.onProgress?.(
+        `Starting ${record.kind === "shared" ? record.name : `${owner} computer`}…`,
+      );
       const latestState = await readState();
       const assigned = assignedBotsInState(latestState, computerId);
       const sharedDir = await sharedDirForVm(record, assigned, options.botId, { vmStopped: true });
@@ -1144,7 +1321,12 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       const startedVnc = await runSshCommand(
         sshTarget,
         linuxGuestVncStartScript(),
-        { timeoutMs: 60_000, maxOutputBytes: 16 * 1024, signal: options.signal, stdin: `${password}\n` },
+        {
+          timeoutMs: 60_000,
+          maxOutputBytes: 16 * 1024,
+          signal: options.signal,
+          stdin: `${password}\n`,
+        },
         {
           paths: sshPaths,
           env: guestSshEnvironment(deps.env ?? process.env, dirs.home),
@@ -1153,7 +1335,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         },
       );
       if (startedVnc.exitCode !== 0 || startedVnc.timedOut) {
-        throw new BotComputerError("start_failed", `${owner} computer's screen service didn't start.`);
+        throw new BotComputerError(
+          "start_failed",
+          `${owner} computer's screen service didn't start.`,
+        );
       }
       let tunnelExited = false;
       const onTunnelExit = () => {
@@ -1175,10 +1360,16 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         throw new BotComputerError("start_failed", `${owner} computer's screen tunnel closed.`);
       }
       if (!isLoopbackHost(vncTunnel.host)) {
-        throw new BotComputerError("vnc_not_loopback", `${owner} computer offered its screen beyond this Mac, so Aiden stopped it.`);
+        throw new BotComputerError(
+          "vnc_not_loopback",
+          `${owner} computer offered its screen beyond this Mac, so Aiden stopped it.`,
+        );
       }
       if (await exposed(vncTunnel.port)) {
-        throw new BotComputerError("vnc_not_loopback", `${owner} computer's screen was reachable from the network, so Aiden stopped it.`);
+        throw new BotComputerError(
+          "vnc_not_loopback",
+          `${owner} computer's screen was reachable from the network, so Aiden stopped it.`,
+        );
       }
       if (tunnelExited) {
         throw new BotComputerError("start_failed", `${owner} computer's screen tunnel closed.`);
@@ -1216,7 +1407,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           const minutes = await readState()
             .then((state) => state.settings.idleStopMinutes)
             .catch(() => undefined);
-          if (minutes !== undefined && entry.state === "running") armIdle(computerId, entry, minutes);
+          if (minutes !== undefined && entry.state === "running")
+            armIdle(computerId, entry, minutes);
         } else {
           entry.state = "stopped";
           wakeSlotWaiters();
@@ -1227,7 +1419,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     }
   }
 
-  async function stopVmRuntime(computerId: string, reason: BotComputerStopReason, botIdForLabel?: string): Promise<void> {
+  async function stopVmRuntime(
+    computerId: string,
+    reason: BotComputerStopReason,
+    botIdForLabel?: string,
+  ): Promise<void> {
     const entry = runtimes.get(computerId);
     if (!entry) return;
     if (entry.start) {
@@ -1250,7 +1446,12 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       try {
         if (vmName) await stopVm(vmName, reason === "quit" || connection === undefined);
       } catch (error) {
-        stillRunning = vmName !== undefined && (await getVm(vmName).then((info) => info?.state === "running", () => true));
+        stillRunning =
+          vmName !== undefined &&
+          (await getVm(vmName).then(
+            (info) => info?.state === "running",
+            () => true,
+          ));
         if (error instanceof BotComputerError && error.code === "lume_failed") {
           const assigned = assignedBotsFromCache(computerId);
           const ownerBot = botIdForLabel ?? (assigned.length === 1 ? assigned[0] : undefined);
@@ -1268,7 +1469,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           const minutes = await readState()
             .then((state) => state.settings.idleStopMinutes)
             .catch(() => undefined);
-          if (minutes !== undefined && entry.state === "running") armIdle(computerId, entry, minutes);
+          if (minutes !== undefined && entry.state === "running")
+            armIdle(computerId, entry, minutes);
         } else {
           entry.vncTunnel = undefined;
           await tunnel?.close().catch(() => undefined);
@@ -1276,7 +1478,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           for (const member of assignedBotsFromCache(computerId)) {
             activity.set(member, undefined);
           }
-          if (control.controllerForScope(computerId) === "person" && control.takenOverByScope(computerId) !== "sign_in") {
+          if (
+            control.controllerForScope(computerId) === "person" &&
+            control.takenOverByScope(computerId) !== "sign_in"
+          ) {
             control.giveBackScope(computerId);
           }
           if (entry.lastUsedAt !== undefined) {
@@ -1349,13 +1554,20 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     return latest;
   }
 
-  function inTurn<T>(key: string | undefined, work: (epoch: number) => Promise<T>, parentEpoch?: number): Promise<T> {
+  function inTurn<T>(
+    key: string | undefined,
+    work: (epoch: number) => Promise<T>,
+    parentEpoch?: number,
+  ): Promise<T> {
     if (key === undefined) {
       const prevEpoch = turnEpoch;
       turnEpoch += 1;
       const myEpoch = turnEpoch;
       const prevMap = epochTurns.get(prevEpoch);
-      const before: Array<Promise<void> | undefined> = [globalTurn, ...(prevMap ? prevMap.values() : [])];
+      const before: Array<Promise<void> | undefined> = [
+        globalTurn,
+        ...(prevMap ? prevMap.values() : []),
+      ];
       const result = Promise.all(before).then(() => work(myEpoch));
       const done = result.then(
         () => undefined,
@@ -1454,7 +1666,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     return { kind: "not_set_up" };
   }
 
-  function vmStatus(vm: BotComputerVmRecord, state: BotComputersState, diskUsedBytes?: number): BotComputerVmStatus {
+  function vmStatus(
+    vm: BotComputerVmRecord,
+    state: BotComputersState,
+    diskUsedBytes?: number,
+  ): BotComputerVmStatus {
     const entry = runtimes.get(vm.id);
     const assignedBotIds = assignedBotsInState(state, vm.id);
     const queuedBotIds = entry ? entry.waiters.map((waiter) => waiter.botId) : [];
@@ -1576,22 +1792,33 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
   async function ensureSharedVmAndAssign(
     forBotId: string,
     parentEpoch?: number,
-  ): Promise<{ state: BotComputersState; createdComputer?: { computerId: string; creationToken: string } }> {
+  ): Promise<{
+    state: BotComputersState;
+    createdComputer?: { computerId: string; creationToken: string };
+  }> {
     return inTurn(
       vmTurnKey(BOT_COMPUTER_SHARED_ID),
       async () => {
         const state = await readState();
-        const existing = hasOwn(state.vms, BOT_COMPUTER_SHARED_ID) ? state.vms[BOT_COMPUTER_SHARED_ID] : undefined;
+        const existing = hasOwn(state.vms, BOT_COMPUTER_SHARED_ID)
+          ? state.vms[BOT_COMPUTER_SHARED_ID]
+          : undefined;
         if (existing && !existing.migratedFromMacos) {
-          await sharedDirForVm(existing, [...assignedBotsInState(state, BOT_COMPUTER_SHARED_ID), forBotId], forBotId);
+          await sharedDirForVm(
+            existing,
+            [...assignedBotsInState(state, BOT_COMPUTER_SHARED_ID), forBotId],
+            forBotId,
+          );
           return {
             state: await updateState((draft) => {
               draft.assignments[forBotId] = BOT_COMPUTER_SHARED_ID;
             }),
           };
         }
-        if (!ready(state)) throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
-        if (setupTask) throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
+        if (!ready(state))
+          throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
+        if (setupTask)
+          throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
         const record = await copyingBase(
           cloneVmFromBase(
             {
@@ -1642,7 +1869,15 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         entry.activeCount = 1;
         entry.activeLeaseAbort = new AbortController();
         emitVm(computerId);
-        next.resolve(makeLeaseRelease(computerId, entry, next.botId, entry.leaseEpoch, entry.activeLeaseAbort.signal));
+        next.resolve(
+          makeLeaseRelease(
+            computerId,
+            entry,
+            next.botId,
+            entry.leaseEpoch,
+            entry.activeLeaseAbort.signal,
+          ),
+        );
       } else {
         entry.activeBotId = undefined;
         entry.activeCount = 0;
@@ -1657,18 +1892,34 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
   /** A clean guest shutdown, so the disk every clone copies is consistent. */
   async function shutDownBase(vmName: string, signal?: AbortSignal): Promise<void> {
     const result = await lume({ op: "stop", name: vmName, timeoutSeconds: 120 }, 180_000, signal);
-    if (result.exitCode !== 0) throw new BotComputerError("start_failed", "The base computer didn't shut down.");
+    if (result.exitCode !== 0)
+      throw new BotComputerError("start_failed", "The base computer didn't shut down.");
   }
 
-  const setupCancelled = () => new BotComputerError("cancelled", "Setting up Bot computers was cancelled.");
+  const setupCancelled = () =>
+    new BotComputerError("cancelled", "Setting up Bot computers was cancelled.");
 
   function guestSshTo(target: GuestSshTarget, signal: AbortSignal) {
-    return (command: string, options: { stdin?: string; stdinFile?: string; timeoutMs: number }): Promise<BotComputerGuestCommandResult> =>
+    return (
+      command: string,
+      options: { stdin?: string; stdinFile?: string; timeoutMs: number },
+    ): Promise<BotComputerGuestCommandResult> =>
       runSshCommand(
         target,
         command,
-        { timeoutMs: options.timeoutMs, maxOutputBytes: 64 * 1024, signal, stdin: options.stdin, stdinFile: options.stdinFile },
-        { paths: sshPaths, env: guestSshEnvironment(deps.env ?? process.env, dirs.home), sshCommand: deps.sshCommand, run: deps.runProcess },
+        {
+          timeoutMs: options.timeoutMs,
+          maxOutputBytes: 64 * 1024,
+          signal,
+          stdin: options.stdin,
+          stdinFile: options.stdinFile,
+        },
+        {
+          paths: sshPaths,
+          env: guestSshEnvironment(deps.env ?? process.env, dirs.home),
+          sshCommand: deps.sshCommand,
+          run: deps.runProcess,
+        },
       );
   }
 
@@ -1687,7 +1938,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     );
     const driverHost = await factory(signal);
     try {
-      return { session: await driverHost.createSession(signal), close: () => driverHost.shutdown() };
+      return {
+        session: await driverHost.createSession(signal),
+        close: () => driverHost.shutdown(),
+      };
     } catch (error) {
       await driverHost.shutdown().catch(() => undefined);
       throw error;
@@ -1727,7 +1981,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       return { version: CUA_DRIVER_VERSION, home: location.home, uid: location.uid };
     } catch (error) {
       if (signal.aborted) throw setupCancelled();
-      log("Installing the Linux guest driver did not finish; Bot computers act on the screen only.", error);
+      log(
+        "Installing the Linux guest driver did not finish; Bot computers act on the screen only.",
+        error,
+      );
       return undefined;
     } finally {
       await openDriver?.close().catch(() => undefined);
@@ -1744,16 +2001,28 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     // with Bot computers running, their memory is not free yet (an idle one may stop
     // for the base), so only the check before the install applies.
     if (occupied() === 0) {
-      await requireResources(resources, { dir: root, memoryBytes: BOT_COMPUTER_LINUX_MIN_MEMORY_BYTES, signal });
+      await requireResources(resources, {
+        dir: root,
+        memoryBytes: BOT_COMPUTER_LINUX_MIN_MEMORY_BYTES,
+        signal,
+      });
     }
-    setupState = { kind: "downloading", receivedBytes: await downloader.partialBytes(), totalBytes: image.bytes };
+    setupState = {
+      kind: "downloading",
+      receivedBytes: await downloader.partialBytes(),
+      totalBytes: image.bytes,
+    };
     emit();
     const downloadedImage = await downloader.download({
       onProgress: (progress) => {
         setupState =
           progress.phase === "verifying"
             ? { kind: "verifying" }
-            : { kind: "downloading", receivedBytes: progress.receivedBytes, totalBytes: progress.totalBytes };
+            : {
+                kind: "downloading",
+                receivedBytes: progress.receivedBytes,
+                totalBytes: progress.totalBytes,
+              };
         emit();
       },
     });
@@ -1764,7 +2033,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     await acquireBaseSlot(signal);
     let guestDriver: BotComputerGuestDriverRecord | undefined;
     try {
-      await requireResources(resources, { dir: root, memoryBytes: BOT_COMPUTER_LINUX_MIN_MEMORY_BYTES, signal });
+      await requireResources(resources, {
+        dir: root,
+        memoryBytes: BOT_COMPUTER_LINUX_MIN_MEMORY_BYTES,
+        signal,
+      });
       guestDriver = await buildAndInstallLinuxBase(mode, target, downloadedImage, signal);
     } finally {
       releaseBaseSlot();
@@ -1812,7 +2085,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     const stored = currentState.macosMigration?.pendingSecretCleanup
       ? null
       : await deps.secrets.get(BOT_COMPUTER_GUEST_PASSWORD_SECRET);
-    const guestPassword = stored !== null && /^[A-Za-z0-9]{16,128}$/u.test(stored) ? stored : generateGuestPassword();
+    const guestPassword =
+      stored !== null && /^[A-Za-z0-9]{16,128}$/u.test(stored) ? stored : generateGuestPassword();
     await deps.secrets.set(BOT_COMPUTER_GUEST_PASSWORD_SECRET, guestPassword);
     if (currentState.macosMigration?.pendingSecretCleanup) {
       await store.update((draft) => {
@@ -1844,7 +2118,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           log(`lume create (linux) failed: ${result.stderr.slice(-600)}`);
           const kind = failureKind(result);
           if (kind === "vm_limit" || kind === "low_disk") throw startFailure(kind, "The base");
-          throw new BotComputerError("lume_failed", "Creating the Linux base computer failed. Choose Set up to try again.");
+          throw new BotComputerError(
+            "lume_failed",
+            "Creating the Linux base computer failed. Choose Set up to try again.",
+          );
         }
         await prepareLinuxBaseDisk({
           sourceImagePath: downloadedImage,
@@ -1860,7 +2137,16 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         });
       },
       start: async () => {
-        const { info } = await runAndWait(target, dirs.baseShared, "The base", signal, true, undefined, seedIsoPath, true);
+        const { info } = await runAndWait(
+          target,
+          dirs.baseShared,
+          "The base",
+          signal,
+          true,
+          undefined,
+          seedIsoPath,
+          true,
+        );
         return { ip: info.ip };
       },
       provisionContext: (ip): LinuxProvisionContext => ({
@@ -1880,7 +2166,12 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           runSshCommand(
             { host: ip, user: BOT_COMPUTER_GUEST_USER },
             command,
-            { timeoutMs: options.timeoutMs, maxOutputBytes: 64 * 1024, signal, stdin: options.stdin },
+            {
+              timeoutMs: options.timeoutMs,
+              maxOutputBytes: 64 * 1024,
+              signal,
+              stdin: options.stdin,
+            },
             { paths: sshPaths, env: sshEnv, sshCommand: deps.sshCommand, run: deps.runProcess },
           ),
         guestDriver: {
@@ -1929,19 +2220,25 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         if (mode === "setup") {
           // In the background: a failed read must not turn a finished setup into a failure.
           void readState().then(
-            ({ setup }) => reportAnalyticsEvent("bot_computer_set_up", { element_control: guestDriverReady(setup.guestDriver) }),
+            ({ setup }) =>
+              reportAnalyticsEvent("bot_computer_set_up", {
+                element_control: guestDriverReady(setup.guestDriver),
+              }),
             () => undefined,
           );
         }
       } catch (error) {
-        const resumable = (await downloader.partialBytes()) > 0 || existsSync(downloader.paths().final);
+        const resumable =
+          (await downloader.partialBytes()) > 0 || existsSync(downloader.paths().final);
         const cancelled = error instanceof BotComputerError && error.code === "cancelled";
         const state = await readState();
         if (cancelled && (ready(state) || !resumable)) setupState = undefined;
         else {
           setupState = {
             kind: "failed",
-            message: cancelled ? "Set up was cancelled. Choose Set up to continue where it stopped." : errorMessage(error),
+            message: cancelled
+              ? "Set up was cancelled. Choose Set up to continue where it stopped."
+              : errorMessage(error),
             resumable,
           };
         }
@@ -1957,7 +2254,9 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     return task;
   }
 
-  async function diskUsage(state: BotComputersState): Promise<{ totalBytes: number; vmBytes: Map<string, number> }> {
+  async function diskUsage(
+    state: BotComputersState,
+  ): Promise<{ totalBytes: number; vmBytes: Map<string, number> }> {
     if (diskCache && now() - diskCache.at < 30_000) {
       return { totalBytes: diskCache.bytes, vmBytes: diskCache.vmBytes };
     }
@@ -1988,10 +2287,15 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         const state = await readState();
         const vm = hasOwn(state.vms, id) ? state.vms[id] : undefined;
         if (!vm) throw new BotComputerError("no_computer", "That computer doesn't exist.");
-        if (!ready(state)) throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
-        if (setupTask) throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
+        if (!ready(state))
+          throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
+        if (setupTask)
+          throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
         if (runtimes.get(id)?.activeBotId !== undefined && !force) {
-          throw new BotComputerError("busy", `${vm.name} is currently in use. Wait for the Bot to finish before resetting it.`);
+          throw new BotComputerError(
+            "busy",
+            `${vm.name} is currently in use. Wait for the Bot to finish before resetting it.`,
+          );
         }
         const assigned = assignedBotsInState(state, id);
         const fresh = await copyingBase(
@@ -2026,7 +2330,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     );
   }
 
-  const host: BotComputerHost & { readonly control: BotComputerControlRegistry; readonly activity: BotComputerActivity } = {
+  const host: BotComputerHost & {
+    readonly control: BotComputerControlRegistry;
+    readonly activity: BotComputerActivity;
+  } = {
     control,
     activity,
 
@@ -2105,16 +2412,23 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         await setupTask?.catch(() => undefined);
         const stateBeforeClear = await readState().catch(() => undefined);
         const ids = [...runtimes.keys()];
-        const allVmIds = new Set([...ids, ...(stateBeforeClear ? Object.keys(stateBeforeClear.vms) : [])]);
+        const allVmIds = new Set([
+          ...ids,
+          ...(stateBeforeClear ? Object.keys(stateBeforeClear.vms) : []),
+        ]);
         for (const id of ids) clearQueue(id, "Bot computers were removed.", { forceActive: true });
-        await Promise.all(ids.map((computerId) => stopVmRuntime(computerId, "quit").catch(() => undefined)));
+        await Promise.all(
+          ids.map((computerId) => stopVmRuntime(computerId, "quit").catch(() => undefined)),
+        );
         if (existsSync(dirs.vms)) {
           try {
             const listed = await lume({ op: "list" }, 30_000);
             if (listed.exitCode === 0) {
               for (const info of parseLumeVmList(listed.stdout)) {
                 if (isAidenVmName(info.name) || info.name === BOT_COMPUTER_STAGING_BASE_VM) {
-                  await deleteVm(info.name).catch((error: unknown) => log("Deleting a VM did not finish.", error));
+                  await deleteVm(info.name).catch((error: unknown) =>
+                    log("Deleting a VM did not finish.", error),
+                  );
                 }
               }
             }
@@ -2124,7 +2438,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         }
         await downloader.remove();
         for (const dir of Object.values(dirs)) await rm(dir, { recursive: true, force: true });
-        for (const file of [sshPaths.privateKey, sshPaths.publicKey, sshPaths.knownHosts]) await rm(file, { force: true });
+        for (const file of [sshPaths.privateKey, sshPaths.publicKey, sshPaths.knownHosts])
+          await rm(file, { force: true });
         await deps.secrets.deleteFamily(BOT_COMPUTER_SECRET_FAMILY);
         const previousBots = [...assignmentCache.keys()];
         // Clear control/scopes BEFORE clearing assignmentCache so resolveScope sees every Bot's old scope.
@@ -2164,8 +2479,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         const state = await readState();
         const existing = computerStatus(botId, state);
         if (existing) return existing;
-        if (!ready(state)) throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
-        if (setupTask) throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
+        if (!ready(state))
+          throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
+        if (setupTask)
+          throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
         if (state.settings.defaultComputerMode === "shared") {
           const { state: next } = await ensureSharedVmAndAssign(botId, epoch);
           emit();
@@ -2219,7 +2536,9 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
             throw new BotComputerError("no_computer", "That computer was deleted.");
           }
           const validCreated =
-            created && vmCreationTokens.get(created.computerId) === created.creationToken ? created : undefined;
+            created && vmCreationTokens.get(created.computerId) === created.creationToken
+              ? created
+              : undefined;
           emit();
           return {
             status,
@@ -2228,11 +2547,16 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         };
 
         if (parsed.kind === "shared") {
-          if (oldComputerId === BOT_COMPUTER_SHARED_ID && hasOwn(state.vms, BOT_COMPUTER_SHARED_ID)) {
+          if (
+            oldComputerId === BOT_COMPUTER_SHARED_ID &&
+            hasOwn(state.vms, BOT_COMPUTER_SHARED_ID)
+          ) {
             return { status: computerStatus(botId, state)! };
           }
-          if (!ready(state)) throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
-          if (setupTask) throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
+          if (!ready(state))
+            throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
+          if (setupTask)
+            throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
           if (oldComputerId) {
             revokeBotLease(oldComputerId, botId);
             control.forget(botId);
@@ -2251,14 +2575,19 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
             async () => {
               const latest = await readState();
               const targetVm = hasOwn(latest.vms, targetId) ? latest.vms[targetId] : undefined;
-              if (!targetVm) throw new BotComputerError("no_computer", "That computer doesn't exist.");
+              if (!targetVm)
+                throw new BotComputerError("no_computer", "That computer doesn't exist.");
               const currentOldId = assignedComputerId(latest, botId);
               if (currentOldId === targetVm.id) return latest;
               if (currentOldId) {
                 revokeBotLease(currentOldId, botId);
                 control.forget(botId);
               }
-              await sharedDirForVm(targetVm, [...assignedBotsInState(latest, targetVm.id), botId], botId);
+              await sharedDirForVm(
+                targetVm,
+                [...assignedBotsInState(latest, targetVm.id), botId],
+                botId,
+              );
               const updated = await updateState((draft) => {
                 draft.assignments[botId] = targetVm.id;
               });
@@ -2270,8 +2599,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           return confirmSurvivingAssignment(targetId);
         }
         // parsed.kind === "new"
-        if (!ready(state)) throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
-        if (setupTask) throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
+        if (!ready(state))
+          throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
+        if (setupTask)
+          throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
         if (oldComputerId) {
           revokeBotLease(oldComputerId, botId);
           control.forget(botId);
@@ -2279,7 +2610,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         const id = createDedicatedVmId(state.vms);
         const label = parsed.name ?? nextDedicatedComputerName(state, await deps.botName?.(botId));
         const record = await copyingBase(
-          cloneVmFromBase({ id, name: label, kind: "dedicated", assignedBotIds: [botId], primaryBotId: botId }, state),
+          cloneVmFromBase(
+            { id, name: label, kind: "dedicated", assignedBotIds: [botId], primaryBotId: botId },
+            state,
+          ),
         );
         const creationToken = randomBytes(16).toString("hex");
         const next = await updateState((draft) => {
@@ -2295,15 +2629,20 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
 
     async createComputer(computerName) {
       ensureSupported();
-      const parsedName = computerName === undefined ? undefined : parseBotComputerName(computerName);
+      const parsedName =
+        computerName === undefined ? undefined : parseBotComputerName(computerName);
       const initial = await readState();
       const id = createDedicatedVmId(initial.vms);
       return inTurn(vmTurnKey(id), async () => {
         const state = await readState();
-        if (!ready(state)) throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
-        if (setupTask) throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
+        if (!ready(state))
+          throw new BotComputerError("not_set_up", "Set up Bot computers in Settings first.");
+        if (setupTask)
+          throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
         const label = parsedName ?? nextDedicatedComputerName(state);
-        const record = await copyingBase(cloneVmFromBase({ id, name: label, kind: "dedicated" }, state));
+        const record = await copyingBase(
+          cloneVmFromBase({ id, name: label, kind: "dedicated" }, state),
+        );
         const next = await updateState((draft) => {
           draft.vms[id] = record;
         });
@@ -2318,7 +2657,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       const label = parseBotComputerName(computerName);
       return inTurn(vmTurnKey(id), async () => {
         const state = await readState();
-        if (!hasOwn(state.vms, id)) throw new BotComputerError("no_computer", "That computer doesn't exist.");
+        if (!hasOwn(state.vms, id))
+          throw new BotComputerError("no_computer", "That computer doesn't exist.");
         const next = await updateState((draft) => {
           if (hasOwn(draft.vms, id) && draft.vms[id]) draft.vms[id].name = label;
         });
@@ -2333,7 +2673,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         const state = await readState();
         const vm = hasOwn(state.vms, id) ? state.vms[id] : undefined;
         if (!vm) throw new BotComputerError("no_computer", "That computer doesn't exist.");
-        if (options?.creationToken !== undefined && vmCreationTokens.get(id) !== options.creationToken) {
+        if (
+          options?.creationToken !== undefined &&
+          vmCreationTokens.get(id) !== options.creationToken
+        ) {
           throw new BotComputerError("busy", `${vm.name} was not created by this change.`);
         }
         const assigned = assignedBotsInState(state, id);
@@ -2387,12 +2730,19 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         const state = await readState();
         const computerId = assignedComputerId(state, botId);
         if (!computerId || !hasOwn(state.vms, computerId)) {
-          throw new BotComputerError("no_computer", `${await name(botId)} doesn't have a computer yet.`);
+          throw new BotComputerError(
+            "no_computer",
+            `${await name(botId)} doesn't have a computer yet.`,
+          );
         }
         await resetComputerInner(computerId, options, epoch);
         const next = await readState();
         const status = computerStatus(botId, next);
-        if (!status) throw new BotComputerError("no_computer", `${await name(botId)} doesn't have a computer yet.`);
+        if (!status)
+          throw new BotComputerError(
+            "no_computer",
+            `${await name(botId)} doesn't have a computer yet.`,
+          );
         return status;
       });
     },
@@ -2407,7 +2757,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       return inTurn(botTurnKey(botId), async (epoch) => {
         const state = await readState();
         const computerId = assignedComputerId(state, botId);
-        const initialVm = computerId && hasOwn(state.vms, computerId) ? state.vms[computerId] : undefined;
+        const initialVm =
+          computerId && hasOwn(state.vms, computerId) ? state.vms[computerId] : undefined;
         if (!computerId || !initialVm) {
           // A clone that never reached the store can still exist, so the derived
           // name is tried too; that guess never holds up deleting a Bot that had
@@ -2428,12 +2779,15 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           async () => {
             const latest = await readState();
             const currentId = assignedComputerId(latest, botId);
-            const vm = currentId && hasOwn(latest.vms, currentId) ? latest.vms[currentId] : undefined;
+            const vm =
+              currentId && hasOwn(latest.vms, currentId) ? latest.vms[currentId] : undefined;
             if (!currentId || !vm) {
               control.forget(botId);
               return;
             }
-            const otherAssigned = assignedBotsInState(latest, currentId).filter((id) => id !== botId);
+            const otherAssigned = assignedBotsInState(latest, currentId).filter(
+              (id) => id !== botId,
+            );
             if (vm.kind === "dedicated" && otherAssigned.length === 0) {
               clearQueue(currentId, `${vm.name} was deleted.`, { forceActive: true });
               await stopVmRuntime(currentId, "quit", botId).catch((error: unknown) =>
@@ -2484,7 +2838,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       const computerId = assignedComputerId(state, botId);
       const vm = computerId && hasOwn(state.vms, computerId) ? state.vms[computerId] : undefined;
       if (!computerId || !vm) {
-        throw new BotComputerError("no_computer", `${await name(botId)} doesn't have a computer yet.`);
+        throw new BotComputerError(
+          "no_computer",
+          `${await name(botId)} doesn't have a computer yet.`,
+        );
       }
       const heldForVm = startsHeld(botId, computerId);
       if (heldForVm) {
@@ -2497,11 +2854,23 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         entry.activeCount = 1;
         entry.activeLeaseAbort = new AbortController();
         emitVm(computerId);
-        return makeLeaseRelease(computerId, entry, botId, entry.leaseEpoch, entry.activeLeaseAbort.signal);
+        return makeLeaseRelease(
+          computerId,
+          entry,
+          botId,
+          entry.leaseEpoch,
+          entry.activeLeaseAbort.signal,
+        );
       }
       if (entry.activeBotId === botId) {
         entry.activeCount += 1;
-        return makeLeaseRelease(computerId, entry, botId, entry.leaseEpoch, entry.activeLeaseAbort?.signal);
+        return makeLeaseRelease(
+          computerId,
+          entry,
+          botId,
+          entry.leaseEpoch,
+          entry.activeLeaseAbort?.signal,
+        );
       }
       if (signal?.aborted) {
         throw new BotComputerError("cancelled", "Waiting for the computer was cancelled.");
@@ -2518,11 +2887,23 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         entry.activeCount = 1;
         entry.activeLeaseAbort = new AbortController();
         emitVm(computerId);
-        return makeLeaseRelease(computerId, entry, botId, entry.leaseEpoch, entry.activeLeaseAbort.signal);
+        return makeLeaseRelease(
+          computerId,
+          entry,
+          botId,
+          entry.leaseEpoch,
+          entry.activeLeaseAbort.signal,
+        );
       }
       if (entry.activeBotId === botId) {
         entry.activeCount += 1;
-        return makeLeaseRelease(computerId, entry, botId, entry.leaseEpoch, entry.activeLeaseAbort?.signal);
+        return makeLeaseRelease(
+          computerId,
+          entry,
+          botId,
+          entry.leaseEpoch,
+          entry.activeLeaseAbort?.signal,
+        );
       }
       return new Promise<BotComputerLeaseRelease>((resolve, reject) => {
         const onAbort = () => {
@@ -2556,15 +2937,26 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
 
     async ensureRunning(botId, options) {
       // Remove everything, or a Give, Assign, Reset or Delete of this Bot or VM, finishes first.
-      for (let held = startsHeld(botId, assignmentCache.get(botId)); held; held = startsHeld(botId, assignmentCache.get(botId))) {
+      for (
+        let held = startsHeld(botId, assignmentCache.get(botId));
+        held;
+        held = startsHeld(botId, assignmentCache.get(botId))
+      ) {
         await untilDone(held, options.signal);
       }
       if (shuttingDown) throw new BotComputerError("busy", "Aiden is quitting.");
       ensureSupported();
       const initialState = await readState();
       const computerId = assignedComputerId(initialState, botId);
-      let vm = computerId && hasOwn(initialState.vms, computerId) ? initialState.vms[computerId] : undefined;
-      if (!computerId || !vm) throw new BotComputerError("no_computer", `${await name(botId)} doesn't have a computer yet.`);
+      let vm =
+        computerId && hasOwn(initialState.vms, computerId)
+          ? initialState.vms[computerId]
+          : undefined;
+      if (!computerId || !vm)
+        throw new BotComputerError(
+          "no_computer",
+          `${await name(botId)} doesn't have a computer yet.`,
+        );
       for (let held = startsHeld(botId, computerId); held; held = startsHeld(botId, computerId)) {
         await untilDone(held, options.signal);
       }
@@ -2573,7 +2965,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         return host.ensureRunning(botId, options);
       }
       vm = hasOwn(postWaitState.vms, computerId) ? postWaitState.vms[computerId] : undefined;
-      if (!vm) throw new BotComputerError("no_computer", `${await name(botId)} doesn't have a computer yet.`);
+      if (!vm)
+        throw new BotComputerError(
+          "no_computer",
+          `${await name(botId)} doesn't have a computer yet.`,
+        );
       if (isLegacyMacosVmRecord(vm, postWaitState)) {
         if (!ready(postWaitState)) {
           throw new BotComputerError(
@@ -2581,7 +2977,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
             "Bot computers now run Linux. Set up Bot computers in Settings → Computers & VMs to continue.",
           );
         }
-        if (setupTask) throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
+        if (setupTask)
+          throw new BotComputerError("busy", "Wait for the base computer to finish updating.");
         // Automatically clone a fresh Linux VM from the newly set-up base so each migrated
         // Bot keeps its "has a computer" setting without manual Reset.
         let driftedDuringLegacyUpgrade = false;
@@ -2592,7 +2989,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
             return undefined;
           }
           const current = hasOwn(latest.vms, computerId) ? latest.vms[computerId] : undefined;
-          if (!current) throw new BotComputerError("no_computer", `${await name(botId)} doesn't have a computer yet.`);
+          if (!current)
+            throw new BotComputerError(
+              "no_computer",
+              `${await name(botId)} doesn't have a computer yet.`,
+            );
           if (!isLegacyMacosVmRecord(current, latest)) return current;
           if (!ready(latest)) {
             throw new BotComputerError(
@@ -2628,7 +3029,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         vm = upgraded;
       }
       if (stale.has(computerId)) {
-        throw new BotComputerError("stale", `${await possessive(botId)} computer didn't finish being made. Reset it in the Bot's profile.`);
+        throw new BotComputerError(
+          "stale",
+          `${await possessive(botId)} computer didn't finish being made. Reset it in the Bot's profile.`,
+        );
       }
       const entry = runtime(computerId);
       for (;;) {
@@ -2638,8 +3042,14 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         }
         if (entry.state === "running" && entry.connection) {
           const latestState = await readState();
-          const currentVm = hasOwn(latestState.vms, computerId) ? latestState.vms[computerId] : undefined;
-          if (assignedComputerId(latestState, botId) !== computerId || !currentVm || stale.has(computerId)) {
+          const currentVm = hasOwn(latestState.vms, computerId)
+            ? latestState.vms[computerId]
+            : undefined;
+          if (
+            assignedComputerId(latestState, botId) !== computerId ||
+            !currentVm ||
+            stale.has(computerId)
+          ) {
             return host.ensureRunning(botId, options);
           }
           await sharedDirForVm(currentVm, assignedBotsInState(latestState, computerId), botId);
@@ -2727,7 +3137,10 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
     },
 
     async runGuestCommand(botId, command, options) {
-      const connection = await host.ensureRunning(botId, { reason: "tool", signal: options.signal });
+      const connection = await host.ensureRunning(botId, {
+        reason: "tool",
+        signal: options.signal,
+      });
       const computerId = assignmentCache.get(botId) ?? assignedComputerId(await readState(), botId);
       const entry = computerId ? runtime(computerId) : undefined;
       if (entry) entry.leases += 1;
@@ -2735,7 +3148,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         return await runSshCommand(
           connection.ssh,
           command,
-          { timeoutMs: options.timeoutMs, maxOutputBytes: options.maxOutputBytes, signal: options.signal },
+          {
+            timeoutMs: options.timeoutMs,
+            maxOutputBytes: options.maxOutputBytes,
+            signal: options.signal,
+          },
           {
             paths: sshPaths,
             env: guestSshEnvironment(deps.env ?? process.env, dirs.home),
@@ -2755,7 +3172,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       const vm = computerId && hasOwn(state.vms, computerId) ? state.vms[computerId] : undefined;
       const legacy = vm ? isLegacyMacosVmRecord(vm, state) : false;
       const driver =
-        (!legacy ? vm?.guestDriver : undefined) ?? (legacy && ready(state) ? state.setup.guestDriver : undefined);
+        (!legacy ? vm?.guestDriver : undefined) ??
+        (legacy && ready(state) ? state.setup.guestDriver : undefined);
       if (!driver || !guestDriverReady(driver)) return undefined;
       const location: GuestDriverLocation = { home: driver.home, uid: driver.uid };
       return guestHostFor(async () => {
@@ -2770,9 +3188,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
 
     async dismissMigrationNotice() {
       const state = await readState();
-      if (state.macosMigration?.completedAt === undefined || state.macosMigration.noticeDismissed) return;
+      if (state.macosMigration?.completedAt === undefined || state.macosMigration.noticeDismissed)
+        return;
       await updateState((draft) => {
-        if (draft.macosMigration?.completedAt !== undefined) draft.macosMigration.noticeDismissed = true;
+        if (draft.macosMigration?.completedAt !== undefined)
+          draft.macosMigration.noticeDismissed = true;
       });
       emit();
     },
@@ -2800,10 +3220,14 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         const pendingBots = latest.macosMigration?.pendingMigrationNotes ?? [];
         for (const botId of pendingBots) {
           try {
-            await Promise.resolve(deps.onMacosComputerMigrated(botId, BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE));
+            await Promise.resolve(
+              deps.onMacosComputerMigrated(botId, BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE),
+            );
             await updateState((draft) => {
               if (!draft.macosMigration?.pendingMigrationNotes) return;
-              const remaining = draft.macosMigration.pendingMigrationNotes.filter((id) => id !== botId);
+              const remaining = draft.macosMigration.pendingMigrationNotes.filter(
+                (id) => id !== botId,
+              );
               if (remaining.length > 0) draft.macosMigration.pendingMigrationNotes = remaining;
               else delete draft.macosMigration.pendingMigrationNotes;
             });
@@ -2830,7 +3254,8 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         if (existsSync(dirs.images)) {
           const entries = await readdir(dirs.images).catch(() => []);
           for (const entry of entries) {
-            if (/\.ipsw(\.part)?$/iu.test(entry)) legacyIpswPaths.push(path.join(dirs.images, entry));
+            if (/\.ipsw(\.part)?$/iu.test(entry))
+              legacyIpswPaths.push(path.join(dirs.images, entry));
           }
         }
         const macosVms = vms.filter(
@@ -2848,7 +3273,12 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
             (state.setup.baseBuild !== undefined && !/^\d{8}-\d+$/u.test(state.setup.baseBuild)));
         const hasPendingMigration =
           state.macosMigration !== undefined && state.macosMigration.completedAt === undefined;
-        if (macosVms.length > 0 || legacyIpswPaths.length > 0 || hasLegacyState || hasPendingMigration) {
+        if (
+          macosVms.length > 0 ||
+          legacyIpswPaths.length > 0 ||
+          hasLegacyState ||
+          hasPendingMigration
+        ) {
           await inTurn(undefined, async () => {
             let freedThisPass = 0;
             let allRemoved = true;
@@ -2876,7 +3306,12 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
             }
             for (const file of legacyIpswPaths) {
               const alloc = await allocatedBytes(file).catch(() => 0);
-              const size = alloc > 0 ? alloc : await stat(file).then((entry) => entry.size).catch(() => 0);
+              const size =
+                alloc > 0
+                  ? alloc
+                  : await stat(file)
+                      .then((entry) => entry.size)
+                      .catch(() => 0);
               try {
                 await rm(file, { force: true });
                 freedThisPass += size;
@@ -2924,7 +3359,12 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
                 }
               }
               const pendingNotes = deps.onMacosComputerMigrated
-                ? [...new Set([...(draft.macosMigration?.pendingMigrationNotes ?? []), ...migratedBotIds])]
+                ? [
+                    ...new Set([
+                      ...(draft.macosMigration?.pendingMigrationNotes ?? []),
+                      ...migratedBotIds,
+                    ]),
+                  ]
                 : draft.macosMigration?.pendingMigrationNotes;
               const totalFreedBytes = (draft.macosMigration?.freedBytes ?? 0) + freedThisPass;
               draft.macosMigration = allRemoved
@@ -2932,12 +3372,16 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
                     completedAt: now(),
                     freedBytes: totalFreedBytes,
                     noticeDismissed: false,
-                    ...(pendingNotes && pendingNotes.length > 0 ? { pendingMigrationNotes: pendingNotes } : {}),
+                    ...(pendingNotes && pendingNotes.length > 0
+                      ? { pendingMigrationNotes: pendingNotes }
+                      : {}),
                   }
                 : {
                     freedBytes: totalFreedBytes,
                     ...(secretCleared ? {} : { pendingSecretCleanup: true }),
-                    ...(pendingNotes && pendingNotes.length > 0 ? { pendingMigrationNotes: pendingNotes } : {}),
+                    ...(pendingNotes && pendingNotes.length > 0
+                      ? { pendingMigrationNotes: pendingNotes }
+                      : {}),
                   };
             });
             for (const computerId of migratedVmIds) stale.delete(computerId);
@@ -2953,7 +3397,9 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
                 completedAt: now(),
                 freedBytes: 0,
                 noticeDismissed: true,
-                ...(pendingNotes && pendingNotes.length > 0 ? { pendingMigrationNotes: pendingNotes } : {}),
+                ...(pendingNotes && pendingNotes.length > 0
+                  ? { pendingMigrationNotes: pendingNotes }
+                  : {}),
               };
             }
           });
@@ -2973,19 +3419,32 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         if (!(isAidenVmName(info.name) || info.name === BOT_COMPUTER_STAGING_BASE_VM)) continue;
         const computerId = vmNameToComputerId.get(info.name);
         const turnBusy = () =>
-          hasActiveTurn(undefined) || (computerId !== undefined && hasActiveTurn(vmTurnKey(computerId)));
+          hasActiveTurn(undefined) ||
+          (computerId !== undefined && hasActiveTurn(vmTurnKey(computerId)));
         // Checked per VM, after the listing: a start, lifecycle op, or base build may have begun meanwhile.
         if (turnBusy() || (await vmsInUse()).has(info.name)) continue;
         if (info.state === "running") {
           if (turnBusy() || (await vmsInUse()).has(info.name)) continue;
           // Left running by an earlier Aiden that quit or crashed.
-          await stopVm(info.name, true).catch((error: unknown) => log("Stopping an orphaned VM did not finish.", error));
+          await stopVm(info.name, true).catch((error: unknown) =>
+            log("Stopping an orphaned VM did not finish.", error),
+          );
         }
-        if (info.state === "provisioning" && info.stale && (info.name === BOT_COMPUTER_BASE_VM || info.name === BOT_COMPUTER_STAGING_BASE_VM)) {
+        if (
+          info.state === "provisioning" &&
+          info.stale &&
+          (info.name === BOT_COMPUTER_BASE_VM || info.name === BOT_COMPUTER_STAGING_BASE_VM)
+        ) {
           if (turnBusy() || (await vmsInUse()).has(info.name)) continue;
-          await deleteVm(info.name).catch((error: unknown) => log("Deleting an interrupted base did not finish.", error));
+          await deleteVm(info.name).catch((error: unknown) =>
+            log("Deleting an interrupted base did not finish.", error),
+          );
           if (info.name === BOT_COMPUTER_BASE_VM && !ready(state)) {
-            setupState = { kind: "failed", message: "Set up was interrupted. Choose Set up to try again.", resumable: true };
+            setupState = {
+              kind: "failed",
+              message: "Set up was interrupted. Choose Set up to try again.",
+              resumable: true,
+            };
           }
         }
       }
@@ -3004,7 +3463,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
               log("Deleting recovered staging base did not finish.", error),
             );
             byName.delete(BOT_COMPUTER_STAGING_BASE_VM);
-            byName.set(BOT_COMPUTER_BASE_VM, { ...staging, name: BOT_COMPUTER_BASE_VM, state: "stopped" });
+            byName.set(BOT_COMPUTER_BASE_VM, {
+              ...staging,
+              name: BOT_COMPUTER_BASE_VM,
+              state: "stopped",
+            });
             recoveredBase = true;
           } catch (error: unknown) {
             log("Recovering base computer from staging copy did not finish.", error);
@@ -3040,8 +3503,11 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
       host.beginQuit();
       host.cancelSetUp();
       for (const wake of [...slotWaiters]) wake();
-      for (const computerId of runtimes.keys()) clearQueue(computerId, "Aiden is quitting.", { forceActive: true });
-      const stops = [...runtimes.keys()].map((computerId) => stopVmRuntime(computerId, "quit").catch(() => undefined));
+      for (const computerId of runtimes.keys())
+        clearQueue(computerId, "Aiden is quitting.", { forceActive: true });
+      const stops = [...runtimes.keys()].map((computerId) =>
+        stopVmRuntime(computerId, "quit").catch(() => undefined),
+      );
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([
         Promise.all([...stops, setupTask?.catch(() => undefined)]),

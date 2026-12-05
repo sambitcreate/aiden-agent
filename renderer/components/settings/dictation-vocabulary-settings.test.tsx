@@ -2,12 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DictationVocabularyView, type DictationVocabularyViewProps } from "./dictation-vocabulary-settings.js";
+import {
+  DictationVocabularyView,
+  type DictationVocabularyViewProps,
+} from "./dictation-vocabulary-settings.js";
 
 const noop = () => undefined;
 
 function props(extra: Partial<DictationVocabularyViewProps> = {}): DictationVocabularyViewProps {
-  return { terms: [], draft: "", error: null, saving: false, onDraftChange: noop, onAdd: noop, onRemove: noop, ...extra };
+  return {
+    terms: [],
+    draft: "",
+    error: null,
+    saving: false,
+    onDraftChange: noop,
+    onAdd: noop,
+    onRemove: noop,
+    ...extra,
+  };
 }
 
 type Element = React.ReactElement<Record<string, unknown> & { children?: React.ReactNode }>;
@@ -34,7 +46,9 @@ test("an empty list explains itself and cannot add a blank word", () => {
 
 test("saved words are listed with a named remove action for each", () => {
   const removed: number[] = [];
-  const tree = DictationVocabularyView(props({ terms: ["Aiden", "Kubernetes"], onRemove: (index) => removed.push(index) }));
+  const tree = DictationVocabularyView(
+    props({ terms: ["Aiden", "Kubernetes"], onRemove: (index) => removed.push(index) }),
+  );
   const html = renderToStaticMarkup(tree);
   assert.match(html, /aria-label="Custom words"/);
   assert.match(html, /Aiden.*Kubernetes/s);
@@ -44,7 +58,9 @@ test("saved words are listed with a named remove action for each", () => {
 });
 
 test("a rejected word is announced and tied to the input", () => {
-  const html = renderToStaticMarkup(<DictationVocabularyView {...props({ draft: "x", error: "Already in the list." })} />);
+  const html = renderToStaticMarkup(
+    <DictationVocabularyView {...props({ draft: "x", error: "Already in the list." })} />,
+  );
   assert.match(html, /role="alert"[^>]*>Already in the list\./);
   assert.match(html, /aria-invalid="true"/);
 });
@@ -54,7 +70,9 @@ test("submitting the form adds the word without reloading the page", () => {
   let prevented = false;
   const tree = DictationVocabularyView(props({ draft: "Aiden", onAdd: () => (added += 1) }));
   const [form] = findAll(tree, (element) => element.type === "form");
-  (form.props.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault: () => (prevented = true) });
+  (form.props.onSubmit as (event: { preventDefault(): void }) => void)({
+    preventDefault: () => (prevented = true),
+  });
   assert.equal(prevented, true);
   assert.equal(added, 1);
 });

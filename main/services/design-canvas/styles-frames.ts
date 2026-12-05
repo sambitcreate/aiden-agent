@@ -5,10 +5,18 @@
 
 import type { DesignAppsSnapshot } from "../../../renderer/shared/design-app.js";
 import { isAppRoot } from "../../../renderer/shared/design-canvas/app-frame.js";
-import { canvasView, type CanvasView } from "../../../renderer/shared/design-canvas/canvas-summary.js";
+import {
+  canvasView,
+  type CanvasView,
+} from "../../../renderer/shared/design-canvas/canvas-summary.js";
 import { withLazyClaim } from "../../../renderer/shared/design-canvas/chat-pages.js";
 import { placeFrame } from "../../../renderer/shared/design-canvas/placement.js";
-import { DESIGN_CANVAS_LIMITS, STYLES_FRAME_BOX, stylesFrameOn, type DesignCanvas } from "../../../renderer/shared/design-canvas/schema.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  STYLES_FRAME_BOX,
+  stylesFrameOn,
+  type DesignCanvas,
+} from "../../../renderer/shared/design-canvas/schema.js";
 import { designAppLabel } from "./app-labels.js";
 import { claimWithRoom } from "./lazy-claim.js";
 import type { DesignCanvasUpdated, DesignChatCanvases } from "./store.js";
@@ -39,7 +47,9 @@ export function placeStylesFrame(
     box?: { x?: number; y?: number; w?: number; h?: number };
   },
 ): { doc: DesignCanvas; result: PlaceStylesResult } {
-  const pageId = doc.pages.some((page) => page.id === input.pageId) ? input.pageId : doc.pages[0]!.id;
+  const pageId = doc.pages.some((page) => page.id === input.pageId)
+    ? input.pageId
+    : doc.pages[0]!.id;
   const existing = stylesFrameOn(doc, pageId, input.appRoot);
   if (existing) return { doc, result: { already: existing.id, pageId } };
   const placed = placeFrame(
@@ -51,7 +61,9 @@ export function placeStylesFrame(
       pageId,
       w: input.box?.w ?? STYLES_FRAME_BOX.w,
       h: input.box?.h ?? STYLES_FRAME_BOX.h,
-      ...(input.box?.x !== undefined && input.box.y !== undefined ? { x: input.box.x, y: input.box.y } : {}),
+      ...(input.box?.x !== undefined && input.box.y !== undefined
+        ? { x: input.box.x, y: input.box.y }
+        : {}),
       createdBy: input.createdBy,
     },
     input.view,
@@ -88,7 +100,11 @@ export async function placeDraftedStylesFrame(input: {
   appRoot: string;
   store: Pick<DesignChatCanvases, "update" | "workspaceIdOf">;
   pages: Pick<DesignTurnPages, "resolver">;
-  apps: { snapshot(workspaceId: string): Promise<Pick<DesignAppsSnapshot, "apps" | "candidates" | "chosen">> };
+  apps: {
+    snapshot(
+      workspaceId: string,
+    ): Promise<Pick<DesignAppsSnapshot, "apps" | "candidates" | "chosen">>;
+  };
   /** Design mode still on and the chat's folder unchanged (llm-client's written-page check). */
   shouldSave(): Promise<boolean>;
   pendingEntry?(): Promise<void>;
@@ -99,10 +115,14 @@ export async function placeDraftedStylesFrame(input: {
 }): Promise<DraftedStylesOutcome> {
   if (!isAppRoot(input.appRoot)) return { skipped: "unavailable" };
   const stillHere = async () =>
-    (await input.store.workspaceIdOf(input.chatId)) === input.workspaceId && (await input.shouldSave());
+    (await input.store.workspaceIdOf(input.chatId)) === input.workspaceId &&
+    (await input.shouldSave());
   await input.pendingEntry?.();
   if (!(await stillHere())) return { skipped: "unavailable" };
-  const title = designAppLabel(await input.apps.snapshot(input.workspaceId), input.appRoot).slice(0, DESIGN_CANVAS_LIMITS.titleChars);
+  const title = designAppLabel(await input.apps.snapshot(input.workspaceId), input.appRoot).slice(
+    0,
+    DESIGN_CANVAS_LIMITS.titleChars,
+  );
   const viewOf = await input.pages.resolver(input.workspaceId);
   let result: PlaceStylesResult = { error: "unavailable" };
   /** The page the saved frame landed on, for the lazy claim. */
@@ -137,7 +157,11 @@ export async function placeDraftedStylesFrame(input: {
         },
       },
     );
-    input.broadcast({ workspaceId: input.workspaceId, chatId: input.chatId, revision: saved.revision });
+    input.broadcast({
+      workspaceId: input.workspaceId,
+      chatId: input.chatId,
+      revision: saved.revision,
+    });
     await claimWithRoom({
       chatId: input.chatId,
       workspaceId: input.workspaceId,
@@ -154,6 +178,10 @@ export async function placeDraftedStylesFrame(input: {
   const outcome = result as PlaceStylesResult;
   if ("error" in outcome) return { skipped: outcome.error };
   // The focus goes back only while the chat is still here; a frame already saved stays.
-  if (await stillHere()) input.focus({ pageId: outcome.pageId, frameIds: ["placed" in outcome ? outcome.placed : outcome.already] });
+  if (await stillHere())
+    input.focus({
+      pageId: outcome.pageId,
+      frameIds: ["placed" in outcome ? outcome.placed : outcome.already],
+    });
   return outcome;
 }

@@ -22,7 +22,8 @@ export function startProviderCatalogRevalidation<Providers>({
   onProviders,
   intervalMs = PROVIDER_CATALOG_REVALIDATE_MS,
   setInterval: schedule = (callback, ms) => globalThis.setInterval(callback, ms),
-  clearInterval: cancel = (handle) => globalThis.clearInterval(handle as ReturnType<typeof globalThis.setInterval>),
+  clearInterval: cancel = (handle) =>
+    globalThis.clearInterval(handle as ReturnType<typeof globalThis.setInterval>),
 }: ProviderCatalogRevalidation<Providers>): () => void {
   let running = false;
   let stopped = false;

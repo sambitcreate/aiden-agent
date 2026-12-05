@@ -26,7 +26,6 @@ test("downloaded updates appear immediately above Profile in the sidebar footer"
   assert.ok(profileIndex < settingsIndex, "Profile and Settings should keep their stable order");
 });
 
-
 test("update banner reports progress, failure recovery, and a guarded restart action", () => {
   const sidebar = source("./chat-sidebar.tsx");
   const banner = between(
@@ -126,7 +125,10 @@ test("workspace actions and destructive confirmations disambiguate duplicate nam
     sidebar,
     /ariaLabel=\{`Actions for \$\{workspaceAccessibleName\(workspace, pathPreferences, workspaces\)\}`\}/u,
   );
-  assert.match(sidebar, /Target: \{deletingWorktree\.folderPath \?\? deletingWorktree\.name\}/u);
+  assert.match(
+    sidebar,
+    /Target:(?:\{" "\}|\s+)+\{deletingWorktree\.folderPath \?\? deletingWorktree\.name\}/u,
+  );
   assert.match(sidebar, /removingWorkspace\.folderPath \?\? removingWorkspace\.name/u);
 });
 
@@ -224,7 +226,10 @@ test("terminal drawer keeps its exit surface until the shared motion completes",
   assert.match(terminal, /const TERMINAL_DRAWER_EXIT_MS = 120;/u);
   assert.match(terminal, /data-state=\{open \? "open" : "closed"\}/u);
   assert.match(terminal, /reduceMotion \? 0 : TERMINAL_DRAWER_EXIT_MS/u);
-  assert.match(styles, /\.terminal-drawer\[data-state="closed"\][\s\S]*opacity: 0;[\s\S]*transform: translateY\(16px\);/u);
+  assert.match(
+    styles,
+    /\.terminal-drawer\[data-state="closed"\][\s\S]*opacity: 0;[\s\S]*transform: translateY\(16px\);/u,
+  );
   assert.match(styles, /:root\[data-reduce-motion="true"\] \.terminal-drawer/u);
 });
 
@@ -240,7 +245,11 @@ test("shared controls use theme fills for text entry and focus states", () => {
   const button = between(ui, "export function Button", "\n\nexport function Input");
   const input = between(ui, "export function Input", "type TextareaProps");
   const textarea = between(ui, "export function Textarea", "type TextProps");
-  const selectTrigger = between(ui, "export function SelectTrigger", "export function SelectContent");
+  const selectTrigger = between(
+    ui,
+    "export function SelectTrigger",
+    "export function SelectContent",
+  );
   assert.match(button, /focus-visible:bg-list-selection/u);
   assert.match(button, /focus-visible:bg-control-active/u);
   assert.match(button, /focus-visible:bg-fill-accent-hover/u);

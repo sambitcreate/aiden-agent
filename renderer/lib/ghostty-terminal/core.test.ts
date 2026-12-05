@@ -127,7 +127,9 @@ test("select all reports the live range and keeps the selected text", async () =
 
 test("the terminal's own replies to startup queries read as reports, and no key it encodes does", async () => {
   const replies: string[] = [];
-  const core = await GhosttyTerminalCore.create(80, 24, 8, 16, testTheme, (data) => replies.push(data));
+  const core = await GhosttyTerminalCore.create(80, 24, 8, 16, testTheme, (data) =>
+    replies.push(data),
+  );
   try {
     // What shell startup files and prompt themes ask: device attributes,
     // status and cursor reports, mode and keyboard-flag queries, window size,
@@ -158,7 +160,10 @@ test("the terminal's own replies to startup queries read as reports, and no key 
       core.write(query);
       const reply = replies.slice(before).join("");
       if (reply) answered.push(query);
-      assert.ok(reply === "" || isTerminalReport(reply), `reply to ${JSON.stringify(query)}: ${JSON.stringify(reply)}`);
+      assert.ok(
+        reply === "" || isTerminalReport(reply),
+        `reply to ${JSON.stringify(query)}: ${JSON.stringify(reply)}`,
+      );
     }
     // The ones every prompt theme sends are answered, so the check above is
     // not vacuous, and a burst of replies in one write reads as reports too.
@@ -217,7 +222,10 @@ test("the terminal's own replies to startup queries read as reports, and no key 
           } as unknown as KeyboardEvent;
           const encoded = core.encodeKey(event);
           if (encoded) encodedKeys += 1;
-          assert.ok(!isTerminalReport(encoded) || encoded === "", `${mode || "normal"} ${code} mods ${mods}: ${JSON.stringify(encoded)}`);
+          assert.ok(
+            !isTerminalReport(encoded) || encoded === "",
+            `${mode || "normal"} ${code} mods ${mods}: ${JSON.stringify(encoded)}`,
+          );
         }
       }
       assert.ok(encodedKeys > codes.length, `${mode || "normal"} encoded ${encodedKeys} keys`);

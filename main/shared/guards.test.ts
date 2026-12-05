@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { asString, hasExactKeys, isPlainObject, isRecord, snapshotPlainDataRecord } from "./guards.js";
+import {
+  asString,
+  hasExactKeys,
+  isPlainObject,
+  isRecord,
+  snapshotPlainDataRecord,
+} from "./guards.js";
 
 test("isRecord accepts only non-array objects", () => {
   assert.equal(isRecord({}), true);
@@ -13,7 +19,18 @@ test("isPlainObject rejects arrays, class instances, and inherited prototypes", 
   class Box {}
   assert.equal(isPlainObject({}), true);
   assert.equal(isPlainObject(Object.create(null)), true);
-  for (const value of [null, undefined, [], "x", 1, true, new Date(), new Map(), new Box(), Object.create({ a: 1 })]) {
+  for (const value of [
+    null,
+    undefined,
+    [],
+    "x",
+    1,
+    true,
+    new Date(),
+    new Map(),
+    new Box(),
+    Object.create({ a: 1 }),
+  ]) {
     assert.equal(isPlainObject(value), false);
   }
 });
@@ -77,7 +94,10 @@ test("snapshotPlainDataRecord rejects hostile shapes without running accessors a
   const withSymbol = { ok: 1, [Symbol("tag")]: true };
   assert.equal(snapshotPlainDataRecord(withSymbol), undefined);
 
-  const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, { a: 1, b: "two" });
+  const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, {
+    a: 1,
+    b: "two",
+  });
   const fromNullProto = snapshotPlainDataRecord(nullProto);
   assert.deepEqual(fromNullProto, { a: 1, b: "two" });
   assert.equal(Object.getPrototypeOf(fromNullProto), Object.prototype);

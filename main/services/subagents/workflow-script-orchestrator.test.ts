@@ -147,16 +147,10 @@ test("validate_workflow dry-checks AST, resource digest, and hostPolicy with ZER
       policy: { launchBudget: 2 },
     });
 
-    const tool = createSubagentTool(
-      supervisor,
-      [],
-      false,
-      [],
-      true,
-      false,
-      undefined,
-      { pipelinesDeclared: true, workflowScriptsDeclared: true },
-    );
+    const tool = createSubagentTool(supervisor, [], false, [], true, false, undefined, {
+      pipelinesDeclared: true,
+      workflowScriptsDeclared: true,
+    });
 
     // 1. Valid ad-hoc script.
     const validRes = await tool.execute(
@@ -428,7 +422,8 @@ test("SubagentSupervisor.runWorkflow enforces shared generation launch budgets, 
       allowPipelines: true,
       allowWorkflowScripts: true,
       workflowScriptBundlePath: bundlePath,
-      launchWorkflowScriptProcess: (opts) => launchNodeWorkflowScriptProcess({ ...opts, bundlePath }),
+      launchWorkflowScriptProcess: (opts) =>
+        launchNodeWorkflowScriptProcess({ ...opts, bundlePath }),
       prepareRun: (req) => persistence.prepareRun(req),
       runChild: async (input) => {
         seenCaps.push({
@@ -489,42 +484,24 @@ test("createSubagentTool keeps static schema invariant and honors AIDEN_SUBAGENT
   };
 
   // Schema is static and contains NO dynamic workflow names/paths.
-  const declaredTool = createSubagentTool(
-    supervisorStub,
-    [],
-    false,
-    [],
-    false,
-    false,
-    undefined,
-    { pipelinesDeclared: true, workflowScriptsDeclared: true },
-  );
+  const declaredTool = createSubagentTool(supervisorStub, [], false, [], false, false, undefined, {
+    pipelinesDeclared: true,
+    workflowScriptsDeclared: true,
+  });
   const schemaA = JSON.stringify(declaredTool.parameters);
-  const declaredTool2 = createSubagentTool(
-    supervisorStub,
-    [],
-    false,
-    [],
-    false,
-    false,
-    undefined,
-    { pipelinesDeclared: true, workflowScriptsDeclared: true },
-  );
+  const declaredTool2 = createSubagentTool(supervisorStub, [], false, [], false, false, undefined, {
+    pipelinesDeclared: true,
+    workflowScriptsDeclared: true,
+  });
   assert.equal(schemaA, JSON.stringify(declaredTool2.parameters));
   assert.match(schemaA, /"run_workflow"/);
   assert.match(schemaA, /"validate_workflow"/);
 
   // Disabled declaration hides actions and rejects calls.
-  const disabledTool = createSubagentTool(
-    supervisorStub,
-    [],
-    false,
-    [],
-    false,
-    false,
-    undefined,
-    { pipelinesDeclared: true, workflowScriptsDeclared: false },
-  );
+  const disabledTool = createSubagentTool(supervisorStub, [], false, [], false, false, undefined, {
+    pipelinesDeclared: true,
+    workflowScriptsDeclared: false,
+  });
   assert.doesNotMatch(JSON.stringify(disabledTool.parameters), /"run_workflow"/);
   await assert.rejects(
     () =>
@@ -652,7 +629,9 @@ test("Layer 6 main broker rejects forged 'complete' frame while child call is st
 
   await Promise.race([
     abortedPromise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("in-flight child not aborted")), 3_000)),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("in-flight child not aborted")), 3_000),
+    ),
   ]);
   assert.equal(res.status, "failed");
   assert.equal(res.errorCode, WORKFLOW_SCRIPT_ERROR_CODES.UNAWAITED_LAUNCH);
@@ -686,7 +665,12 @@ test("SubagentSupervisor.runWorkflow supports >= 9 child calls by mapping callIn
       shellBinary: "/bin/true",
     });
 
-    const seenMetas: Array<{ laneId: string; laneIndex: number; stageIndex: number; stageCount: number }> = [];
+    const seenMetas: Array<{
+      laneId: string;
+      laneIndex: number;
+      stageIndex: number;
+      stageCount: number;
+    }> = [];
     const supervisor = new SubagentSupervisor({
       generationId: "gen-9calls",
       chatId: "chat-9calls",
@@ -699,7 +683,8 @@ test("SubagentSupervisor.runWorkflow supports >= 9 child calls by mapping callIn
       allowPipelines: true,
       allowWorkflowScripts: true,
       workflowScriptBundlePath: bundlePath,
-      launchWorkflowScriptProcess: (opts) => launchNodeWorkflowScriptProcess({ ...opts, bundlePath }),
+      launchWorkflowScriptProcess: (opts) =>
+        launchNodeWorkflowScriptProcess({ ...opts, bundlePath }),
       prepareRun: async (req) => {
         if (req.workflowMeta) {
           seenMetas.push({
@@ -734,8 +719,18 @@ test("SubagentSupervisor.runWorkflow supports >= 9 child calls by mapping callIn
     assert.match(raw, /"status": "completed"/);
     assert.equal(seenMetas.length, 9);
     // Calls 0..7 map to lane 0 ("script"), call 8 maps to lane 1 ("script-2", stageIndex 0, stageCount 1).
-    assert.deepEqual(seenMetas[7], { laneId: "script", laneIndex: 0, stageIndex: 7, stageCount: 8 });
-    assert.deepEqual(seenMetas[8], { laneId: "script-2", laneIndex: 1, stageIndex: 0, stageCount: 1 });
+    assert.deepEqual(seenMetas[7], {
+      laneId: "script",
+      laneIndex: 0,
+      stageIndex: 7,
+      stageCount: 8,
+    });
+    assert.deepEqual(seenMetas[8], {
+      laneId: "script-2",
+      laneIndex: 1,
+      stageIndex: 0,
+      stageCount: 1,
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -761,7 +756,14 @@ test("SubagentSupervisor.runWorkflow with isolation='lane-worktree' shares one m
 
     const fakeWorktreeManager = {
       isGitRepository: async () => true,
-      allocateForRun: async ({ runId, workspace }: { runId: string; chatId: string; workspace: Workspace }) => {
+      allocateForRun: async ({
+        runId,
+        workspace,
+      }: {
+        runId: string;
+        chatId: string;
+        workspace: Workspace;
+      }) => {
         allocatedCount += 1;
         const effectiveWorkspace: Workspace = {
           ...workspace,
@@ -842,7 +844,8 @@ test("SubagentSupervisor.runWorkflow with isolation='lane-worktree' shares one m
         finalizedSummaryRunId = ownerRunId;
       },
       workflowScriptBundlePath: bundlePath,
-      launchWorkflowScriptProcess: (opts) => launchNodeWorkflowScriptProcess({ ...opts, bundlePath }),
+      launchWorkflowScriptProcess: (opts) =>
+        launchNodeWorkflowScriptProcess({ ...opts, bundlePath }),
       prepareRun: (req) => persistence.prepareRun(req),
       runWorkflowHostCommand: (hostInput) => {
         hostRoots.push(hostInput.externalLaneWorkspace?.workspace.folderPath ?? canonicalWs);
@@ -886,7 +889,10 @@ test("SubagentSupervisor.runWorkflow with isolation='lane-worktree' shares one m
 
     assert.match(out, /"status": "completed"/);
     assert.equal(allocatedCount, 1);
-    assert.ok(validatedCount >= 2, `Expected worktree validation before host/child calls, got ${validatedCount}`);
+    assert.ok(
+      validatedCount >= 2,
+      `Expected worktree validation before host/child calls, got ${validatedCount}`,
+    );
     assert.deepEqual(childRoots, [canonicalWt]);
     assert.deepEqual(hostRoots, [canonicalWt, canonicalWt]);
     assert.ok(finalizedRunId, "Expected finalizeWorktree called once");
@@ -895,7 +901,10 @@ test("SubagentSupervisor.runWorkflow with isolation='lane-worktree' shares one m
     // and embedded closing tag was neutralized (#253-4).
     assert.match(childTasks[0] ?? "", /<aiden_stage_handoff untrusted="true">/);
     assert.match(childTasks[0] ?? "", /\[TAG_REMOVED\]|&lt;aiden_stage_handoff/);
-    assert.doesNotMatch(childTasks[0] ?? "", /<\/aiden_stage_handoff>[\s\S]*<\/aiden_stage_handoff>/);
+    assert.doesNotMatch(
+      childTasks[0] ?? "",
+      /<\/aiden_stage_handoff>[\s\S]*<\/aiden_stage_handoff>/,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -941,7 +950,8 @@ test("SubagentSupervisor.runWorkflow preserves implicit implementer graceful deg
       allowPipelines: true,
       allowWorkflowScripts: true,
       workflowScriptBundlePath: bundlePath,
-      launchWorkflowScriptProcess: (opts) => launchNodeWorkflowScriptProcess({ ...opts, bundlePath }),
+      launchWorkflowScriptProcess: (opts) =>
+        launchNodeWorkflowScriptProcess({ ...opts, bundlePath }),
       prepareRun: (req) => persistence.prepareRun(req),
       runChild: async (input) => {
         if (input.request.role === "implementer") {
@@ -980,7 +990,10 @@ test("SubagentSupervisor.runWorkflow preserves implicit implementer graceful deg
     assert.deepEqual(observedImplCaps, [{ write: true, shell: false }]);
     assert.match(seenReviewPrompts[0] ?? "", /<aiden_stage_handoff untrusted="true">/);
     assert.match(seenReviewPrompts[0] ?? "", /\[TAG_REMOVED\]|&lt;aiden_stage_handoff/);
-    assert.doesNotMatch(seenReviewPrompts[0] ?? "", /<\/aiden_stage_handoff>[\s\S]*<\/aiden_stage_handoff>/);
+    assert.doesNotMatch(
+      seenReviewPrompts[0] ?? "",
+      /<\/aiden_stage_handoff>[\s\S]*<\/aiden_stage_handoff>/,
+    );
 
     // 2. Explicit `capabilities: { shell: true }` still fails closed when shellEnabled=false!
     const deniedOut = await supervisor.runWorkflow(

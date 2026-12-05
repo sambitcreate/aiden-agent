@@ -1,8 +1,5 @@
 import * as React from "react";
-import {
-  EnvironmentWorkbench,
-  type WorkbenchDesignState,
-} from "../components/environment-panel";
+import { EnvironmentWorkbench, type WorkbenchDesignState } from "../components/environment-panel";
 import { useCommandHandler } from "../lib/command-system";
 import {
   DesignModeControlsContext,

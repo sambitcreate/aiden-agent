@@ -17,7 +17,7 @@ import { configStore } from "../config-store.js";
 import { backgroundJobs, checkBacks, goalChecks } from "../follow-through/follow-through-main.js";
 import { hostPlatformCapabilities } from "../host-platform-capabilities.js";
 import { hostRunRegistry } from "../host-runs-main.js";
-import { KeepAwakeController, type KeepAwakeInput } from "./keep-awake-core.js";
+import { KeepAwakeController } from "./keep-awake-core.js";
 import {
   backgroundJobKeepAwakeInput,
   doneWhenKeepAwakeInput,
@@ -43,11 +43,6 @@ export function keepAwakeStatus(): KeepAwakeStatus {
  */
 export function applyKeepAwakeEnabled(enabled: boolean): void {
   controller?.setEnabled(enabled);
-}
-
-/** Adds a later input (goals) to the running controller. */
-export function addKeepAwakeInput(input: KeepAwakeInput): () => void {
-  return controller?.addInput(input) ?? (() => undefined);
 }
 
 /**
@@ -120,11 +115,15 @@ export async function startKeepAwake(): Promise<void> {
     onStatus: (status) => {
       if (status.holding !== wasHolding) {
         wasHolding = status.holding;
-        logger.info("keep-awake", status.holding ? "Keeping the computer awake." : "Not keeping the computer awake.");
+        logger.info(
+          "keep-awake",
+          status.holding ? "Keeping the computer awake." : "Not keeping the computer awake.",
+        );
       }
       ipcMain.broadcast(KEEP_AWAKE_CHANGED_CHANNEL, status);
     },
-    onError: (error) => logger.warn("keep-awake", "Keep-awake could not read an input or change the hold.", error),
+    onError: (error) =>
+      logger.warn("keep-awake", "Keep-awake could not read an input or change the hold.", error),
   });
   if (controller) {
     created.dispose();
@@ -148,7 +147,9 @@ export async function startKeepAwake(): Promise<void> {
   created.addInput(usageLimitKeepAwakeInput(waits));
   created.addInput(backgroundJobKeepAwakeInput(() => backgroundJobs.listAll()));
   created.addInput(doneWhenKeepAwakeInput(() => goalChecks.list()));
-  created.addInput(goalLookKeepAwakeInput(() => peekLoadedSubsystem("goalLoop")?.goalLoop.looking() ?? []));
+  created.addInput(
+    goalLookKeepAwakeInput(() => peekLoadedSubsystem("goalLoop")?.goalLoop.looking() ?? []),
+  );
   created.addInput(
     dueSoonKeepAwakeInput({
       checkBacks: () => checkBacks.pendingAll(),
@@ -179,7 +180,12 @@ export async function startKeepAwake(): Promise<void> {
     },
     onBroadcast((channel) => {
       // Jobs (including their ports), checks and check-backs announce themselves here.
-      if (channel === "chats:follow-through-changed" || channel === "usageLimits:changed" || channel === "chats:goal-changed") update();
+      if (
+        channel === "chats:follow-through-changed" ||
+        channel === "usageLimits:changed" ||
+        channel === "chats:goal-changed"
+      )
+        update();
       // Bot routines (and so Bot wake-ups) changed.
       else if (channel === "bots:changed") refreshWakeUps();
       // The Settings switch saves through the scheduled-task settings, and a

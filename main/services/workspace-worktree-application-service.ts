@@ -53,7 +53,11 @@ export interface WorkspaceWorktreeApplicationDependencies {
     },
   ): Promise<GitCreatedWorktree>;
   /** Validate a chosen base branch. Required only by `createFromBase`. */
-  resolveWorktreeBase?(folderPath: string, baseRef: string, signal?: AbortSignal): Promise<GitWorktreeBase>;
+  resolveWorktreeBase?(
+    folderPath: string,
+    baseRef: string,
+    signal?: AbortSignal,
+  ): Promise<GitWorktreeBase>;
   /** Fetch one base branch and return its tracking commit. Required only by `createFromBase`. */
   fetchWorktreeBase?(
     folderPath: string,
@@ -89,7 +93,11 @@ export interface WorkspaceWorktreeApplicationDependencies {
   workspacePathExists(worktreePath: string): Promise<boolean>;
   checkoutBytes(folderPath: string, commit?: string): Promise<number>;
   checkCreateCapacity(worktreeRoot: string, estimatedBytes: number): Promise<unknown>;
-  checkWorktreeAllocation(worktreeRoot: string, commonDirectory: string, estimatedBytes: number): Promise<void>;
+  checkWorktreeAllocation(
+    worktreeRoot: string,
+    commonDirectory: string,
+    estimatedBytes: number,
+  ): Promise<void>;
   checkSnapshotCapacity(snapshotRoot: string, estimatedBytes: number): Promise<unknown>;
   provisionIncludedFiles(options: {
     sourceRoot: string;
@@ -241,7 +249,10 @@ function workspaceApprovalFields(source: Workspace): Pick<Workspace, "approvalMo
 function sameApprovalFields(left: Workspace, right: Workspace): boolean {
   const a = workspaceApprovalFields(left);
   const b = workspaceApprovalFields(right);
-  const grants = (fields: typeof a) => Object.keys(fields.macGrants ?? {}).sort().join(",");
+  const grants = (fields: typeof a) =>
+    Object.keys(fields.macGrants ?? {})
+      .sort()
+      .join(",");
   return a.approvalMode === b.approvalMode && grants(a) === grants(b);
 }
 
@@ -257,7 +268,9 @@ async function fileExists(target: string): Promise<boolean> {
 class ManagedWorktreeSnapshotCleanupError extends Error {
   declare readonly cause: unknown;
   constructor(cause: unknown) {
-    super("A failed managed worktree snapshot left artifacts requiring review; deletion was stopped.");
+    super(
+      "A failed managed worktree snapshot left artifacts requiring review; deletion was stopped.",
+    );
     this.name = "ManagedWorktreeSnapshotCleanupError";
     this.cause = cause;
   }
@@ -286,7 +299,11 @@ export function createWorkspaceWorktreeApplicationService(
     try {
       await dependencies.onWorktreeCreated(event);
     } catch (error) {
-      dependencies.logError("hooks", "A WorktreeSetup hook could not finish; the worktree was kept.", error);
+      dependencies.logError(
+        "hooks",
+        "A WorktreeSetup hook could not finish; the worktree was kept.",
+        error,
+      );
     }
   };
 
@@ -386,7 +403,8 @@ export function createWorkspaceWorktreeApplicationService(
         },
         removeWorkspaceRecord: async (savedWorkspace) => {
           await dependencies.removeWorkspace(savedWorkspace.id);
-          if (savedWorkspace.folderPath) dependencies.designGrants?.revokeRoot(savedWorkspace.folderPath);
+          if (savedWorkspace.folderPath)
+            dependencies.designGrants?.revokeRoot(savedWorkspace.folderPath);
         },
         rollbackWorktree: () =>
           dependencies.rollbackWorktree(resolved.folderPath, worktree, {
@@ -418,11 +436,10 @@ export function createWorkspaceWorktreeApplicationService(
     sourceWorkspaceId: string,
     branch: string,
     requestedName?: string,
-  ): Promise<Workspace> => dependencies.environment.run(
-    owner,
-    sourceWorkspaceId,
-    (resolved, signal) => createIn(resolved, signal, sourceWorkspaceId, branch, requestedName),
-  );
+  ): Promise<Workspace> =>
+    dependencies.environment.run(owner, sourceWorkspaceId, (resolved, signal) =>
+      createIn(resolved, signal, sourceWorkspaceId, branch, requestedName),
+    );
 
   /**
    * Create a managed worktree from a chosen base, optionally fetching it from
@@ -451,15 +468,25 @@ export function createWorkspaceWorktreeApplicationService(
         let branch = request.branchName;
         if (branch === undefined) {
           branch = uniqueBranchName(autoWorktreeBranchName(request.autoName!.seed), existing);
-          if (!branch) throw new Error("Aiden could not find a free branch name for the new worktree.");
+          if (!branch)
+            throw new Error("Aiden could not find a free branch name for the new worktree.");
         } else if (uniqueBranchName(branch, existing, 1) !== branch) {
           // Refuse before anything is recorded, so a caller never associates an
           // existing branch (or another worktree on it) with this attempt.
           throw new Error(`Branch “${branch}” already exists.`);
         }
         if (signal.aborted) throw new Error("The worktree was cancelled before it was created.");
-        const identity = { workspaceId: dependencies.createWorkspaceId(), ownershipToken: randomUUID() };
-        await request.onBranchResolved?.({ branch, ...identity, baseCommit: start.commit, startPoint, baseSource });
+        const identity = {
+          workspaceId: dependencies.createWorkspaceId(),
+          ownershipToken: randomUUID(),
+        };
+        await request.onBranchResolved?.({
+          branch,
+          ...identity,
+          baseCommit: start.commit,
+          startPoint,
+          baseSource,
+        });
         request.onProgress?.({ phase: "creating", branch, startPoint });
         const workspace = await createIn(
           resolved,
@@ -518,13 +545,23 @@ export function createWorkspaceWorktreeApplicationService(
           return await finalizeFromBase({ point: commit, commit }, remoteName, "fetched", existing);
         }
         const existing = await localBranchNames(resolved.folderPath, signal);
-        return await finalizeFromBase({ point: base.commit, commit: base.commit }, base.name, "no-upstream", existing);
+        return await finalizeFromBase(
+          { point: base.commit, commit: base.commit },
+          base.name,
+          "no-upstream",
+          existing,
+        );
       }
       const [base, existing] = await runPaired(
         (pairedSignal) => resolveWorktreeBase(resolved.folderPath, request.baseRef, pairedSignal),
         (pairedSignal) => localBranchNames(resolved.folderPath, pairedSignal),
       );
-      return await finalizeFromBase({ point: base.commit, commit: base.commit }, base.name, "local", existing);
+      return await finalizeFromBase(
+        { point: base.commit, commit: base.commit },
+        base.name,
+        "local",
+        existing,
+      );
     });
   };
 
@@ -539,10 +576,16 @@ export function createWorkspaceWorktreeApplicationService(
     attempt: Pick<WorktreeFromBaseAttempt, "branch" | "ownershipToken" | "baseCommit">,
   ): Promise<"absent" | "rolled-back" | "preserved"> => {
     const { rollbackOwnedWorktree } = dependencies;
-    if (!rollbackOwnedWorktree) throw new Error("Recovering an interrupted worktree is unavailable.");
+    if (!rollbackOwnedWorktree)
+      throw new Error("Recovering an interrupted worktree is unavailable.");
     return dependencies.environment.run(owner, sourceWorkspaceId, async (resolved) => {
       try {
-        return await rollbackOwnedWorktree(resolved.folderPath, attempt.branch, attempt.ownershipToken, attempt.baseCommit);
+        return await rollbackOwnedWorktree(
+          resolved.folderPath,
+          attempt.branch,
+          attempt.ownershipToken,
+          attempt.baseCommit,
+        );
       } catch (error) {
         // A changed or partially provisioned checkout is kept on purpose; a retry cannot remove it.
         if (error instanceof GitPreservedWorktreeError) return "preserved";
@@ -558,258 +601,250 @@ export function createWorkspaceWorktreeApplicationService(
     options?: { force?: boolean },
   ): Promise<GitDeleteWorktreeResult> => {
     const track = dependencies.trackDesignOperation ?? (<T>(work: () => Promise<T>) => work());
-    return track(() => dependencies.environment.runRecord(
-    owner,
-    workspaceId,
-    async (workspace, signal) => {
-      validateWorkspace(workspace);
-      const managed = workspace.managedWorktree;
-      if (!managed) throw new Error("This workspace is not an Aiden-managed worktree.");
-      const finishMutation = dependencies.beginWorkspaceMutation(workspaceId);
-      const followThroughChange: { finish?: FinishWorkspaceFollowThrough | void; committed: boolean } = { committed: false };
-      try {
-        await dependencies.cancelWorkspaceOperations(workspaceId, signal);
-        const result = await withWorkspaceScheduleRestoration(
-          {
-            restoreOnExit: workspace.permission !== "none",
-            resume: () => dependencies.resumeWorkspaceSchedules(workspaceId),
-            onResumeError: (error) => dependencies.logError(
-              "schedule",
-              "Could not restore scheduled tasks after managed worktree deletion failed.",
-              error,
-            ),
-          },
-          async ({ keepPaused }) => {
-            await dependencies.closeWorkspaceTerminals(workspaceId);
-            await dependencies.cancelWorkspaceGeneration(workspaceId);
-            followThroughChange.finish = await dependencies.closeWorkspaceFollowThrough?.(workspaceId);
-            await dependencies.cancelWorkspaceSchedules(workspaceId);
+    return track(() =>
+      dependencies.environment.runRecord(owner, workspaceId, async (workspace, signal) => {
+        validateWorkspace(workspace);
+        const managed = workspace.managedWorktree;
+        if (!managed) throw new Error("This workspace is not an Aiden-managed worktree.");
+        const finishMutation = dependencies.beginWorkspaceMutation(workspaceId);
+        const followThroughChange: {
+          finish?: FinishWorkspaceFollowThrough | void;
+          committed: boolean;
+        } = { committed: false };
+        try {
+          await dependencies.cancelWorkspaceOperations(workspaceId, signal);
+          const result = await withWorkspaceScheduleRestoration(
+            {
+              restoreOnExit: workspace.permission !== "none",
+              resume: () => dependencies.resumeWorkspaceSchedules(workspaceId),
+              onResumeError: (error) =>
+                dependencies.logError(
+                  "schedule",
+                  "Could not restore scheduled tasks after managed worktree deletion failed.",
+                  error,
+                ),
+            },
+            async ({ keepPaused }) => {
+              await dependencies.closeWorkspaceTerminals(workspaceId);
+              await dependencies.cancelWorkspaceGeneration(workspaceId);
+              followThroughChange.finish =
+                await dependencies.closeWorkspaceFollowThrough?.(workspaceId);
+              await dependencies.cancelWorkspaceSchedules(workspaceId);
 
-            // Deletion policy classification. This advisory read happens before
-            // any mutation; the Git layer re-verifies everything at the
-            // quarantine and authorization boundaries.
-            const provisionedIgnored = managed.provisionedFiles ?? [];
-            const provisionedSet = new Set(provisionedIgnored);
-            const dirty = await dependencies.dirtyState(
-              managed.repositoryPath,
-              managed.worktreePath,
-            );
-            // Status collapses ignored directories to `dir/` records while the
-            // allowlist names provisioned files — expand to file granularity.
-            // An explicit force skips dirty/archival-snapshot classification entirely (the
-            // Git layer does the same for its own policy), so a confirmed
-            // destructive removal must not be blocked here by an advisory scan
-            // that a large ignored tree can push past Git's output-buffer cap.
-            let unknownIgnored = dirty.ignored > dirty.ignoredPaths.length;
-            if (!unknownIgnored && options?.force !== true) {
-              const expanded = await dependencies.expandIgnoredPaths(
+              // Deletion policy classification. This advisory read happens before
+              // any mutation; the Git layer re-verifies everything at the
+              // quarantine and authorization boundaries.
+              const provisionedIgnored = managed.provisionedFiles ?? [];
+              const provisionedSet = new Set(provisionedIgnored);
+              const dirty = await dependencies.dirtyState(
                 managed.repositoryPath,
                 managed.worktreePath,
-                dirty.ignoredPaths,
               );
-              unknownIgnored =
-                expanded === undefined ||
-                expanded.some((entry) => !provisionedSet.has(entry));
-            }
-            const needsSnapshot = dirty.uncommitted > 0 || dirty.ignored > 0;
-
-            const snapshotWorktree = async () => {
-              const snapshotRoot = await dependencies.ensureSnapshotRoot();
-              const snapshotId = randomUUID();
-              const snapshotDir = path.join(snapshotRoot, snapshotId);
-              const provisioned: ProvisionedFileSnapshot[] = [];
-              let blobBytes = 64 * 1024;
-              for (const relativePath of provisionedIgnored) {
-                try {
-                  blobBytes += (await fs.lstat(
-                    path.join(managed.worktreePath, relativePath),
-                  )).size;
-                } catch {
-                  // A provisioned file the user already removed needs no blob.
-                }
+              // Status collapses ignored directories to `dir/` records while the
+              // allowlist names provisioned files — expand to file granularity.
+              // An explicit force skips dirty/archival-snapshot classification entirely (the
+              // Git layer does the same for its own policy), so a confirmed
+              // destructive removal must not be blocked here by an advisory scan
+              // that a large ignored tree can push past Git's output-buffer cap.
+              let unknownIgnored = dirty.ignored > dirty.ignoredPaths.length;
+              if (!unknownIgnored && options?.force !== true) {
+                const expanded = await dependencies.expandIgnoredPaths(
+                  managed.repositoryPath,
+                  managed.worktreePath,
+                  dirty.ignoredPaths,
+                );
+                unknownIgnored =
+                  expanded === undefined || expanded.some((entry) => !provisionedSet.has(entry));
               }
-              // The snapshot writes to three filesystems: content-addressed
-              // blobs in the snapshot dir, loose objects in the repository's
-              // Git dir, and an isolated index in the OS temp dir. Admit only
-              // when each volume can hold its share. Git objects go to the
-              // repository's common directory, which can sit on a different
-              // volume than the checkout, so admit against the object store's
-              // own filesystem instead of `repositoryPath`.
-              const [{ commonDir }, [objectBytes, indexBytes]] = await Promise.all([
-                dependencies.repositoryPaths(managed.repositoryPath),
-                Promise.all([
-                  dependencies.snapshotContentBytes(
-                    managed.repositoryPath,
-                    managed.worktreePath,
-                  ),
-                  managed.worktreeGitDir === undefined
-                    ? Promise.resolve(64 * 1024)
-                    : fs
-                        .lstat(path.join(managed.worktreeGitDir, "index"))
-                        .then((stat) => stat.size)
-                        .catch(() => 64 * 1024),
-                ]),
-              ]);
-              await Promise.all([
-                dependencies.checkSnapshotCapacity(snapshotRoot, blobBytes),
-                dependencies.checkSnapshotCapacity(commonDir, objectBytes),
-                dependencies.checkSnapshotCapacity(
-                  os.tmpdir(),
-                  indexBytes + 64 * 1024,
-                ),
-              ]);
-              await fs.mkdir(path.join(snapshotDir, "files"), {
-                recursive: true,
-                mode: 0o700,
-              });
-              for (const relativePath of provisionedIgnored) {
-                if (!(await fileExists(path.join(managed.worktreePath, relativePath)))) continue;
-                provisioned.push(
-                  await captureProvisionedFile(
-                    snapshotDir,
-                    managed.worktreePath,
-                    relativePath,
-                    {
+              const needsSnapshot = dirty.uncommitted > 0 || dirty.ignored > 0;
+
+              const snapshotWorktree = async () => {
+                const snapshotRoot = await dependencies.ensureSnapshotRoot();
+                const snapshotId = randomUUID();
+                const snapshotDir = path.join(snapshotRoot, snapshotId);
+                const provisioned: ProvisionedFileSnapshot[] = [];
+                let blobBytes = 64 * 1024;
+                for (const relativePath of provisionedIgnored) {
+                  try {
+                    blobBytes += (await fs.lstat(path.join(managed.worktreePath, relativePath)))
+                      .size;
+                  } catch {
+                    // A provisioned file the user already removed needs no blob.
+                  }
+                }
+                // The snapshot writes to three filesystems: content-addressed
+                // blobs in the snapshot dir, loose objects in the repository's
+                // Git dir, and an isolated index in the OS temp dir. Admit only
+                // when each volume can hold its share. Git objects go to the
+                // repository's common directory, which can sit on a different
+                // volume than the checkout, so admit against the object store's
+                // own filesystem instead of `repositoryPath`.
+                const [{ commonDir }, [objectBytes, indexBytes]] = await Promise.all([
+                  dependencies.repositoryPaths(managed.repositoryPath),
+                  Promise.all([
+                    dependencies.snapshotContentBytes(managed.repositoryPath, managed.worktreePath),
+                    managed.worktreeGitDir === undefined
+                      ? Promise.resolve(64 * 1024)
+                      : fs
+                          .lstat(path.join(managed.worktreeGitDir, "index"))
+                          .then((stat) => stat.size)
+                          .catch(() => 64 * 1024),
+                  ]),
+                ]);
+                await Promise.all([
+                  dependencies.checkSnapshotCapacity(snapshotRoot, blobBytes),
+                  dependencies.checkSnapshotCapacity(commonDir, objectBytes),
+                  dependencies.checkSnapshotCapacity(os.tmpdir(), indexBytes + 64 * 1024),
+                ]);
+                await fs.mkdir(path.join(snapshotDir, "files"), {
+                  recursive: true,
+                  mode: 0o700,
+                });
+                for (const relativePath of provisionedIgnored) {
+                  if (!(await fileExists(path.join(managed.worktreePath, relativePath)))) continue;
+                  provisioned.push(
+                    await captureProvisionedFile(snapshotDir, managed.worktreePath, relativePath, {
                       path: managed.worktreePath,
                       device: String(managed.worktreeDevice),
                       inode: String(managed.worktreeInode),
-                    },
-                  ),
-                );
-              }
-              const capture = await dependencies.captureWorktreeSnapshot(
-                managed.repositoryPath,
-                managed.worktreePath,
-                snapshotId,
-                signal,
-              );
-              const relativeWorkspace = workspace.folderPath
-                ? path.relative(managed.worktreePath, workspace.folderPath)
-                : "";
-              const workspaceSubpath =
-                relativeWorkspace === ".." ||
-                relativeWorkspace.startsWith("../") ||
-                path.isAbsolute(relativeWorkspace)
-                  ? ""
-                  : relativeWorkspace;
-              try {
-                await persistManagedWorktreeSnapshot(snapshotRoot, {
-                  id: snapshotId,
-                  workspaceId,
-                  repositoryPath: managed.repositoryPath,
-                  worktreePath: managed.worktreePath,
-                  workspaceSubpath,
-                  branch: managed.branch,
-                  originalHead: capture.head,
-                  snapshotRef: capture.ref,
-                  snapshotCommit: capture.commit,
-                  snapshotTree: capture.tree,
-                  createdAt: dependencies.now(),
-                  provisionedFiles: provisioned,
-                  state: "ready",
-                });
-              } catch (error) {
-                // A snapshot without its manifest is unusable, so a failed
-                // publication must not leak the synthetic ref and private
-                // blobs this attempt already wrote.
-                let refDeleted = false;
-                try {
-                  refDeleted = await dependencies.deleteSnapshotRef(
-                    managed.repositoryPath,
-                    snapshotId,
-                    capture.commit,
+                    }),
                   );
-                } catch (cleanupError) {
-                  throw new ManagedWorktreeSnapshotCleanupError(cleanupError);
                 }
-                if (!refDeleted) throw new ManagedWorktreeSnapshotCleanupError(error);
+                const capture = await dependencies.captureWorktreeSnapshot(
+                  managed.repositoryPath,
+                  managed.worktreePath,
+                  snapshotId,
+                  signal,
+                );
+                const relativeWorkspace = workspace.folderPath
+                  ? path.relative(managed.worktreePath, workspace.folderPath)
+                  : "";
+                const workspaceSubpath =
+                  relativeWorkspace === ".." ||
+                  relativeWorkspace.startsWith("../") ||
+                  path.isAbsolute(relativeWorkspace)
+                    ? ""
+                    : relativeWorkspace;
                 try {
-                  await fs.rm(path.join(snapshotRoot, snapshotId), { recursive: true });
-                } catch (cleanupError) {
-                  throw new ManagedWorktreeSnapshotCleanupError(cleanupError);
-                }
-                throw error;
-              }
-              return {
-                id: snapshotId,
-                ref: capture.ref,
-                commit: capture.commit,
-                tree: capture.tree,
-              };
-            };
-
-            let lifecycle: ManagedWorktreeDeletionLifecycle | undefined;
-            if (options?.force === true) {
-              lifecycle = { force: true, provisionedIgnored };
-              if (needsSnapshot) {
-                // Force still archives what it can — a successful snapshot
-                // preserves a local Git ref and provisioned-file copy for
-                // manual recovery — but a failed snapshot must not block an
-                // explicitly confirmed destructive removal.
-                try {
-                  lifecycle.snapshot = await snapshotWorktree();
+                  await persistManagedWorktreeSnapshot(snapshotRoot, {
+                    id: snapshotId,
+                    workspaceId,
+                    repositoryPath: managed.repositoryPath,
+                    worktreePath: managed.worktreePath,
+                    workspaceSubpath,
+                    branch: managed.branch,
+                    originalHead: capture.head,
+                    snapshotRef: capture.ref,
+                    snapshotCommit: capture.commit,
+                    snapshotTree: capture.tree,
+                    createdAt: dependencies.now(),
+                    provisionedFiles: provisioned,
+                    state: "ready",
+                  });
                 } catch (error) {
-                  if (error instanceof ManagedWorktreeSnapshotCleanupError) throw error;
-                  dependencies.logError(
-                    "git",
-                    "A forced managed worktree deletion could not preserve a snapshot.",
-                    error,
+                  // A snapshot without its manifest is unusable, so a failed
+                  // publication must not leak the synthetic ref and private
+                  // blobs this attempt already wrote.
+                  let refDeleted = false;
+                  try {
+                    refDeleted = await dependencies.deleteSnapshotRef(
+                      managed.repositoryPath,
+                      snapshotId,
+                      capture.commit,
+                    );
+                  } catch (cleanupError) {
+                    throw new ManagedWorktreeSnapshotCleanupError(cleanupError);
+                  }
+                  if (!refDeleted) throw new ManagedWorktreeSnapshotCleanupError(error);
+                  try {
+                    await fs.rm(path.join(snapshotRoot, snapshotId), { recursive: true });
+                  } catch (cleanupError) {
+                    throw new ManagedWorktreeSnapshotCleanupError(cleanupError);
+                  }
+                  throw error;
+                }
+                return {
+                  id: snapshotId,
+                  ref: capture.ref,
+                  commit: capture.commit,
+                  tree: capture.tree,
+                };
+              };
+
+              let lifecycle: ManagedWorktreeDeletionLifecycle | undefined;
+              if (options?.force === true) {
+                lifecycle = { force: true, provisionedIgnored };
+                if (needsSnapshot) {
+                  // Force still archives what it can — a successful snapshot
+                  // preserves a local Git ref and provisioned-file copy for
+                  // manual recovery — but a failed snapshot must not block an
+                  // explicitly confirmed destructive removal.
+                  try {
+                    lifecycle.snapshot = await snapshotWorktree();
+                  } catch (error) {
+                    if (error instanceof ManagedWorktreeSnapshotCleanupError) throw error;
+                    dependencies.logError(
+                      "git",
+                      "A forced managed worktree deletion could not preserve a snapshot.",
+                      error,
+                    );
+                  }
+                }
+              } else {
+                if (unknownIgnored) {
+                  throw new Error(
+                    "This managed worktree contains ignored files Aiden did not provision. Remove them or confirm a force deletion.",
                   );
                 }
+                if (needsSnapshot) {
+                  lifecycle = {
+                    snapshot: await snapshotWorktree(),
+                    provisionedIgnored,
+                  };
+                }
               }
-            } else {
-              if (unknownIgnored) {
-                throw new Error(
-                  "This managed worktree contains ignored files Aiden did not provision. Remove them or confirm a force deletion.",
-                );
-              }
-              if (needsSnapshot) {
-                lifecycle = {
-                  snapshot: await snapshotWorktree(),
-                  provisionedIgnored,
-                };
-              }
-            }
 
-            const deletion = await removeManagedWorkspace({
-              deleteWorktree: () => dependencies.deleteManagedWorktree(managed, signal, lifecycle),
-              destructiveMutationAttempted: (error) =>
-                error instanceof GitManagedWorktreeDeleteError
-                  ? error.destructiveMutationAttempted
-                  : undefined,
-              deletionPending: () => dependencies.managedWorktreeDeletionPending(managed),
-              workspacePathExists: () => dependencies.workspacePathExists(managed.worktreePath),
-              worktreeRegistered: () => dependencies.managedWorktreeRegistered(managed),
-              worktreeUsable: () => dependencies.managedWorktreeUsable(managed),
-              onDestructiveBoundary: () => {
-                followThroughChange.committed = true;
-                keepPaused();
-              },
-              removeWorkspaceRecord: async () => {
-                await dependencies.removeWorkspace(workspaceId);
-                if (workspace.folderPath) dependencies.designGrants?.revokeRoot(workspace.folderPath);
-              },
-              reconciledResult: () => ({ branchDeleted: false }),
-            });
-            if (managed.worktreeGitDir && managed.ownershipToken) {
-              await dependencies.finalizeManagedWorktreeDeletion(managed);
-            }
-            return deletion;
-          },
-        );
-        dependencies.notifyChanged();
-        return result;
-      } finally {
-        try {
-          await followThroughChange.finish?.(followThroughChange.committed);
+              const deletion = await removeManagedWorkspace({
+                deleteWorktree: () =>
+                  dependencies.deleteManagedWorktree(managed, signal, lifecycle),
+                destructiveMutationAttempted: (error) =>
+                  error instanceof GitManagedWorktreeDeleteError
+                    ? error.destructiveMutationAttempted
+                    : undefined,
+                deletionPending: () => dependencies.managedWorktreeDeletionPending(managed),
+                workspacePathExists: () => dependencies.workspacePathExists(managed.worktreePath),
+                worktreeRegistered: () => dependencies.managedWorktreeRegistered(managed),
+                worktreeUsable: () => dependencies.managedWorktreeUsable(managed),
+                onDestructiveBoundary: () => {
+                  followThroughChange.committed = true;
+                  keepPaused();
+                },
+                removeWorkspaceRecord: async () => {
+                  await dependencies.removeWorkspace(workspaceId);
+                  if (workspace.folderPath)
+                    dependencies.designGrants?.revokeRoot(workspace.folderPath);
+                },
+                reconciledResult: () => ({ branchDeleted: false }),
+              });
+              if (managed.worktreeGitDir && managed.ownershipToken) {
+                await dependencies.finalizeManagedWorktreeDeletion(managed);
+              }
+              return deletion;
+            },
+          );
+          dependencies.notifyChanged();
+          return result;
         } finally {
-          finishMutation();
+          try {
+            await followThroughChange.finish?.(followThroughChange.committed);
+          } finally {
+            finishMutation();
+          }
+          // Local and Remote deletions both land here.
+          dependencies.closeWorkspaceGitWatcher?.(workspaceId);
         }
-        // Local and Remote deletions both land here.
-        dependencies.closeWorkspaceGitWatcher?.(workspaceId);
-      }
-    },
-  ));
+      }),
+    );
   };
 
   /**
@@ -831,11 +866,18 @@ export function createWorkspaceWorktreeApplicationService(
       const finishMutation = dependencies.beginWorkspaceMutation(workspaceId);
       try {
         const managed = workspace.managedWorktree;
-        if (!managed || !managed.worktreeGitDir || !managed.ownershipToken || !workspace.folderPath) {
+        if (
+          !managed ||
+          !managed.worktreeGitDir ||
+          !managed.ownershipToken ||
+          !workspace.folderPath
+        ) {
           throw new Error("This workspace is not a worktree Aiden can restore.");
         }
         if (workspace.permission === "none") {
-          throw new Error("This workspace has no folder access, so Aiden can't restore its worktree.");
+          throw new Error(
+            "This workspace has no folder access, so Aiden can't restore its worktree.",
+          );
         }
         if (await dependencies.workspacePathExists(managed.worktreePath)) {
           throw new Error("The worktree folder is already there.");
@@ -885,14 +927,22 @@ export function createWorkspaceWorktreeApplicationService(
         } catch (error) {
           // The checkout is back either way; a missing local file is easier
           // to notice and fix than a worktree that stays gone.
-          dependencies.logError("git", "Aiden could not copy every .worktreeinclude file into a restored worktree.", error);
+          dependencies.logError(
+            "git",
+            "Aiden could not copy every .worktreeinclude file into a restored worktree.",
+            error,
+          );
         }
         if (provisionedFiles.length) {
           try {
             saved = await dependencies.saveWorkspace(record(worktree, provisionedFiles));
           } catch (error) {
             // Unrecorded copies only make a later Remove ask before deleting them.
-            dependencies.logError("git", "Aiden could not record the files copied into a restored worktree.", error);
+            dependencies.logError(
+              "git",
+              "Aiden could not record the files copied into a restored worktree.",
+              error,
+            );
           }
         }
         dependencies.notifyChanged();

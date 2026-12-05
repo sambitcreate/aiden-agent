@@ -2,14 +2,32 @@
 // Bot and access stores. No Electron here: `service-main.ts` injects the real
 // stores, and tests inject fakes.
 
-import type { BotAccessUpdate, BotAccessView, BotCapabilityCatalog } from "../../../renderer/shared/bot-capabilities.js";
-import { BOT_COMPUTER_SHARED_ID, type BotComputerAssignTarget } from "../../../renderer/shared/bot-computers.js";
-import type { BotSettingsPatch, BotSettingsValues } from "../../../renderer/shared/bot-settings-changes.js";
-import { resolveBotInterruptions, type BotDefinition, type BotUpdateInput } from "../../../renderer/shared/bots.js";
+import type {
+  BotAccessUpdate,
+  BotAccessView,
+  BotCapabilityCatalog,
+} from "../../../renderer/shared/bot-capabilities.js";
+import {
+  BOT_COMPUTER_SHARED_ID,
+  type BotComputerAssignTarget,
+} from "../../../renderer/shared/bot-computers.js";
+import type {
+  BotSettingsPatch,
+  BotSettingsValues,
+} from "../../../renderer/shared/bot-settings-changes.js";
+import {
+  resolveBotInterruptions,
+  type BotDefinition,
+  type BotUpdateInput,
+} from "../../../renderer/shared/bots.js";
 import { BotComputerError } from "../bot-computers/types.js";
 import { BotCapabilityRevisionConflictError } from "../bot-capability-store-core.js";
 import { BotIdentityRevisionConflictError } from "../bot-store-core.js";
-import { BotSettingsConflictError, type BotSettingsModelOption, type BotSettingsPorts } from "./service.js";
+import {
+  BotSettingsConflictError,
+  type BotSettingsModelOption,
+  type BotSettingsPorts,
+} from "./service.js";
 
 /** The stores the ports read and write, already bound to the desktop audience. */
 export interface BotSettingsPortDeps {
@@ -22,7 +40,12 @@ export interface BotSettingsPortDeps {
   capabilityCatalog(botId: string): Promise<Pick<BotCapabilityCatalog, "revision" | "providers">>;
   botWebSearchEnabled(botId: string): Promise<boolean>;
   /** Compare-and-swap on `expectedRevision`; throws `BotCapabilityRevisionConflictError` when it moved. */
-  updateBotAccess(input: { botId: string; expectedRevision: string; access: BotAccessUpdate; refuseDriftedGrants: true }): Promise<unknown>;
+  updateBotAccess(input: {
+    botId: string;
+    expectedRevision: string;
+    access: BotAccessUpdate;
+    refuseDriftedGrants: true;
+  }): Promise<unknown>;
   /**
    * Compare-and-swap on `expectedRevision`; throws `BotIdentityRevisionConflictError` when it moved.
    * Resolves to the Bot as this write left it.
@@ -30,14 +53,19 @@ export interface BotSettingsPortDeps {
   updateBot(input: BotUpdateInput): Promise<Pick<BotDefinition, "revision">>;
   cancelWakeUps(botId: string): Promise<void>;
   readComputer?(botId: string): Promise<BotComputerAssignTarget | null>;
-  listComputers?(botId: string): Promise<{ id: string; name: string; kind: "shared" | "dedicated" }[]>;
+  listComputers?(
+    botId: string,
+  ): Promise<{ id: string; name: string; kind: "shared" | "dedicated" }[]>;
   validateComputer?(botId: string, target: BotComputerAssignTarget): Promise<string | undefined>;
   assignComputer?(
     botId: string,
     target: BotComputerAssignTarget,
   ): Promise<void | { createdComputer?: { computerId: string; creationToken: string } }>;
   unassignComputer?(botId: string): Promise<void>;
-  deleteComputer?(computerId: string, options?: { force?: boolean; creationToken?: string }): Promise<void>;
+  deleteComputer?(
+    computerId: string,
+    options?: { force?: boolean; creationToken?: string },
+  ): Promise<void>;
   broadcastChanged(botId: string): void;
   appendEntry: BotSettingsPorts["appendEntry"];
 }
@@ -61,7 +89,9 @@ function splitRevision(revision: string): { bot: string; access: string } {
 }
 
 function isSafeDeleteRollbackSkip(error: unknown): boolean {
-  return error instanceof BotComputerError && (error.code === "no_computer" || error.code === "busy");
+  return (
+    error instanceof BotComputerError && (error.code === "no_computer" || error.code === "busy")
+  );
 }
 
 export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPorts {
@@ -71,28 +101,41 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
     return bot;
   }
 
-  async function writeModel(botId: string, model: NonNullable<BotSettingsPatch["model"]>, view: BotAccessView): Promise<void> {
+  async function writeModel(
+    botId: string,
+    model: NonNullable<BotSettingsPatch["model"]>,
+    view: BotAccessView,
+  ): Promise<void> {
     const catalog = await deps.capabilityCatalog(botId);
-    const access: BotAccessUpdate = view.accessMode === "full"
-      ? {
-          accessMode: "full",
-          catalogRevision: catalog.revision,
-          // The person asked for it in their own chat, or pressed Apply.
-          confirmedForeground: true,
-          providerId: model.providerId,
-          modelId: model.modelId,
-          webSearchEnabled: await deps.botWebSearchEnabled(botId),
-        }
-      : { accessMode: "custom", catalogRevision: catalog.revision, custom: { ...view.custom, providerId: model.providerId, modelId: model.modelId } };
-    await deps.updateBotAccess({
-      botId,
-      expectedRevision: view.revision,
-      access,
-      // A model switch never re-grants folders or apps that drifted since.
-      refuseDriftedGrants: true,
-    }).catch((error: unknown) => {
-      throw error instanceof BotCapabilityRevisionConflictError ? new BotSettingsConflictError() : error;
-    });
+    const access: BotAccessUpdate =
+      view.accessMode === "full"
+        ? {
+            accessMode: "full",
+            catalogRevision: catalog.revision,
+            // The person asked for it in their own chat, or pressed Apply.
+            confirmedForeground: true,
+            providerId: model.providerId,
+            modelId: model.modelId,
+            webSearchEnabled: await deps.botWebSearchEnabled(botId),
+          }
+        : {
+            accessMode: "custom",
+            catalogRevision: catalog.revision,
+            custom: { ...view.custom, providerId: model.providerId, modelId: model.modelId },
+          };
+    await deps
+      .updateBotAccess({
+        botId,
+        expectedRevision: view.revision,
+        access,
+        // A model switch never re-grants folders or apps that drifted since.
+        refuseDriftedGrants: true,
+      })
+      .catch((error: unknown) => {
+        throw error instanceof BotCapabilityRevisionConflictError
+          ? new BotSettingsConflictError()
+          : error;
+      });
   }
 
   return {
@@ -102,8 +145,13 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
       const bot = await botOf(botId);
       const selection = await deps.modelSelection(botId).catch(() => undefined);
       // Unreadable access leaves an empty revision, which no model write matches.
-      const access = await deps.getBotAccess(botId).then((view) => view.revision, () => "");
-      const computer = deps.readComputer ? await deps.readComputer(botId).catch(() => null) : undefined;
+      const access = await deps.getBotAccess(botId).then(
+        (view) => view.revision,
+        () => "",
+      );
+      const computer = deps.readComputer
+        ? await deps.readComputer(botId).catch(() => null)
+        : undefined;
       const values: BotSettingsValues = {
         name: bot.name,
         description: bot.description ?? "",
@@ -121,19 +169,34 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
       const catalog = await deps.capabilityCatalog(botId);
       return catalog.providers
         .filter((provider) => provider.available)
-        .flatMap((provider) => provider.models
-          .filter((model) => model.available)
-          .map((model): BotSettingsModelOption => ({ providerId: provider.id, modelId: model.id, label: `${model.label} (${provider.label})` })));
+        .flatMap((provider) =>
+          provider.models
+            .filter((model) => model.available)
+            .map(
+              (model): BotSettingsModelOption => ({
+                providerId: provider.id,
+                modelId: model.id,
+                label: `${model.label} (${provider.label})`,
+              }),
+            ),
+        );
     },
 
     ...(deps.listComputers ? { computers: (botId: string) => deps.listComputers!(botId) } : {}),
-    ...(deps.validateComputer ? { validateComputer: (botId, target) => deps.validateComputer!(botId, target) } : {}),
+    ...(deps.validateComputer
+      ? { validateComputer: (botId, target) => deps.validateComputer!(botId, target) }
+      : {}),
 
     async write(botId, patch, expectedRevision) {
       // A Bot's model is never taken away from chat, and Undo never claims it was.
       if (patch.model === null) throw new Error("update_bot can't take a Bot's model away.");
-      const identity = patch.name !== undefined || patch.description !== undefined || patch.look !== undefined
-        || patch.instructions !== undefined || patch.dailyCheckIns !== undefined || patch.notifications !== undefined;
+      const identity =
+        patch.name !== undefined ||
+        patch.description !== undefined ||
+        patch.look !== undefined ||
+        patch.instructions !== undefined ||
+        patch.dailyCheckIns !== undefined ||
+        patch.notifications !== undefined;
       const expected = splitRevision(expectedRevision);
       // Both revisions the change (or its Undo) was decided on are checked
       // before anything is written: an edit to either since wins, whole.
@@ -181,7 +244,9 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
           await deps
             .deleteComputer(createdComputer.computerId, {
               force: false,
-              ...(createdComputer.creationToken ? { creationToken: createdComputer.creationToken } : {}),
+              ...(createdComputer.creationToken
+                ? { creationToken: createdComputer.creationToken }
+                : {}),
             })
             .catch((error: unknown) => {
               if (isSafeDeleteRollbackSkip(error)) return;
@@ -197,10 +262,12 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
         // Snapshot previous assignment and VM IDs so a later identity/model
         // failure rolls back the assignment and deletes any newly cloned VM.
         if (patch.computer) {
-          if (!deps.assignComputer) throw new Error("Bot computers aren't available on this device.");
+          if (!deps.assignComputer)
+            throw new Error("Bot computers aren't available on this device.");
           previousComputer = deps.readComputer ? await deps.readComputer(botId) : null;
           const beforeVmIds =
-            (patch.computer.kind === "new" || patch.computer.kind === "shared") && deps.listComputers
+            (patch.computer.kind === "new" || patch.computer.kind === "shared") &&
+            deps.listComputers
               ? new Set((await deps.listComputers(botId)).map((vm) => vm.id))
               : undefined;
           const assignResult = await deps.assignComputer(botId, patch.computer);
@@ -215,7 +282,10 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
             createdComputer = { computerId: BOT_COMPUTER_SHARED_ID };
           } else if (patch.computer.kind === "new" && deps.readComputer) {
             const afterComputer = await deps.readComputer(botId);
-            if (afterComputer?.kind === "existing" && (!beforeVmIds || !beforeVmIds.has(afterComputer.computerId))) {
+            if (
+              afterComputer?.kind === "existing" &&
+              (!beforeVmIds || !beforeVmIds.has(afterComputer.computerId))
+            ) {
               createdComputer = { computerId: afterComputer.computerId };
             }
           }
@@ -231,13 +301,17 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
               name: patch.name ?? bot.name,
               ...(description ? { description } : {}),
               instructions: patch.instructions ?? bot.instructions,
-              avatar: patch.look ? { version: 1, color: patch.look.color, shape: patch.look.shape } : bot.avatar,
+              avatar: patch.look
+                ? { version: 1, color: patch.look.color, shape: patch.look.shape }
+                : bot.avatar,
               ...(patch.notifications ? { interruptions: patch.notifications } : {}),
               ...(patch.dailyCheckIns !== undefined ? { selfWakeUps: patch.dailyCheckIns } : {}),
             });
           } catch (error) {
             await rollbackComputer();
-            throw error instanceof BotIdentityRevisionConflictError ? new BotSettingsConflictError() : error;
+            throw error instanceof BotIdentityRevisionConflictError
+              ? new BotSettingsConflictError()
+              : error;
           }
           identityWrote = true;
           // The revision this write made, not a fresh read: a desktop edit
@@ -252,16 +326,23 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
             if (writtenRevision !== undefined) {
               // Put the identity half back; if someone edited the Bot in the
               // meantime their edit stands and this change still reports refused.
-              await deps.updateBot({
-                id: botId,
-                expectedRevision: writtenRevision,
-                name: bot.name,
-                ...(bot.description ? { description: bot.description } : {}),
-                instructions: bot.instructions,
-                avatar: bot.avatar,
-                interruptions: resolveBotInterruptions(bot.interruptions),
-                selfWakeUps: bot.selfWakeUps !== false,
-              }).then(() => { identityWrote = false; }, () => undefined);
+              await deps
+                .updateBot({
+                  id: botId,
+                  expectedRevision: writtenRevision,
+                  name: bot.name,
+                  ...(bot.description ? { description: bot.description } : {}),
+                  instructions: bot.instructions,
+                  avatar: bot.avatar,
+                  interruptions: resolveBotInterruptions(bot.interruptions),
+                  selfWakeUps: bot.selfWakeUps !== false,
+                })
+                .then(
+                  () => {
+                    identityWrote = false;
+                  },
+                  () => undefined,
+                );
             }
             await rollbackComputer();
             throw error;

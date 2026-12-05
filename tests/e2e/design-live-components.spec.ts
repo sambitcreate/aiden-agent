@@ -23,7 +23,12 @@ import {
   savedCanvas,
   seedFixture,
 } from "./design-live-helpers";
-import { hostResolverRules, nonLoopbackAddress, startHttpObserver, type HttpObserver } from "./design-live-observer";
+import {
+  hostResolverRules,
+  nonLoopbackAddress,
+  startHttpObserver,
+  type HttpObserver,
+} from "./design-live-observer";
 import {
   chooseWorkspace,
   designCanvas,
@@ -33,10 +38,19 @@ import {
   typeSlashCommand,
   WORKSPACE_NAME,
 } from "./design-mode-helpers";
-import { expect, finishLmStudioOnboarding, REPOSITORY_ROOT, test, waitForToastsToClear, type AidenE2e } from "./fixtures";
+import {
+  expect,
+  finishLmStudioOnboarding,
+  REPOSITORY_ROOT,
+  test,
+  waitForToastsToClear,
+  type AidenE2e,
+} from "./fixtures";
 
 const FIXTURE = fileURLToPath(new URL("../fixtures/design-live-components/", import.meta.url));
-const NEXT_FIXTURE = fileURLToPath(new URL("../fixtures/design-live-next-components/", import.meta.url));
+const NEXT_FIXTURE = fileURLToPath(
+  new URL("../fixtures/design-live-next-components/", import.meta.url),
+);
 const BUNDLED_RUNNER_DIR = path.join(REPOSITORY_ROOT, "resources", "design-board-runner");
 type Ipc = { aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> } } };
 
@@ -58,12 +72,17 @@ live.use({ workspaceSeed: true });
 
 const boardConsentCard = (page: Page) => page.locator('[data-consent-kind="board"]');
 const liveChip = (page: Page) => page.getByRole("button", { name: /^Live app:/u });
-const inspectButton = (page: Page) => designCanvas(page).getByRole("button", { name: "Inspect", exact: true });
+const inspectButton = (page: Page) =>
+  designCanvas(page).getByRole("button", { name: "Inspect", exact: true });
 const inspectorDialog = (page: Page) => page.getByRole("dialog", { name: /^Inspector, / });
 
 async function boardSnapshot(page: Page, chatId: string): Promise<DesignBoardSnapshot> {
   return page.evaluate(
-    (id) => (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignBoardSnapshot>("designApp:boardStatus:get", id),
+    (id) =>
+      (window as unknown as Ipc).aidenAPI.ipc.invoke<DesignBoardSnapshot>(
+        "designApp:boardStatus:get",
+        id,
+      ),
     chatId,
   );
 }
@@ -73,7 +92,9 @@ async function shootThemes(
   page: Page,
   testInfo: TestInfo,
   name: string,
-  options?: { ready?: (variant: { label: string; mode: "light" | "dark"; preset?: string }) => Promise<void> },
+  options?: {
+    ready?: (variant: { label: string; mode: "light" | "dark"; preset?: string }) => Promise<void>;
+  },
 ): Promise<void> {
   const variants: Array<{ label: string; mode: "light" | "dark"; preset?: string }> = [
     { label: "light", mode: "light" },
@@ -81,14 +102,19 @@ async function shootThemes(
     { label: "berry", mode: "dark", preset: "berry" },
   ];
   const original = await page.evaluate(() =>
-    (window as unknown as Ipc).aidenAPI.ipc.invoke<Record<string, unknown>>("settings:getAppearance"),
+    (window as unknown as Ipc).aidenAPI.ipc.invoke<Record<string, unknown>>(
+      "settings:getAppearance",
+    ),
   );
   // Clear Playwright's default colorScheme='light' CDP override so Electron's real nativeTheme.themeSource drives live iframes.
   await page.emulateMedia({ colorScheme: null });
   for (const variant of variants) {
     await page.evaluate(
       ({ saved, next }) => {
-        const modeObj = saved[next.mode] && typeof saved[next.mode] === "object" ? (saved[next.mode] as Record<string, unknown>) : {};
+        const modeObj =
+          saved[next.mode] && typeof saved[next.mode] === "object"
+            ? (saved[next.mode] as Record<string, unknown>)
+            : {};
         return (window as unknown as Ipc).aidenAPI.ipc.invoke("settings:previewAppearance", {
           ...saved,
           mode: next.mode,
@@ -99,7 +125,10 @@ async function shootThemes(
     );
     await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", variant.mode);
     if (options?.ready) await options.ready(variant);
-    await page.screenshot({ path: testInfo.outputPath(`1440-${name}-${variant.label}.png`), animations: "disabled" });
+    await page.screenshot({
+      path: testInfo.outputPath(`1440-${name}-${variant.label}.png`),
+      animations: "disabled",
+    });
   }
   await page.evaluate(
     (saved) => (window as unknown as Ipc).aidenAPI.ipc.invoke("settings:previewAppearance", saved),
@@ -139,7 +168,12 @@ async function inspectSnapshotPng(
         const r = data[i]!;
         const g = data[i + 1]!;
         const b = data[i + 2]!;
-        if (!nonBlank && (Math.abs(r - inset[0]) > 10 || Math.abs(g - inset[1]) > 10 || Math.abs(b - inset[2]) > 10)) {
+        if (
+          !nonBlank &&
+          (Math.abs(r - inset[0]) > 10 ||
+            Math.abs(g - inset[1]) > 10 ||
+            Math.abs(b - inset[2]) > 10)
+        ) {
           nonBlank = true;
         }
         if (
@@ -159,7 +193,11 @@ async function inspectSnapshotPng(
   );
 }
 
-function rgbClose(actual: [number, number, number], expected: [number, number, number], tolerance = 10): boolean {
+function rgbClose(
+  actual: [number, number, number],
+  expected: [number, number, number],
+  tolerance = 10,
+): boolean {
   return (
     Math.abs(actual[0] - expected[0]) <= tolerance &&
     Math.abs(actual[1] - expected[1]) <= tolerance &&
@@ -171,7 +209,10 @@ async function patchCanvasFrames(
   page: Page,
   chatId: string,
   workspaceId: string,
-  updates: Record<string, { viewport: { width: number; height: number }; scale: number; w: number; h: number }>,
+  updates: Record<
+    string,
+    { viewport: { width: number; height: number }; scale: number; w: number; h: number }
+  >,
 ): Promise<void> {
   const ok = await page.evaluate(
     async ({ id, wsId, patch }) => {
@@ -184,7 +225,9 @@ async function patchCanvasFrames(
           return u ? { ...frame, viewport: u.viewport, scale: u.scale, w: u.w, h: u.h } : frame;
         }),
       };
-      const res = await ipc.invoke<{ ok?: boolean }>("designCanvas:save", id, next, doc.revision, { workspaceId: wsId });
+      const res = await ipc.invoke<{ ok?: boolean }>("designCanvas:save", id, next, doc.revision, {
+        workspaceId: wsId,
+      });
       return res?.ok === true;
     },
     { id: chatId, wsId: workspaceId, patch: updates },
@@ -203,7 +246,11 @@ async function openComponentsChat(
     await seed(workspaceDir);
   } else {
     await seedFixture(workspaceDir, FIXTURE);
-    await writeFile(path.join(workspaceDir, ".env"), "SECRET_TOKEN=must-not-leak-to-board\n", "utf8");
+    await writeFile(
+      path.join(workspaceDir, ".env"),
+      "SECRET_TOKEN=must-not-leak-to-board\n",
+      "utf8",
+    );
   }
   await finishLmStudioOnboarding(page);
   await waitForToastsToClear(page);
@@ -245,7 +292,9 @@ live(
 
     // UI n1-R2: wait for design-mode entry's persisted canvas, then remove the stopped `/` app frame deterministically if present
     // so the 8 Button cards fill the shared 6-live cap cleanly (6 live + 2 off-live).
-    await expect.poll(async () => (await savedCanvas(aiden.userDataDir)) !== undefined, { timeout: 10_000 }).toBe(true);
+    await expect
+      .poll(async () => (await savedCanvas(aiden.userDataDir)) !== undefined, { timeout: 10_000 })
+      .toBe(true);
     const entryDoc = await savedCanvas(aiden.userDataDir);
     if (entryDoc?.frames.some((f) => f.kind === "app" && (f.route ?? "/") === "/")) {
       await expect(frameGroup(page, "/")).toBeVisible({ timeout: 10_000 });
@@ -256,8 +305,13 @@ live(
 
     // Open Add ▸ Component cards… and audit picker accessibility + capture themed screenshots.
     const picker = await openComponentPicker(page);
-    await expect(picker.getByRole("option", { name: /Add all 8 cards · Button/u })).toBeVisible({ timeout: 15_000 });
-    await auditAccessibility(page, { surface: "component-card-picker", include: '[role="dialog"]' });
+    await expect(picker.getByRole("option", { name: /Add all 8 cards · Button/u })).toBeVisible({
+      timeout: 15_000,
+    });
+    await auditAccessibility(page, {
+      surface: "component-card-picker",
+      include: '[role="dialog"]',
+    });
     await waitForToastsToClear(page);
     await shootThemes(page, testInfo, "p6a-picker");
 
@@ -266,14 +320,21 @@ live(
     const consent = boardConsentCard(page);
     await expect(consent).toBeVisible({ timeout: 20_000 });
     await expect(consent.getByRole("button", { name: "Not now" })).toBeFocused();
-    await auditAccessibility(page, { surface: "board-consent-card", include: '[data-consent-kind="board"]' });
+    await auditAccessibility(page, {
+      surface: "board-consent-card",
+      include: '[data-consent-kind="board"]',
+    });
     await waitForToastsToClear(page);
     await shootThemes(page, testInfo, "p6a-consent");
 
     // Allow starts the board on 127.0.0.1 and updates the calm closed chip fallback.
     await consent.getByRole("button", { name: "Allow" }).click();
     await expect
-      .poll(async () => (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase, { timeout: 60_000 })
+      .poll(
+        async () =>
+          (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase,
+        { timeout: 60_000 },
+      )
       .toBe("running");
     const runningBoard = (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")!;
     expect(runningBoard.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u);
@@ -282,7 +343,16 @@ live(
     // Fit to screen so all 8 cards are inside the viewport: 6 live + 2 off-live.
     await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
 
-    const allTitles = ["Primary", "Secondary", "Danger", "Ghost", "Disabled", "Loading", "Large", "ExtraSmall"];
+    const allTitles = [
+      "Primary",
+      "Secondary",
+      "Danger",
+      "Ghost",
+      "Disabled",
+      "Loading",
+      "Large",
+      "ExtraSmall",
+    ];
     const countCardStates = async () => {
       let liveCount = 0;
       let offLiveCount = 0;
@@ -308,8 +378,9 @@ live(
             offLiveTitles.push(title);
           }
           if (hasSnap && !hasNotLive) {
-            const ok = await snapImg.evaluate((el: HTMLImageElement) =>
-              el.src.startsWith("data:image/png;base64,") && el.complete && el.naturalWidth > 0,
+            const ok = await snapImg.evaluate(
+              (el: HTMLImageElement) =>
+                el.src.startsWith("data:image/png;base64,") && el.complete && el.naturalWidth > 0,
             );
             if (ok) snapshotCount += 1;
           }
@@ -320,17 +391,23 @@ live(
 
     // Phase 6c (M6): first verify 6 live + 2 off-live, then both off-live cards finish offscreen snapshots.
     await expect
-      .poll(async () => {
-        const s = await countCardStates();
-        return { liveCount: s.liveCount, offLiveCount: s.offLiveCount };
-      }, { timeout: 30_000 })
+      .poll(
+        async () => {
+          const s = await countCardStates();
+          return { liveCount: s.liveCount, offLiveCount: s.offLiveCount };
+        },
+        { timeout: 30_000 },
+      )
       .toEqual({ liveCount: 6, offLiveCount: 2 });
 
     await expect
-      .poll(async () => {
-        const s = await countCardStates();
-        return { liveCount: s.liveCount, snapshotCount: s.snapshotCount };
-      }, { timeout: 30_000 })
+      .poll(
+        async () => {
+          const s = await countCardStates();
+          return { liveCount: s.liveCount, snapshotCount: s.snapshotCount };
+        },
+        { timeout: 30_000 },
+      )
       .toEqual({ liveCount: 6, snapshotCount: 2 });
 
     // Phase 6c (R2-m3, M7, m8): 3-color @media breakpoints + Linux/X11 post-load setContentSize proof.
@@ -345,26 +422,35 @@ live(
     let largeMediumSrc = "";
     let extraNarrowSrc = "";
     await expect
-      .poll(async () => {
-        const largeGroup = frameGroup(page, "Large");
-        const xsGroup = frameGroup(page, "ExtraSmall");
-        if ((await largeGroup.locator("iframe[data-app-frame-id]").count()) > 0) return false;
-        if ((await xsGroup.locator("iframe[data-app-frame-id]").count()) > 0) return false;
-        const lImg = largeGroup.locator('img[data-component-snapshot="true"]');
-        const xImg = xsGroup.locator('img[data-component-snapshot="true"]');
-        if ((await lImg.count()) === 0 || (await xImg.count()) === 0) return false;
-        const lSrc = await lImg.getAttribute("src");
-        const xSrc = await xImg.getAttribute("src");
-        if (!lSrc || !xSrc || !lSrc.startsWith("data:image/png;base64,") || !xSrc.startsWith("data:image/png;base64,")) return false;
-        const lInfo = await inspectSnapshotPng(page, lSrc);
-        const xInfo = await inspectSnapshotPng(page, xSrc);
-        if (!lInfo.nonBlank || !xInfo.nonBlank) return false;
-        if (!rgbClose(lInfo.inset, [219, 234, 254])) return false; // #dbeafe (321..1400px)
-        if (!rgbClose(xInfo.inset, [254, 243, 199])) return false; // #fef3c7 (<=320px)
-        largeMediumSrc = lSrc;
-        extraNarrowSrc = xSrc;
-        return true;
-      }, { timeout: 30_000 })
+      .poll(
+        async () => {
+          const largeGroup = frameGroup(page, "Large");
+          const xsGroup = frameGroup(page, "ExtraSmall");
+          if ((await largeGroup.locator("iframe[data-app-frame-id]").count()) > 0) return false;
+          if ((await xsGroup.locator("iframe[data-app-frame-id]").count()) > 0) return false;
+          const lImg = largeGroup.locator('img[data-component-snapshot="true"]');
+          const xImg = xsGroup.locator('img[data-component-snapshot="true"]');
+          if ((await lImg.count()) === 0 || (await xImg.count()) === 0) return false;
+          const lSrc = await lImg.getAttribute("src");
+          const xSrc = await xImg.getAttribute("src");
+          if (
+            !lSrc ||
+            !xSrc ||
+            !lSrc.startsWith("data:image/png;base64,") ||
+            !xSrc.startsWith("data:image/png;base64,")
+          )
+            return false;
+          const lInfo = await inspectSnapshotPng(page, lSrc);
+          const xInfo = await inspectSnapshotPng(page, xSrc);
+          if (!lInfo.nonBlank || !xInfo.nonBlank) return false;
+          if (!rgbClose(lInfo.inset, [219, 234, 254])) return false; // #dbeafe (321..1400px)
+          if (!rgbClose(xInfo.inset, [254, 243, 199])) return false; // #fef3c7 (<=320px)
+          largeMediumSrc = lSrc;
+          extraNarrowSrc = xSrc;
+          return true;
+        },
+        { timeout: 30_000 },
+      )
       .toBe(true);
     expect(largeMediumSrc).not.toBe(extraNarrowSrc);
 
@@ -375,16 +461,19 @@ live(
     await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
 
     await expect
-      .poll(async () => {
-        const xsGroup = frameGroup(page, "ExtraSmall");
-        if ((await xsGroup.locator("iframe[data-app-frame-id]").count()) > 0) return false;
-        const xImg = xsGroup.locator('img[data-component-snapshot="true"]');
-        if ((await xImg.count()) === 0) return false;
-        const xSrc = await xImg.getAttribute("src");
-        if (!xSrc || xSrc === extraNarrowSrc) return false;
-        const xInfo = await inspectSnapshotPng(page, xSrc);
-        return xInfo.nonBlank && rgbClose(xInfo.inset, [237, 233, 254]); // #ede9fe (>=1401px)
-      }, { timeout: 30_000 })
+      .poll(
+        async () => {
+          const xsGroup = frameGroup(page, "ExtraSmall");
+          if ((await xsGroup.locator("iframe[data-app-frame-id]").count()) > 0) return false;
+          const xImg = xsGroup.locator('img[data-component-snapshot="true"]');
+          if ((await xImg.count()) === 0) return false;
+          const xSrc = await xImg.getAttribute("src");
+          if (!xSrc || xSrc === extraNarrowSrc) return false;
+          const xInfo = await inspectSnapshotPng(page, xSrc);
+          return xInfo.nonBlank && rgbClose(xInfo.inset, [237, 233, 254]); // #ede9fe (>=1401px)
+        },
+        { timeout: 30_000 },
+      )
       .toBe(true);
 
     // Phase 6c (B1, R2-m4): Dark appearance parity — verify BOTH live card AND off-live snapshot switch to dark (#111827).
@@ -394,43 +483,58 @@ live(
     // Clear Playwright's default colorScheme='light' CDP override so Electron's nativeTheme.themeSource drives live iframes.
     await page.emulateMedia({ colorScheme: null });
     const savedAppearance = await page.evaluate(() =>
-      (window as unknown as Ipc).aidenAPI.ipc.invoke<Record<string, unknown>>("settings:getAppearance"),
+      (window as unknown as Ipc).aidenAPI.ipc.invoke<Record<string, unknown>>(
+        "settings:getAppearance",
+      ),
     );
     await page.evaluate(
-      (saved) => (window as unknown as Ipc).aidenAPI.ipc.invoke("settings:previewAppearance", { ...saved, mode: "dark" }),
+      (saved) =>
+        (window as unknown as Ipc).aidenAPI.ipc.invoke("settings:previewAppearance", {
+          ...saved,
+          mode: "dark",
+        }),
       savedAppearance,
     );
     await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", "dark");
-    await expect(inside(page, parityLiveTitle!).locator('[data-color-scheme="dark"]')).toBeVisible({ timeout: 15_000 });
+    await expect(inside(page, parityLiveTitle!).locator('[data-color-scheme="dark"]')).toBeVisible({
+      timeout: 15_000,
+    });
     await expect
-      .poll(async () => {
-        const lImg = frameGroup(page, "Large").locator('img[data-component-snapshot="true"]');
-        if ((await lImg.count()) === 0) return false;
-        const src = await lImg.getAttribute("src");
-        if (!src || src === largeMediumSrc) return false;
-        const info = await inspectSnapshotPng(page, src);
-        return info.nonBlank && rgbClose(info.inset, [17, 24, 39]); // #111827
-      }, { timeout: 30_000 })
+      .poll(
+        async () => {
+          const lImg = frameGroup(page, "Large").locator('img[data-component-snapshot="true"]');
+          if ((await lImg.count()) === 0) return false;
+          const src = await lImg.getAttribute("src");
+          if (!src || src === largeMediumSrc) return false;
+          const info = await inspectSnapshotPng(page, src);
+          return info.nonBlank && rgbClose(info.inset, [17, 24, 39]); // #111827
+        },
+        { timeout: 30_000 },
+      )
       .toBe(true);
 
     // Restore original Light appearance and wait for off-live Large snapshot to return to #dbeafe.
     await page.evaluate(
-      (saved) => (window as unknown as Ipc).aidenAPI.ipc.invoke("settings:previewAppearance", saved),
+      (saved) =>
+        (window as unknown as Ipc).aidenAPI.ipc.invoke("settings:previewAppearance", saved),
       savedAppearance,
     );
     await expect(page.locator("html")).toHaveAttribute("data-appearance-scheme", "light");
     let beforeSaveSrc = "";
     await expect
-      .poll(async () => {
-        const lImg = frameGroup(page, "Large").locator('img[data-component-snapshot="true"]');
-        if ((await lImg.count()) === 0) return false;
-        const src = await lImg.getAttribute("src");
-        if (!src) return false;
-        const info = await inspectSnapshotPng(page, src);
-        if (!info.nonBlank || !rgbClose(info.inset, [219, 234, 254])) return false;
-        beforeSaveSrc = src;
-        return true;
-      }, { timeout: 30_000 })
+      .poll(
+        async () => {
+          const lImg = frameGroup(page, "Large").locator('img[data-component-snapshot="true"]');
+          if ((await lImg.count()) === 0) return false;
+          const src = await lImg.getAttribute("src");
+          if (!src) return false;
+          const info = await inspectSnapshotPng(page, src);
+          if (!info.nonBlank || !rgbClose(info.inset, [219, 234, 254])) return false;
+          beforeSaveSrc = src;
+          return true;
+        },
+        { timeout: 30_000 },
+      )
       .toBe(true);
 
     // Phase 6c (M3): Save refresh verification — edit Button.tsx (#2563eb -> #16a34a) and verify off-live Large snapshot updates with green pixels.
@@ -439,14 +543,17 @@ live(
     const btnSrc = await readFile(btnPath, "utf8");
     await writeFile(btnPath, btnSrc.replace("#2563eb", "#16a34a"), "utf8");
     await expect
-      .poll(async () => {
-        const lImg = frameGroup(page, "Large").locator('img[data-component-snapshot="true"]');
-        if ((await lImg.count()) === 0) return false;
-        const src = await lImg.getAttribute("src");
-        if (!src || src === beforeSaveSrc) return false;
-        const info = await inspectSnapshotPng(page, src, [22, 163, 74]); // #16a34a
-        return info.nonBlank && info.matchedColor;
-      }, { timeout: 25_000 })
+      .poll(
+        async () => {
+          const lImg = frameGroup(page, "Large").locator('img[data-component-snapshot="true"]');
+          if ((await lImg.count()) === 0) return false;
+          const src = await lImg.getAttribute("src");
+          if (!src || src === beforeSaveSrc) return false;
+          const info = await inspectSnapshotPng(page, src, [22, 163, 74]); // #16a34a
+          return info.nonBlank && info.matchedColor;
+        },
+        { timeout: 25_000 },
+      )
       .toBe(true);
 
     // Phase 6c (M7): zero external network requests across all offscreen captures.
@@ -455,20 +562,28 @@ live(
 
     // Accessibility audit + Light / Dark / Berry theme screenshots waiting for both off-live snapshots to match scheme (R2-m2).
     await waitForToastsToClear(page);
-    await auditAccessibility(page, { surface: "component-cards-snapshots", include: '[aria-label="Design canvas"]' });
+    await auditAccessibility(page, {
+      surface: "component-cards-snapshots",
+      include: '[aria-label="Design canvas"]',
+    });
     await shootThemes(page, testInfo, "p6c-snapshots", {
       ready: async (variant) => {
         const expectedLargeInset: [number, number, number] =
           variant.mode === "dark" ? [17, 24, 39] : [219, 234, 254];
         await expect
-          .poll(async () => {
-            const s = await countCardStates();
-            if (s.snapshotCount !== 2) return false;
-            const lSrc = await frameGroup(page, "Large").locator('img[data-component-snapshot="true"]').getAttribute("src");
-            if (!lSrc) return false;
-            const info = await inspectSnapshotPng(page, lSrc);
-            return info.nonBlank && rgbClose(info.inset, expectedLargeInset);
-          }, { timeout: 30_000 })
+          .poll(
+            async () => {
+              const s = await countCardStates();
+              if (s.snapshotCount !== 2) return false;
+              const lSrc = await frameGroup(page, "Large")
+                .locator('img[data-component-snapshot="true"]')
+                .getAttribute("src");
+              if (!lSrc) return false;
+              const info = await inspectSnapshotPng(page, lSrc);
+              return info.nonBlank && rgbClose(info.inset, expectedLargeInset);
+            },
+            { timeout: 30_000 },
+          )
           .toBe(true);
       },
     });
@@ -491,10 +606,16 @@ live(
     // Phase 6c (M6): Clicking an off-live snapshot card promotes it into the 6-live set.
     const cappedTitle = (await countCardStates()).offLiveTitles[0];
     expect(cappedTitle).toBeTruthy();
-    await expect(frameGroup(page, cappedTitle!).locator('img[data-component-snapshot="true"]')).toBeVisible({ timeout: 10_000 });
+    await expect(
+      frameGroup(page, cappedTitle!).locator('img[data-component-snapshot="true"]'),
+    ).toBeVisible({ timeout: 10_000 });
     await frameGroup(page, cappedTitle!).click();
-    await expect(inside(page, cappedTitle!).locator('[data-setup-wrapper="v1"]')).toBeVisible({ timeout: 20_000 });
-    await expect(inside(page, cappedTitle!).getByTestId("fixture-button")).toBeVisible({ timeout: 20_000 });
+    await expect(inside(page, cappedTitle!).locator('[data-setup-wrapper="v1"]')).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(inside(page, cappedTitle!).getByTestId("fixture-button")).toBeVisible({
+      timeout: 20_000,
+    });
 
     // B2: zero repo cache writes (both .vite-cache and node_modules/.vite untouched).
     expect(existsSync(path.join(workspaceDir, ".vite-cache"))).toBe(false);
@@ -516,7 +637,11 @@ live(
     await expect(boardConsentCard(page)).toBeVisible({ timeout: 20_000 });
     await boardConsentCard(page).getByRole("button", { name: "Allow" }).click();
     await expect
-      .poll(async () => (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase, { timeout: 60_000 })
+      .poll(
+        async () =>
+          (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase,
+        { timeout: 60_000 },
+      )
       .toBe("running");
 
     const picker2 = await openComponentPicker(page);
@@ -528,23 +653,42 @@ live(
     await picker3.getByRole("button", { name: "Add" }).click();
 
     await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
-    await expect(inside(page, "Primary").getByTestId("fixture-button")).toHaveText("Don't click", { timeout: 30_000 });
+    await expect(inside(page, "Primary").getByTestId("fixture-button")).toHaveText("Don't click", {
+      timeout: 30_000,
+    });
 
     // Localhost containment: ExternalFetch is blocked, shows "1 blocked" badge on card, and observer sees zero requests (UI m5).
-    await expect(inside(page, "ExternalFetch").getByTestId("fetch-status")).toHaveText("blocked", { timeout: 20_000 });
-    await expect(frameGroup(page, "ExternalFetch").getByRole("button", { name: /1 blocked/u })).toBeVisible({ timeout: 10_000 });
+    await expect(inside(page, "ExternalFetch").getByTestId("fetch-status")).toHaveText("blocked", {
+      timeout: 20_000,
+    });
+    await expect(
+      frameGroup(page, "ExternalFetch").getByRole("button", { name: /1 blocked/u }),
+    ).toBeVisible({ timeout: 10_000 });
     expect(external.counts.connections).toBe(0);
     expect(external.paths).toHaveLength(0);
 
     // ThrowingCard shows an error card / Fix with Aiden.
-    await expect(frameGroup(page, "ThrowingCard").getByRole("button", { name: "Fix with Aiden" })).toBeVisible({ timeout: 20_000 });
+    await expect(
+      frameGroup(page, "ThrowingCard").getByRole("button", { name: "Fix with Aiden" }),
+    ).toBeVisible({ timeout: 20_000 });
 
     // HMR on component source and .aiden/canvas/setup.tsx updates Primary live and lights [data-updated-dot] (UI m5).
     const btnPath = path.join(workspaceDir, "src", "components", "Button.tsx");
     // check-aiden-rules: allow no-source-grep-test edits the temp fixture copy in workspaceDir to trigger Vite HMR, never reads production source
     const btnSrc = await readFile(btnPath, "utf8");
-    await writeFile(btnPath, btnSrc.replace('data-testid="fixture-button"', 'data-testid="fixture-button" data-hmr="updated"'), "utf8");
-    await expect(inside(page, "Primary").getByTestId("fixture-button")).toHaveAttribute("data-hmr", "updated", { timeout: 20_000 });
+    await writeFile(
+      btnPath,
+      btnSrc.replace(
+        'data-testid="fixture-button"',
+        'data-testid="fixture-button" data-hmr="updated"',
+      ),
+      "utf8",
+    );
+    await expect(inside(page, "Primary").getByTestId("fixture-button")).toHaveAttribute(
+      "data-hmr",
+      "updated",
+      { timeout: 20_000 },
+    );
     const updatedDot = frameGroup(page, "Primary").locator("[data-updated-dot]");
     await expect(updatedDot).toBeVisible({ timeout: 10_000 });
     await updatedDot.click();
@@ -553,16 +697,26 @@ live(
     const setupPath = path.join(workspaceDir, ".aiden", "canvas", "setup.tsx");
     // check-aiden-rules: allow no-source-grep-test edits the temp fixture copy in workspaceDir to trigger Vite HMR, never reads production source
     const setupSrc = await readFile(setupPath, "utf8");
-    await writeFile(setupPath, setupSrc.replace('data-setup-wrapper="v1"', 'data-setup-wrapper="v2"'), "utf8");
-    await expect(inside(page, "Primary").locator('[data-setup-wrapper="v2"]')).toBeVisible({ timeout: 20_000 });
-    await expect(frameGroup(page, "Primary").locator("[data-updated-dot]")).toBeVisible({ timeout: 10_000 });
+    await writeFile(
+      setupPath,
+      setupSrc.replace('data-setup-wrapper="v1"', 'data-setup-wrapper="v2"'),
+      "utf8",
+    );
+    await expect(inside(page, "Primary").locator('[data-setup-wrapper="v2"]')).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(frameGroup(page, "Primary").locator("[data-updated-dot]")).toBeVisible({
+      timeout: 10_000,
+    });
 
     // Code tab shows Button.canvas.tsx when Primary is selected.
     await frameGroup(page, "Primary").click();
     const showPanel = page.getByRole("button", { name: "Show side panel" });
     if (await showPanel.isVisible().catch(() => false)) await showPanel.click();
     await page.getByRole("radio", { name: "Code" }).click();
-    await expect(page.getByText("src/components/Button.canvas.tsx")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("src/components/Button.canvas.tsx")).toBeVisible({
+      timeout: 10_000,
+    });
     await expect(page.getByLabel("Code", { exact: true })).toContainText("export function Primary");
 
     // Close side panel so Primary is unobstructed, then Inspect (X) resolves Button and src/components/Button.tsx.
@@ -598,7 +752,10 @@ live(
       prompt: prompt1,
       calls: [
         { name: "design_app", arguments: { action: "components" } },
-        { name: "write_file", arguments: { path: "src/components/Badge.canvas.tsx", content: badgeContent } },
+        {
+          name: "write_file",
+          arguments: { path: "src/components/Badge.canvas.tsx", content: badgeContent },
+        },
       ],
       finalText: "Added Badge.canvas.tsx.",
     });
@@ -617,20 +774,35 @@ live(
     await expect(boardConsentCard(page)).toBeVisible({ timeout: 20_000 });
     await boardConsentCard(page).getByRole("button", { name: "Allow" }).click();
     await expect
-      .poll(async () => (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase, { timeout: 60_000 })
+      .poll(
+        async () =>
+          (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase,
+        { timeout: 60_000 },
+      )
       .toBe("running");
     await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
-    await expect(inside(page, "Default").getByTestId("badge-default")).toHaveText("New", { timeout: 30_000 });
+    await expect(inside(page, "Default").getByTestId("badge-default")).toHaveText("New", {
+      timeout: 30_000,
+    });
 
     // Remove Subtle -> persisted in removedComponentCards, editing file does not re-place it.
     await frameGroup(page, "Subtle").click();
     await page.keyboard.press("Backspace");
     await expect(frameGroup(page, "Subtle")).toHaveCount(0);
     await expect
-      .poll(async () => {
-        const doc = (await savedCanvas(userDataDir)) as unknown as { removedComponentCards?: string[] } | undefined;
-        return doc?.removedComponentCards?.some((k) => k.includes("Badge.canvas.tsx") && k.includes("Subtle")) ?? false;
-      }, { timeout: 10_000 })
+      .poll(
+        async () => {
+          const doc = (await savedCanvas(userDataDir)) as unknown as
+            | { removedComponentCards?: string[] }
+            | undefined;
+          return (
+            doc?.removedComponentCards?.some(
+              (k) => k.includes("Badge.canvas.tsx") && k.includes("Subtle"),
+            ) ?? false
+          );
+        },
+        { timeout: 10_000 },
+      )
       .toBe(true);
 
     // Undo brings Subtle back; Redo removes it again cleanly (M7).
@@ -646,16 +818,25 @@ live(
       badgeContent.replace("New", "Updated"),
       "utf8",
     );
-    await expect(inside(page, "Default").getByTestId("badge-default")).toHaveText("Updated", { timeout: 20_000 });
+    await expect(inside(page, "Default").getByTestId("badge-default")).toHaveText("Updated", {
+      timeout: 20_000,
+    });
     await expect(frameGroup(page, "Subtle")).toHaveCount(0);
 
     // Agent calls design_inspect on live Default component card.
-    const defaultId = (await savedCanvas(userDataDir))?.frames.find((f) => f.title === "Default")?.id;
+    const defaultId = (await savedCanvas(userDataDir))?.frames.find(
+      (f) => f.title === "Default",
+    )?.id;
     expect(defaultId).toBeTruthy();
     const prompt2 = "Inspect the Default badge card";
     const s2 = lmStudio.enqueueToolScenario!({
       prompt: prompt2,
-      calls: [{ name: "design_inspect", arguments: { frameId: defaultId, selector: '[data-testid="badge-default"]' } }],
+      calls: [
+        {
+          name: "design_inspect",
+          arguments: { frameId: defaultId, selector: '[data-testid="badge-default"]' },
+        },
+      ],
       finalText: "Inspected Default badge.",
     });
     await composer.fill(prompt2);
@@ -663,7 +844,9 @@ live(
     await expect.poll(() => s2.completed, { timeout: 60_000 }).toBe(true);
     expect(s2.error).toBeUndefined();
     const inspectText = s2.results
-      .map((result) => (typeof result.content === "string" ? result.content : JSON.stringify(result.content)))
+      .map((result) =>
+        typeof result.content === "string" ? result.content : JSON.stringify(result.content),
+      )
       .join("\n");
     expect(inspectText).toContain(`Frame ${defaultId}`);
     // UI m5: assert actual inspected element text ("Updated") rather than matching fallback strings.
@@ -682,13 +865,26 @@ live(
     await picker.getByRole("button", { name: "Add" }).click();
     await expect(frameGroup(aiden.page, "Primary")).toBeVisible({ timeout: 15_000 });
     // Decline board consent so test closes cleanly before relaunch (UI m4: waitFor instead of racy isVisible timeout).
-    if (await boardConsentCard(aiden.page).waitFor({ state: "visible", timeout: 5_000 }).then(() => true, () => false)) {
+    if (
+      await boardConsentCard(aiden.page)
+        .waitFor({ state: "visible", timeout: 5_000 })
+        .then(
+          () => true,
+          () => false,
+        )
+    ) {
       await boardConsentCard(aiden.page).getByRole("button", { name: "Not now" }).click();
     }
     await expect
-      .poll(async () => (await savedCanvas(aiden.userDataDir))?.frames.some((f) => f.kind === "component" && f.title === "Primary"), {
-        timeout: 10_000,
-      })
+      .poll(
+        async () =>
+          (await savedCanvas(aiden.userDataDir))?.frames.some(
+            (f) => f.kind === "component" && f.title === "Primary",
+          ),
+        {
+          timeout: 10_000,
+        },
+      )
       .toBe(true);
 
     // Relaunch with AIDEN_DESIGN_LIVE=0.
@@ -760,7 +956,9 @@ live(
     await writeFile(path.join(workspaceDir, "DESIGN.md"), designMd, "utf8");
 
     // Remove the stopped `/` app frame so Styles + Button cards fit cleanly above the 25% live zoom floor.
-    await expect.poll(async () => (await savedCanvas(userDataDir)) !== undefined, { timeout: 10_000 }).toBe(true);
+    await expect
+      .poll(async () => (await savedCanvas(userDataDir)) !== undefined, { timeout: 10_000 })
+      .toBe(true);
     const entryDoc = await savedCanvas(userDataDir);
     if (entryDoc?.frames.some((f) => f.kind === "app" && (f.route ?? "/") === "/")) {
       await expect(frameGroup(page, "/")).toBeVisible({ timeout: 10_000 });
@@ -777,7 +975,9 @@ live(
     await expect
       .poll(
         async () =>
-          (stylesId = (await savedCanvas(userDataDir))?.frames.find((frame) => frame.kind === "styles")?.id),
+          (stylesId = (await savedCanvas(userDataDir))?.frames.find(
+            (frame) => frame.kind === "styles",
+          )?.id),
         { timeout: 15_000 },
       )
       .toBeTruthy();
@@ -786,7 +986,9 @@ live(
     await designCanvas(page).getByRole("button", { name: "Fit to screen" }).click();
 
     // Unentered Styles frame draws Show cards + File not found with zero interactive buttons.
-    await expect(stylesRegion).toContainText("src/components/Button.canvas.tsx", { timeout: 15_000 });
+    await expect(stylesRegion).toContainText("src/components/Button.canvas.tsx", {
+      timeout: 15_000,
+    });
     await expect(stylesRegion).toContainText("Show cards");
     await expect(stylesRegion).toContainText("File not found");
     await expect(stylesRegion.getByRole("button")).toHaveCount(0);
@@ -808,7 +1010,9 @@ live(
     await designCanvas(page).focus();
     await page.keyboard.press("Enter");
     await expect(stylesRegion.locator(":focus")).toHaveCount(1);
-    const showBtn = stylesRegion.getByRole("button", { name: /Show cards for .*Button\.canvas\.tsx/u });
+    const showBtn = stylesRegion.getByRole("button", {
+      name: /Show cards for .*Button\.canvas\.tsx/u,
+    });
     await expect(showBtn).toBeVisible();
     await auditAccessibility(page, {
       surface: "styles-component-links",
@@ -822,18 +1026,25 @@ live(
     await expect(boardConsentCard(page)).toBeVisible({ timeout: 20_000 });
     await boardConsentCard(page).getByRole("button", { name: "Allow" }).click();
     await expect
-      .poll(async () => (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase, { timeout: 60_000 })
+      .poll(
+        async () =>
+          (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase,
+        { timeout: 60_000 },
+      )
       .toBe("running");
 
     // Do NOT zoom out below 25%: activateComponentCards already focused the newly placed Button cards into view.
-    await expect(inside(page, "Primary").getByTestId("fixture-button")).toBeVisible({ timeout: 30_000 });
+    await expect(inside(page, "Primary").getByTestId("fixture-button")).toBeVisible({
+      timeout: 30_000,
+    });
 
     // Record Button component frame count before Focus cards so we verify zero duplicate frames are added (UI m2).
     const countButtonFrames = async () =>
       ((await savedCanvas(userDataDir))?.frames ?? []).filter(
         (frame) =>
           frame.kind === "component" &&
-          (frame as { componentFile?: string }).componentFile === "src/components/Button.canvas.tsx",
+          (frame as { componentFile?: string }).componentFile ===
+            "src/components/Button.canvas.tsx",
       ).length;
     const beforeFocusCount = await countButtonFrames();
     expect(beforeFocusCount).toBe(8);
@@ -845,14 +1056,20 @@ live(
     await page.keyboard.press("Shift+2");
     await page.keyboard.press("Enter");
     await expect(stylesRegion.locator(":focus")).toHaveCount(1);
-    const focusBtn = stylesRegion.getByRole("button", { name: /Focus cards for .*Button\.canvas\.tsx/u });
+    const focusBtn = stylesRegion.getByRole("button", {
+      name: /Focus cards for .*Button\.canvas\.tsx/u,
+    });
     await expect(focusBtn).toBeVisible();
     await focusBtn.click();
     await expect(stylesRegion.getByRole("button")).toHaveCount(0);
 
     // Focus cards selects the existing Button cards, brings them back live without duplicating frames, and makes zero external connections (UI m1/m2).
-    await expect(inside(page, "Primary").getByTestId("fixture-button")).toBeVisible({ timeout: 20_000 });
-    await expect(designCanvas(page).locator(".react-flow__node.selected")).toHaveCount(beforeFocusCount);
+    await expect(inside(page, "Primary").getByTestId("fixture-button")).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(designCanvas(page).locator(".react-flow__node.selected")).toHaveCount(
+      beforeFocusCount,
+    );
     expect(await countButtonFrames()).toBe(beforeFocusCount);
     expect(external.counts.connections).toBe(0);
     expect(external.paths).toEqual([]);
@@ -874,25 +1091,31 @@ live.describe("Scenario D (6b): Next.js bundled Vite 8.3.5 runtime & zero-networ
       // Compute expected lockHash through the real production helper (m8).
       const spec = await readBundledRunnerSpec(BUNDLED_RUNNER_DIR);
 
-      const { chatId } = await openComponentsChat(aiden, "Design Next.js hero card", async (dir) => {
-        // Seed offline Next.js fixture with ONLY react, react-dom, and scheduler in node_modules (NO next, NO vite).
-        await cp(NEXT_FIXTURE, dir, { recursive: true });
-        await mkdir(path.join(dir, "node_modules"), { recursive: true });
-        for (const pkg of ["react", "react-dom", "scheduler"]) {
-          await symlink(
-            path.join(REPOSITORY_ROOT, "node_modules", pkg),
-            path.join(dir, "node_modules", pkg),
-            "dir",
-          );
-        }
-        await writeFile(path.join(dir, ".env"), "NEXT_PUBLIC_FOO=secret-must-not-leak\n", "utf8");
-        expect(existsSync(path.join(dir, "node_modules", "next"))).toBe(false);
-        expect(existsSync(path.join(dir, "node_modules", "vite"))).toBe(false);
-      });
+      const { chatId } = await openComponentsChat(
+        aiden,
+        "Design Next.js hero card",
+        async (dir) => {
+          // Seed offline Next.js fixture with ONLY react, react-dom, and scheduler in node_modules (NO next, NO vite).
+          await cp(NEXT_FIXTURE, dir, { recursive: true });
+          await mkdir(path.join(dir, "node_modules"), { recursive: true });
+          for (const pkg of ["react", "react-dom", "scheduler"]) {
+            await symlink(
+              path.join(REPOSITORY_ROOT, "node_modules", pkg),
+              path.join(dir, "node_modules", pkg),
+              "dir",
+            );
+          }
+          await writeFile(path.join(dir, ".env"), "NEXT_PUBLIC_FOO=secret-must-not-leak\n", "utf8");
+          expect(existsSync(path.join(dir, "node_modules", "next"))).toBe(false);
+          expect(existsSync(path.join(dir, "node_modules", "vite"))).toBe(false);
+        },
+      );
 
       // Open Add ▸ Component cards… and pick HeroBanner from Hero.canvas.tsx.
       const picker = await openComponentPicker(page);
-      await expect(picker.getByRole("option", { name: /^HeroBanner/u })).toBeVisible({ timeout: 15_000 });
+      await expect(picker.getByRole("option", { name: /^HeroBanner/u })).toBeVisible({
+        timeout: 15_000,
+      });
       await picker.getByRole("option", { name: /^HeroBanner/u }).click();
       await picker.getByRole("button", { name: "Add" }).click();
 
@@ -905,18 +1128,29 @@ live.describe("Scenario D (6b): Next.js bundled Vite 8.3.5 runtime & zero-networ
       await expect(consent).toContainText("@vitejs/plugin-react 6.0.3");
       await expect(consent).toContainText("The packages' install scripts don't run.");
       await expect(consent).toContainText("Saved once in Aiden's app data");
-      await expect(consent).toContainText("runs Aiden's bundled Vite with this app's component code, setup file and tsconfig paths");
+      await expect(consent).toContainText(
+        "runs Aiden's bundled Vite with this app's component code, setup file and tsconfig paths",
+      );
       await expect(consent).not.toContainText("own Vite config");
-      await auditAccessibility(page, { surface: "next-board-consent-card", include: '[data-consent-kind="board"]' });
+      await auditAccessibility(page, {
+        surface: "next-board-consent-card",
+        include: '[data-consent-kind="board"]',
+      });
       await waitForToastsToClear(page);
       await shootThemes(page, testInfo, "p6b-next-consent");
 
       // Approve -> board installs/links into userData runtime dir and runs on loopback.
       await consent.getByRole("button", { name: "Allow" }).click();
       await expect
-        .poll(async () => (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase, { timeout: 60_000 })
+        .poll(
+          async () =>
+            (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")?.phase,
+          { timeout: 60_000 },
+        )
         .toBe("running");
-      const runningBoard = (await boardSnapshot(page, chatId)).boards.find((b) => b.appRoot === ".")!;
+      const runningBoard = (await boardSnapshot(page, chatId)).boards.find(
+        (b) => b.appRoot === ".",
+      )!;
       expect(runningBoard.runtime).toBe("bundled-vite");
       expect(runningBoard.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u);
 
@@ -960,14 +1194,18 @@ live.describe("Scenario D (6b): Next.js bundled Vite 8.3.5 runtime & zero-networ
       await expect
         .poll(
           async () =>
-            card.getByTestId("img-string").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+            card
+              .getByTestId("img-string")
+              .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
           { timeout: 15_000 },
         )
         .toBe(true);
       await expect
         .poll(
           async () =>
-            card.getByTestId("img-object").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+            card
+              .getByTestId("img-object")
+              .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
           { timeout: 15_000 },
         )
         .toBe(true);
@@ -977,7 +1215,9 @@ live.describe("Scenario D (6b): Next.js bundled Vite 8.3.5 runtime & zero-networ
       await expect(appIframe(page, "HeroBanner")).not.toHaveAttribute("inert", /.*/u);
       await card.getByTestId("next-link").evaluate((el) => (el as HTMLElement).click());
       await expect(card.getByTestId("link-clicks")).toHaveText("1");
-      const framePath = await card.getByTestId("next-hero").evaluate(() => window.location.pathname);
+      const framePath = await card
+        .getByTestId("next-hero")
+        .evaluate(() => window.location.pathname);
       expect(framePath).toBe("/__aiden/card");
       await page.keyboard.press("Escape");
       await expect(appIframe(page, "HeroBanner")).toHaveAttribute("inert", "");

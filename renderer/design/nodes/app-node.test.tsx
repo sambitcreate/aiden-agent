@@ -4,7 +4,11 @@
 // that keeps a page's focus() loop from taking keys out of Aiden.
 
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
-import { emitBotTestNotification, installBotTestIpc, type BotTestIpcCall } from "../../main/bots/test-dom";
+import {
+  emitBotTestNotification,
+  installBotTestIpc,
+  type BotTestIpcCall,
+} from "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -79,22 +83,38 @@ function setup(
   resetDesignAppChipForTests();
   const calls = installBotTestIpc({
     "designApp:status:get": () => snapshotOf(...(options.apps ?? [app()])),
-    "designCanvas:appFrameMount": (_chatId, request) => (options.mount ?? (() => ({ origin: ORIGIN })))(request as MountRequest),
+    "designCanvas:appFrameMount": (_chatId, request) =>
+      (options.mount ?? (() => ({ origin: ORIGIN })))(request as MountRequest),
     "designCanvas:capture": () => ({ dataUrl: "data:image/png;base64,NEW" }),
     ...options.extra,
   });
-  const mounts = () => calls.filter((call) => call.channel === "designCanvas:appFrameMount").map((call) => call.args[1] as MountRequest);
+  const mounts = () =>
+    calls
+      .filter((call) => call.channel === "designCanvas:appFrameMount")
+      .map((call) => call.args[1] as MountRequest);
   return { calls, mounts };
 }
 
 const noop = () => undefined;
 
-function Harness(props: Partial<AppFrameProps> & { frame: DesignFrame; designLive?: boolean; composer?: boolean }) {
+function Harness(
+  props: Partial<AppFrameProps> & { frame: DesignFrame; designLive?: boolean; composer?: boolean },
+) {
   const { designLive = true, composer = false, ...rest } = props;
   return (
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive }}
+    >
       {composer ? <textarea aria-label="Composer" /> : null}
-      <AppFrame chatId="chat-1" live entered={false} onEnter={noop} onLeave={noop} onOpenInBrowser={noop} {...rest} />
+      <AppFrame
+        chatId="chat-1"
+        live
+        entered={false}
+        onEnter={noop}
+        onLeave={noop}
+        onOpenInBrowser={noop}
+        {...rest}
+      />
       <Toaster />
     </AppCapabilitiesProvider>
   );
@@ -112,14 +132,18 @@ const tokens = (value: string | null, separator: RegExp) =>
 /** happy-dom loads no pages, so each iframe gets a stand-in window to post from and to. */
 function giveWindow(iframe: HTMLIFrameElement) {
   const posted: Array<{ data: unknown; origin: string }> = [];
-  const guest = { postMessage: (data: unknown, origin: string) => posted.push({ data, origin }) } as unknown as Window;
+  const guest = {
+    postMessage: (data: unknown, origin: string) => posted.push({ data, origin }),
+  } as unknown as Window;
   Object.defineProperty(iframe, "contentWindow", { configurable: true, get: () => guest });
   return { guest, posted };
 }
 
 function post(source: unknown, data: unknown, origin = ORIGIN) {
   act(() => {
-    window.dispatchEvent(new window.MessageEvent("message", { data, source: source as Window, origin }));
+    window.dispatchEvent(
+      new window.MessageEvent("message", { data, source: source as Window, origin }),
+    );
   });
 }
 
@@ -176,7 +200,10 @@ test("a live app frame frames main's origin plus the route, sandboxed without mo
   render(<Harness frame={frame} />);
   const iframe = await liveIframe();
 
-  assert.deepEqual(tokens(iframe.getAttribute("sandbox"), /\s+/u), new Set(["allow-scripts", "allow-same-origin", "allow-forms"]));
+  assert.deepEqual(
+    tokens(iframe.getAttribute("sandbox"), /\s+/u),
+    new Set(["allow-scripts", "allow-same-origin", "allow-forms"]),
+  );
   const allow = tokens(iframe.getAttribute("allow"), /;/u);
   for (const feature of [
     "camera",
@@ -196,11 +223,19 @@ test("a live app frame frames main's origin plus the route, sandboxed without mo
   ]) {
     assert.ok(allow.has(`${feature} 'none'`), `${feature} is denied`);
   }
-  assert.equal([...allow].every((entry) => entry.endsWith("'none'")), true, "the allow list grants nothing");
+  assert.equal(
+    [...allow].every((entry) => entry.endsWith("'none'")),
+    true,
+    "the allow list grants nothing",
+  );
   assert.equal(iframe.getAttribute("referrerpolicy"), "no-referrer");
   assert.equal(iframe.getAttribute("src"), `${ORIGIN}/pricing`);
   assert.equal(iframe.getAttribute("data-app-frame-id"), frame.id);
-  assert.equal(iframe.hasAttribute("data-frame-id"), false, "v1's comment listener never matches an app iframe");
+  assert.equal(
+    iframe.hasAttribute("data-frame-id"),
+    false,
+    "v1's comment listener never matches an app iframe",
+  );
   const name = parseAppFrameName(iframe.getAttribute("name") ?? "");
   assert.deepEqual(name, { frameId: frame.id, mountToken: mounts()[0]!.mountToken });
 });
@@ -224,7 +259,9 @@ test("3c: a frame the canvas hasn't saved yet (one an undo brought back) is save
   // Main finds the frame on the saved canvas, so it can't mount one that isn't saved.
   let saved = false;
   let finishSave: () => void = noop;
-  const { mounts } = setup({ mount: () => (saved ? { origin: ORIGIN } : { error: "unavailable" }) });
+  const { mounts } = setup({
+    mount: () => (saved ? { origin: ORIGIN } : { error: "unavailable" }),
+  });
   const beforeMount = () =>
     new Promise<void>((resolve) => {
       finishSave = () => {
@@ -242,7 +279,10 @@ test("3c: a frame the canvas hasn't saved yet (one an undo brought back) is save
 });
 
 test("an IPv6 origin isn't framed: the frame asks to restart the app on 127.0.0.1", async () => {
-  setup({ apps: [app({ origin: "http://[::1]:5173" })], mount: () => ({ origin: "http://[::1]:5173" }) });
+  setup({
+    apps: [app({ origin: "http://[::1]:5173" })],
+    mount: () => ({ origin: "http://[::1]:5173" }),
+  });
   render(<Harness frame={appFrame()} />);
   assert.ok(await screen.findByText(/This app runs on IPv6 localhost/u));
   assert.equal(iframes().length, 0);
@@ -252,7 +292,12 @@ test("a restart on another port mounts again with a new token and a new iframe",
   const { mounts } = setup();
   render(<Harness frame={appFrame()} />);
   const first = await liveIframe();
-  act(() => emitBotTestNotification("designApp:status", snapshotOf(app({ origin: "http://127.0.0.1:5174", port: 5174, revision: 9 }))));
+  act(() =>
+    emitBotTestNotification(
+      "designApp:status",
+      snapshotOf(app({ origin: "http://127.0.0.1:5174", port: 5174, revision: 9 })),
+    ),
+  );
   await waitFor(() => assert.equal(mounts().length, 2));
   assert.notEqual(mounts()[1]!.mountToken, mounts()[0]!.mountToken);
   // The answer for the new mount is what main says now.
@@ -290,7 +335,11 @@ test("a page that pulls focus into a not-entered app frame gives it straight bac
   for (let attempt = 0; attempt < 5; attempt += 1) {
     pageTakesFocus(iframe);
     await settleFocus();
-    assert.equal(document.activeElement === composer, true, `attempt ${attempt + 1}: the composer keeps focus`);
+    assert.equal(
+      document.activeElement === composer,
+      true,
+      `attempt ${attempt + 1}: the composer keeps focus`,
+    );
   }
 });
 
@@ -308,7 +357,11 @@ test("in Chromium's order (the composer's focusout on the body, then the window'
     pageTakesFocus(iframe);
     window.dispatchEvent(new window.FocusEvent("blur"));
     await settleFocus();
-    assert.equal(document.activeElement === composer, true, `attempt ${attempt + 1}: the composer has focus back`);
+    assert.equal(
+      document.activeElement === composer,
+      true,
+      `attempt ${attempt + 1}: the composer has focus back`,
+    );
   }
 });
 
@@ -336,7 +389,11 @@ test("a window blur long after the composer lost focus doesn't send focus back t
   pageTakesFocus(iframe);
   window.dispatchEvent(new window.FocusEvent("blur"));
   await settleFocus();
-  assert.equal(document.activeElement === document.body, true, "the iframe is blurred; the composer the person left stays left");
+  assert.equal(
+    document.activeElement === document.body,
+    true,
+    "the iframe is blurred; the composer the person left stays left",
+  );
 });
 
 test("with nothing of Aiden's focused, a page that takes focus is blurred back to the body", async () => {
@@ -381,7 +438,11 @@ test("the focus guard goes away with the last app frame", async () => {
   composer.focus();
   pageTakesFocus(iframes()[0]!);
   await settleFocus();
-  assert.equal(document.activeElement === composer, true, "still guarded while a frame is on the canvas");
+  assert.equal(
+    document.activeElement === composer,
+    true,
+    "still guarded while a frame is on the canvas",
+  );
 
   unmount();
   // A bare app iframe after the last frame left: nothing moves focus back any more.
@@ -399,16 +460,40 @@ test("the focus guard goes away with the last app frame", async () => {
 // ── States over the last picture (D16, S77) ──
 
 test("each phase shows its sentence over the last picture, with only the button that phase offers", async () => {
-  const cases: Array<{ status: DesignAppStatus; text: string | RegExp; button?: string; buttons?: string[] }> = [
-    { status: app({ phase: "stopped", origin: undefined, port: undefined }), text: "Not running", button: "Start app" },
-    { status: app({ phase: "consent", origin: undefined }), text: "Waiting for you to allow the app to run" },
+  const cases: Array<{
+    status: DesignAppStatus;
+    text: string | RegExp;
+    button?: string;
+    buttons?: string[];
+  }> = [
+    {
+      status: app({ phase: "stopped", origin: undefined, port: undefined }),
+      text: "Not running",
+      button: "Start app",
+    },
+    {
+      status: app({ phase: "consent", origin: undefined }),
+      text: "Waiting for you to allow the app to run",
+    },
     { status: app({ phase: "installing", origin: undefined }), text: "Starting…" },
     { status: app({ phase: "starting", origin: undefined }), text: "Starting…" },
     // 4b (S158): a crash is the server card, with its actions.
-    { status: app({ phase: "crashed", origin: undefined, exitCode: 1 }), text: "The app's dev server stopped (exit code 1).", buttons: ["Fix with Aiden", "Copy", "Retry"] },
-    { status: app({ phase: "stopped", origin: undefined, problem: { problem: "exposed" } }), text: /listened beyond this computer/u },
     {
-      status: app({ phase: "stopped", origin: undefined, source: "attached", url: "http://127.0.0.1:4321" }),
+      status: app({ phase: "crashed", origin: undefined, exitCode: 1 }),
+      text: "The app's dev server stopped (exit code 1).",
+      buttons: ["Fix with Aiden", "Copy", "Retry"],
+    },
+    {
+      status: app({ phase: "stopped", origin: undefined, problem: { problem: "exposed" } }),
+      text: /listened beyond this computer/u,
+    },
+    {
+      status: app({
+        phase: "stopped",
+        origin: undefined,
+        source: "attached",
+        url: "http://127.0.0.1:4321",
+      }),
       text: "Not connected",
       button: "Connect",
     },
@@ -419,9 +504,17 @@ test("each phase shows its sentence over the last picture, with only the button 
     const { mounts } = setup({ apps: [status] });
     const { unmount } = render(<Harness frame={frame} />);
     assert.ok(await screen.findByText(text), `${status.phase}: ${String(text)}`);
-    assert.equal(document.querySelector("img")?.getAttribute("src"), "data:image/png;base64,SNAP", "over the last picture");
+    assert.equal(
+      document.querySelector("img")?.getAttribute("src"),
+      "data:image/png;base64,SNAP",
+      "over the last picture",
+    );
     const buttons = screen.queryAllByRole("button").map((entry) => entry.textContent);
-    assert.deepEqual(buttons, offered ?? (button ? [button] : []), `${status.phase} offers ${button ?? "nothing"}`);
+    assert.deepEqual(
+      buttons,
+      offered ?? (button ? [button] : []),
+      `${status.phase} offers ${button ?? "nothing"}`,
+    );
     assert.equal(mounts().length, 0, "nothing mounts while the app isn't running");
     assert.equal(iframes().length, 0);
     unmount();
@@ -438,16 +531,30 @@ test("Start app and Retry ask main for this frame's app root, and show Starting�
   });
   const { unmount } = render(<Harness frame={frame} />);
   fireEvent.click(await screen.findByRole("button", { name: "Start app" }));
-  assert.ok(screen.getByText("Starting…"), "the instant rule: the frame changes before main answers");
-  assert.deepEqual(calls.find((call) => call.channel === "designApp:start")?.args, ["chat-1", "apps/web"]);
+  assert.ok(
+    screen.getByText("Starting…"),
+    "the instant rule: the frame changes before main answers",
+  );
+  assert.deepEqual(calls.find((call) => call.channel === "designApp:start")?.args, [
+    "chat-1",
+    "apps/web",
+  ]);
   act(() => release({ ...stopped, phase: "starting", revision: 4 }));
   unmount();
 
   const crashed = app({ phase: "crashed", origin: undefined });
-  const retry = setup({ apps: [crashed], extra: { "designApp:retry": () => ({ ...crashed, phase: "starting", revision: 4 }) } });
+  const retry = setup({
+    apps: [crashed],
+    extra: { "designApp:retry": () => ({ ...crashed, phase: "starting", revision: 4 }) },
+  });
   render(<Harness frame={appFrame()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-  await waitFor(() => assert.deepEqual(retry.calls.find((call) => call.channel === "designApp:retry")?.args, ["chat-1", "."]));
+  await waitFor(() =>
+    assert.deepEqual(retry.calls.find((call) => call.channel === "designApp:retry")?.args, [
+      "chat-1",
+      ".",
+    ]),
+  );
 });
 
 test("too many live frames is a label over the picture, with no button and no iframe", async () => {
@@ -466,7 +573,11 @@ test("a running app keeps the last picture showing until its page has loaded", a
   const iframe = await liveIframe();
   assert.equal(document.querySelector("img")?.getAttribute("src"), "data:image/png;base64,SNAP");
   fireEvent.load(iframe);
-  assert.equal(document.querySelector("img"), null, "the page replaces the picture once it has loaded");
+  assert.equal(
+    document.querySelector("img"),
+    null,
+    "the page replaces the picture once it has loaded",
+  );
 });
 
 test("with live apps off, an app frame says so over its last picture and never mounts", async () => {
@@ -506,8 +617,20 @@ test("the blocked label counts main's totals for this mount only and lists the h
   await liveIframe();
   const mountToken = mounts()[0]!.mountToken;
   notify({ kind: "blocked", frameId: frame.id, mountToken, count: 1, hosts: ["example.com"] });
-  notify({ kind: "blocked", frameId: frame.id, mountToken, count: 3, hosts: ["example.com", "evil‮test"] });
-  notify({ kind: "blocked", frameId: frame.id, mountToken: "x".repeat(32), count: 50, hosts: ["other.test"] });
+  notify({
+    kind: "blocked",
+    frameId: frame.id,
+    mountToken,
+    count: 3,
+    hosts: ["example.com", "evil‮test"],
+  });
+  notify({
+    kind: "blocked",
+    frameId: frame.id,
+    mountToken: "x".repeat(32),
+    count: 50,
+    hosts: ["other.test"],
+  });
   const label = await screen.findByRole("button", { name: "3 blocked" });
   fireEvent.click(label);
   const list = await screen.findByRole("list", { name: "Blocked hosts" });
@@ -542,11 +665,23 @@ test("refused links within a second make one toast with the latest, and Open in 
   render(<Harness frame={frame} onOpenInBrowser={(url) => opened.push(url)} />);
   await liveIframe();
   const mountToken = mounts()[0]!.mountToken;
-  notify({ kind: "navigation-refused", frameId: frame.id, mountToken, url: "https://first.example/" });
+  notify({
+    kind: "navigation-refused",
+    frameId: frame.id,
+    mountToken,
+    url: "https://first.example/",
+  });
   for (let index = 2; index <= 5; index += 1) {
-    notify({ kind: "navigation-refused", frameId: frame.id, mountToken, url: `https://site-${index}.example/` });
+    notify({
+      kind: "navigation-refused",
+      frameId: frame.id,
+      mountToken,
+      url: `https://site-${index}.example/`,
+    });
   }
-  await waitFor(() => assert.ok(screen.getByText("site-5.example is outside the app")), { timeout: 2500 });
+  await waitFor(() => assert.ok(screen.getByText("site-5.example is outside the app")), {
+    timeout: 2500,
+  });
   assert.equal(screen.queryAllByText(/is outside the app/u).length, 1, "one toast");
   fireEvent.click(screen.getByRole("button", { name: "Open in browser" }));
   assert.deepEqual(opened, ["https://site-5.example/"]);
@@ -583,21 +718,30 @@ test("a frame nobody has entered is put back once; its next way out stops it, ho
   render(<Harness frame={frame} now={clock.now} />);
   const iframe = await liveIframe();
   const origin = new URL(iframe.getAttribute("src")!).origin;
-  const restore = () => notify({ kind: "navigation-restore", frameId: frame.id, mountToken: mounts()[0]!.mountToken });
+  const restore = () =>
+    notify({ kind: "navigation-restore", frameId: frame.id, mountToken: mounts()[0]!.mountToken });
 
   restore();
   assert.equal(iframes()[0]!.src, `${origin}/pricing`);
   iframes()[0]!.src = `${origin}/untouched`;
   clock.advance(60_000);
   restore();
-  assert.equal(iframes()[0]!.src, `${origin}/untouched`, "an inert frame can't be clicked: a second way out is the page's own");
+  assert.equal(
+    iframes()[0]!.src,
+    `${origin}/untouched`,
+    "an inert frame can't be clicked: a second way out is the page's own",
+  );
   assert.ok(screen.getByText("This page leads outside the app."));
 
   fireEvent.click(screen.getByRole("button", { name: "Reload" }));
   assert.equal(iframes()[0]!.src, `${origin}/pricing`);
   assert.equal(screen.queryByText("This page leads outside the app.")?.textContent ?? null, null);
   restore();
-  assert.equal(screen.queryByText("This page leads outside the app.")?.textContent ?? null, null, "Reload gives the frame its restore back");
+  assert.equal(
+    screen.queryByText("This page leads outside the app.")?.textContent ?? null,
+    null,
+    "Reload gives the frame its restore back",
+  );
   restore();
   assert.ok(screen.getByText("This page leads outside the app."));
 });
@@ -608,14 +752,20 @@ test("an entered frame gets three restores; after a path, the next goes to the r
   let entered = 0;
   const frame = appFrame();
   const { mounts } = setup();
-  const props = { frame, now: clock.now, onLeave: () => (left += 1), onEnter: () => (entered += 1) };
+  const props = {
+    frame,
+    now: clock.now,
+    onLeave: () => (left += 1),
+    onEnter: () => (entered += 1),
+  };
   const { rerender } = render(<Harness {...props} />);
   const iframe = await liveIframe();
   rerender(<Harness {...props} entered />);
   assert.equal(iframes()[0]!.hasAttribute("inert"), false);
   const origin = new URL(iframe.getAttribute("src")!).origin;
   const { guest } = giveWindow(iframe);
-  const restore = () => notify({ kind: "navigation-restore", frameId: frame.id, mountToken: mounts()[0]!.mountToken });
+  const restore = () =>
+    notify({ kind: "navigation-restore", frameId: frame.id, mountToken: mounts()[0]!.mountToken });
   post(guest, { type: "aiden-app:route", path: "/sso" });
 
   restore();
@@ -664,7 +814,11 @@ test("Reload clears the stuck state at once: a way out in the same moment is put
   render(<Harness frame={frame} now={clock.now} />);
   const iframe = await liveIframe();
   const origin = new URL(iframe.getAttribute("src")!).origin;
-  const restoreEvent = { kind: "navigation-restore", frameId: frame.id, mountToken: mounts()[0]!.mountToken };
+  const restoreEvent = {
+    kind: "navigation-restore",
+    frameId: frame.id,
+    mountToken: mounts()[0]!.mountToken,
+  };
   notify(restoreEvent);
   notify(restoreEvent);
   const reload = screen.getByRole("button", { name: "Reload" });
@@ -687,15 +841,24 @@ test("3b: a route change drops the old route's path, error and stuck state, and 
   post(guest, { type: "aiden-app:route", path: "/pricing?tab=2" });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
   assert.ok(screen.getByText("/pricing?tab=2"));
-  const restore = () => notify({ kind: "navigation-restore", frameId: frame.id, mountToken: mounts()[0]!.mountToken });
+  const restore = () =>
+    notify({ kind: "navigation-restore", frameId: frame.id, mountToken: mounts()[0]!.mountToken });
   restore();
   restore();
   assert.ok(screen.getByText("This page leads outside the app."));
 
   rerender(<Harness frame={{ ...frame, route: "/about", title: "/about" }} now={clock.now} />);
   assert.equal(screen.queryByText("/pricing?tab=2"), null, "the old path chip is gone");
-  assert.equal(screen.queryByRole("button", { name: "Error" }), null, "the old error label is gone");
-  assert.equal(screen.queryByText("This page leads outside the app."), null, "the frame isn't stuck on the new route");
+  assert.equal(
+    screen.queryByRole("button", { name: "Error" }),
+    null,
+    "the old error label is gone",
+  );
+  assert.equal(
+    screen.queryByText("This page leads outside the app."),
+    null,
+    "the frame isn't stuck on the new route",
+  );
   assert.equal(iframes()[0]!.src, `${origin}/about`);
   restore();
   assert.equal(iframes()[0]!.src, `${origin}/about`, "the new route has its own restore");
@@ -732,9 +895,16 @@ test("the in-app path comes only from this frame's own page, and an error label 
   assert.equal(screen.queryByRole("group", { name: "Error in this page" }), null);
   const label = screen.getByRole("button", { name: "Error" });
   label.focus();
-  assert.equal(document.activeElement === label, true, "the label is a button the keyboard reaches");
+  assert.equal(
+    document.activeElement === label,
+    true,
+    "the label is a button the keyboard reaches",
+  );
   fireEvent.click(label);
-  assert.ok(screen.getByRole("group", { name: "Error in this page" }), "the label shows the card again");
+  assert.ok(
+    screen.getByRole("group", { name: "Error in this page" }),
+    "the label shows the card again",
+  );
 });
 
 test("a flood of bridge messages is cut to 60 a second", async () => {
@@ -744,7 +914,11 @@ test("a flood of bridge messages is cut to 60 a second", async () => {
   act(() => {
     for (let index = 1; index <= 200; index += 1) {
       window.dispatchEvent(
-        new window.MessageEvent("message", { data: { type: "aiden-app:route", path: `/p/${index}` }, source: guest, origin: ORIGIN }),
+        new window.MessageEvent("message", {
+          data: { type: "aiden-app:route", path: `/p/${index}` },
+          source: guest,
+          origin: ORIGIN,
+        }),
       );
     }
   });
@@ -774,7 +948,17 @@ test("a flood's messages past the 60 a second are dropped before their data is r
 
 test("hot updates in a burst take one picture", async () => {
   window.HTMLElement.prototype.getBoundingClientRect = function () {
-    return { x: 0, y: 0, top: 0, left: 0, width: 640, height: 400, right: 640, bottom: 400, toJSON: () => ({}) } as DOMRect;
+    return {
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 640,
+      height: 400,
+      right: 640,
+      bottom: 400,
+      toJSON: () => ({}),
+    } as DOMRect;
   };
   const { calls } = setup();
   render(<Harness frame={appFrame()} />);
@@ -782,7 +966,9 @@ test("hot updates in a burst take one picture", async () => {
   const { guest } = giveWindow(iframe);
   fireEvent.load(iframe);
   for (let index = 0; index < 10; index += 1) post(guest, { type: "aiden-app:hmr" });
-  await act(async () => new Promise((resolve) => setTimeout(resolve, APP_FRAME_CAPTURE_SETTLE_MS + 150)));
+  await act(
+    async () => new Promise((resolve) => setTimeout(resolve, APP_FRAME_CAPTURE_SETTLE_MS + 150)),
+  );
   assert.equal(calls.filter((call) => call.channel === "designCanvas:capture").length, 1);
 });
 
@@ -794,16 +980,29 @@ test("the Dark switch reaches this frame's page only, on its own origin", async 
   const mine = giveWindow(iframe);
   fireEvent.load(iframe);
   rerender(<Harness frame={{ ...frame, colorScheme: "dark" }} />);
-  assert.deepEqual(mine.posted, [{ data: { type: "aiden-app:set-scheme", dark: true }, origin: ORIGIN }]);
+  assert.deepEqual(mine.posted, [
+    { data: { type: "aiden-app:set-scheme", dark: true }, origin: ORIGIN },
+  ]);
 });
 
 // ── Leaving: a stopped app, a frame that leaves the live set, a new mount (review-p3a-2) ──
 
-const captures = (calls: BotTestIpcCall[]) => calls.filter((call) => call.channel === "designCanvas:capture").length;
+const captures = (calls: BotTestIpcCall[]) =>
+  calls.filter((call) => call.channel === "designCanvas:capture").length;
 const stopped = () => app({ phase: "stopped", origin: undefined, port: undefined, revision: 9 });
 function onCanvasRect() {
   window.HTMLElement.prototype.getBoundingClientRect = function () {
-    return { x: 0, y: 0, top: 0, left: 0, width: 640, height: 400, right: 640, bottom: 400, toJSON: () => ({}) } as DOMRect;
+    return {
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 640,
+      height: 400,
+      right: 640,
+      bottom: 400,
+      toJSON: () => ({}),
+    } as DOMRect;
   };
 }
 
@@ -828,7 +1027,9 @@ test("a picture that was due when the app stopped isn't taken of the card that r
   fireEvent.load(await liveIframe());
   act(() => emitBotTestNotification("designApp:status", snapshotOf(stopped())));
   await screen.findByText("Not running");
-  await act(async () => new Promise((resolve) => setTimeout(resolve, APP_FRAME_CAPTURE_SETTLE_MS + 150)));
+  await act(
+    async () => new Promise((resolve) => setTimeout(resolve, APP_FRAME_CAPTURE_SETTLE_MS + 150)),
+  );
   assert.equal(captures(calls), 0);
 });
 
@@ -837,12 +1038,30 @@ test("a new mount's blocked label doesn't list the dialogs an earlier mount supp
   const { mounts } = setup();
   render(<Harness frame={frame} />);
   await liveIframe();
-  notify({ kind: "dialog-suppressed", frameId: frame.id, mountToken: mounts()[0]!.mountToken, dialog: "alert" });
+  notify({
+    kind: "dialog-suppressed",
+    frameId: frame.id,
+    mountToken: mounts()[0]!.mountToken,
+    dialog: "alert",
+  });
   assert.ok(await screen.findByRole("button", { name: "Dialogs off" }));
-  act(() => emitBotTestNotification("designApp:status", snapshotOf(app({ origin: "http://127.0.0.1:5174", port: 5174, revision: 9 }))));
+  act(() =>
+    emitBotTestNotification(
+      "designApp:status",
+      snapshotOf(app({ origin: "http://127.0.0.1:5174", port: 5174, revision: 9 })),
+    ),
+  );
   await waitFor(() => assert.equal(mounts().length, 2));
-  await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Dialogs off" }) === null, true));
-  notify({ kind: "blocked", frameId: frame.id, mountToken: mounts()[1]!.mountToken, count: 1, hosts: ["example.com"] });
+  await waitFor(() =>
+    assert.equal(screen.queryByRole("button", { name: "Dialogs off" }) === null, true),
+  );
+  notify({
+    kind: "blocked",
+    frameId: frame.id,
+    mountToken: mounts()[1]!.mountToken,
+    count: 1,
+    hosts: ["example.com"],
+  });
   fireEvent.click(await screen.findByRole("button", { name: "1 blocked" }));
   await screen.findByRole("list", { name: "Blocked hosts" });
   assert.equal(screen.queryByText(/Dialogs are turned off/u)?.textContent ?? null, null);
@@ -854,7 +1073,13 @@ test("double-clicking the blocked label, the error card or the Error label doesn
   const { mounts } = setup();
   render(<Harness frame={frame} onEnter={() => (entered += 1)} />);
   const { guest } = giveWindow(await liveIframe());
-  notify({ kind: "blocked", frameId: frame.id, mountToken: mounts()[0]!.mountToken, count: 1, hosts: ["example.com"] });
+  notify({
+    kind: "blocked",
+    frameId: frame.id,
+    mountToken: mounts()[0]!.mountToken,
+    count: 1,
+    hosts: ["example.com"],
+  });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
   fireEvent.doubleClick(await screen.findByRole("button", { name: "1 blocked" }));
   // 4b: the error card, and the Error label once the card is hidden.
@@ -882,7 +1107,9 @@ test("the Dark switch pressed before the page has loaded reaches it once it has"
   rerender(<Harness frame={{ ...frame, colorScheme: "dark" }} />);
   assert.deepEqual(mine.posted, [], "nothing goes to a page that hasn't loaded");
   fireEvent.load(iframe);
-  assert.deepEqual(mine.posted, [{ data: { type: "aiden-app:set-scheme", dark: true }, origin: ORIGIN }]);
+  assert.deepEqual(mine.posted, [
+    { data: { type: "aiden-app:set-scheme", dark: true }, origin: ORIGIN },
+  ]);
 });
 
 test("an app frame draws the layout guide set on it", async () => {
@@ -920,7 +1147,12 @@ test("an entered frame whose app restarts is left, and the new page mounts inert
   render(<Harness frame={frame} entered onLeave={() => (left += 1)} />);
   const first = await liveIframe();
   assert.equal(first.hasAttribute("inert"), false);
-  act(() => emitBotTestNotification("designApp:status", snapshotOf(app({ origin: "http://127.0.0.1:5174", port: 5174, revision: 9 }))));
+  act(() =>
+    emitBotTestNotification(
+      "designApp:status",
+      snapshotOf(app({ origin: "http://127.0.0.1:5174", port: 5174, revision: 9 })),
+    ),
+  );
   await waitFor(() => assert.equal(mounts().length, 2));
   await waitFor(() => assert.equal(iframes().length === 1 && iframes()[0] !== first, true));
   assert.equal(iframes()[0]!.hasAttribute("inert"), true, "the new page isn't entered");
@@ -1022,11 +1254,28 @@ function NodeHarness({
   resizeStart?(id: string, mode: string): void;
   activeResize?: DesignNodeContextValue["activeResize"];
 }) {
-  const props = { id: frame.id, data: { frame }, selected: true, type: "app" } as unknown as NodeProps<DesignNode>;
+  const props = {
+    id: frame.id,
+    data: { frame },
+    selected: true,
+    type: "app",
+  } as unknown as NodeProps<DesignNode>;
   return (
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive }}
+    >
       {/* xyflow's resizer starts only for a node its store knows. */}
-      <ReactFlowProvider initialNodes={[{ id: frame.id, position: { x: frame.x, y: frame.y }, data: { frame }, width: frame.w, height: frame.h }]}>
+      <ReactFlowProvider
+        initialNodes={[
+          {
+            id: frame.id,
+            position: { x: frame.x, y: frame.y },
+            data: { frame },
+            width: frame.w,
+            height: frame.h,
+          },
+        ]}
+      >
         <DesignNodeContext.Provider value={{ ...nodeContext(noop), resizeStart, activeResize }}>
           <AppNode {...props} />
         </DesignNodeContext.Provider>
@@ -1038,10 +1287,28 @@ function NodeHarness({
 /** What d3-drag listens for on a control: a primary-button mousedown from this window. */
 function press(control: Element) {
   act(() => {
-    control.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, view: window, clientX: 10, clientY: 10 }));
+    control.dispatchEvent(
+      new window.MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        view: window,
+        clientX: 10,
+        clientY: 10,
+      }),
+    );
   });
   act(() => {
-    window.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, view: window, clientX: 10, clientY: 10 }));
+    window.dispatchEvent(
+      new window.MouseEvent("mouseup", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        view: window,
+        clientX: 10,
+        clientY: 10,
+      }),
+    );
   });
 }
 
@@ -1049,7 +1316,9 @@ test("3c flag on: an app frame has edge and corner resize controls, each naming 
   setup();
   const started: Array<[string, string]> = [];
   const frame = appFrame();
-  render(<NodeHarness frame={frame} designLive resizeStart={(id, mode) => started.push([id, mode])} />);
+  render(
+    <NodeHarness frame={frame} designLive resizeStart={(id, mode) => started.push([id, mode])} />,
+  );
   const lines = Array.from(document.querySelectorAll(".react-flow__resize-control.line"));
   const handles = Array.from(document.querySelectorAll(".react-flow__resize-control.handle"));
   assert.equal(lines.length, 4);
@@ -1060,14 +1329,26 @@ test("3c flag on: an app frame has edge and corner resize controls, each naming 
     started.map(([id]) => id),
     Array(8).fill(frame.id),
   );
-  assert.deepEqual(new Set(started.slice(0, 4).map(([, mode]) => mode)), new Set(["top", "right", "bottom", "left"]));
-  assert.deepEqual(started.slice(4).map(([, mode]) => mode), ["corner", "corner", "corner", "corner"]);
+  assert.deepEqual(
+    new Set(started.slice(0, 4).map(([, mode]) => mode)),
+    new Set(["top", "right", "bottom", "left"]),
+  );
+  assert.deepEqual(
+    started.slice(4).map(([, mode]) => mode),
+    ["corner", "corner", "corner", "corner"],
+  );
 });
 
 test("3c flag off: one aspect-locked resizer, as today, that reports no side", () => {
   setup();
   const started: unknown[] = [];
-  render(<NodeHarness frame={appFrame()} designLive={false} resizeStart={(...args) => started.push(args)} />);
+  render(
+    <NodeHarness
+      frame={appFrame()}
+      designLive={false}
+      resizeStart={(...args) => started.push(args)}
+    />,
+  );
   const controls = Array.from(document.querySelectorAll(".react-flow__resize-control"));
   assert.equal(controls.length, 8, "NodeResizer's four handles and four lines");
   for (const control of controls) press(control);
@@ -1079,7 +1360,9 @@ test("3c flag off: one aspect-locked resizer, as today, that reports no side", (
 test("3c: breakpoints from an earlier route are forgotten", async () => {
   setup();
   const frame = appFrame();
-  const ruler = (widths: readonly number[]) => <output aria-label="Breakpoints">{widths.join(",")}</output>;
+  const ruler = (widths: readonly number[]) => (
+    <output aria-label="Breakpoints">{widths.join(",")}</output>
+  );
   const view = render(<Harness frame={frame} ruler={ruler} />);
   const iframe = await liveIframe();
   const { guest } = giveWindow(iframe);
@@ -1099,14 +1382,20 @@ test("3c: the end of a resize announces the final size once", () => {
   const view = render(<NodeHarness frame={frame} designLive />);
   const said = () => screen.getByRole("status").textContent;
   assert.equal(said(), "");
-  view.rerender(<NodeHarness frame={frame} designLive activeResize={{ frameId: frame.id, side: "right" }} />);
+  view.rerender(
+    <NodeHarness frame={frame} designLive activeResize={{ frameId: frame.id, side: "right" }} />,
+  );
   const dragged = { ...frame, viewport: { width: 1180, height: 800 }, w: 590 };
-  view.rerender(<NodeHarness frame={dragged} designLive activeResize={{ frameId: frame.id, side: "right" }} />);
+  view.rerender(
+    <NodeHarness frame={dragged} designLive activeResize={{ frameId: frame.id, side: "right" }} />,
+  );
   assert.equal(said(), "", "nothing is said during the drag");
   view.rerender(<NodeHarness frame={dragged} designLive activeResize={null} />);
   assert.equal(said(), "Viewport 1180 by 800");
   // Another frame's resize says nothing here.
-  view.rerender(<NodeHarness frame={dragged} designLive activeResize={{ frameId: "other", side: "right" }} />);
+  view.rerender(
+    <NodeHarness frame={dragged} designLive activeResize={{ frameId: "other", side: "right" }} />,
+  );
   assert.equal(said(), "Viewport 1180 by 800");
 });
 
@@ -1114,14 +1403,21 @@ test("3c: the end of a resize announces the final size once", () => {
 
 test("3c: with design live on, the device button names the size and the size text isn't shown twice", () => {
   setup();
-  render(<NodeHarness frame={appFrame({ viewport: { width: 1180, height: 800 }, w: 590 })} designLive />);
+  render(
+    <NodeHarness frame={appFrame({ viewport: { width: 1180, height: 800 }, w: 590 })} designLive />,
+  );
   assert.ok(screen.getByRole("button", { name: "Viewport, 1180 by 800" }));
   assert.equal(screen.getAllByText("1180 × 800").length, 1);
 });
 
 test("3c flag off: no device button, and the size text stays", () => {
   setup();
-  render(<NodeHarness frame={appFrame({ viewport: { width: 1180, height: 800 }, w: 590 })} designLive={false} />);
+  render(
+    <NodeHarness
+      frame={appFrame({ viewport: { width: 1180, height: 800 }, w: 590 })}
+      designLive={false}
+    />,
+  );
   assert.equal(screen.queryByRole("button", { name: /^Viewport/u }) === null, true);
   assert.ok(screen.getByText("1180 × 800"));
 });
@@ -1130,10 +1426,17 @@ test("3c: on a narrow frame every header action stays reachable, Dark and Downlo
   setup();
   // An iPhone at scale 0.25: a 98 px box. happy-dom lays nothing out, so this checks the DOM and tab
   // order; the E2E checks the real boxes.
-  render(<NodeHarness frame={appFrame({ viewport: { width: 390, height: 844 }, scale: 0.25, w: 98, h: 247 })} designLive />);
+  render(
+    <NodeHarness
+      frame={appFrame({ viewport: { width: 390, height: 844 }, scale: 0.25, w: 98, h: 247 })}
+      designLive
+    />,
+  );
   const header = document.querySelector<HTMLElement>("[data-canvas-chrome-header]")!;
   const buttons = Array.from(header.querySelectorAll<HTMLButtonElement>("button"));
-  const device = screen.getByRole<HTMLButtonElement>("button", { name: "Viewport, iPhone, 390 by 844" });
+  const device = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Viewport, iPhone, 390 by 844",
+  });
   const more = screen.getByRole<HTMLButtonElement>("button", { name: /^More actions for/u });
   assert.equal(device.textContent, "", "an icon only");
   assert.deepEqual(buttons, [device, more], "only the device button and More fit");
@@ -1160,12 +1463,19 @@ test("4a: an inspected reply from the page reaches the probe; one from another w
   assert.equal(probe?.kind, "app");
 
   const answer = requestFromFrame(frame.id, { type: "inspect-root", requestId: "r1" }, 1000);
-  assert.deepEqual(posted[posted.length - 1], { data: { type: "aiden-app:inspect-root", requestId: "r1" }, origin: ORIGIN }, "posted to this page, on its origin");
+  assert.deepEqual(
+    posted[posted.length - 1],
+    { data: { type: "aiden-app:inspect-root", requestId: "r1" }, origin: ORIGIN },
+    "posted to this page, on its origin",
+  );
   const reply = { type: "aiden-app:inspected", requestId: "r1", element: rawInspected() };
   post({ postMessage: noop }, reply);
   post(guest, reply, "http://127.0.0.1:9999");
   post(guest, reply);
-  const got = (await answer) as { type: string; element: { selector: string; values: { size: { width: number } } } } | null;
+  const got = (await answer) as {
+    type: string;
+    element: { selector: string; values: { size: { width: number } } };
+  } | null;
   assert.equal(got?.type, "inspected");
   assert.equal(got?.element.selector, "#main > section:nth-of-type(2)");
 
@@ -1179,7 +1489,17 @@ test("4a: an inspected reply from the page reaches the probe; one from another w
 test("4a: the frame's scroll reaches the probe, and its page and screen points use the frame's scale", async () => {
   const { frameProbe, frameScroll } = await import("../frame-probe");
   window.HTMLElement.prototype.getBoundingClientRect = function () {
-    return { x: 100, y: 50, top: 50, left: 100, width: 640, height: 400, right: 740, bottom: 450, toJSON: () => ({}) } as DOMRect;
+    return {
+      x: 100,
+      y: 50,
+      top: 50,
+      left: 100,
+      width: 640,
+      height: 400,
+      right: 740,
+      bottom: 450,
+      toJSON: () => ({}),
+    } as DOMRect;
   };
   setup();
   // A 1280-wide viewport shown 640 wide: one screen pixel is two page pixels.
@@ -1214,10 +1534,21 @@ test("4b: hmr and a reload's ready are save signals, a mount's first ready isn't
   post(guest, { type: "aiden-app:ready" });
   assert.deepEqual(heard, ["signal", "signal"]);
   off();
-  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 } });
+  post(guest, {
+    type: "aiden-app:error",
+    kind: "error",
+    message: "Boom",
+    at: { path: "src/App.tsx", line: 4 },
+  });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Later" });
   const error = frameFeedback(frame.id).error;
-  assert.deepEqual(error, { origin: "page", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 }, more: 1 });
+  assert.deepEqual(error, {
+    origin: "page",
+    kind: "error",
+    message: "Boom",
+    at: { path: "src/App.tsx", line: 4 },
+    more: 1,
+  });
 });
 
 test("4b: a new route's first ready on the same mount isn't a save signal", async () => {
@@ -1256,7 +1587,17 @@ test("4b: an updated frame has a dot with the hidden text Updated before its tit
 test("4b: the dot clears after 1 s at least half in view with the window focused, and not while the canvas is inert or the window is blurred", async () => {
   const { frameFeedback, markFrameUpdated } = await import("../app-frame-feedback");
   window.HTMLElement.prototype.getBoundingClientRect = function () {
-    return { x: 0, y: 0, top: 0, left: 0, width: 400, height: 300, right: 400, bottom: 300, toJSON: () => ({}) } as DOMRect;
+    return {
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 400,
+      height: 300,
+      right: 400,
+      bottom: 300,
+      toJSON: () => ({}),
+    } as DOMRect;
   };
   const hasFocus = document.hasFocus;
   let focused = false;
@@ -1304,12 +1645,18 @@ test("4b: the dot clears after 1 s at least half in view with the window focused
 // ── Phase 4b (S156–S161, S179, S188, N1, N3): error frames and Fix with Aiden ──
 
 const pageCardOf = () => screen.queryByRole("group", { name: "Error in this page" });
-const settle = (ms = APP_FRAME_CAPTURE_SETTLE_MS + 150) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+const settle = (ms = APP_FRAME_CAPTURE_SETTLE_MS + 150) =>
+  act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
 const announced = () => document.querySelector("[data-app-frame-announcement]")?.textContent ?? "";
-const chipsOf = async () => (await import("../element-chip-store")).peekDesignElementChips("chat-1")?.chips ?? [];
-const pointsUsed = (calls: BotTestIpcCall[]) => calls.filter((call) => call.channel === "designCanvas:pointUsed").map((call) => call.args[1]);
+const chipsOf = async () =>
+  (await import("../element-chip-store")).peekDesignElementChips("chat-1")?.chips ?? [];
+const pointsUsed = (calls: BotTestIpcCall[]) =>
+  calls.filter((call) => call.channel === "designCanvas:pointUsed").map((call) => call.args[1]);
 
-async function erroringFrame(options: Parameters<typeof setup>[0] = {}, props: Partial<AppFrameProps> = {}) {
+async function erroringFrame(
+  options: Parameters<typeof setup>[0] = {},
+  props: Partial<AppFrameProps> = {},
+) {
   const { clearDesignElementChips } = await import("../element-chip-store");
   clearDesignElementChips("chat-1");
   const frame = props.frame ?? appFrame();
@@ -1342,7 +1689,11 @@ test("4b: a page error shows the card over the last picture with the message at 
   assert.ok(within(card).getByText("First"));
   assert.ok(within(card).getByText("+2 more"));
   assert.equal(within(card).queryByText("Third"), null);
-  assert.equal(document.querySelector("img")?.getAttribute("src"), "data:image/png;base64,SNAP", "the last good picture stays under the card");
+  assert.equal(
+    document.querySelector("img")?.getAttribute("src"),
+    "data:image/png;base64,SNAP",
+    "the last good picture stays under the card",
+  );
 });
 
 test("4b: an hmr with no error after it clears the card 500 ms later; an error within those 500 ms replaces it and resets more", async () => {
@@ -1366,13 +1717,22 @@ test("4b: an hmr with no error after it clears the card 500 ms later; an error w
 
 test("4b: a load-failed -102 shows The page didn't load with its fixed sentence, Reload reloads, and the next ready clears it", async () => {
   const { frame, iframe, guest, mounts } = await erroringFrame();
-  notify({ kind: "load-failed", frameId: frame.id, mountToken: mounts()[0]!.mountToken, reason: "network", code: -102 });
+  notify({
+    kind: "load-failed",
+    frameId: frame.id,
+    mountToken: mounts()[0]!.mountToken,
+    reason: "network",
+    code: -102,
+  });
   const card = screen.getByRole("group", { name: "The page didn't load" });
   assert.ok(within(card).getByText("The app's server refused the connection."));
   iframe.src = "about:blank";
   fireEvent.click(within(card).getByRole("button", { name: "Reload" }));
   assert.equal(iframes()[0]!.src, `${ORIGIN}/pricing`);
-  assert.ok(screen.getByRole("group", { name: "The page didn't load" }), "Reload alone doesn't clear it");
+  assert.ok(
+    screen.getByRole("group", { name: "The page didn't load" }),
+    "Reload alone doesn't clear it",
+  );
   post(guest, { type: "aiden-app:ready" });
   assert.equal(screen.queryByRole("group", { name: "The page didn't load" }), null);
 });
@@ -1383,7 +1743,13 @@ test("4b: a load-failed that main sends the moment the iframe is in the page sti
   render(<Harness frame={frame} />);
   // Right after the commit that inserted the iframe, before any passive effect has run.
   await iframeAsInserted();
-  emitBotTestNotification("designCanvas:appFrame", { kind: "load-failed", frameId: frame.id, mountToken: mounts()[0]!.mountToken, reason: "network", code: -102 });
+  emitBotTestNotification("designCanvas:appFrame", {
+    kind: "load-failed",
+    frameId: frame.id,
+    mountToken: mounts()[0]!.mountToken,
+    reason: "network",
+    code: -102,
+  });
   await waitFor(() => assert.ok(screen.getByRole("group", { name: "The page didn't load" })));
 });
 
@@ -1391,7 +1757,11 @@ test("4b: while the card covers the page, none of the page shows through; Show p
   const { guest, iframe } = await erroringFrame();
   assert.notEqual(iframe.style.visibility, "hidden");
   post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
-  assert.equal(iframes()[0]!.style.visibility, "hidden", "the page stays mounted under the card, unseen");
+  assert.equal(
+    iframes()[0]!.style.visibility,
+    "hidden",
+    "the page stays mounted under the card, unseen",
+  );
   assert.equal(iframes()[0], iframe, "still the same mount, so a fix's hmr reaches it");
   fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Show page" }));
   assert.notEqual(iframes()[0]!.style.visibility, "hidden");
@@ -1400,7 +1770,13 @@ test("4b: while the card covers the page, none of the page shows through; Show p
 test("4b: an http 500 card isn't cleared by an hmr or a load, only a ready, and no picture is taken for that load", async () => {
   onCanvasRect();
   const { frame, iframe, guest, mounts, calls } = await erroringFrame();
-  notify({ kind: "load-failed", frameId: frame.id, mountToken: mounts()[0]!.mountToken, reason: "http", status: 500 });
+  notify({
+    kind: "load-failed",
+    frameId: frame.id,
+    mountToken: mounts()[0]!.mountToken,
+    reason: "http",
+    status: 500,
+  });
   assert.ok(screen.getByText("The app answered 500 for /pricing."));
   fireEvent.load(iframe);
   post(guest, { type: "aiden-app:hmr" });
@@ -1492,27 +1868,57 @@ test("4b: Show page hides the card for that error; the Error label reopens it; a
 
 test("4b: the card shows file:line only after main resolved it, and otherwise Source not found in the app's files.", async () => {
   const answer = deferred<unknown>();
-  const { guest, calls } = await erroringFrame({ extra: { "designCanvas:elementSource": () => answer.promise } });
-  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/Probe.tsx", line: 12 } });
+  const { guest, calls } = await erroringFrame({
+    extra: { "designCanvas:elementSource": () => answer.promise },
+  });
+  post(guest, {
+    type: "aiden-app:error",
+    kind: "error",
+    message: "Boom",
+    at: { path: "src/Probe.tsx", line: 12 },
+  });
   const card = pageCardOf()!;
   assert.equal(within(card).queryByText("src/Probe.tsx:12"), null);
-  assert.equal(within(card).queryByText("Source not found in the app's files."), null, "nothing while main resolves it");
+  assert.equal(
+    within(card).queryByText("Source not found in the app's files."),
+    null,
+    "nothing while main resolves it",
+  );
   const asked = calls.find((call) => call.channel === "designCanvas:elementSource");
-  assert.deepEqual(asked?.args[1], { frameId: asked?.args[1] && (asked.args[1] as { frameId: string }).frameId, path: "src/Probe.tsx", line: 12 });
+  assert.deepEqual(asked?.args[1], {
+    frameId: asked?.args[1] && (asked.args[1] as { frameId: string }).frameId,
+    path: "src/Probe.tsx",
+    line: 12,
+  });
   await act(async () => answer.resolve({ path: "src/Probe.tsx", line: 12 }));
   assert.ok(await within(card).findByText("src/Probe.tsx:12"));
   cleanup();
 
   const none = await erroringFrame({ extra: { "designCanvas:elementSource": () => null } });
-  post(none.guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/Gone.tsx", line: 3 } });
+  post(none.guest, {
+    type: "aiden-app:error",
+    kind: "error",
+    message: "Boom",
+    at: { path: "src/Gone.tsx", line: 3 },
+  });
   assert.ok(await screen.findByText("Source not found in the app's files."));
   assert.equal(screen.queryByText(/src\/Gone\.tsx/u), null);
 });
 
 test("4b: an at of .env never reaches elementSource", async () => {
   const { guest, calls } = await erroringFrame();
-  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: ".env", line: 1 } });
-  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "../../x.tsx", line: 1 } });
+  post(guest, {
+    type: "aiden-app:error",
+    kind: "error",
+    message: "Boom",
+    at: { path: ".env", line: 1 },
+  });
+  post(guest, {
+    type: "aiden-app:error",
+    kind: "error",
+    message: "Boom",
+    at: { path: "../../x.tsx", line: 1 },
+  });
   assert.ok(pageCardOf());
   await settle(50);
   assert.equal(calls.filter((call) => call.channel === "designCanvas:elementSource").length, 0);
@@ -1520,27 +1926,37 @@ test("4b: an at of .env never reaches elementSource", async () => {
 });
 
 test("4b: Fix with Aiden adds one error chip, announces it and sends ask once; again says Already in your message and sends nothing", async () => {
-  const { frame, guest, calls } = await erroringFrame({ extra: { "designCanvas:elementSource": () => ({ path: "src/App.tsx", line: 4 }) } });
-  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 } });
+  const { frame, guest, calls } = await erroringFrame({
+    extra: { "designCanvas:elementSource": () => ({ path: "src/App.tsx", line: 4 }) },
+  });
+  post(guest, {
+    type: "aiden-app:error",
+    kind: "error",
+    message: "Boom",
+    at: { path: "src/App.tsx", line: 4 },
+  });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Again" });
   await within(pageCardOf()!).findByText("src/App.tsx:4");
   fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Fix with Aiden" }));
   await waitFor(async () => assert.equal((await chipsOf()).length, 1));
   const [chip] = await chipsOf();
-  assert.deepEqual({ ...chip, id: undefined }, {
-    kind: "error",
-    id: undefined,
-    origin: "page",
-    appRoot: ".",
-    frameId: frame.id,
-    frameTitle: "Pricing",
-    route: "/pricing",
-    viewport: { width: 1280, height: 800 },
-    look: "light",
-    message: "Boom",
-    source: "src/App.tsx:4",
-    more: 1,
-  });
+  assert.deepEqual(
+    { ...chip, id: undefined },
+    {
+      kind: "error",
+      id: undefined,
+      origin: "page",
+      appRoot: ".",
+      frameId: frame.id,
+      frameTitle: "Pricing",
+      route: "/pricing",
+      viewport: { width: 1280, height: 800 },
+      look: "light",
+      message: "Boom",
+      source: "src/App.tsx:4",
+      more: 1,
+    },
+  );
   assert.equal(announced(), "Added the error to your message");
   assert.deepEqual(pointsUsed(calls), [{ action: "ask" }]);
   fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Fix with Aiden" }));
@@ -1552,10 +1968,20 @@ test("4b: Fix with Aiden adds one error chip, announces it and sends ask once; a
 test("4b: Copy writes the one-line reference", async () => {
   const copied: string[] = [];
   const clipboard = Object.getOwnPropertyDescriptor(window.navigator, "clipboard");
-  Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
+  Object.defineProperty(window.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text: string) => void copied.push(text) },
+  });
   try {
-    const { guest } = await erroringFrame({ extra: { "designCanvas:elementSource": () => ({ path: "src/App.tsx", line: 4 }) } });
-    post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 } });
+    const { guest } = await erroringFrame({
+      extra: { "designCanvas:elementSource": () => ({ path: "src/App.tsx", line: 4 }) },
+    });
+    post(guest, {
+      type: "aiden-app:error",
+      kind: "error",
+      message: "Boom",
+      at: { path: "src/App.tsx", line: 4 },
+    });
     await within(pageCardOf()!).findByText("src/App.tsx:4");
     fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Copy" }));
     await waitFor(() => assert.deepEqual(copied, ["Boom · src/App.tsx:4 · /pricing"]));
@@ -1570,13 +1996,27 @@ test("4b: a crash shows the server card instead of a page error, with the last o
   const lines = logLines(3);
   const { guest, calls } = await erroringFrame({
     extra: {
-      "designApp:logs": () => ({ run: "r1", text: `${lines.join("\n")}\n`, from: 0, next: 200, end: 200, truncated: false }),
+      "designApp:logs": () => ({
+        run: "r1",
+        text: `${lines.join("\n")}\n`,
+        from: 0,
+        next: 200,
+        end: 200,
+        truncated: false,
+      }),
       "designApp:retry": () => app({ phase: "starting", origin: undefined, revision: 12 }),
     },
   });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Page boom" });
   assert.ok(pageCardOf());
-  act(() => emitBotTestNotification("designApp:status", snapshotOf(app({ phase: "crashed", origin: undefined, exitCode: 1, since: 501, revision: 11 }))));
+  act(() =>
+    emitBotTestNotification(
+      "designApp:status",
+      snapshotOf(
+        app({ phase: "crashed", origin: undefined, exitCode: 1, since: 501, revision: 11 }),
+      ),
+    ),
+  );
   const card = await screen.findByRole("group", { name: "The app's dev server stopped" });
   assert.equal(pageCardOf(), null);
   assert.ok(within(card).getByText("The app's dev server stopped (exit code 1)."));
@@ -1585,9 +2025,18 @@ test("4b: a crash shows the server card instead of a page error, with the last o
     Array.from(region.children).map((line) => line.textContent),
     lines,
   );
-  assert.equal(announced(), "Error in Pricing", "the crash itself announces nothing per frame (the page error did)");
+  assert.equal(
+    announced(),
+    "Error in Pricing",
+    "the crash itself announces nothing per frame (the page error did)",
+  );
   fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
-  await waitFor(() => assert.deepEqual(calls.find((call) => call.channel === "designApp:retry")?.args, ["chat-1", "."]));
+  await waitFor(() =>
+    assert.deepEqual(calls.find((call) => call.channel === "designApp:retry")?.args, [
+      "chat-1",
+      ".",
+    ]),
+  );
 });
 
 test("4b: logs of 40 KiB are read once; logs of 200 KiB are read twice, the second from the last 16 KiB (S188)", async () => {
@@ -1598,7 +2047,14 @@ test("4b: logs of 40 KiB are read once; logs of 200 KiB are read twice, the seco
     extra: {
       "designApp:logs": (_chat, _root, options) => {
         reads.push(options);
-        return { run: "r1", text: small, from: 0, next: small.length, end: small.length, truncated: false };
+        return {
+          run: "r1",
+          text: small,
+          from: 0,
+          next: small.length,
+          end: small.length,
+          truncated: false,
+        };
       },
     },
   });
@@ -1617,8 +2073,22 @@ test("4b: logs of 40 KiB are read once; logs of 200 KiB are read twice, the seco
       "designApp:logs": (_chat, _root, options) => {
         big.push(options);
         return (options as { after: number }).after === 0
-          ? { run: "r2", text: "head\n".repeat(1000), from: 0, next: 65_536, end: 204_800, truncated: false }
-          : { run: "r2", text: tail.join("\n").slice(-16_384), from: 188_416, next: 204_800, end: 204_800, truncated: false };
+          ? {
+              run: "r2",
+              text: "head\n".repeat(1000),
+              from: 0,
+              next: 65_536,
+              end: 204_800,
+              truncated: false,
+            }
+          : {
+              run: "r2",
+              text: tail.join("\n").slice(-16_384),
+              from: 188_416,
+              next: 204_800,
+              end: 204_800,
+              truncated: false,
+            };
       },
     },
   });
@@ -1626,19 +2096,34 @@ test("4b: logs of 40 KiB are read once; logs of 200 KiB are read twice, the seco
   const last = await screen.findByRole("region", { name: "Last output" });
   assert.deepEqual(big, [{ after: 0 }, { after: 204_800 - 16_384, run: "r2" }]);
   assert.equal(last.lastElementChild?.textContent, tail[tail.length - 1]);
-  assert.equal(Array.from(last.children).some((line) => line.textContent === "head"), false);
+  assert.equal(
+    Array.from(last.children).some((line) => line.textContent === "head"),
+    false,
+  );
 });
 
 test("4b: the server card's Fix with Aiden carries the cleaned last lines, and Copy puts them below the line", async () => {
   const copied: string[] = [];
   const clipboard = Object.getOwnPropertyDescriptor(window.navigator, "clipboard");
-  Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
+  Object.defineProperty(window.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text: string) => void copied.push(text) },
+  });
   try {
     const { clearDesignElementChips } = await import("../element-chip-store");
     clearDesignElementChips("chat-1");
     setup({
       apps: [app({ phase: "crashed", origin: undefined, exitCode: 1, since: 701 })],
-      extra: { "designApp:logs": () => ({ run: "r1", text: "VITE ready\n\n\u001b[31mError: EADDRINUSE\u001b[39m\n", from: 0, next: 60, end: 60, truncated: false }) },
+      extra: {
+        "designApp:logs": () => ({
+          run: "r1",
+          text: "VITE ready\n\n\u001b[31mError: EADDRINUSE\u001b[39m\n",
+          from: 0,
+          next: 60,
+          end: 60,
+          truncated: false,
+        }),
+      },
     });
     render(<Harness frame={appFrame()} />);
     const card = await screen.findByRole("group", { name: "The app's dev server stopped" });
@@ -1649,7 +2134,11 @@ test("4b: the server card's Fix with Aiden carries the cleaned last lines, and C
     assert.equal(chip!.kind, "error");
     assert.deepEqual((chip as { logs?: string[] }).logs, ["VITE ready", "Error: EADDRINUSE"]);
     fireEvent.click(within(card).getByRole("button", { name: "Copy" }));
-    await waitFor(() => assert.deepEqual(copied, ["The app's dev server stopped (exit code 1). · /pricing\nVITE ready\nError: EADDRINUSE"]));
+    await waitFor(() =>
+      assert.deepEqual(copied, [
+        "The app's dev server stopped (exit code 1). · /pricing\nVITE ready\nError: EADDRINUSE",
+      ]),
+    );
   } finally {
     if (clipboard) Object.defineProperty(window.navigator, "clipboard", clipboard);
     else delete (window.navigator as { clipboard?: unknown }).clipboard;
@@ -1663,7 +2152,9 @@ test("4b: Fix with Aiden pressed, then a chip clear during the log read, adds no
   const answer = { run: "r1", text: "Error: boom\n", from: 0, next: 12, end: 12, truncated: false };
   const { calls } = setup({
     apps: [app({ phase: "crashed", origin: undefined, exitCode: 1, since: 801 })],
-    extra: { "designApp:logs": () => new Promise((resolve) => pending.push(() => resolve(answer))) },
+    extra: {
+      "designApp:logs": () => new Promise((resolve) => pending.push(() => resolve(answer))),
+    },
   });
   render(<Harness frame={appFrame()} />);
   const card = await screen.findByRole("group", { name: "The app's dev server stopped" });
@@ -1682,7 +2173,11 @@ test("4b: Fix with Aiden pressed, then a chip clear during the log read, adds no
 test("4b: an attached server's card says Aiden can't see its output, reads none, and its chip has no logs", async () => {
   const { clearDesignElementChips } = await import("../element-chip-store");
   clearDesignElementChips("chat-1");
-  const { calls } = setup({ apps: [app({ phase: "crashed", origin: undefined, source: "attached", url: ORIGIN, since: 901 })] });
+  const { calls } = setup({
+    apps: [
+      app({ phase: "crashed", origin: undefined, source: "attached", url: ORIGIN, since: 901 }),
+    ],
+  });
   render(<Harness frame={appFrame()} />);
   const card = await screen.findByRole("group", { name: "The app's dev server stopped" });
   assert.ok(within(card).getByText("Aiden can't see this server's output."));
@@ -1742,13 +2237,17 @@ test("4b: an error while the frame is entered leaves it and makes the iframe ine
   let entered = 0;
   const frame = appFrame();
   setup();
-  const view = render(<Harness frame={frame} entered onLeave={() => (left += 1)} onEnter={() => (entered += 1)} />);
+  const view = render(
+    <Harness frame={frame} entered onLeave={() => (left += 1)} onEnter={() => (entered += 1)} />,
+  );
   const { guest } = giveWindow(await liveIframe());
   assert.equal(iframes()[0]!.hasAttribute("inert"), false);
   post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
   await waitFor(() => assert.ok(left >= 1));
   assert.equal(iframes()[0]!.hasAttribute("inert"), true);
-  view.rerender(<Harness frame={frame} onLeave={() => (left += 1)} onEnter={() => (entered += 1)} />);
+  view.rerender(
+    <Harness frame={frame} onLeave={() => (left += 1)} onEnter={() => (entered += 1)} />,
+  );
   fireEvent.doubleClick(pageCardOf()!);
   assert.equal(entered, 0);
   fireEvent.click(within(pageCardOf()!).getByRole("button", { name: "Show page" }));
@@ -1758,29 +2257,46 @@ test("4b: an error while the frame is entered leaves it and makes the iframe ine
 
 // ── Phase 4b (S162, S181): errors told to main for canvas_read ──
 
-const errorReports = (calls: BotTestIpcCall[]) => calls.filter((call) => call.channel === "designCanvas:appFrameError").map((call) => call.args[1]);
+const errorReports = (calls: BotTestIpcCall[]) =>
+  calls.filter((call) => call.channel === "designCanvas:appFrameError").map((call) => call.args[1]);
 
 test("4b: an error reports 250 ms after it changes, and null once after it clears; a burst of more is one more report, not one each", async () => {
-  const { guest, calls, frame } = await erroringFrame({ extra: { "designCanvas:appFrameError": () => "ok" } });
-  post(guest, { type: "aiden-app:error", kind: "error", message: "Boom", at: { path: "src/App.tsx", line: 4 } });
+  const { guest, calls, frame } = await erroringFrame({
+    extra: { "designCanvas:appFrameError": () => "ok" },
+  });
+  post(guest, {
+    type: "aiden-app:error",
+    kind: "error",
+    message: "Boom",
+    at: { path: "src/App.tsx", line: 4 },
+  });
   await settle(100);
-  for (let index = 0; index < 5; index += 1) post(guest, { type: "aiden-app:error", kind: "error", message: `More ${index}` });
+  for (let index = 0; index < 5; index += 1)
+    post(guest, { type: "aiden-app:error", kind: "error", message: `More ${index}` });
   assert.deepEqual(errorReports(calls), [], "not before 250 ms");
   await settle(700);
   const at = { path: "src/App.tsx", line: 4 };
   assert.deepEqual(errorReports(calls), [
     { frameId: frame.id, route: "/pricing", error: { origin: "page", message: "Boom", at } },
-    { frameId: frame.id, route: "/pricing", error: { origin: "page", message: "Boom", at, more: 5 } },
+    {
+      frameId: frame.id,
+      route: "/pricing",
+      error: { origin: "page", message: "Boom", at, more: 5 },
+    },
   ]);
   post(guest, { type: "aiden-app:hmr" });
   await settle(900);
-  assert.deepEqual(errorReports(calls).slice(2), [{ frameId: frame.id, route: "/pricing", error: null }]);
+  assert.deepEqual(errorReports(calls).slice(2), [
+    { frameId: frame.id, route: "/pricing", error: null },
+  ]);
   await settle(300);
   assert.equal(errorReports(calls).length, 3, "nothing more once clear");
 });
 
 test("4b: a page that keeps erroring every 50 ms still reports within 500 ms, with the count so far, rather than once it stops (S327, S328)", async () => {
-  const { guest, calls, frame } = await erroringFrame({ extra: { "designCanvas:appFrameError": () => "ok" } });
+  const { guest, calls, frame } = await erroringFrame({
+    extra: { "designCanvas:appFrameError": () => "ok" },
+  });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
   for (let index = 0; index < 10; index += 1) {
     await settle(50);
@@ -1788,7 +2304,10 @@ test("4b: a page that keeps erroring every 50 ms still reports within 500 ms, wi
   }
   const during = errorReports(calls);
   assert.ok(during.length >= 1, "told while the errors keep coming");
-  assert.deepEqual((during[0] as { frameId: string; error: { message: string } }).frameId, frame.id);
+  assert.deepEqual(
+    (during[0] as { frameId: string; error: { message: string } }).frameId,
+    frame.id,
+  );
   assert.equal((during[0] as { error: { message: string } }).error.message, "Boom");
   await settle(600);
   const reports = errorReports(calls);
@@ -1798,18 +2317,29 @@ test("4b: a page that keeps erroring every 50 ms still reports within 500 ms, wi
 });
 
 test("4b: an error the card still shows reports again on a new run of the app, since main forgot the old run's errors", async () => {
-  const { guest, calls, frame } = await erroringFrame({ extra: { "designCanvas:appFrameError": () => "ok" } });
+  const { guest, calls, frame } = await erroringFrame({
+    extra: { "designCanvas:appFrameError": () => "ok" },
+  });
   post(guest, { type: "aiden-app:error", kind: "error", message: "Boom" });
   await settle(350);
   assert.equal(errorReports(calls).length, 1);
   // The dev server restarted: main dropped this frame's error at the run's edge (S181), while the card keeps it.
-  act(() => emitBotTestNotification("designApp:status", snapshotOf(app({ phase: "starting", origin: undefined, since: 2, revision: 4 }))));
+  act(() =>
+    emitBotTestNotification(
+      "designApp:status",
+      snapshotOf(app({ phase: "starting", origin: undefined, since: 2, revision: 4 })),
+    ),
+  );
   await settle(350);
   assert.equal(errorReports(calls).length, 1, "nothing is told while the app isn't running");
-  act(() => emitBotTestNotification("designApp:status", snapshotOf(app({ since: 2, revision: 5 }))));
+  act(() =>
+    emitBotTestNotification("designApp:status", snapshotOf(app({ since: 2, revision: 5 }))),
+  );
   await settle(350);
   assert.ok(pageCardOf(), "the card still shows the error");
-  assert.deepEqual(errorReports(calls).slice(1), [{ frameId: frame.id, route: "/pricing", error: { origin: "page", message: "Boom" } }]);
+  assert.deepEqual(errorReports(calls).slice(1), [
+    { frameId: frame.id, route: "/pricing", error: { origin: "page", message: "Boom" } },
+  ]);
 });
 
 test("4b: a remount with no change sends nothing, so main's error stays; a frame that never erred sends no null", async () => {
@@ -1840,19 +2370,50 @@ test("5a: a tokens and a scanned reply reach the probe's pending request; a repl
   post(guest, { type: "aiden-app:ready" });
 
   const tokens = requestFromFrame(frame.id, { type: "tokens-read", requestId: "t1" }, 1000);
-  post(guest, { type: "aiden-app:tokens", requestId: "t1", rootFontSize: 16, vars: [{ name: "--spacing-md", value: "16px" }], truncated: false });
-  assert.deepEqual(await tokens, { type: "tokens", requestId: "t1", rootFontSize: 16, vars: [{ name: "--spacing-md", value: "16px" }], truncated: false });
+  post(guest, {
+    type: "aiden-app:tokens",
+    requestId: "t1",
+    rootFontSize: 16,
+    vars: [{ name: "--spacing-md", value: "16px" }],
+    truncated: false,
+  });
+  assert.deepEqual(await tokens, {
+    type: "tokens",
+    requestId: "t1",
+    rootFontSize: 16,
+    vars: [{ name: "--spacing-md", value: "16px" }],
+    truncated: false,
+  });
 
   const scan = requestFromFrame(frame.id, { type: "scan", requestId: "s1" }, 1000);
   const rect = { x: 0, y: 0, w: 10, h: 10 };
-  post(guest, { type: "aiden-app:scanned", requestId: "s1", groups: [{ property: "padding", value: "13px", count: 1, examples: [{ selector: "div", tag: "div", text: "", rect }] }], elements: 1, truncated: false });
+  post(guest, {
+    type: "aiden-app:scanned",
+    requestId: "s1",
+    groups: [
+      {
+        property: "padding",
+        value: "13px",
+        count: 1,
+        examples: [{ selector: "div", tag: "div", text: "", rect }],
+      },
+    ],
+    elements: 1,
+    truncated: false,
+  });
   const scanned = (await scan) as { type: string; groups: Array<{ value: string }> } | null;
   assert.equal(scanned?.type, "scanned");
   assert.equal(scanned?.groups[0]?.value, "13px");
 
   const stale = requestFromFrame(frame.id, { type: "scan", requestId: "s2" }, 1000);
   post(guest, { type: "aiden-app:ready" });
-  post(guest, { type: "aiden-app:scanned", requestId: "s2", groups: [], elements: 0, truncated: false });
+  post(guest, {
+    type: "aiden-app:scanned",
+    requestId: "s2",
+    groups: [],
+    elements: 0,
+    truncated: false,
+  });
   assert.equal(await stale, null, "a reload's answers aren't the request's");
 });
 
@@ -1871,5 +2432,9 @@ test("5a: the Dark switch delivers a scheme event after posting set-scheme", asy
   rerender(<Harness frame={{ ...frame, colorScheme: "dark" }} />);
   rerender(<Harness frame={{ ...frame, colorScheme: "light" }} />);
   stop();
-  assert.deepEqual(order, ["scheme:true:1", "scheme:false:2"], "each event follows its own set-scheme");
+  assert.deepEqual(
+    order,
+    ["scheme:true:1", "scheme:false:2"],
+    "each event follows its own set-scheme",
+  );
 });

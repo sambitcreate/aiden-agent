@@ -386,14 +386,8 @@ test("subagentRunStateProgresses enforces the exhaustive transition matrix for a
   }
 
   // Unrecognized states at runtime are rejected rather than falling through.
-  assert.equal(
-    subagentRunStateProgresses("bogus" as SubagentRunStateV2, "running"),
-    false,
-  );
-  assert.equal(
-    subagentRunStateProgresses("queued", "bogus" as SubagentRunStateV2),
-    false,
-  );
+  assert.equal(subagentRunStateProgresses("bogus" as SubagentRunStateV2, "running"), false);
+  assert.equal(subagentRunStateProgresses("queued", "bogus" as SubagentRunStateV2), false);
 });
 
 test("subagentRunSnapshotUpdateIsMonotonic enforces state, identity, and exact-replay rules", () => {
@@ -429,12 +423,24 @@ test("subagentRunSnapshotUpdateIsMonotonic enforces state, identity, and exact-r
 
   assert.equal(subagentRunSnapshotUpdateIsMonotonic(queued, running), true);
   assert.equal(subagentRunSnapshotUpdateIsMonotonic(running, attention), true);
-  assert.equal(subagentRunSnapshotUpdateIsMonotonic(attention, { ...running, revision: 4, updatedAt: 2_650 }), true);
+  assert.equal(
+    subagentRunSnapshotUpdateIsMonotonic(attention, { ...running, revision: 4, updatedAt: 2_650 }),
+    true,
+  );
   assert.equal(subagentRunSnapshotUpdateIsMonotonic(attention, stopped), true);
-  assert.equal(subagentRunSnapshotUpdateIsMonotonic(stopped, { ...running, revision: 5, updatedAt: 2_800 }), false);
-  assert.equal(subagentRunSnapshotUpdateIsMonotonic(running, { ...queued, revision: 3, updatedAt: 2_600 }), false);
+  assert.equal(
+    subagentRunSnapshotUpdateIsMonotonic(stopped, { ...running, revision: 5, updatedAt: 2_800 }),
+    false,
+  );
+  assert.equal(
+    subagentRunSnapshotUpdateIsMonotonic(running, { ...queued, revision: 3, updatedAt: 2_600 }),
+    false,
+  );
   assert.equal(subagentRunSnapshotUpdateIsMonotonic(running, running), false);
-  assert.equal(subagentRunSnapshotUpdateIsMonotonic(running, running, { allowExactReplay: true }), true);
+  assert.equal(
+    subagentRunSnapshotUpdateIsMonotonic(running, running, { allowExactReplay: true }),
+    true,
+  );
   assert.equal(
     subagentRunSnapshotUpdateIsMonotonic(queued, { ...running, label: "Renamed" }),
     false,
@@ -470,7 +476,12 @@ test("parsedSubagentRunSnapshotUpdateIsMonotonic matches raw monotonicity rules 
   })!;
 
   const pairs: Array<
-    [SubagentRunSnapshotV2, SubagentRunSnapshotV2, { allowExactReplay?: boolean } | undefined, boolean]
+    [
+      SubagentRunSnapshotV2,
+      SubagentRunSnapshotV2,
+      { allowExactReplay?: boolean } | undefined,
+      boolean,
+    ]
   > = [
     [queued, running, undefined, true],
     [running, completed, undefined, true],
@@ -485,18 +496,8 @@ test("parsedSubagentRunSnapshotUpdateIsMonotonic matches raw monotonicity rules 
       { allowExactReplay: true },
       false,
     ],
-    [
-      running,
-      { ...running, revision: 3, milestones: ["composing"] },
-      undefined,
-      false,
-    ],
-    [
-      running,
-      { ...running, revision: 3, authorityRevision: 2 },
-      undefined,
-      false,
-    ],
+    [running, { ...running, revision: 3, milestones: ["composing"] }, undefined, false],
+    [running, { ...running, revision: 3, authorityRevision: 2 }, undefined, false],
   ];
 
   for (const [current, next, options, expected] of pairs) {

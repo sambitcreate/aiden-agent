@@ -1,9 +1,6 @@
 export type AnyInvokeChannel = string;
 
-export type IpcInvokeHandler<TEvent = unknown> = (
-  event: TEvent,
-  ...args: unknown[]
-) => unknown;
+export type IpcInvokeHandler<TEvent = unknown> = (event: TEvent, ...args: unknown[]) => unknown;
 
 export interface IpcCaptureScope<TListener> {
   capture(register: () => void): ReadonlyMap<string, TListener>;
@@ -61,9 +58,7 @@ export interface LazyIpcGroup<TEvent = unknown> {
   readonly load: () => Promise<ReadonlyMap<string, IpcInvokeHandler<TEvent>>>;
 }
 
-export function closeLazyIpcGroups(
-  groups: Iterable<Pick<LazyIpcGroup, "close">>,
-): void {
+export function closeLazyIpcGroups(groups: Iterable<Pick<LazyIpcGroup, "close">>): void {
   for (const group of groups) {
     group.close();
   }

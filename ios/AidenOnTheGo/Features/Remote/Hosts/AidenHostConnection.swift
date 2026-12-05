@@ -156,6 +156,7 @@ final class AidenHostConnection {
     private let probeClientFactory: AidenRemoteCoordinator.ClientFactory
     private var cachedClient: CachedClient?
     private var cachedProbeClient: CachedClient?
+    @ObservationIgnored private var sharedConditionalCache: (key: ActiveClientKey, cache: AidenConditionalResponseCache)?
     @ObservationIgnored private var connectInFlightTask: ConnectInFlightTask?
     /// Waits out a connect's `timeout`. A test replaces it to say when the
     /// deadline passes, rather than racing a real one.
@@ -233,6 +234,10 @@ final class AidenHostConnection {
     /// nothing in flight either time.
     var isConnectInFlight: Bool { lifecycle.isConnectInFlight }
 
+    /// True while a known-online connection is silently revalidating without
+    /// leaving `.connected`.
+    var isRevalidating: Bool { lifecycle.isRevalidating }
+
     /// Stops the attempt in flight and puts the machine back where it stood
     /// before it. Only `connectionGeneration` moves, so every live context stays
     /// live. A machine that had never settled stays at `.connecting`, with
@@ -256,6 +261,7 @@ final class AidenHostConnection {
         lifecycle.disconnect()
         cachedClient = nil
         cachedProbeClient = nil
+        sharedConditionalCache = nil
         server = nil
         workspaceEdits = [:]
         supersededWorkspaceRevisions = [:]
@@ -308,7 +314,7 @@ final class AidenHostConnection {
     }
 
     func handleConnectionError(_ error: Error) async {
-        await record(error, over: .interactive)
+        await record(error, over: .interactive, fromConnectAttempt: false)
     }
 
     /// What a failed Inbox poll says about the machine. It counts as a probe: a
@@ -523,7 +529,7 @@ final class AidenHostConnection {
             let refreshedServer = try await client.server()
             guard isCurrent(attempt: attempt) else { return true }
             guard refreshedServer.instanceId == instanceId else {
-                await record(AidenRemoteContractError.invalidPairingExchange, over: route)
+                await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
                 return false
             }
             try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
@@ -654,16 +660,20 @@ final class AidenHostConnection {
             try await load(using: client, attempt: attempt, over: route)
         } catch {
             guard isCurrent(attempt: attempt) else { return }
-            await record(error, over: route)
+            await record(error, over: route, fromConnectAttempt: true)
         }
     }
 
     private func expire(attempt: Int, over route: ConnectRoute) async {
         guard lifecycle.expireConnect(attempt: attempt) else { return }
-        await record(URLError(.timedOut), over: route)
+        await record(URLError(.timedOut), over: route, fromConnectAttempt: true)
     }
 
-    private func record(_ error: Error, over route: ConnectRoute) async {
+    private func record(
+        _ error: Error,
+        over route: ConnectRoute,
+        fromConnectAttempt: Bool = false
+    ) async {
         if let clientError = error as? AidenRemoteClientError, clientError.isCredentialRevoked {
             if let delegate {
                 if isSelected {
@@ -675,6 +685,7 @@ final class AidenHostConnection {
                 lifecycle.revokeStandalone()
                 cachedClient = nil
                 cachedProbeClient = nil
+                sharedConditionalCache = nil
                 server = nil
                 workspaces = []
             }
@@ -688,6 +699,7 @@ final class AidenHostConnection {
         }
         guard lifecycle.recordNonRevocationFailure(
             isServerError: isServerError,
+            fromConnectAttempt: fromConnectAttempt,
             issue: AidenConnectionIssue.classify(error)
         ) else { return }
         if route == .interactive {
@@ -701,12 +713,22 @@ final class AidenHostConnection {
         return credential
     }
 
+    private func conditionalCache(for key: ActiveClientKey) -> AidenConditionalResponseCache {
+        if let existing = sharedConditionalCache, existing.key == key {
+            return existing.cache
+        }
+        let cache = AidenConditionalResponseCache()
+        sharedConditionalCache = (key: key, cache: cache)
+        return cache
+    }
+
     private func client(credential: String) throws -> AidenRemoteClient {
         let key = clientKey
         if let cachedClient, cachedClient.key == key {
             return cachedClient.client
         }
         let client = try clientFactory(installation, credential)
+        client.attachConditionalResponseCache(conditionalCache(for: key))
         cachedClient = CachedClient(key: key, client: client)
         return client
     }
@@ -717,6 +739,7 @@ final class AidenHostConnection {
             return cachedProbeClient.client
         }
         let client = try probeClientFactory(installation, credential)
+        client.attachConditionalResponseCache(conditionalCache(for: key))
         cachedProbeClient = CachedClient(key: key, client: client)
         return client
     }
@@ -735,14 +758,11 @@ final class AidenHostConnection {
         applyWorkspaceSnapshot(workspaces)
         await refreshDeviceIdentity(using: client, currentName: server.deviceName)
         guard await negotiateProgressCapabilitiesIfNeeded(server: server, client: client, attempt: attempt, over: route) else { return }
-        for capabilities in Self.capabilitiesAskedForAlone {
-            guard await negotiateCapabilityAloneIfNeeded(capabilities, client: client, attempt: attempt, over: route) else { return }
-        }
+        guard await negotiateAdvertisedCapabilitiesIfNeeded(client: client, attempt: attempt, over: route) else { return }
     }
 
     /// Shows the last saved workspace list while the connection comes up, so
-    /// Home can project saved Recents instead of an empty state. A live answer
-    /// that arrived first always wins.
+    /// Home doesn't sit empty until the machine answers.
     private func seedSavedWorkspaces(attempt: Int) async {
         guard workspaces.isEmpty,
               let saved = await delegate?.hostConnectionSavedWorkspaces(self),
@@ -754,21 +774,22 @@ final class AidenHostConnection {
         workspaces = Self.overlaying(workspaceEdits, on: saved)
     }
 
-    /// Opt-ins a Mac older than their revision refuses by name, in the order
-    /// they are asked for after the progress batch: `bot:handoffs` (revision
-    /// 37), with `bot:handoff-notes` (revision 40) and `bot:handoff-on-mac`
-    /// (revision 43) in the same call when the Mac offers them, then
-    /// `schedule:cards` (revision 39), then `bot:images` (revision 45), then
-    /// `bot:issues` (revision 42), then `chat:jobs` (revision 49), then
-    /// `attachments:raw` (revision 50), then `chat:new-worktree` (revision 53),
-    /// then `chat:continue-in-new-chat` (revision 64), then
-    /// `stream:snapshot-reasons` (revision 65), then `bot:needs-you` (revision
-    /// 68), then `chat:agent-slider` (revision 70), then `bot:last-active` and
-    /// `bot:memory-text` (revision 71), then continuity watches, Open work, routine models and peers (revision 59),
-    /// followed by messaging, access requests, plans and allowed lists (revisions 54–57),
-    /// then the five revision-61 Bot UX opt-ins, one call each, then
-    /// `approval:plain-words` (revision 69), which needs `approval:cards`,
-    /// then `live:voice` (revision 72), which a Mac offers only to phones.
+    /// Opt-ins a Mac older than their revision may refuse by name, grouped in
+    /// fallback order after the progress batch: `bot:handoffs` (revision 37),
+    /// with `bot:handoff-notes` (revision 40) and `bot:handoff-on-mac`
+    /// (revision 43), `schedule:cards` (revision 39), `bot:images` (revision
+    /// 45), `bot:issues` (revision 42), `chat:jobs` (revision 49),
+    /// `attachments:raw` (revision 50), `chat:new-worktree` (revision 53),
+    /// `chat:continue-in-new-chat` (revision 64), `stream:snapshot-reasons`
+    /// (revision 65), `bot:needs-you` (revision 68), `chat:agent-slider`
+    /// (revision 70), `bot:last-active` and `bot:memory-text` (revision 71),
+    /// continuity watches, Open work, routine models and peers (revision 59),
+    /// messaging, access requests, plans and allowed lists (revisions 54–57),
+    /// the five revision-61 Bot UX opt-ins, `approval:plain-words` (revision
+    /// 69), `live:voice` (revision 72), and `inbox:events` /
+    /// `runs:prompt-snapshot` (revision 73). Advertised groups are negotiated
+    /// together in one batched request by `negotiateAdvertisedCapabilitiesIfNeeded`,
+    /// falling back to one call per group if the host rejects the batch.
     static let capabilitiesAskedForAlone: [[AidenRemoteCapability]] = [
         [.botHandoffs, .botHandoffNotes, .botHandoffOnMac],
         [.scheduleCards],
@@ -807,18 +828,81 @@ final class AidenHostConnection {
         [.agentsUsageV1],
         [.agentsWatchdogV1],
         [.agentsWorkflowsV1],
+        [.inboxEvents],
+        [.runsPromptSnapshot],
     ]
 
-    /// Contract revisions 37 and 39: `bot:handoffs` and `schedule:cards` are
-    /// each asked for in a call of their own, after the progress batch, and
-    /// only while the Mac lists them in `serverCapabilities`. A Mac that does
-    /// not know a name refuses the whole request with a 400, so naming it in
-    /// the batch could cost the device every other opt-in. A refusal leaves the
-    /// earlier grants as they are. Revision 40: the rest of a group, such as
-    /// `bot:handoff-notes`, joins its first opt-in's call only while the Mac
-    /// offers that first one and lists the member too, so a Mac on an earlier
-    /// revision still grants `bot:handoffs`, and a device that holds it asks
-    /// for the notes alone once its Mac updates.
+    /// Intersects `capabilitiesAskedForAlone` against `server.serverCapabilities`
+    /// and negotiates all missing advertised opt-ins in a single batched
+    /// `POST /device/capabilities` + `GET /server` confirmation. If a host
+    /// refuses the batch with a non-revocation server error, falls back to
+    /// per-group calls so one rejected name never costs any other grant.
+    private func negotiateAdvertisedCapabilitiesIfNeeded(
+        client: AidenRemoteClient,
+        attempt: Int,
+        over route: ConnectRoute
+    ) async -> Bool {
+        guard isCurrent(attempt: attempt),
+              let server = self.server, server.instanceId == instanceId,
+              let serverCaps = server.serverCapabilities, !serverCaps.isEmpty,
+              let installation = savedInstallation else {
+            return true
+        }
+        var eligibleGroups: [[AidenRemoteCapability]] = []
+        var seen = Set<AidenRemoteCapability>()
+        var batchedMissing: [AidenRemoteCapability] = []
+        for group in Self.capabilitiesAskedForAlone {
+            guard let first = group.first, serverCaps.contains(first) else { continue }
+            let missing = group.filter { serverCaps.contains($0) && !installation.hasNegotiatedAccess(to: $0) }
+            guard !missing.isEmpty else { continue }
+            eligibleGroups.append(group)
+            for cap in missing where seen.insert(cap).inserted {
+                batchedMissing.append(cap)
+            }
+        }
+        guard !batchedMissing.isEmpty else { return true }
+        if eligibleGroups.count == 1 {
+            return await negotiateCapabilityAloneIfNeeded(eligibleGroups[0], client: client, attempt: attempt, over: route)
+        }
+        do {
+            let negotiatedCapabilities = try await client.updateDeviceCapabilities(accepts: batchedMissing)
+            guard isCurrent(attempt: attempt) else { return true }
+            let refreshedServer = try await client.server()
+            guard isCurrent(attempt: attempt) else { return true }
+            guard refreshedServer.instanceId == instanceId else {
+                await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
+                return false
+            }
+            try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
+            self.server = refreshedServer
+            return true
+        } catch let error where aidenIsCancellation(error) {
+            return true
+        } catch let error as AidenRemoteClientError where !error.isCredentialRevoked {
+            if case .server = error {
+                // A host refused the batch (e.g. unknown or individually rejected
+                // opt-in); fall back per-group so every other advertised
+                // capability still lands.
+                for group in eligibleGroups {
+                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
+                        return false
+                    }
+                }
+                return true
+            }
+            await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
+            return true
+        } catch {
+            await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
+            return true
+        }
+    }
+
+    /// Negotiates a single opt-in group when it is the only missing advertised
+    /// group or as the per-group fallback if a batched negotiation is refused.
+    /// Only capabilities listed in `serverCapabilities` are requested, and the
+    /// rest of a group (such as `bot:handoff-notes`) joins its primary opt-in
+    /// only while the Mac offers both. A refusal leaves earlier grants intact.
     private func negotiateCapabilityAloneIfNeeded(
         _ capabilities: [AidenRemoteCapability],
         client: AidenRemoteClient,
@@ -842,7 +926,7 @@ final class AidenHostConnection {
             guard isCurrent(attempt: attempt) else { return true }
             guard refreshedServer.instanceId == instanceId else {
                 // Another instance answered: stop, as the first check does.
-                await record(AidenRemoteContractError.invalidPairingExchange, over: route)
+                await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
                 return false
             }
             try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
@@ -862,7 +946,7 @@ final class AidenHostConnection {
         guard isCurrent(attempt: attempt),
               let clientError = error as? AidenRemoteClientError,
               clientError.isCredentialRevoked else { return }
-        await record(error, over: route)
+        await record(error, over: route, fromConnectAttempt: true)
     }
 
     private func refreshDeviceIdentity(

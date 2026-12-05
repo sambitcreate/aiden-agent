@@ -6,7 +6,13 @@ import { lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { discoverRoutes, listOpenedDir, readRouteFile, routeForWrittenFile, type RouteFs } from "./app-routes.js";
+import {
+  discoverRoutes,
+  listOpenedDir,
+  readRouteFile,
+  routeForWrittenFile,
+  type RouteFs,
+} from "./app-routes.js";
 import { readdir } from "node:fs/promises";
 
 async function workspace(t: TestContext, files: Record<string, string>): Promise<string> {
@@ -40,7 +46,10 @@ function spy(): { fs: Partial<RouteFs>; paths: string[] } {
 function assertAllUnder(paths: readonly string[], root: string): void {
   for (const recorded of paths) {
     const relative = path.relative(root, recorded);
-    assert.ok(relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative)), `read outside the app root: ${recorded}`);
+    assert.ok(
+      relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative)),
+      `read outside the app root: ${recorded}`,
+    );
   }
 }
 
@@ -59,9 +68,17 @@ test("a Next app lists both app/ and src/pages/ routes", async (t) => {
 });
 
 test("TanStack: routeTree.gen.ts wins over a stray route file; without it the folder is walked", async (t) => {
-  const tree = "export interface FileRoutesByFullPath {\n  '/': typeof IndexRoute\n  '/pricing': typeof PricingRoute\n}\n";
-  const root = await workspace(t, { "src/routeTree.gen.ts": tree, "src/routes/old.tsx": "", "src/routes/index.tsx": "" });
-  assert.deepEqual((await discoverRoutes(root, ".", "tanstack-router"))?.patterns, ["/", "/pricing"]);
+  const tree =
+    "export interface FileRoutesByFullPath {\n  '/': typeof IndexRoute\n  '/pricing': typeof PricingRoute\n}\n";
+  const root = await workspace(t, {
+    "src/routeTree.gen.ts": tree,
+    "src/routes/old.tsx": "",
+    "src/routes/index.tsx": "",
+  });
+  assert.deepEqual((await discoverRoutes(root, ".", "tanstack-router"))?.patterns, [
+    "/",
+    "/pricing",
+  ]);
   const walked = await workspace(t, {
     "src/routes/__root.tsx": "",
     "src/routes/index.tsx": "",
@@ -70,12 +87,17 @@ test("TanStack: routeTree.gen.ts wins over a stray route file; without it the fo
     "src/routes/posts.$postId.tsx": "",
     "src/routes/-components/x.tsx": "",
   });
-  assert.deepEqual((await discoverRoutes(walked, ".", "tanstack-start"))?.patterns.sort(), ["/", "/posts", "/posts/[postId]"]);
+  assert.deepEqual((await discoverRoutes(walked, ".", "tanstack-start"))?.patterns.sort(), [
+    "/",
+    "/posts",
+    "/posts/[postId]",
+  ]);
 });
 
 test("React Router: a literal routes.ts wins, flatRoutes() walks, other code is null", async (t) => {
   const literal = await workspace(t, {
-    "app/routes.ts": 'export default [index("routes/home.tsx"), route("about", "routes/about.tsx")] satisfies RouteConfig;',
+    "app/routes.ts":
+      'export default [index("routes/home.tsx"), route("about", "routes/about.tsx")] satisfies RouteConfig;',
     "app/routes/ignored.tsx": "",
   });
   assert.deepEqual((await discoverRoutes(literal, ".", "react-router"))?.patterns, ["/", "/about"]);
@@ -84,15 +106,25 @@ test("React Router: a literal routes.ts wins, flatRoutes() walks, other code is 
     "app/routes/_index.tsx": "",
     "app/routes/concerts.$city.tsx": "",
   });
-  assert.deepEqual((await discoverRoutes(flat, ".", "react-router"))?.patterns.sort(), ["/", "/concerts/[city]"]);
-  const code = await workspace(t, { "app/routes.ts": "export default pages.map((page) => route(page, page));", "app/routes/_index.tsx": "" });
+  assert.deepEqual((await discoverRoutes(flat, ".", "react-router"))?.patterns.sort(), [
+    "/",
+    "/concerts/[city]",
+  ]);
+  const code = await workspace(t, {
+    "app/routes.ts": "export default pages.map((page) => route(page, page));",
+    "app/routes/_index.tsx": "",
+  });
   assert.equal(await discoverRoutes(code, ".", "react-router"), null);
   const remix = await workspace(t, { "app/routes/_index.tsx": "", "app/routes/about.tsx": "" });
   assert.deepEqual((await discoverRoutes(remix, ".", "remix"))?.patterns.sort(), ["/", "/about"]);
 });
 
 test("an app root reads only its own folder", async (t) => {
-  const root = await workspace(t, { "apps/web/app/page.tsx": "", "apps/web/app/a/page.tsx": "", "app/outside/page.tsx": "" });
+  const root = await workspace(t, {
+    "apps/web/app/page.tsx": "",
+    "apps/web/app/a/page.tsx": "",
+    "app/outside/page.tsx": "",
+  });
   const recorded = spy();
   const found = await discoverRoutes(root, "apps/web", "next", { fs: recorded.fs });
   assert.deepEqual(found?.patterns.sort(), ["/", "/a"]);
@@ -130,15 +162,25 @@ test("confinement: a linked convention folder gives no routes, the others still 
   const root = await workspace(t, { "src/routes/index.tsx": "", "inside/about.tsx": "" });
   await symlink(outside, path.join(root, "src/routes/out"));
   const recorded = spy();
-  assert.deepEqual((await discoverRoutes(root, ".", "tanstack-router", { fs: recorded.fs }))?.patterns, ["/"]);
+  assert.deepEqual(
+    (await discoverRoutes(root, ".", "tanstack-router", { fs: recorded.fs }))?.patterns,
+    ["/"],
+  );
   assertAllUnder(recorded.paths, root);
 
   const linkedRoutes = await workspace(t, { "inside/about.tsx": "", "src/.keep": "" });
   await symlink(path.join(linkedRoutes, "inside"), path.join(linkedRoutes, "src/routes"));
-  assert.deepEqual(await discoverRoutes(linkedRoutes, ".", "tanstack-router"), { patterns: [], truncated: false });
+  assert.deepEqual(await discoverRoutes(linkedRoutes, ".", "tanstack-router"), {
+    patterns: [],
+    truncated: false,
+  });
 
   const next = await workspace(t, { "app/page.tsx": "", "app/x/page.tsx": "" });
-  assert.deepEqual((await discoverRoutes(next, ".", "next"))?.patterns.sort(), ["/", "/x"], "no pages/ or src/ (ENOENT)");
+  assert.deepEqual(
+    (await discoverRoutes(next, ".", "next"))?.patterns.sort(),
+    ["/", "/x"],
+    "no pages/ or src/ (ENOENT)",
+  );
   const pagesFile = await workspace(t, { "app/page.tsx": "", pages: "not a folder" });
   assert.deepEqual((await discoverRoutes(pagesFile, ".", "next"))?.patterns, ["/"]);
   const linkedApp = await workspace(t, { "real/page.tsx": "", "pages/about.tsx": "" });
@@ -148,12 +190,22 @@ test("confinement: a linked convention folder gives no routes, the others still 
 
 test("confinement: linked parsed files and linked route files are never read", async (t) => {
   const tree = "export interface FileRoutesByFullPath {\n  '/from-link': typeof X\n}\n";
-  const root = await workspace(t, { "real-tree.ts": tree, "src/routes/index.tsx": "", "src/routes/pricing.tsx": "" });
+  const root = await workspace(t, {
+    "real-tree.ts": tree,
+    "src/routes/index.tsx": "",
+    "src/routes/pricing.tsx": "",
+  });
   await symlink(path.join(root, "real-tree.ts"), path.join(root, "src/routeTree.gen.ts"));
   await symlink(path.join(root, "src/routes/pricing.tsx"), path.join(root, "src/routes/about.tsx"));
-  assert.deepEqual((await discoverRoutes(root, ".", "tanstack-router"))?.patterns.sort(), ["/", "/pricing"]);
+  assert.deepEqual((await discoverRoutes(root, ".", "tanstack-router"))?.patterns.sort(), [
+    "/",
+    "/pricing",
+  ]);
 
-  const rr = await workspace(t, { "real-routes.ts": 'export default [index("a.tsx")];', "app/routes/_index.tsx": "" });
+  const rr = await workspace(t, {
+    "real-routes.ts": 'export default [index("a.tsx")];',
+    "app/routes/_index.tsx": "",
+  });
   await symlink(path.join(rr, "real-routes.ts"), path.join(rr, "app/routes.ts"));
   assert.equal(await discoverRoutes(rr, ".", "react-router"), null);
 });
@@ -177,7 +229,9 @@ test("confinement: a folder swapped for a link after it was checked or queued is
       return entries;
     },
   };
-  assert.deepEqual((await discoverRoutes(queued, ".", "next", { fs: afterParent }))?.patterns, ["/"]);
+  assert.deepEqual((await discoverRoutes(queued, ".", "next", { fs: afterParent }))?.patterns, [
+    "/",
+  ]);
   assert.equal(listed.includes(blog), false, "the swapped folder isn't listed");
 
   // The convention folder itself becomes a link right after it was checked.
@@ -201,7 +255,10 @@ test("confinement: a folder swapped for a link after it was checked or queued is
   // A parsed file's folder becomes a link while the file is read: its text isn't used.
   const tree = "export interface FileRoutesByFullPath {\n  '/from-outside': typeof X\n}\n";
   const elsewhere = await workspace(t, { "routeTree.gen.ts": tree });
-  const tanstack = await workspace(t, { "src/routeTree.gen.ts": "export interface FileRoutesByFullPath {\n  '/': typeof X\n}\n", "src/routes/index.tsx": "" });
+  const tanstack = await workspace(t, {
+    "src/routeTree.gen.ts": "export interface FileRoutesByFullPath {\n  '/': typeof X\n}\n",
+    "src/routes/index.tsx": "",
+  });
   const src = path.join(tanstack, "src");
   const duringRead: Partial<RouteFs> = {
     readFile: async (file, cap) => {
@@ -217,7 +274,10 @@ test("confinement: a folder swapped for a link after it was checked or queued is
 test("confinement: a parsed file's folder linked out only while the file is read, then put back, gives none of the outside text", async (t) => {
   const tree = "export interface FileRoutesByFullPath {\n  '/from-outside': typeof X\n}\n";
   const elsewhere = await workspace(t, { "routeTree.gen.ts": tree });
-  const app = await workspace(t, { "src/routeTree.gen.ts": "export interface FileRoutesByFullPath {\n  '/': typeof X\n}\n", "src/routes/index.tsx": "" });
+  const app = await workspace(t, {
+    "src/routeTree.gen.ts": "export interface FileRoutesByFullPath {\n  '/': typeof X\n}\n",
+    "src/routes/index.tsx": "",
+  });
   const src = path.join(app, "src");
   const aside = path.join(app, "src-aside");
   let swaps = 0;
@@ -242,7 +302,11 @@ test("confinement: a parsed file's folder linked out only while the file is read
 
 test(
   "confinement (Linux): a folder whose parent is linked out only while it is listed, then put back, lists none of the outside names",
-  { skip: process.platform !== "linux" && "folders are listed through a handle on Linux only (see confinedRead)" },
+  {
+    skip:
+      process.platform !== "linux" &&
+      "folders are listed through a handle on Linux only (see confinedRead)",
+  },
   async (t) => {
     const outside = await workspace(t, { "blog/admin/page.tsx": "" });
     const app = await workspace(t, { "app/page.tsx": "", "app/blog/page.tsx": "" });
@@ -273,7 +337,10 @@ test(
 test("a directory link loop is skipped and the walk ends", async (t) => {
   const root = await workspace(t, { "src/routes/index.tsx": "", "src/routes/a/b.tsx": "" });
   await symlink(path.join(root, "src/routes"), path.join(root, "src/routes/a/loop"));
-  assert.deepEqual((await discoverRoutes(root, ".", "tanstack-router"))?.patterns.sort(), ["/", "/a/b"]);
+  assert.deepEqual((await discoverRoutes(root, ".", "tanstack-router"))?.patterns.sort(), [
+    "/",
+    "/a/b",
+  ]);
 });
 
 test("caps: a big tree is truncated quickly; node_modules and hidden folders are never listed", async (t) => {
@@ -287,21 +354,34 @@ test("caps: a big tree is truncated quickly; node_modules and hidden folders are
   assert.equal(found?.truncated, true);
   assert.ok((found?.patterns.length ?? 0) <= 500);
 
-  const hidden = await workspace(t, { "app/page.tsx": "", "app/.next/server/app/x/page.js": "", "app/node_modules/y/page.tsx": "" });
+  const hidden = await workspace(t, {
+    "app/page.tsx": "",
+    "app/.next/server/app/x/page.js": "",
+    "app/node_modules/y/page.tsx": "",
+  });
   const recorded = spy();
-  assert.deepEqual((await discoverRoutes(hidden, ".", "next", { fs: recorded.fs }))?.patterns, ["/"]);
-  assert.ok(!recorded.paths.some((entry) => entry.includes(".next") || entry.includes("node_modules")));
+  assert.deepEqual((await discoverRoutes(hidden, ".", "next", { fs: recorded.fs }))?.patterns, [
+    "/",
+  ]);
+  assert.ok(
+    !recorded.paths.some((entry) => entry.includes(".next") || entry.includes("node_modules")),
+  );
 });
 
 test("an aborted signal rejects with AbortError", async (t) => {
   const root = await workspace(t, { "app/page.tsx": "" });
   const controller = new AbortController();
   controller.abort();
-  await assert.rejects(discoverRoutes(root, ".", "next", { signal: controller.signal }), { name: "AbortError" });
+  await assert.rejects(discoverRoutes(root, ".", "next", { signal: controller.signal }), {
+    name: "AbortError",
+  });
 });
 
 test("routeForWrittenFile maps a written path under its root without reading disk", () => {
-  assert.equal(routeForWrittenFile("apps/web", "next", "apps/web/app/pricing/page.tsx"), "/pricing");
+  assert.equal(
+    routeForWrittenFile("apps/web", "next", "apps/web/app/pricing/page.tsx"),
+    "/pricing",
+  );
   assert.equal(routeForWrittenFile("apps/web", "next", "apps/web/app/pricing/Card.tsx"), null);
   assert.equal(routeForWrittenFile("apps/web", "next", "docs/app/page.tsx"), null);
   assert.equal(routeForWrittenFile("apps/web", "next", "apps/webby/app/page.tsx"), null);
@@ -312,13 +392,26 @@ test("routeForWrittenFile maps a written path under its root without reading dis
 // ── 3d (S108): design apps use TanStack's flat-file rule, concrete routes only ──
 
 test("a mock app's routes come from src/routes with the flat rule", async () => {
-  const fixture = path.resolve(import.meta.dirname, "../../../../tests/fixtures/design-mock-routes");
+  const fixture = path.resolve(
+    import.meta.dirname,
+    "../../../../tests/fixtures/design-mock-routes",
+  );
   const workspaceRoot = path.dirname(fixture);
   const appRoot = path.basename(fixture);
   const found = await discoverRoutes(workspaceRoot, appRoot, { framework: "vite", mock: true });
   assert.deepEqual(found?.patterns.sort(), ["/", "/billing", "/settings", "/settings-v2"]);
   // Without the marker it's a plain Vite app: no convention, so the `/` fallback.
   assert.equal(await discoverRoutes(workspaceRoot, appRoot, { framework: "vite" }), null);
-  assert.equal(routeForWrittenFile("design-app", { framework: "vite", mock: true }, "design-app/src/routes/pricing.tsx"), "/pricing");
-  assert.equal(routeForWrittenFile("design-app", { framework: "vite" }, "design-app/src/routes/pricing.tsx"), null);
+  assert.equal(
+    routeForWrittenFile(
+      "design-app",
+      { framework: "vite", mock: true },
+      "design-app/src/routes/pricing.tsx",
+    ),
+    "/pricing",
+  );
+  assert.equal(
+    routeForWrittenFile("design-app", { framework: "vite" }, "design-app/src/routes/pricing.tsx"),
+    null,
+  );
 });

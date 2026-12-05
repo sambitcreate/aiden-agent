@@ -1,12 +1,27 @@
 import * as React from "react";
-import { Button, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, Text } from "../components/ui";
+import {
+  Button,
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+  Text,
+} from "../components/ui";
 import type { GalleryItem } from "../shared/images/ipc-types";
 import { openContextMenuFromKeyboard } from "../lib/keyboard-context-menu";
 import { imageCountLabel } from "./gallery-core";
 import { tileLabel, type GridKey, type LibraryDaySection } from "./library-core";
 import { ResilientImage } from "./resilient-image";
 
-const GRID_KEYS = new Set<string>(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
+const GRID_KEYS = new Set<string>([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+]);
 const LIBRARY_PAGE_SIZE = 80;
 const numberFormat = new Intl.NumberFormat();
 
@@ -22,12 +37,15 @@ export interface LibraryTileActions {
 
 /** The thumbnail of this image, wherever the current filters and sort put it, or null when it is not shown. */
 export const libraryTileFor = (grid: HTMLElement | null, assetId: string) =>
-  Array.from(grid?.querySelectorAll<HTMLButtonElement>("[data-library-asset]") ?? []).find((tile) => tile.dataset.libraryAsset === assetId) ?? null;
+  Array.from(grid?.querySelectorAll<HTMLButtonElement>("[data-library-asset]") ?? []).find(
+    (tile) => tile.dataset.libraryAsset === assetId,
+  ) ?? null;
 
 /** Reads the active CSS grid's column count in O(1) without measuring every tile. */
 function gridColumnCount(list: HTMLElement | null): number {
   if (!list) return 1;
-  const template = typeof getComputedStyle === "function" ? getComputedStyle(list).gridTemplateColumns.trim() : "";
+  const template =
+    typeof getComputedStyle === "function" ? getComputedStyle(list).gridTemplateColumns.trim() : "";
   if (template && template !== "none") {
     const tracks = template.split(/\s+/u).filter(Boolean).length;
     if (tracks > 0) return tracks;
@@ -84,7 +102,8 @@ function moveAcrossSections(
   const prevSection = sections[sectionIndex - 1];
   if (!prevSection || prevSection.entries.length === 0) return current;
   const prevLastRowStart = Math.floor((prevSection.entries.length - 1) / cols) * cols;
-  return prevSection.entries[Math.min(prevSection.entries.length - 1, prevLastRowStart + col)]!.index;
+  return prevSection.entries[Math.min(prevSection.entries.length - 1, prevLastRowStart + col)]!
+    .index;
 }
 
 interface VisibleLibrarySection extends LibraryDaySection {
@@ -117,7 +136,9 @@ export function LibraryGrid({
     const firstId = sections[0]?.entries[0]?.item.assetId ?? "";
     const lastSection = sections[sections.length - 1];
     const lastId = lastSection?.entries[lastSection.entries.length - 1]?.item.assetId ?? "";
-    const sectionShape = sections.map((section) => `${section.key}:${section.entries.length}`).join(",");
+    const sectionShape = sections
+      .map((section) => `${section.key}:${section.entries.length}`)
+      .join(",");
     return `${count}|${firstId}|${lastId}|${sectionShape}`;
   }, [sections, count]);
   const [paging, setPaging] = React.useState<{ signature: string; limit: number }>({
@@ -127,7 +148,10 @@ export function LibraryGrid({
   const pageLimit = paging.signature === listSignature ? paging.limit : LIBRARY_PAGE_SIZE;
   const effectiveLimit = Math.max(pageLimit, focusIndex + 1);
 
-  const items = React.useMemo(() => sections.flatMap((section) => section.entries.map((entry) => entry.item)), [sections]);
+  const items = React.useMemo(
+    () => sections.flatMap((section) => section.entries.map((entry) => entry.item)),
+    [sections],
+  );
   const { visibleSections, visibleCount } = React.useMemo(() => {
     if (count <= effectiveLimit) {
       return {
@@ -146,7 +170,11 @@ export function LibraryGrid({
         sliced.push({ ...section, totalCount: section.entries.length });
         budget -= section.entries.length;
       } else {
-        sliced.push({ ...section, entries: section.entries.slice(0, budget), totalCount: section.entries.length });
+        sliced.push({
+          ...section,
+          entries: section.entries.slice(0, budget),
+          totalCount: section.entries.length,
+        });
         budget = 0;
       }
     }
@@ -164,8 +192,17 @@ export function LibraryGrid({
     const from = (event.target as HTMLElement).closest<HTMLElement>("[data-library-index]");
     if (!from) return;
     event.preventDefault();
-    const cols = event.key === "ArrowUp" || event.key === "ArrowDown" ? gridColumnCount(from.closest("ul")) : 1;
-    const next = moveAcrossSections(visibleSections, visibleCount, Number(from.dataset.libraryIndex), event.key as GridKey, cols);
+    const cols =
+      event.key === "ArrowUp" || event.key === "ArrowDown"
+        ? gridColumnCount(from.closest("ul"))
+        : 1;
+    const next = moveAcrossSections(
+      visibleSections,
+      visibleCount,
+      Number(from.dataset.libraryIndex),
+      event.key as GridKey,
+      cols,
+    );
     if (next < 0) return;
     onFocusIndexChange(next);
     gridRef.current?.querySelector<HTMLElement>(`[data-library-index="${next}"]`)?.focus();
@@ -190,10 +227,23 @@ export function LibraryGrid({
           }}
         >
           {visibleSections.map((section) => (
-            <section key={section.key} aria-labelledby={`${headingPrefix}-${section.key}`} className="flex flex-col gap-2">
+            <section
+              key={section.key}
+              aria-labelledby={`${headingPrefix}-${section.key}`}
+              className="flex flex-col gap-2"
+            >
               <header className="flex items-baseline gap-2">
-                <Text as="h3" id={`${headingPrefix}-${section.key}`} variant="small-strong" color="secondary">{section.label}</Text>
-                <Text variant="small" color="tertiary" className="tabular-nums">{imageCountLabel(section.totalCount)}</Text>
+                <Text
+                  as="h3"
+                  id={`${headingPrefix}-${section.key}`}
+                  variant="small-strong"
+                  color="secondary"
+                >
+                  {section.label}
+                </Text>
+                <Text variant="small" color="tertiary" className="tabular-nums">
+                  {imageCountLabel(section.totalCount)}
+                </Text>
               </header>
               <ul className="image-library-grid">
                 {section.entries.map(({ item, index }) => (
@@ -211,7 +261,13 @@ export function LibraryGrid({
                       onClick={() => actions.open(index)}
                     >
                       {item.thumbUrl ? (
-                        <ResilientImage src={item.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false} />
+                        <ResilientImage
+                          src={item.thumbUrl}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          draggable={false}
+                        />
                       ) : null}
                     </button>
                   </li>
@@ -243,9 +299,14 @@ export function LibraryGrid({
           <>
             <ContextMenuItem onSelect={() => actions.saveAs(menuItem)}>Save…</ContextMenuItem>
             <ContextMenuItem onSelect={() => actions.copy(menuItem)}>Copy Image</ContextMenuItem>
-            <ContextMenuItem onSelect={() => actions.reveal(menuItem)}>{actions.revealLabel}</ContextMenuItem>
+            <ContextMenuItem onSelect={() => actions.reveal(menuItem)}>
+              {actions.revealLabel}
+            </ContextMenuItem>
             <ContextMenuSeparator />
-            <ContextMenuItem disabled={!actions.canOpenWorkflow(menuItem)} onSelect={() => actions.openWorkflow(menuItem)}>
+            <ContextMenuItem
+              disabled={!actions.canOpenWorkflow(menuItem)}
+              onSelect={() => actions.openWorkflow(menuItem)}
+            >
               Open Workflow
             </ContextMenuItem>
           </>

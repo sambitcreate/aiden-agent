@@ -39,7 +39,9 @@ const GUEST_COMMAND_OUTPUT_BYTES = 4_096;
  * plan decision 4a) before the person signs in on a Linux guest. Fails closed
  * (exit 76) if the user is missing or any process owned by it survives.
  */
-export function botComputerStopShellUserScript(shellUser: string = BOT_COMPUTER_LINUX_SHELL_USER): string {
+export function botComputerStopShellUserScript(
+  shellUser: string = BOT_COMPUTER_LINUX_SHELL_USER,
+): string {
   if (!LINUX_USER_PATTERN.test(shellUser)) {
     throw new Error(`Invalid Linux shell user name: ${shellUser}`);
   }
@@ -89,13 +91,19 @@ export interface BotComputerHandoffDeps {
  * in Chromium there when given (a sign-in always gives one; an action may not).
  * False when nothing opened.
  */
-export type BotComputerHandoffOpener = (botId: string, waitId: string, url: string | undefined) => Promise<boolean>;
+export type BotComputerHandoffOpener = (
+  botId: string,
+  waitId: string,
+  url: string | undefined,
+) => Promise<boolean>;
 
 function heldKey(botId: string, waitId: string): string {
   return `${botId}\u0000${waitId}`;
 }
 
-export function createBotComputerHandoffOpener(deps: BotComputerHandoffDeps): BotComputerHandoffOpener {
+export function createBotComputerHandoffOpener(
+  deps: BotComputerHandoffDeps,
+): BotComputerHandoffOpener {
   /** Open sign-in cards holding each VM (`botId\0waitId` -> VM scope key). */
   const held = new Map<string, string>();
 
@@ -105,13 +113,23 @@ export function createBotComputerHandoffOpener(deps: BotComputerHandoffDeps): Bo
       if (activeScope === scopeKey) return;
     }
     // Release the exact VM scope captured when the card opened (even if the Bot was reassigned since).
-    if (deps.control.giveBackScope && deps.control.takenOverByScope && deps.control.controllerForScope) {
-      if (deps.control.controllerForScope(scopeKey) === "person" && deps.control.takenOverByScope(scopeKey) === "sign_in") {
+    if (
+      deps.control.giveBackScope &&
+      deps.control.takenOverByScope &&
+      deps.control.controllerForScope
+    ) {
+      if (
+        deps.control.controllerForScope(scopeKey) === "person" &&
+        deps.control.takenOverByScope(scopeKey) === "sign_in"
+      ) {
         deps.control.giveBackScope(scopeKey);
       }
       return;
     }
-    if (deps.control.controller(fallbackBotId) === "person" && deps.control.takenOverBy(fallbackBotId) === "sign_in") {
+    if (
+      deps.control.controller(fallbackBotId) === "person" &&
+      deps.control.takenOverBy(fallbackBotId) === "sign_in"
+    ) {
       deps.control.giveBack(fallbackBotId);
     }
   };
@@ -126,7 +144,8 @@ export function createBotComputerHandoffOpener(deps: BotComputerHandoffDeps): Bo
 
   deps.handoffs.onSettled((prompt) => {
     queueMicrotask(() => {
-      if (deps.handoffs.get(prompt.botId, prompt.waitId) === undefined) release(prompt.botId, prompt.waitId);
+      if (deps.handoffs.get(prompt.botId, prompt.waitId) === undefined)
+        release(prompt.botId, prompt.waitId);
     });
   });
 
@@ -135,7 +154,8 @@ export function createBotComputerHandoffOpener(deps: BotComputerHandoffDeps): Bo
       timeoutMs: GUEST_COMMAND_TIMEOUT_MS,
       maxOutputBytes: GUEST_COMMAND_OUTPUT_BYTES,
     });
-    if (result.exitCode !== 0) throw new Error(`The Bot's computer couldn't ${what} (exit ${result.exitCode ?? "none"}).`);
+    if (result.exitCode !== 0)
+      throw new Error(`The Bot's computer couldn't ${what} (exit ${result.exitCode ?? "none"}).`);
   };
 
   return async (botId, waitId, url) => {

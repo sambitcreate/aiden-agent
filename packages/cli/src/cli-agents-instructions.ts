@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { lazyStream, type Api, type AssistantMessageEventStream, type Model, type Models, type MutableModels, type Provider, type ProviderHeaders } from "@earendil-works/pi-ai";
+import {
+  lazyStream,
+  type Api,
+  type AssistantMessageEventStream,
+  type Model,
+  type Models,
+  type MutableModels,
+  type Provider,
+  type ProviderHeaders,
+} from "@earendil-works/pi-ai";
 import type { AgentContext, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession, InlineExtension, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
@@ -11,8 +20,14 @@ import {
   withoutAgentsInstructions,
   type AgentsInstructionOptions,
 } from "../../../main/services/agents-instructions.js";
-import { createChatAgentsInstructions, type ChatAgentsInstructionOptions } from "../../../main/services/chat-prompt-sections.js";
-import { chatPromptSecret, promptSectionDeviceKey } from "../../../main/services/prompt-section-secret.js";
+import {
+  createChatAgentsInstructions,
+  type ChatAgentsInstructionOptions,
+} from "../../../main/services/chat-prompt-sections.js";
+import {
+  chatPromptSecret,
+  promptSectionDeviceKey,
+} from "../../../main/services/prompt-section-secret.js";
 import { decodeUtf8, readRegularFile } from "../../../main/services/regular-file-read.js";
 import type { SubagentWorkspaceRootIdentity } from "../../../main/services/subagents/subagent-file-mutation-core.js";
 
@@ -47,7 +62,9 @@ export async function captureCanonicalDirectoryIdentity(
   });
 }
 
-export async function assertCanonicalDirectoryIdentity(expected: CanonicalDirectoryIdentity): Promise<void> {
+export async function assertCanonicalDirectoryIdentity(
+  expected: CanonicalDirectoryIdentity,
+): Promise<void> {
   let linkStat: import("node:fs").Stats;
   let canonicalPath: string;
   let stat: import("node:fs").BigIntStats;
@@ -99,7 +116,9 @@ export async function readCliAgentsInstructions(
   const filePath = path.join(root.canonicalPath, "AGENTS.md");
   const stat = await fs.lstat(filePath);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
-    throw new Error("AGENTS.md must be a regular file with exactly one link, not a symbolic or hard link.");
+    throw new Error(
+      "AGENTS.md must be a regular file with exactly one link, not a symbolic or hard link.",
+    );
   }
   const bytes = await readRegularFile(filePath, AGENTS_INSTRUCTION_READ_BYTES, {
     exclusiveIdentity: { device: String(stat.dev), inode: String(stat.ino) },
@@ -150,7 +169,10 @@ export function getCliModelRuntimeAuthority(source: unknown): CliAuthorityCheck 
   return composeCliAuthorityChecks(direct, fromRuntime);
 }
 
-function getWeakSet<T extends object>(map: WeakMap<CliAuthorityCheck, WeakSet<T>>, key: CliAuthorityCheck): WeakSet<T> {
+function getWeakSet<T extends object>(
+  map: WeakMap<CliAuthorityCheck, WeakSet<T>>,
+  key: CliAuthorityCheck,
+): WeakSet<T> {
   let set = map.get(key);
   if (!set) {
     set = new WeakSet<T>();
@@ -170,7 +192,9 @@ function createAuthorityDispatchWrappers(assertCurrent: CliAuthorityCheck) {
   }
 
   const wrapTransformHeaders = (
-    previous: ((headers: ProviderHeaders) => ProviderHeaders | Promise<ProviderHeaders>) | undefined,
+    previous:
+      | ((headers: ProviderHeaders) => ProviderHeaders | Promise<ProviderHeaders>)
+      | undefined,
     signal?: AbortSignal,
   ) => {
     if (previous && guardedTransformHeaders.has(previous)) return previous;
@@ -197,7 +221,9 @@ function createAuthorityDispatchWrappers(assertCurrent: CliAuthorityCheck) {
     return wrapped;
   };
 
-  const wrapStream = <TStream extends (model: Model<Api>, arg: any, options?: any) => AssistantMessageEventStream>(
+  const wrapStream = <
+    TStream extends (model: Model<Api>, arg: any, options?: any) => AssistantMessageEventStream,
+  >(
     original: TStream,
   ): TStream =>
     ((requestModel, arg, requestOptions) =>
@@ -275,7 +301,8 @@ export function bindCliModelsAuthority(
     models,
     composeCliAuthorityChecks(boundModelRuntimeAuthority.get(models), assertCurrent)!,
   );
-  const { wrapTransformHeaders, wrapStream, wrapProvider } = createAuthorityDispatchWrappers(assertCurrent);
+  const { wrapTransformHeaders, wrapStream, wrapProvider } =
+    createAuthorityDispatchWrappers(assertCurrent);
 
   const originalSetProvider = models.setProvider.bind(models);
   models.setProvider = (provider) => originalSetProvider(wrapProvider(provider));
@@ -293,7 +320,10 @@ export function bindCliModelsAuthority(
   models.getProviders = () => originalGetProviders().map((provider) => wrapProvider(provider));
 
   const originalGetAuth = models.getAuth.bind(models);
-  models.getAuth = (async (providerOrModel: Parameters<Models["getAuth"]>[0], overrides?: Parameters<Models["getAuth"]>[1]) => {
+  models.getAuth = (async (
+    providerOrModel: Parameters<Models["getAuth"]>[0],
+    overrides?: Parameters<Models["getAuth"]>[1],
+  ) => {
     await assertCurrent(overrides?.signal);
     const resolution = await originalGetAuth(providerOrModel as never, overrides);
     await assertCurrent(overrides?.signal);
@@ -342,7 +372,8 @@ export function bindCliModelRuntimeAuthority(
     runtime,
     composeCliAuthorityChecks(boundModelRuntimeAuthority.get(runtime), assertCurrent)!,
   );
-  const { wrapTransformHeaders, wrapStream, wrapProvider } = createAuthorityDispatchWrappers(assertCurrent);
+  const { wrapTransformHeaders, wrapStream, wrapProvider } =
+    createAuthorityDispatchWrappers(assertCurrent);
 
   runtime.streamSimple = wrapStream(runtime.streamSimple.bind(runtime));
   runtime.stream = wrapStream(runtime.stream.bind(runtime));
@@ -372,7 +403,10 @@ export function bindCliModelRuntimeAuthority(
     });
 
   const originalGetAuth = runtime.getAuth.bind(runtime);
-  runtime.getAuth = (async (providerOrModel: Parameters<ModelRuntime["getAuth"]>[0], overrides?: Parameters<ModelRuntime["getAuth"]>[1]) => {
+  runtime.getAuth = (async (
+    providerOrModel: Parameters<ModelRuntime["getAuth"]>[0],
+    overrides?: Parameters<ModelRuntime["getAuth"]>[1],
+  ) => {
     await assertCurrent(overrides?.signal);
     const resolution = await originalGetAuth(providerOrModel as never, overrides);
     await assertCurrent(overrides?.signal);
@@ -407,7 +441,9 @@ function buildSessionInstructions(
     const probe: AgentContext = { messages: [], tools: [] };
     const next = await refresher.apply(probe, signal);
     if (next !== probe) {
-      const patch = next.messages.at(-1) as { sections?: Record<string, string | null> } | undefined;
+      const patch = next.messages.at(-1) as
+        | { sections?: Record<string, string | null> }
+        | undefined;
       currentBlock = patch?.sections?.[sectionKey] ?? "";
     }
   };
@@ -419,7 +455,9 @@ function buildSessionInstructions(
           injectedBlock = currentBlock;
           if (!currentBlock) return undefined;
           return {
-            systemPrompt: event.systemPrompt ? `${event.systemPrompt}\n\n${currentBlock}` : currentBlock,
+            systemPrompt: event.systemPrompt
+              ? `${event.systemPrompt}\n\n${currentBlock}`
+              : currentBlock,
           };
         });
       },
@@ -429,12 +467,25 @@ function buildSessionInstructions(
       const previousTransform = session.agent.transformContext;
       session.agent.transformContext = async (messages, requestSignal) => {
         await refresh(requestSignal);
-        const transformed = previousTransform ? await previousTransform(messages, requestSignal) : messages;
+        const transformed = previousTransform
+          ? await previousTransform(messages, requestSignal)
+          : messages;
         if (currentBlock === injectedBlock) return transformed;
         const previousBlock = injectedBlock;
         injectedBlock = currentBlock;
-        const first = transformed[0] as ({ role?: string; content?: unknown; sections?: Record<string, string | null> } & AgentMessage) | undefined;
-        if (first && first.role === "system" && typeof first.content === "string" && !first.sections) {
+        const first = transformed[0] as
+          | ({
+              role?: string;
+              content?: unknown;
+              sections?: Record<string, string | null>;
+            } & AgentMessage)
+          | undefined;
+        if (
+          first &&
+          first.role === "system" &&
+          typeof first.content === "string" &&
+          !first.sections
+        ) {
           let nextContent: string;
           if (previousBlock && first.content.includes(previousBlock)) {
             nextContent = currentBlock
@@ -442,7 +493,11 @@ function buildSessionInstructions(
               : withoutAgentsInstructions(first.content);
           } else {
             const stripped = withoutAgentsInstructions(first.content);
-            nextContent = currentBlock ? (stripped ? `${stripped}\n\n${currentBlock}` : currentBlock) : stripped;
+            nextContent = currentBlock
+              ? stripped
+                ? `${stripped}\n\n${currentBlock}`
+                : currentBlock
+              : stripped;
           }
           return [{ ...first, content: nextContent } as AgentMessage, ...transformed.slice(1)];
         }
@@ -478,7 +533,10 @@ export async function createCliChatSessionInstructions(
 }
 
 export async function createCliScheduledSessionInstructions(
-  options: Omit<AgentsInstructionOptions, "chatSecret" | "read"> & { agentDir: string; scheduleKey: string },
+  options: Omit<AgentsInstructionOptions, "chatSecret" | "read"> & {
+    agentDir: string;
+    scheduleKey: string;
+  },
   initialSignal?: AbortSignal,
 ): Promise<CliSessionInstructions> {
   const { agentDir, scheduleKey, ...rest } = options;
@@ -497,7 +555,10 @@ export async function createCliScheduledSessionInstructions(
   return instructions;
 }
 
-export function bindCliSessionAuthority(session: AgentSession, assertAuthority: (signal?: AbortSignal) => Promise<void>): void {
+export function bindCliSessionAuthority(
+  session: AgentSession,
+  assertAuthority: (signal?: AbortSignal) => Promise<void>,
+): void {
   const previousTransform = session.agent.transformContext;
   session.agent.transformContext = async (messages, requestSignal) => {
     await assertAuthority(requestSignal);

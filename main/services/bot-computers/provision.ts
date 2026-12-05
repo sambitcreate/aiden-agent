@@ -4,7 +4,11 @@ import path from "node:path";
 import { quoteRemoteArg } from "../devices/ssh-device-script.js";
 import { BOT_COMPUTER_LINUX_APT_SNAPSHOT, BOT_COMPUTER_LINUX_IMAGE } from "./release.js";
 import { BOT_COMPUTER_GUEST_USER, BOT_COMPUTER_HOST_KEY_ALIAS } from "./ssh.js";
-import { BOT_COMPUTER_LINUX_SHELL_USER, BotComputerError, type BotComputerGuestCommandResult } from "./types.js";
+import {
+  BOT_COMPUTER_LINUX_SHELL_USER,
+  BotComputerError,
+  type BotComputerGuestCommandResult,
+} from "./types.js";
 
 /**
  * Making the shared Debian 13 + XFCE Linux base computer after `lume create --os linux`.
@@ -32,7 +36,8 @@ const SUDO = "/usr/bin/sudo -S -p ''";
 /** A random 32-character guest password from an unambiguous alphabet. */
 export function generateGuestPassword(length = 32): string {
   let password = "";
-  for (let index = 0; index < length; index += 1) password += PASSWORD_ALPHABET[randomInt(PASSWORD_ALPHABET.length)];
+  for (let index = 0; index < length; index += 1)
+    password += PASSWORD_ALPHABET[randomInt(PASSWORD_ALPHABET.length)];
   return password;
 }
 
@@ -137,7 +142,10 @@ export interface LinuxProvisionContext {
   /** Pin the guest host key into Aiden's `known_hosts`. */
   writeKnownHost(hostPublicKey: string): Promise<void>;
   /** System ssh as `lume` with Aiden's key; `stdin` carries sudo password. */
-  guestSsh(command: string, options: { stdin?: string; timeoutMs: number }): Promise<BotComputerGuestCommandResult>;
+  guestSsh(
+    command: string,
+    options: { stdin?: string; timeoutMs: number },
+  ): Promise<BotComputerGuestCommandResult>;
   /** `lume stop <base>` and wait for a clean shutdown. */
   stopBase(): Promise<void>;
   /** Aiden's `ssh-ed25519 …` public key (already seeded for `lume`; also installed for `aiden-bot`). */
@@ -167,10 +175,17 @@ function checkLinuxStep(
 ): void {
   if (result.exitCode === 0 && !result.timedOut) return;
   const detail = result.timedOut ? "it timed out" : `exit ${String(result.exitCode)}`;
-  throw new BotComputerError("start_failed", `Preparing the Linux base computer failed at "${step}" (${detail}).`);
+  throw new BotComputerError(
+    "start_failed",
+    `Preparing the Linux base computer failed at "${step}" (${detail}).`,
+  );
 }
 
-function validateLinuxSnapshot(snapshot: { codename: string; archiveUrl: string; securityUrl: string }): {
+function validateLinuxSnapshot(snapshot: {
+  codename: string;
+  archiveUrl: string;
+  securityUrl: string;
+}): {
   codename: string;
   archiveUrl: string;
   securityUrl: string;
@@ -180,10 +195,19 @@ function validateLinuxSnapshot(snapshot: { codename: string; archiveUrl: string;
   }
   const cleanUrl = (raw: string): string => {
     if (raw.length === 0 || !/^[!-~]+$/u.test(raw)) {
-      throw new BotComputerError("invalid", "APT snapshot URLs must not contain whitespace or control characters.");
+      throw new BotComputerError(
+        "invalid",
+        "APT snapshot URLs must not contain whitespace or control characters.",
+      );
     }
     const parsed = new URL(raw);
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
       throw new BotComputerError("invalid", "APT snapshot URLs must be plain https URLs.");
     }
     return parsed.href.replace(/\/+$/u, "");
@@ -224,7 +248,7 @@ export const LINUX_BASE_PROVISION_STEPS: readonly LinuxProvisionStep[] = Object.
     async run(context) {
       const script =
         `${SUDO} /bin/sh -c '` +
-        'umask 022 && mkdir -p /etc/ssh/sshd_config.d && ' +
+        "umask 022 && mkdir -p /etc/ssh/sshd_config.d && " +
         'printf "%s\\n" ' +
         '"# Written by Aiden: Bot computers accept key logins only." ' +
         '"PasswordAuthentication no" ' +
@@ -236,7 +260,10 @@ export const LINUX_BASE_PROVISION_STEPS: readonly LinuxProvisionStep[] = Object.
         `> ${BOT_COMPUTER_SSHD_DROP_IN} && ` +
         "(systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1 || true) && " +
         '/usr/sbin/sshd -T 2>/dev/null | grep -qx "passwordauthentication no"\'';
-      checkLinuxStep("harden_sshd", await context.guestSsh(script, { stdin: `${context.password}\n`, timeoutMs: 60_000 }));
+      checkLinuxStep(
+        "harden_sshd",
+        await context.guestSsh(script, { stdin: `${context.password}\n`, timeoutMs: 60_000 }),
+      );
     },
   },
   {
@@ -258,7 +285,7 @@ export const LINUX_BASE_PROVISION_STEPS: readonly LinuxProvisionStep[] = Object.
       const script = [
         "rm -f /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list.d/*.sources",
         `printf '%s\\n' ${quoteRemoteArg(sourcesList)} > /etc/apt/sources.list`,
-        'printf \'%s\\n\' \'Acquire::Check-Valid-Until "false";\' > /etc/apt/apt.conf.d/99-aiden-snapshot',
+        "printf '%s\\n' 'Acquire::Check-Valid-Until \"false\";' > /etc/apt/apt.conf.d/99-aiden-snapshot",
         "export DEBIAN_FRONTEND=noninteractive",
         "apt-get update -o Acquire::Retries=3",
         `apt-get install -y --no-install-recommends ${packages}`,
@@ -334,7 +361,12 @@ export const LINUX_BASE_PROVISION_STEPS: readonly LinuxProvisionStep[] = Object.
         "mkdir -p /etc/lightdm/lightdm.conf.d /etc/environment.d /etc/profile.d /etc/apt/apt.conf.d /etc/xdg/autostart /etc/cloud/cloud.cfg.d /etc/netplan /usr/local/bin",
         `printf '%s\\n' ${quoteRemoteArg(autologin)} > /etc/lightdm/lightdm.conf.d/50-aiden-autologin.conf`,
         `printf '%s\\n' ${quoteRemoteArg(atspiEnv)} > /etc/environment.d/50-aiden-atspi.conf`,
-        `printf '%s\\n' ${quoteRemoteArg(atspiEnv.split("\n").map((line) => `export ${line}`).join("\n"))} > /etc/profile.d/aiden-atspi.sh`,
+        `printf '%s\\n' ${quoteRemoteArg(
+          atspiEnv
+            .split("\n")
+            .map((line) => `export ${line}`)
+            .join("\n"),
+        )} > /etc/profile.d/aiden-atspi.sh`,
         `printf '%s\\n' ${quoteRemoteArg(noAutoUpdates)} > /etc/apt/apt.conf.d/20auto-upgrades`,
         `printf '%s\\n' ${quoteRemoteArg(sessionPrep)} > /usr/local/bin/aiden-session-prep`,
         "chmod 755 /usr/local/bin/aiden-session-prep",
@@ -432,7 +464,10 @@ export const LINUX_BASE_PROVISION_STEPS: readonly LinuxProvisionStep[] = Object.
 
       const sharedDir = context.sharedDir;
       const cleanupPaths = sharedDir
-        ? [path.join(sharedDir, hostProbeName), ...guestProbes.map((entry) => path.join(sharedDir, entry.fileName))]
+        ? [
+            path.join(sharedDir, hostProbeName),
+            ...guestProbes.map((entry) => path.join(sharedDir, entry.fileName)),
+          ]
         : [];
       try {
         if (sharedDir) {
@@ -479,7 +514,9 @@ export const LINUX_BASE_PROVISION_STEPS: readonly LinuxProvisionStep[] = Object.
           }
         }
       } finally {
-        await Promise.all(cleanupPaths.map((target) => rm(target, { force: true }).catch(() => undefined)));
+        await Promise.all(
+          cleanupPaths.map((target) => rm(target, { force: true }).catch(() => undefined)),
+        );
       }
     },
   },
@@ -537,7 +574,8 @@ export async function provisionLinuxBase(
   options: { onStep?(step: LinuxProvisionStepId): void } = {},
 ): Promise<void> {
   for (const step of LINUX_BASE_PROVISION_STEPS) {
-    if (context.signal?.aborted) throw new BotComputerError("cancelled", "Setting up Bot computers was cancelled.");
+    if (context.signal?.aborted)
+      throw new BotComputerError("cancelled", "Setting up Bot computers was cancelled.");
     options.onStep?.(step.id);
     await step.run(context);
   }
@@ -568,7 +606,8 @@ export interface LinuxBaseBuildDependencies {
  */
 export async function buildLinuxBaseVm(deps: LinuxBaseBuildDependencies): Promise<void> {
   const cancelled = () => {
-    if (deps.signal?.aborted) throw new BotComputerError("cancelled", "Setting up Bot computers was cancelled.");
+    if (deps.signal?.aborted)
+      throw new BotComputerError("cancelled", "Setting up Bot computers was cancelled.");
   };
   try {
     cancelled();
@@ -579,7 +618,9 @@ export async function buildLinuxBaseVm(deps: LinuxBaseBuildDependencies): Promis
     deps.onStep?.("provision");
     const { ip } = await deps.start();
     cancelled();
-    await provisionLinuxBase(deps.provisionContext(ip), { onStep: (step) => deps.onStep?.("provision", step) });
+    await provisionLinuxBase(deps.provisionContext(ip), {
+      onStep: (step) => deps.onStep?.("provision", step),
+    });
   } catch (error) {
     await deps.stop().catch(() => undefined);
     await deps.deleteVm().catch(() => undefined);

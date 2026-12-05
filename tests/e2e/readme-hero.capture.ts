@@ -21,7 +21,8 @@ import {
  * isolated keychain fixture, so this runs only on a Mac. Not part of any test suite.
  */
 
-const OUTPUT_DIR = process.env.AIDEN_README_HERO_DIR?.trim() || path.resolve("test-results", "readme-hero");
+const OUTPUT_DIR =
+  process.env.AIDEN_README_HERO_DIR?.trim() || path.resolve("test-results", "readme-hero");
 const PAIR = process.env.AIDEN_README_HERO_PAIR === "1";
 const WORKSPACE = "Northwind Coffee";
 const WIDTH = 1512;
@@ -141,22 +142,30 @@ const OPENING_DAY = `<Visual title="Portland opening day" state={{playlist: "jaz
   <Segmented bind="playlist" label="Shop playlist" options={[{value:"jazz",label:"🎷 Jazz"},{value:"indie",label:"🎸 Indie"},{value:"lofi",label:"🌧️ Lo-fi"}]} />
 </Visual>`;
 
-type Scripted = { prompt: string; title: string; reply: string; calls?: { name: string; arguments: Record<string, unknown> }[] };
+type Scripted = {
+  prompt: string;
+  title: string;
+  reply: string;
+  calls?: { name: string; arguments: Record<string, unknown> }[];
+};
 
 const NOTES_CHAT: Scripted = {
   prompt: "Plan a slow weekend in Big Sur: two nights, one long hike, good coffee.",
   title: "Weekend in Big Sur",
-  reply: "Stay two nights near Pfeiffer, hike the Ewoldsen Trail on Saturday morning, and get coffee at the bakery on the way out.",
+  reply:
+    "Stay two nights near Pfeiffer, hike the Ewoldsen Trail on Saturday morning, and get coffee at the bakery on the way out.",
 };
 const EMAIL_CHAT: Scripted = {
   prompt: "Draft the email announcing the holiday menu to our loyalty members.",
   title: "Holiday menu launch email",
-  reply: "Here's a short draft: \"The holiday menu is here: a maple oat cortado, gingerbread cold brew, and the return of the cardamom bun. Members get first sips this Friday.\"",
+  reply:
+    'Here\'s a short draft: "The holiday menu is here: a maple oat cortado, gingerbread cold brew, and the return of the cardamom bun. Members get first sips this Friday."',
 };
 const PORTLAND_CHAT: Scripted = {
   prompt: "Plan a fun opening day for the Portland store.",
   title: "Portland store opening",
-  reply: "Here's the run of show for December 12: free cortados at the door, a latte art throwdown before lunch, and a trio on the patio to close.",
+  reply:
+    "Here's the run of show for December 12: free cortados at the door, a latte art throwdown before lunch, and a trio on the patio to close.",
   calls: [{ name: "render_ui", arguments: { title: "Portland opening day", markup: OPENING_DAY } }],
 };
 const SUPPLIER_PROMPT = "Compare espresso supplier quotes";
@@ -164,8 +173,14 @@ const SUPPLIER_TITLE = "Compare espresso supplier quotes";
 const HERO_CHAT: Scripted = {
   prompt: "Mock up the holiday cup so the team can play with colorways before we vote.",
   title: "Holiday cup design",
-  reply: "Here's a cup you can play with. Evergreen with snow is the early favorite, and it photographs well in the Alberta St windows. Try a colorway, then send your pick to the team vote.",
-  calls: [{ name: "render_artifact", arguments: { title: "Holiday cup studio", layout: "wide", html: CUP_STUDIO } }],
+  reply:
+    "Here's a cup you can play with. Evergreen with snow is the early favorite, and it photographs well in the Alberta St windows. Try a colorway, then send your pick to the team vote.",
+  calls: [
+    {
+      name: "render_artifact",
+      arguments: { title: "Holiday cup studio", layout: "wide", html: CUP_STUDIO },
+    },
+  ],
 };
 
 // Onboarding makes Chief by itself; the others come from New bot. Each Bot's
@@ -177,20 +192,39 @@ const PHONE_SHOTS = ["phone.png", "phone-bots.png"] as const;
 const PHONE_DONE = "phone-done";
 const PHONE_WAIT_MS = 10 * 60_000;
 const BOTS = [
-  { name: "Chief", intro: "Hi, I'm Chief. I keep Northwind's week on track and pass work to the right Bot." },
-  { name: "Inventory Scout", intro: "Oat milk at Alberta St runs out Thursday. Want me to add two cases to Friday's order?" },
-  { name: "Social Editor", intro: "I drafted three posts for the holiday cup reveal. The Evergreen one is my favorite." },
-  { name: "Shift Planner", intro: "Saturday's opening needs one more barista from 7 to 11. Jordan and Ana are free." },
+  {
+    name: "Chief",
+    intro: "Hi, I'm Chief. I keep Northwind's week on track and pass work to the right Bot.",
+  },
+  {
+    name: "Inventory Scout",
+    intro: "Oat milk at Alberta St runs out Thursday. Want me to add two cases to Friday's order?",
+  },
+  {
+    name: "Social Editor",
+    intro: "I drafted three posts for the holiday cup reveal. The Evergreen one is my favorite.",
+  },
+  {
+    name: "Shift Planner",
+    intro: "Saturday's opening needs one more barista from 7 to 11. Jordan and Ana are free.",
+  },
 ] as const;
 
-test.use({ workspaceSeed: [WORKSPACE, "Personal"], lmStudioCatalog: ["Qwen3 Coder 30B"], isolatedKeychain: true });
+test.use({
+  workspaceSeed: [WORKSPACE, "Personal"],
+  lmStudioCatalog: ["Qwen3 Coder 30B"],
+  isolatedKeychain: true,
+});
 test.skip(process.platform !== "darwin", "The isolated keychain fixture is macOS-only.");
 // Pairing waits up to 20 minutes and the phone handoff up to 10 more.
 test.setTimeout(PAIR ? 2_400_000 : 240_000);
 
 async function newChat(page: Page, workspace: "northwind" | "notes"): Promise<void> {
   await page.getByRole("button", { name: "New Agent", exact: true }).click();
-  await chooseWorkspace(page, new RegExp(`^${workspace === "notes" ? "Personal" : WORKSPACE}`, "u"));
+  await chooseWorkspace(
+    page,
+    new RegExp(`^${workspace === "notes" ? "Personal" : WORKSPACE}`, "u"),
+  );
 }
 
 async function send(page: Page, prompt: string): Promise<void> {
@@ -201,11 +235,14 @@ async function send(page: Page, prompt: string): Promise<void> {
 test("README hero: desktop window", async ({ aiden }) => {
   await mkdir(OUTPUT_DIR, { recursive: true });
   // Outputs of an earlier run must never satisfy this run's phone handoff.
-  await Promise.all([...PHONE_SHOTS, PHONE_DONE].map((name) => rm(path.join(OUTPUT_DIR, name), { force: true })));
+  await Promise.all(
+    [...PHONE_SHOTS, PHONE_DONE].map((name) => rm(path.join(OUTPUT_DIR, name), { force: true })),
+  );
   const runStartedAt = Date.now();
   const { page, app, lmStudio, workspaceDir } = aiden;
   // The introduction offers no tools, so queue one tool-free answer per Bot, used in order.
-  for (const { intro } of BOTS) lmStudio.answerToolFreeCompletions!(BOT_INTRO_PROMPT, intro, { times: 1 });
+  for (const { intro } of BOTS)
+    lmStudio.answerToolFreeCompletions!(BOT_INTRO_PROMPT, intro, { times: 1 });
 
   // With an empty Bot store, onboarding makes Chief and opens its chat.
   const onboarding = page.locator('section[aria-label="Set up Aiden"]');
@@ -213,10 +250,14 @@ test("README hero: desktop window", async ({ aiden }) => {
   await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
   await onboarding.getByRole("button", { name: /^Next/u }).click();
   await connectOnboardingLmStudio(onboarding);
-  await expect(onboarding.getByRole("region", { name: "Your first Bot" }).getByRole("status")).toHaveText("Chief is ready");
+  await expect(
+    onboarding.getByRole("region", { name: "Your first Bot" }).getByRole("status"),
+  ).toHaveText("Chief is ready");
   await onboarding.getByRole("button", { name: "Start using Aiden" }).click();
   await expect(onboarding).toBeHidden();
-  await expect(page.getByText(BOTS[0].intro, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(BOTS[0].intro, { exact: true }).first()).toBeVisible({
+    timeout: 60_000,
+  });
 
   // The rest of the team, each introducing itself.
   for (const bot of BOTS.slice(1)) {
@@ -226,7 +267,9 @@ test("README hero: desktop window", async ({ aiden }) => {
     await dialog.getByRole("textbox", { name: "Name your Bot" }).fill(bot.name);
     await dialog.getByRole("button", { name: "Create", exact: true }).click();
     await expect(page.getByPlaceholder(`Ask ${bot.name}`)).toBeVisible();
-    await expect(page.getByText(bot.intro, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText(bot.intro, { exact: true }).first()).toBeVisible({
+      timeout: 60_000,
+    });
     await waitForToastsToClear(page);
   }
   // Onboarding left Aiden in the Bots space; go back to chats.
@@ -235,26 +278,41 @@ test("README hero: desktop window", async ({ aiden }) => {
   await mkdir(path.join(workspaceDir, "quotes"), { recursive: true });
   await writeFile(path.join(workspaceDir, "README.md"), "# Northwind Coffee\n");
   await setDisplayWidth(app, WIDTH);
-  await app.evaluate(({ BrowserWindow }, size) => {
-    const window = BrowserWindow.getAllWindows()[0];
-    window.setBounds({ x: 40, y: 40, width: size.width, height: size.height });
-    window.show();
-  }, { width: WIDTH, height: HEIGHT });
+  await app.evaluate(
+    ({ BrowserWindow }, size) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      window.setBounds({ x: 40, y: 40, width: size.width, height: size.height });
+      window.show();
+    },
+    { width: WIDTH, height: HEIGHT },
+  );
   await waitForToastsToClear(page);
 
   // Connect the Gemini API with a placeholder key. Saving a Google key does not validate it.
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   // The hero is always light, whatever the host's appearance.
-  await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Appearance", exact: true }).click();
-  await page.getByRole("radiogroup", { name: "Theme mode" }).getByRole("radio", { name: "Light" }).click();
-  await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Providers", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Settings" })
+    .getByRole("button", { name: "Appearance", exact: true })
+    .click();
+  await page
+    .getByRole("radiogroup", { name: "Theme mode" })
+    .getByRole("radio", { name: "Light" })
+    .click();
+  await page
+    .getByRole("navigation", { name: "Settings" })
+    .getByRole("button", { name: "Providers", exact: true })
+    .click();
   await page.getByRole("button", { name: "Connect another AI" }).click();
   await page.getByRole("button", { name: /I have an API key/u }).click();
   await page.getByRole("button", { name: "Google", exact: true }).click();
   const scope = page.getByRole("dialog", { name: /^Set up Google Gemini access/u });
   await scope.getByRole("radio", { name: /^Models \+ transcription/u }).click();
   await scope.getByRole("button", { name: "Continue to API key" }).click();
-  await page.getByRole("dialog", { name: "Set up Google" }).getByRole("button", { name: "Gemini API key" }).click();
+  await page
+    .getByRole("dialog", { name: "Set up Google" })
+    .getByRole("button", { name: "Gemini API key" })
+    .click();
   const key = page.locator('input[type="password"]').last();
   await key.fill("readme-hero-placeholder-not-a-key");
   await page.getByRole("button", { name: "Save key" }).click();
@@ -264,12 +322,22 @@ test("README hero: desktop window", async ({ aiden }) => {
   await waitForToastsToClear(page);
 
   // Plain replies, each with a scripted title.
-  for (const [chat, workspace] of [[NOTES_CHAT, "notes"], [EMAIL_CHAT, "northwind"], [PORTLAND_CHAT, "northwind"]] as const) {
+  for (const [chat, workspace] of [
+    [NOTES_CHAT, "notes"],
+    [EMAIL_CHAT, "northwind"],
+    [PORTLAND_CHAT, "northwind"],
+  ] as const) {
     await newChat(page, workspace);
     lmStudio.answerToolFreeCompletions!(chat.prompt, chat.title);
-    const state = lmStudio.enqueueToolScenario!({ prompt: chat.prompt, calls: chat.calls ?? [], finalText: chat.reply });
+    const state = lmStudio.enqueueToolScenario!({
+      prompt: chat.prompt,
+      calls: chat.calls ?? [],
+      finalText: chat.reply,
+    });
     await send(page, chat.prompt);
-    await expect(page.getByText(chat.reply, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText(chat.reply, { exact: true }).first()).toBeVisible({
+      timeout: 60_000,
+    });
     expect(state.error).toBeUndefined();
     await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden();
   }
@@ -278,7 +346,11 @@ test("README hero: desktop window", async ({ aiden }) => {
   await waitForToastsToClear(page);
   await page.getByRole("button", { name: "Actions for Portland opening day" }).click();
   await page.getByRole("menuitem", { name: "Keep in Artifacts" }).click();
-  await expect(page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("figure", { name: "Portland opening day" })).toBeVisible();
+  await expect(
+    page
+      .getByRole("tabpanel", { name: "Artifacts" })
+      .getByRole("figure", { name: "Portland opening day" }),
+  ).toBeVisible();
   await waitForToastsToClear(page);
 
   // A chat that is still working: its reply streams in and never finishes.
@@ -292,9 +364,15 @@ test("README hero: desktop window", async ({ aiden }) => {
   // The hero chat: a playable HTML cup designer.
   await newChat(page, "northwind");
   lmStudio.answerToolFreeCompletions!(HERO_CHAT.prompt, HERO_CHAT.title);
-  const hero = lmStudio.enqueueToolScenario!({ prompt: HERO_CHAT.prompt, calls: HERO_CHAT.calls!, finalText: HERO_CHAT.reply });
+  const hero = lmStudio.enqueueToolScenario!({
+    prompt: HERO_CHAT.prompt,
+    calls: HERO_CHAT.calls!,
+    finalText: HERO_CHAT.reply,
+  });
   await send(page, HERO_CHAT.prompt);
-  await expect(page.getByText(HERO_CHAT.reply, { exact: true }).first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(HERO_CHAT.reply, { exact: true }).first()).toBeVisible({
+    timeout: 60_000,
+  });
   expect(hero.error).toBeUndefined();
   await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden();
   await expect(page.locator('iframe[title="Holiday cup studio"]')).toBeVisible();
@@ -303,31 +381,45 @@ test("README hero: desktop window", async ({ aiden }) => {
   if (PAIR) await pairPhone(page);
 
   // Show the kept opening-day visual in the side panel's Artifacts tab.
-  const keptVisual = page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("figure", { name: "Portland opening day" });
-  if (!(await keptVisual.isVisible())) await page.getByRole("button", { name: "Artifacts", exact: true }).last().click();
+  const keptVisual = page
+    .getByRole("tabpanel", { name: "Artifacts" })
+    .getByRole("figure", { name: "Portland opening day" });
+  if (!(await keptVisual.isVisible()))
+    await page.getByRole("button", { name: "Artifacts", exact: true }).last().click();
   await expect(keptVisual).toBeVisible();
 
   // Choose Gemini 4 Neon for the next message, then show the model list.
-  const modelButton = page.getByRole("button", { name: /^Selected model: .+\. Choose a model\.$/u });
+  const modelButton = page.getByRole("button", {
+    name: /^Selected model: .+\. Choose a model\.$/u,
+  });
   await modelButton.click();
   await page.getByText("Other models…", { exact: true }).click();
   await page.getByPlaceholder("Filter models…").fill(GEMINI_MODEL);
-  await page.getByRole("option", { name: new RegExp(GEMINI_MODEL, "u") }).first().click();
+  await page
+    .getByRole("option", { name: new RegExp(GEMINI_MODEL, "u") })
+    .first()
+    .click();
   await expect(modelButton).toHaveAccessibleName(new RegExp(GEMINI_MODEL, "u"));
-  await page.locator('iframe[title="Holiday cup studio"]').evaluate((node) => node.scrollIntoView({ block: "start" }));
+  await page
+    .locator('iframe[title="Holiday cup studio"]')
+    .evaluate((node) => node.scrollIntoView({ block: "start" }));
   await page.mouse.move(900, 300);
   await page.mouse.wheel(0, -90);
   await modelButton.click();
   await page.getByText("Other models…", { exact: true }).click();
   await page.getByPlaceholder("Filter models…").fill("Gemini");
-  await page.getByRole("option", { name: new RegExp(GEMINI_MODEL, "u") }).first().hover();
+  await page
+    .getByRole("option", { name: new RegExp(GEMINI_MODEL, "u") })
+    .first()
+    .hover();
   await page.waitForTimeout(900);
 
   // The reply footer names the scripted model by id; show the chosen model's id instead.
   await page.evaluate((modelId) => {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.nodeValue?.includes("aiden-e2e-vision")) node.nodeValue = node.nodeValue.split("aiden-e2e-vision").join(modelId);
+      if (node.nodeValue?.includes("aiden-e2e-vision"))
+        node.nodeValue = node.nodeValue.split("aiden-e2e-vision").join(modelId);
     }
   }, GEMINI_MODEL_ID);
   try {
@@ -355,45 +447,73 @@ async function freshFile(name: string, since: number): Promise<string | undefine
  * fixture teardown close the app and its paired Remote server, without them.
  */
 async function waitForPhoneHandoff(page: Page, since: number): Promise<void> {
-  console.log(`[readme-hero] Desktop captured. Take ${PHONE_SHOTS.join(" and ")} in ${OUTPUT_DIR}, then touch ${path.join(OUTPUT_DIR, PHONE_DONE)}.`);
+  console.log(
+    `[readme-hero] Desktop captured. Take ${PHONE_SHOTS.join(" and ")} in ${OUTPUT_DIR}, then touch ${path.join(OUTPUT_DIR, PHONE_DONE)}.`,
+  );
   const deadline = Date.now() + PHONE_WAIT_MS;
   while (!(await freshFile(PHONE_DONE, since))) {
     if (Date.now() >= deadline) {
-      throw new Error(`No ${PHONE_DONE} in ${OUTPUT_DIR} within ${PHONE_WAIT_MS / 60_000} minutes; the phone half was not captured.`);
+      throw new Error(
+        `No ${PHONE_DONE} in ${OUTPUT_DIR} within ${PHONE_WAIT_MS / 60_000} minutes; the phone half was not captured.`,
+      );
     }
     await page.waitForTimeout(2_000);
   }
   const missing: string[] = [];
   for (const name of PHONE_SHOTS) if (!(await freshFile(name, since))) missing.push(name);
-  if (missing.length > 0) throw new Error(`${PHONE_DONE} arrived but ${missing.join(" and ")} from this run are missing in ${OUTPUT_DIR}.`);
+  if (missing.length > 0)
+    throw new Error(
+      `${PHONE_DONE} arrived but ${missing.join(" and ")} from this run are missing in ${OUTPUT_DIR}.`,
+    );
 }
 
-type AidenIpcWindow = { aidenAPI: { ipc: { invoke(channel: string, ...args: unknown[]): Promise<unknown> } } };
+type AidenIpcWindow = {
+  aidenAPI: { ipc: { invoke(channel: string, ...args: unknown[]): Promise<unknown> } };
+};
 
 /** Turns on Local Network access, writes the pairing details, and waits for a phone. */
 async function pairPhone(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Connections", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Settings" })
+    .getByRole("button", { name: "Connections", exact: true })
+    .click();
   await page.getByText("On the same Wi-Fi", { exact: true }).click();
   await page.getByRole("button", { name: "Connect a device" }).click();
   await page.getByRole("button", { name: "Enable and show code" }).click();
   await page.waitForTimeout(3_000);
   // Name the demo computer neutrally. Pairing codes expire after five minutes, so hand
   // out a fresh setup code (and full payload) every four minutes until the phone is paired.
-  await page.evaluate(() => (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke("remote:setDisplayName", "Studio Mac"));
+  await page.evaluate(() =>
+    (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke(
+      "remote:setDisplayName",
+      "Studio Mac",
+    ),
+  );
   await writeFile(path.join(OUTPUT_DIR, "pairing.txt"), await page.locator("body").innerText());
   await page.screenshot({ path: path.join(OUTPUT_DIR, "pairing.png") });
-  const isPaired = async () => await page.evaluate(async () => {
-    const snapshot = await (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke("remote:get") as { devices?: unknown[] };
-    return (snapshot.devices?.length ?? 0) > 0;
-  });
+  const isPaired = async () =>
+    await page.evaluate(async () => {
+      const snapshot = (await (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke(
+        "remote:get",
+      )) as { devices?: unknown[] };
+      return (snapshot.devices?.length ?? 0) > 0;
+    });
   for (let round = 0; round < 5 && !(await isPaired()); round += 1) {
-    const pairing = await page.evaluate(() => (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke("remote:beginPairing", "lan")) as {
-      qrPayload?: string; manualCode?: string; endpoint?: string;
+    const pairing = (await page.evaluate(() =>
+      (window as unknown as AidenIpcWindow).aidenAPI.ipc.invoke("remote:beginPairing", "lan"),
+    )) as {
+      qrPayload?: string;
+      manualCode?: string;
+      endpoint?: string;
     };
-    await writeFile(path.join(OUTPUT_DIR, "pairing-code.txt"), `${pairing.manualCode ?? ""}\n${pairing.endpoint ?? ""}\n`);
+    await writeFile(
+      path.join(OUTPUT_DIR, "pairing-code.txt"),
+      `${pairing.manualCode ?? ""}\n${pairing.endpoint ?? ""}\n`,
+    );
     await writeFile(path.join(OUTPUT_DIR, "pairing-payload.txt"), pairing.qrPayload ?? "");
-    for (let tick = 0; tick < 120 && !(await isPaired()); tick += 1) await page.waitForTimeout(2_000);
+    for (let tick = 0; tick < 120 && !(await isPaired()); tick += 1)
+      await page.waitForTimeout(2_000);
   }
   expect(await isPaired()).toBe(true);
   await page.keyboard.press("Escape");

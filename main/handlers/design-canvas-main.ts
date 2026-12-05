@@ -1,6 +1,14 @@
 // Production wiring for the design canvas IPC; the handlers live in
 // design-canvas.ts and are tested there.
-import { BrowserWindow, clipboard, dialog, handleIpc, ipcMain, nativeTheme, shell } from "../platform.js";
+import {
+  BrowserWindow,
+  clipboard,
+  dialog,
+  handleIpc,
+  ipcMain,
+  nativeTheme,
+  shell,
+} from "../platform.js";
 import { normalizeAppearanceConfig } from "../../renderer/shared/appearance.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
 import { chatStore } from "../services/chat-store.js";
@@ -25,11 +33,17 @@ import {
   designMdWatcher,
   discoverWorkspaceComponents,
 } from "../services/design-canvas/main.js";
-import { designCanvasLoader, trackDesignCanvasViewHandlers } from "../services/design-canvas/lazy-main.js";
+import {
+  designCanvasLoader,
+  trackDesignCanvasViewHandlers,
+} from "../services/design-canvas/lazy-main.js";
 import { designRefusedWorkspaces } from "../services/design-canvas/refused-workspaces.js";
 import { chatApplicationService } from "../services/chat-application-service-main.js";
 import { renderDesignFrame } from "../services/design-canvas/frame-render.js";
-import { exportStoredHtmlArtifact, wrapStoredHtmlArtifact } from "../services/gui-artifact-recovery.js";
+import {
+  exportStoredHtmlArtifact,
+  wrapStoredHtmlArtifact,
+} from "../services/gui-artifact-recovery.js";
 import { generativeUiArtifactStore } from "../services/generative-ui-artifact-store.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { designLiveEnabled, designModeEnabled } from "../services/studio/feature-flags.js";
@@ -48,24 +62,41 @@ const watchedWindows = new WeakSet<Electron.BrowserWindow>();
 
 export function registerDesignCanvasIpc(): void {
   // The canvas picture Aiden asked for with canvas_read {snapshot: true}.
-  ipcMain.handle("designCanvas:snapshotAnswer", (event, requestId: unknown, dataUrl: unknown) =>
-    designModeEnabled() &&
-    designCanvasSnapshots.answer(requestId, dataUrl, rendererDocumentOwner(event, () => new Error("Active renderer required."))),
+  ipcMain.handle(
+    "designCanvas:snapshotAnswer",
+    (event, requestId: unknown, dataUrl: unknown) =>
+      designModeEnabled() &&
+      designCanvasSnapshots.answer(
+        requestId,
+        dataUrl,
+        rendererDocumentOwner(event, () => new Error("Active renderer required.")),
+      ),
   );
   // The person's answer on Aiden's "Enter design mode?" card. Enter turns
   // design mode on the way the Design toggle does, then tells every window;
   // when live apps are enabled it also starts the workspace's app for this window.
   const cardEnter = createDesignModeCardEnter({
     // Waits for the chat's page, so Aiden's first placement after "entered" lands there.
-    setDesignMode: (chatId) => chatApplicationService.setDesignMode(chatId, true, { rejectFeatureOwned: true, awaitEntry: true }),
-    broadcastEntered: (chatId) => ipcMain.broadcast("chats:design-mode-changed", { chatId, designMode: true }),
-    designApp: { enabled: () => designLiveEnabled(), entered: (input) => designAppServers.designModeEntered(input) },
+    setDesignMode: (chatId) =>
+      chatApplicationService.setDesignMode(chatId, true, {
+        rejectFeatureOwned: true,
+        awaitEntry: true,
+      }),
+    broadcastEntered: (chatId) =>
+      ipcMain.broadcast("chats:design-mode-changed", { chatId, designMode: true }),
+    designApp: {
+      enabled: () => designLiveEnabled(),
+      entered: (input) => designAppServers.designModeEntered(input),
+    },
   });
-  ipcMain.handle("designCanvas:consentAnswer", async (event, requestId: unknown, answer: unknown) => {
-    if (!designModeEnabled()) return false;
-    const owner = rendererDocumentOwner(event, () => new Error("Active renderer required."));
-    return designModeConsent.answer(requestId, answer, owner, cardEnter(owner));
-  });
+  ipcMain.handle(
+    "designCanvas:consentAnswer",
+    async (event, requestId: unknown, answer: unknown) => {
+      if (!designModeEnabled()) return false;
+      const owner = rendererDocumentOwner(event, () => new Error("Active renderer required."));
+      return designModeConsent.answer(requestId, answer, owner, cardEnter(owner));
+    },
+  );
   const trackedHandle = trackDesignCanvasViewHandlers<Electron.IpcMainInvokeEvent>(handleIpc);
   // Design mode's live apps: the person's controls and the run-app card's answer.
   registerDesignAppHandlers<Electron.IpcMainInvokeEvent>({
@@ -94,7 +125,11 @@ export function registerDesignCanvasIpc(): void {
   });
   registerDesignCanvasHandlers<Electron.IpcMainInvokeEvent>({
     enabled: () => designModeEnabled(),
-    designMd: { enabled: () => designLiveEnabled(), reader: designMdReader, appRoots: designAppRoots },
+    designMd: {
+      enabled: () => designLiveEnabled(),
+      reader: designMdReader,
+      appRoots: designAppRoots,
+    },
     appFrames: {
       enabled: () => designLiveEnabled(),
       registry: () => installedAppNetwork()?.registry ?? null,
@@ -102,14 +137,17 @@ export function registerDesignCanvasIpc(): void {
         await installedAppNetwork()?.clearSettled(origin);
       },
       // Download draws the running app on the default session, as an export window (D18).
-      renderApp: (request) => renderAppFrame(request, () => installedAppNetwork()?.registry ?? null),
+      renderApp: (request) =>
+        renderAppFrame(request, () => installedAppNetwork()?.registry ?? null),
       apps: designAppServers,
       boards: designBoardServers,
       componentSnapshots: designComponentSnapshots,
       // 6c (B1, n3): authoritative effective appearance scheme (covers saved, previewed & system modes).
       effectiveAppScheme: async () => {
         const settings = await configStore.getSettings();
-        const effective = appearancePreview.effective(normalizeAppearanceConfig(settings.appearance));
+        const effective = appearancePreview.effective(
+          normalizeAppearanceConfig(settings.appearance),
+        );
         if (effective.mode === "dark") return "dark";
         if (effective.mode === "light") return "light";
         return nativeTheme.shouldUseDarkColors ? "dark" : "light";
@@ -118,11 +156,15 @@ export function registerDesignCanvasIpc(): void {
       // 3b (S88, call site 4): the person's Add ▸ Page from app…; 3c (S93, S95, call sites 5 and 6): their Add view
       // at width and Duplicate page as variant, each after the store commit.
       onAppFrameAdded: (viewportWidth) =>
-        reportAnalyticsEvent("design_app_frame_added", { source: "person", device_bucket: deviceBucket(viewportWidth) }),
+        reportAnalyticsEvent("design_app_frame_added", {
+          source: "person",
+          device_bucket: deviceBucket(viewportWidth),
+        }),
       // 4a (S127): Inspect, a chip or a comment from the inspector, after it happened.
       onPointUsed: (action) => reportAnalyticsEvent("design_point_used", { action }),
       // 5a (S227): a completed consistency check the person started, as its bucket only.
-      onDriftChecked: (bucket) => reportAnalyticsEvent("design_drift_checked", { count_bucket: bucket }),
+      onDriftChecked: (bucket) =>
+        reportAnalyticsEvent("design_drift_checked", { count_bucket: bucket }),
       // 5c (S252): an Adopt the person confirmed, once its code change, Trash moves and canvas change all finished.
       onDirectionAdopted: () => reportAnalyticsEvent("design_direction_adopted", {}),
       // 4b (S162): each live frame's page or load error, for canvas_read.
@@ -140,7 +182,9 @@ export function registerDesignCanvasIpc(): void {
     // 3c (S99): the page-file actions need the workspace's folder and a permission that lets them write.
     workspaceAccess: async (chat) => {
       const workspace = await configStore.getWorkspace(persistedChatWorkspaceId(chat.workspaceId));
-      return workspace?.folderPath ? { root: workspace.folderPath, permission: workspace.permission } : null;
+      return workspace?.folderPath
+        ? { root: workspace.folderPath, permission: workspace.permission }
+        : null;
     },
     handle: trackedHandle,
     trackBackgroundWork: (work) => designCanvasLoader.track(work),
@@ -215,7 +259,8 @@ export function registerDesignCanvasIpc(): void {
     renderFrame: renderDesignFrame,
     artifactPreview: (chatId, mediaId, theme) => wrapStoredHtmlArtifact({ chatId, mediaId, theme }),
     artifactHtml: (chatId, mediaId) => generativeUiArtifactStore.htmlFor(chatId, mediaId),
-    artifactTitle: async (chatId, mediaId) => (await generativeUiArtifactStore.artifactFor(chatId, mediaId))?.title,
+    artifactTitle: async (chatId, mediaId) =>
+      (await generativeUiArtifactStore.artifactFor(chatId, mediaId))?.title,
     exportArtifactSource: async (event, chatId, mediaId) => {
       const parent = BrowserWindow.fromWebContents(event.sender);
       if (!parent || parent.isDestroyed()) throw new Error("The export window is unavailable.");

@@ -571,17 +571,17 @@ export function createFileBotManagedWorkspaceStorage(
         const currentIncarnation = await captureHomeIncarnation(candidate).catch(() => null);
         const stillCreatedHome = Boolean(
           currentIncarnation &&
-            (await roots().then(
-              (currentOwned) => {
-                assertOwnedVolume(
-                  currentOwned.volumeDevice,
-                  currentIncarnation,
-                  existingReceiptInfo ?? undefined,
-                );
-                return sameHomeByInode(currentIncarnation, incarnation);
-              },
-              () => false,
-            )),
+          (await roots().then(
+            (currentOwned) => {
+              assertOwnedVolume(
+                currentOwned.volumeDevice,
+                currentIncarnation,
+                existingReceiptInfo ?? undefined,
+              );
+              return sameHomeByInode(currentIncarnation, incarnation);
+            },
+            () => false,
+          )),
         );
         if (!existingReceiptInfo && entries?.length === 0 && stillCreatedHome) {
           await fs.rm(ownedReceiptPath, { force: true }).catch(() => undefined);
@@ -754,5 +754,3 @@ export function createBotManagedWorkspaceService(options: FileBotManagedWorkspac
     mintWorkspaceId: options.mintWorkspaceId ?? randomUUID,
   });
 }
-
-export type BotManagedWorkspaceService = ReturnType<typeof createBotManagedWorkspaceService>;

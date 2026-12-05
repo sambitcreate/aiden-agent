@@ -17,7 +17,15 @@ import {
 import type { RouteFileWalk } from "./app-page-files.js";
 
 /** Why a direction can't be adopted from the canvas (S249's list, plus the plan's and Adopt's own answers). */
-export type AdoptRefusal = AppPageRefusal | "unavailable" | "not-found" | "not-direction" | "locked" | "convention" | "changed" | "io";
+export type AdoptRefusal =
+  | AppPageRefusal
+  | "unavailable"
+  | "not-found"
+  | "not-direction"
+  | "locked"
+  | "convention"
+  | "changed"
+  | "io";
 
 /** What one Adopt may keep for its undo, and how many directions a set has at most (`-v2`…`-v9`, S334). */
 export const ADOPT_LIMITS = { keptBytes: 4 * 1024 * 1024, directions: 8 } as const;
@@ -45,9 +53,16 @@ export type AdoptOwners = { original: OwnerFile; adopted: Direction; directions:
  */
 export function adoptOwners(
   walk: Pick<RouteFileWalk, "files" | "layouts" | "truncated" | "configRouter"> | null,
-  input: { originalPath: string; adoptedPath: string; directionPaths: readonly { path: string; n: number }[]; caseInsensitive?: boolean },
+  input: {
+    originalPath: string;
+    adoptedPath: string;
+    directionPaths: readonly { path: string; n: number }[];
+    caseInsensitive?: boolean;
+  },
 ): AdoptOwners | { refused: AdoptRefusal; at?: string } {
-  const adoptedAt = input.directionPaths.findIndex((direction) => direction.path === input.adoptedPath);
+  const adoptedAt = input.directionPaths.findIndex(
+    (direction) => direction.path === input.adoptedPath,
+  );
   if (adoptedAt < 0) return { refused: "not-direction" };
   if (input.directionPaths.length > ADOPT_LIMITS.directions) return { refused: "too-many" };
   if (!walk) return { refused: "no-file" };
@@ -85,13 +100,22 @@ const NEXT_SPECIAL_EXTENSIONS = new Set(["tsx", "jsx", "ts", "js", "mdx"]);
  * are the names of the files in the direction's folder (`walk.siblings`).
  * Other conventions never lose any.
  */
-export function adoptSpecialFilesLost(original: OwnerFile, direction: OwnerFile, directionSiblings: readonly string[]): boolean {
+export function adoptSpecialFilesLost(
+  original: OwnerFile,
+  direction: OwnerFile,
+  directionSiblings: readonly string[],
+): boolean {
   if (original.convention !== "next-app" || direction.convention !== "next-app") return false;
-  if (path.posix.dirname(direction.appRelPath) === path.posix.dirname(original.appRelPath)) return false;
+  if (path.posix.dirname(direction.appRelPath) === path.posix.dirname(original.appRelPath))
+    return false;
   return directionSiblings.some((sibling) => {
     const name = path.posix.basename(sibling);
     const dot = name.lastIndexOf(".");
-    return dot > 0 && NEXT_SPECIAL.has(name.slice(0, dot)) && NEXT_SPECIAL_EXTENSIONS.has(name.slice(dot + 1));
+    return (
+      dot > 0 &&
+      NEXT_SPECIAL.has(name.slice(0, dot)) &&
+      NEXT_SPECIAL_EXTENSIONS.has(name.slice(dot + 1))
+    );
   });
 }
 
@@ -113,7 +137,14 @@ export function adoptedBytes(input: {
 }): { bytes: Buffer } | { refused: "relative-imports" | "route-literal" } {
   const { original, direction } = input;
   const kind = direction.appRelPath.endsWith(".astro") ? "astro" : "ts";
-  if (relativeImportsMoved(input.text, path.posix.dirname(direction.appRelPath), path.posix.dirname(original.appRelPath), kind)) {
+  if (
+    relativeImportsMoved(
+      input.text,
+      path.posix.dirname(direction.appRelPath),
+      path.posix.dirname(original.appRelPath),
+      kind,
+    )
+  ) {
     return { refused: "relative-imports" };
   }
   if (direction.convention !== "tanstack") return { bytes: input.bytes };
