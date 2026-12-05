@@ -62,10 +62,14 @@ function belongsToAttempt(job, attemptNumber, attemptStart = null) {
 }
 
 function cleanLogLine(line) {
-  return line
-    .replace(/\r$/u, "")
-    .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /u, "")
-    .replace(TERMINAL_CONTROL, "");
+  return (
+    line
+      .replace(/\r$/u, "")
+      .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /u, "")
+      .replace(TERMINAL_CONTROL, "")
+      // Tabs are kept out of TERMINAL_CONTROL so words stay apart; flatten them here.
+      .replace(/\t/gu, " ")
+  );
 }
 
 function sanitizeInline(value) {
