@@ -718,7 +718,7 @@ export function SubagentModelsSettings(): React.ReactElement {
             <RadioGroupItem
               value="all"
               aria-label="All connected models"
-              className="mt-0.5 shrink-0 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover"
+              className="mt-0.5 shrink-0"
             />
             <span className="flex flex-col gap-1">
               <Text>All connected models</Text>
@@ -735,7 +735,7 @@ export function SubagentModelsSettings(): React.ReactElement {
             <RadioGroupItem
               value="selected"
               aria-label="Only matching patterns"
-              className="mt-0.5 shrink-0 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover"
+              className="mt-0.5 shrink-0"
             />
             <span className="flex flex-col gap-1">
               <Text>Only matching patterns</Text>
@@ -766,7 +766,7 @@ export function SubagentModelsSettings(): React.ReactElement {
                       aria-label={`Remove pattern ${pattern}`}
                       onClick={() => removeScopePattern(pattern)}
                       disabled={saving}
-                      className="rounded px-1 text-tertiary hover:text-primary focus-visible:ring-2 focus-visible:ring-focus-ring"
+                      className="rounded px-1 text-tertiary hover:text-primary"
                     >
                       ×
                     </button>
