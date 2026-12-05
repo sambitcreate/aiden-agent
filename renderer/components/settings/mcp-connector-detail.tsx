@@ -68,7 +68,14 @@ export function McpConnectorDetail({
 
   return (
     <div className="flex flex-col gap-6">
-      <Button ref={backRef} variant="transparent" size="small" className="self-start text-secondary" aria-label="Back to Connectors" onClick={onBack}>
+      <Button
+        ref={backRef}
+        variant="transparent"
+        size="small"
+        className="self-start text-secondary"
+        aria-label="Back to Connectors"
+        onClick={onBack}
+      >
         <ChevronLeft aria-hidden="true" className="size-4" />
         Connectors
       </Button>
@@ -87,7 +94,11 @@ export function McpConnectorDetail({
           <Text variant="small" color="secondary" truncate className="mt-0.5 block">
             {description}
           </Text>
-          <div className="mt-1.5 flex flex-wrap items-center gap-2" aria-label={`${name} status`} aria-live="polite">
+          <div
+            className="mt-1.5 flex flex-wrap items-center gap-2"
+            aria-label={`${name} status`}
+            aria-live="polite"
+          >
             {status ? <Badge color={status.color}>{status.label}</Badge> : null}
             {needsFix ? (
               <Button
@@ -120,7 +131,9 @@ export function McpConnectorDetail({
       {failure ? (
         <Callout color="red" role="alert">
           <Text variant="small-strong">Couldn’t connect</Text>
-          <Text variant="small" className="block break-words">{failure}</Text>
+          <Text variant="small" className="block break-words">
+            {failure}
+          </Text>
         </Callout>
       ) : null}
 
@@ -128,10 +141,16 @@ export function McpConnectorDetail({
         <FieldSet title="What it can do" className="mb-0">
           <div className="px-4 py-3">
             {offersTools ? (
-              <McpToolsSection server={server} toolsRevision={live?.toolsRevision} disabled={busy} onSave={save} />
+              <McpToolsSection
+                server={server}
+                toolsRevision={live?.toolsRevision}
+                disabled={busy}
+                onSave={save}
+              />
             ) : (
               <Text variant="small" color="secondary" className="block">
-                Off for the model. Chats, Bots and schedules can’t use it until you change Model access under Advanced.
+                Off for the model. Chats, Bots and schedules can’t use it until you change Model
+                access under Advanced.
               </Text>
             )}
           </div>
@@ -165,7 +184,10 @@ export function McpConnectorDetail({
               {manageLabel}
             </Button>
           </Field>
-          <Field label="Remove this connector" description="Disconnects it and deletes its saved settings.">
+          <Field
+            label="Remove this connector"
+            description="Disconnects it and deletes its saved settings."
+          >
             <Button
               variant="destructive"
               size="small"

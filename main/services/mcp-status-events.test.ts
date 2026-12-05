@@ -173,12 +173,16 @@ test("the tool list keeps each server's read-only hint so Settings can group too
       { name: "unknown", annotations: { readOnlyHint: "yes" } },
     ],
   });
-  assert.deepEqual(registry.tools("docs"), [
-    { name: "search", readOnly: true },
-    { name: "write", readOnly: false },
-    { name: "delete_repository", readOnly: false },
-    { name: "unknown" },
-  ], "a declared read never relaxes a tool whose name says it writes");
+  assert.deepEqual(
+    registry.tools("docs"),
+    [
+      { name: "search", readOnly: true },
+      { name: "write", readOnly: false },
+      { name: "delete_repository", readOnly: false },
+      { name: "unknown" },
+    ],
+    "a declared read never relaxes a tool whose name says it writes",
+  );
   const first = events[events.length - 1]!.toolsRevision;
   registry.inventory("docs", {
     toolCount: 3,

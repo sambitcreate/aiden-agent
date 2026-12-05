@@ -284,7 +284,8 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
       location.search.section === initialSection ? (location.state.aidenSettingsAnchor ?? 0) : null,
   });
   const openRequest = useLocation({
-    select: (location) => location.search.section === initialSection ? location.state.aidenSettingsOpen ?? 0 : 0,
+    select: (location) =>
+      location.search.section === initialSection ? (location.state.aidenSettingsOpen ?? 0) : 0,
   });
   const query = search.trim().toLocaleLowerCase();
   const section = resolveSettingsSection(initialSection, capabilities);
