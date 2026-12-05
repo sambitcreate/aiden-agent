@@ -70,16 +70,7 @@ import {
   type AssistantLiveDependencies,
   useAssistantLiveWithDependencies,
 } from "./use-assistant-live.js";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((accept, decline) => {
-    resolve = accept;
-    reject = decline;
-  });
-  return { promise, resolve, reject };
-}
+import { deferred } from "../../../main/shared/async-test-support.js";
 
 // React's scheduler yields via setImmediate after ~5 ms; draining multiple turns
 // lets render, passive effects, and microtask follow-up renders finish under load.

@@ -1,13 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { readJsonLines, seedInstalledFakeHub, writeFakeXcrun } from "./device-fixtures";
 import {
   E2E_ASSISTANT_RESPONSE,
   expect,
   finishLmStudioOnboarding,
-  REPOSITORY_ROOT,
   test,
 } from "./fixtures";
 
@@ -20,7 +19,6 @@ import {
 const DEVICE_UDID = "5A1E2E00-0000-4000-8000-00000000E2E1";
 const DEVICE_NAME = "iPhone 17 Pro";
 const MSG_MULTI_TOUCH = 0x05;
-const HUB_VERSION = "0.12.0";
 
 const fakeRoot = mkdtempSync(path.join(os.tmpdir(), "aiden-e2e-device-features-"));
 const fakeBin = path.join(fakeRoot, "bin");
@@ -43,25 +41,7 @@ const simctlList = JSON.stringify({
     ],
   },
 });
-mkdirSync(fakeBin, { recursive: true });
-writeFileSync(
-  path.join(fakeBin, "xcrun"),
-  [
-    "#!/bin/sh",
-    `printf '%s\\n' "$*" >> '${xcrunLog}'`,
-    '[ "$1" = "simctl" ] || exit 1',
-    'case "$2" in',
-    '  help) echo "usage: simctl"; exit 0 ;;',
-    `  list) printf '%s\\n' '${simctlList}'; exit 0 ;;`,
-    '  ui) [ -n "$5" ] && exit 0',
-    '      case "$4" in appearance) echo light ;; content_size) echo large ;; increase_contrast) echo disabled ;; esac',
-    "      exit 0 ;;",
-    "  *) exit 0 ;;",
-    "esac",
-    "",
-  ].join("\n"),
-);
-chmodSync(path.join(fakeBin, "xcrun"), 0o755);
+writeFakeXcrun(fakeBin, simctlList, xcrunLog);
 
 type HubLogEntry = {
   kind: "http" | "ws-open" | "ws-message" | "sse-close";
@@ -71,39 +51,13 @@ type HubLogEntry = {
   body?: { type?: string; x1?: number; x2?: number } | null;
 };
 
-async function readHubLog(): Promise<HubLogEntry[]> {
-  return (await readFile(hubLog, "utf8"))
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as HubLogEntry);
-}
+const readHubLog = (): Promise<HubLogEntry[]> => readJsonLines<HubLogEntry>(hubLog);
 
 async function simctlVerbs(): Promise<string[]> {
   return (await readFile(xcrunLog, "utf8"))
     .split("\n")
-    .filter(
-      (line) =>
-        line.startsWith("simctl ") &&
-        !line.startsWith("simctl list") &&
-        !line.startsWith("simctl ui"),
-    )
+    .filter((line) => line.startsWith("simctl ") && !line.startsWith("simctl list") && !line.startsWith("simctl ui"))
     .filter((line) => !line.startsWith("simctl help") && !line.startsWith("simctl spawn"));
-}
-
-async function seedInstalledFakeHub(userDataDir: string): Promise<void> {
-  const baseDir = path.join(userDataDir, "devices");
-  const installDir = path.join(baseDir, "tools", "expo-device-hub", HUB_VERSION);
-  const entryDir = path.join(installDir, "node_modules", "expo-device-hub", "dist", "server");
-  await mkdir(entryDir, { recursive: true });
-  const fakeHub = pathToFileURL(
-    path.join(REPOSITORY_ROOT, "tests", "e2e", "device-hub-fake.mjs"),
-  ).href;
-  await writeFile(path.join(entryDir, "cli.mjs"), `import ${JSON.stringify(fakeHub)};\n`);
-  await writeFile(path.join(installDir, ".install-complete"), `${HUB_VERSION}\n`);
-  await writeFile(
-    path.join(baseDir, "consent.json"),
-    `${JSON.stringify({ version: 1, streaming: true, agentAccess: false })}\n`,
-  );
 }
 
 test.describe("Simulator power features", () => {
@@ -142,10 +96,7 @@ test.describe("Simulator power features", () => {
 
     // Save screenshot… goes through the save dialog, which main answers here.
     await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = (async () => ({
-        canceled: false,
-        filePath,
-      })) as unknown as typeof dialog.showSaveDialog;
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath })) as unknown as typeof dialog.showSaveDialog;
     }, savedScreenshot);
     const options = panel.getByRole("button", { name: "Screenshot options" });
     await options.focus();
@@ -176,9 +127,7 @@ test.describe("Simulator power features", () => {
           .map((entry) => entry.body?.type),
       )
       .toEqual(expect.arrayContaining(["begin", "move", "end"]));
-    const begin = (await readHubLog()).find(
-      (entry) => entry.tag === MSG_MULTI_TOUCH && entry.body?.type === "begin",
-    );
+    const begin = (await readHubLog()).find((entry) => entry.tag === MSG_MULTI_TOUCH && entry.body?.type === "begin");
     expect((begin?.body?.x1 ?? 0) + (begin?.body?.x2 ?? 0)).toBeCloseTo(1, 5);
 
     // The accessibility overlay draws frames on the flat screen and names the hovered element.
@@ -193,11 +142,7 @@ test.describe("Simulator power features", () => {
     await page.mouse.move(framed.x + framed.width * 0.5, framed.y + framed.height * 0.27);
     await expect(panel.locator(".device-ax-label")).toContainText("General");
     await expect(panel.locator(".device-ax-label")).toContainText("Button");
-    expect(
-      (await readHubLog()).some(
-        (entry) => entry.path === `/vendor/serve-sim/helper/${DEVICE_UDID}/ax`,
-      ),
-    ).toBe(true);
+    expect((await readHubLog()).some((entry) => entry.path === `/vendor/serve-sim/helper/${DEVICE_UDID}/ax`)).toBe(true);
     await overlaySwitch.click();
     await expect(panel.locator(".device-ax-frame")).toHaveCount(0);
 
@@ -213,18 +158,12 @@ test.describe("Simulator power features", () => {
 
     // A hidden window closes the open event log's feed; showing it again resubscribes.
     const eventLogOpens = async () =>
-      (await readHubLog()).filter((entry) => entry.kind === "http" && entry.path === eventLogPath)
-        .length;
+      (await readHubLog()).filter((entry) => entry.kind === "http" && entry.path === eventLogPath).length;
     const eventLogCloses = async () =>
-      (await readHubLog()).filter(
-        (entry) => entry.kind === "sse-close" && entry.path === eventLogPath,
-      ).length;
+      (await readHubLog()).filter((entry) => entry.kind === "sse-close" && entry.path === eventLogPath).length;
     const setHidden = (hidden: boolean) =>
       page.evaluate((value) => {
-        Object.defineProperty(document, "visibilityState", {
-          configurable: true,
-          get: () => (value ? "hidden" : "visible"),
-        });
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (value ? "hidden" : "visible") });
         document.dispatchEvent(new Event("visibilitychange"));
       }, hidden);
     expect(await eventLogOpens()).toBe(1);
@@ -245,19 +184,14 @@ test.describe("Simulator power features", () => {
     expect((await simctlVerbs()).some((line) => line.startsWith("simctl erase"))).toBe(false);
 
     await panel.getByRole("button", { name: "Erase all content and settings…" }).click();
-    await page
-      .getByRole("alertdialog", { name: `Erase ${DEVICE_NAME}?` })
-      .getByRole("button", { name: "Erase" })
-      .click();
+    await page.getByRole("alertdialog", { name: `Erase ${DEVICE_NAME}?` }).getByRole("button", { name: "Erase" }).click();
     const offer = page.getByRole("dialog", { name: `${DEVICE_NAME} was erased` });
     await expect(offer).toBeVisible();
     expect(await simctlVerbs()).toEqual(
       expect.arrayContaining([`simctl shutdown ${DEVICE_UDID}`, `simctl erase ${DEVICE_UDID}`]),
     );
     const verbs = await simctlVerbs();
-    expect(verbs.indexOf(`simctl shutdown ${DEVICE_UDID}`)).toBeLessThan(
-      verbs.indexOf(`simctl erase ${DEVICE_UDID}`),
-    );
+    expect(verbs.indexOf(`simctl shutdown ${DEVICE_UDID}`)).toBeLessThan(verbs.indexOf(`simctl erase ${DEVICE_UDID}`));
     await offer.getByRole("button", { name: "Boot" }).click();
     await expect(offer).toBeHidden();
     await expect(status).toHaveText("Live");

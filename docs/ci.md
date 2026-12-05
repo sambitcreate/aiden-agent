@@ -644,6 +644,35 @@ On 2026-11-30 the recurring `electronApplication.evaluate: Resulting promise was
 - A Linux Cua Space probe against unmodified Aiden on Electron 43.8.4 / Playwright 1.62.1 reproduced `14/240` hits across 8 launches with raw `app.evaluate`, and `0/240` hits when execution is deferred through `setImmediate`.
 - `tests/e2e/electron-evaluate.ts` (`patchElectronEvaluate`) now wraps `app.evaluate`, `app.evaluateHandle`, and handles returned by `app.evaluateHandle` on every launch in `tests/e2e/fixtures.ts`, deferring execution into a `setImmediate`-backed Promise so libuv's immediate queue strongly roots the Promise across any interrupted turn and settles it on a clean event-loop turn. `withStartupMilestones` retains the unpatched `rawEvaluate` for startup-hang diagnostics. `tests/e2e/electron-evaluate.test.ts` covers the V8 inspector reproduction and evaluate semantics.
 
+On 2026-12-04 and 2026-12-05 these CI failures did not come from the PRs'
+changes. No check, timeout, retry or the flaky-test gate was changed for them.
+
+- Pullfrog failed on #1068 and #1065 after 46 to 47 minute runs, with no
+  failed step and a missing log blob. Each was rerun once.
+- iOS build and simulator tests (required) on #1070: `xcodebuild
+  test-without-building` printed nothing for about 35 minutes, until the
+  50-minute job limit cancelled it, with no test failure. The failed jobs were
+  rerun once.
+- iOS (Xcode 27, non-blocking) on #1061 exited 65 with "Early unexpected exit,
+  operation never finished bootstrapping" and "Lost pending connection to the
+  test runner before launch". Sandboxed-page timeouts in that job were also
+  seen on `main`. The job does not block, so it was left alone.
+- Android build and APK on #1061 failed after about 3 minutes while Gradle
+  downloaded a Maven artifact (`DefaultExternalResourceArtifactResolver.downloadByCoords`).
+  A fresh run after merging `main` cleared it.
+- Linux E2E (1/4) on #1047, which touches no design-mode code, failed
+  `design-live-directions.spec.ts` "C: Adopt v2 writes v2's code into the page,
+  sends both copies to the Trash and takes their frames off" on its first
+  attempt. The dependent Linux arm64 and Linux x64 jobs then failed only at
+  "Require selected Linux builds". The test was identified by matching the safe
+  test reporter's sha256 `testId` against `playwright test --list`.
+- Earlier in the same window: the `portable-config-core` concurrency test, the
+  Android emulator zip download, `design-live-components.spec.ts` Scenario B,
+  `crash-reporting.spec.ts` and `inline-visuals.spec.ts`, an `ENOTEMPTY` in
+  `forked-context-pruned`, and an `ENOTCONN` in
+  `scripts/bot-inbox-writer.test.mjs:103`, thrown synchronously by
+  `child.stdin.end`.
+
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has
 been removed to keep release hardening separate from this CI rollout.

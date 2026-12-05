@@ -1,14 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { readJsonLines, seedInstalledFakeHub, writeFakeXcrun } from "./device-fixtures";
 import {
   E2E_ASSISTANT_RESPONSE,
   expect,
   finishLmStudioOnboarding,
   waitForToastsToClear,
-  REPOSITORY_ROOT,
   test,
 } from "./fixtures";
 
@@ -19,7 +17,6 @@ import {
 const DEVICE_UDID = "5A1E2E00-0000-4000-8000-00000000E2E0";
 const DEVICE_NAME = "iPhone 17 Pro";
 const MSG_TOUCH = 0x03;
-const HUB_VERSION = "0.12.0";
 
 const fakeRoot = mkdtempSync(path.join(os.tmpdir(), "aiden-e2e-devices-"));
 const fakeBin = path.join(fakeRoot, "bin");
@@ -38,24 +35,7 @@ const simctlList = JSON.stringify({
     ],
   },
 });
-mkdirSync(fakeBin, { recursive: true });
-writeFileSync(
-  path.join(fakeBin, "xcrun"),
-  [
-    "#!/bin/sh",
-    '[ "$1" = "simctl" ] || exit 1',
-    'case "$2" in',
-    '  help) echo "usage: simctl"; exit 0 ;;',
-    `  list) printf '%s\\n' '${simctlList}'; exit 0 ;;`,
-    '  ui) [ -n "$5" ] && exit 0',
-    '      case "$4" in appearance) echo light ;; content_size) echo large ;; increase_contrast) echo disabled ;; esac',
-    "      exit 0 ;;",
-    "  *) exit 0 ;;",
-    "esac",
-    "",
-  ].join("\n"),
-);
-chmodSync(path.join(fakeBin, "xcrun"), 0o755);
+writeFakeXcrun(fakeBin, simctlList);
 
 type HubLogEntry = {
   kind: "http" | "ws-open" | "ws-message";
@@ -68,29 +48,7 @@ type HubLogEntry = {
   body?: { type?: string } | null;
 };
 
-async function readHubLog(): Promise<HubLogEntry[]> {
-  const text = await readFile(hubLog, "utf8");
-  return text
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as HubLogEntry);
-}
-
-async function seedInstalledFakeHub(userDataDir: string): Promise<void> {
-  const baseDir = path.join(userDataDir, "devices");
-  const installDir = path.join(baseDir, "tools", "expo-device-hub", HUB_VERSION);
-  const entryDir = path.join(installDir, "node_modules", "expo-device-hub", "dist", "server");
-  await mkdir(entryDir, { recursive: true });
-  const fakeHub = pathToFileURL(
-    path.join(REPOSITORY_ROOT, "tests", "e2e", "device-hub-fake.mjs"),
-  ).href;
-  await writeFile(path.join(entryDir, "cli.mjs"), `import ${JSON.stringify(fakeHub)};\n`);
-  await writeFile(path.join(installDir, ".install-complete"), `${HUB_VERSION}\n`);
-  await writeFile(
-    path.join(baseDir, "consent.json"),
-    `${JSON.stringify({ version: 1, streaming: true, agentAccess: false })}\n`,
-  );
-}
+const readHubLog = (): Promise<HubLogEntry[]> => readJsonLines<HubLogEntry>(hubLog);
 
 test.describe("Simulator stream", () => {
   // Local iOS Simulators need Xcode; devicesEnabled() is false off macOS.
@@ -201,16 +159,11 @@ test.describe("Simulator stream", () => {
     const frameToggle = panel.getByRole("button", { name: "3D view" });
     await expect(frameToggle).toHaveAttribute("aria-disabled", "true");
     await expect(frameToggle).toHaveAttribute("aria-pressed", "false");
-    await expect(frameToggle).toHaveAccessibleDescription(
-      "3D view unavailable with the compatibility stream",
-    );
+    await expect(frameToggle).toHaveAccessibleDescription("3D view unavailable with the compatibility stream");
     await frameToggle.focus();
     await expect(frameToggle).toBeFocused();
     // The flat view is what is showing.
-    await expect(panel.getByRole("button", { name: "Flat view" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await expect(panel.getByRole("button", { name: "Flat view" })).toHaveAttribute("aria-pressed", "true");
 
     // The tools drawer takes focus on open and hands it back on Escape.
     const toolsToggle = panel.getByRole("button", { name: "Device tools" });
@@ -238,8 +191,7 @@ test.describe("Simulator stream", () => {
     // Float it over the chat: the panel steps aside and the player streams and takes input.
     const touchEnds = async () =>
       (await readHubLog()).filter(
-        (entry) =>
-          entry.kind === "ws-message" && entry.tag === MSG_TOUCH && entry.body?.type === "end",
+        (entry) => entry.kind === "ws-message" && entry.tag === MSG_TOUCH && entry.body?.type === "end",
       ).length;
     const before = await touchEnds();
     await panel.getByRole("button", { name: "Float over chat" }).click();
@@ -259,10 +211,7 @@ test.describe("Simulator stream", () => {
     await handle.hover();
     const start = await handle.boundingBox();
     const box = await player.boundingBox();
-    const viewport = await page
-      .locator("[data-browser-floating-container] [data-scroll-top]")
-      .first()
-      .boundingBox();
+    const viewport = await page.locator("[data-browser-floating-container] [data-scroll-top]").first().boundingBox();
     expect(start && box && viewport).toBeTruthy();
     // Grab the handle by its grip (a narrow player's header buttons fill the rest of it, and a press on a
     // button never starts a drag) and drop the player just inside the chat's top-left corner.
@@ -270,11 +219,7 @@ test.describe("Simulator stream", () => {
     const grabY = start!.y + start!.height / 2;
     await page.mouse.move(grabX, grabY);
     await page.mouse.down();
-    await page.mouse.move(
-      viewport!.x + 20 + (grabX - box!.x),
-      viewport!.y + 30 + (grabY - box!.y),
-      { steps: 12 },
-    );
+    await page.mouse.move(viewport!.x + 20 + (grabX - box!.x), viewport!.y + 30 + (grabY - box!.y), { steps: 12 });
     await page.mouse.up();
     await expect
       .poll(async () => Math.round((await player.boundingBox())!.x - viewport!.x))
@@ -293,9 +238,7 @@ test.describe("Simulator stream", () => {
     await page.getByRole("menuitem", { name: "Float over chat" }).click();
     await expect(player).toBeVisible();
     // Compare whole pixels: the dragged frame can sit on a subpixel offset that the restored frame lands on as a whole pixel.
-    await expect
-      .poll(async () => Math.round((await player.boundingBox())!.x))
-      .toBe(Math.round(floated!.x));
+    await expect.poll(async () => Math.round((await player.boundingBox())!.x)).toBe(Math.round(floated!.x));
     await player.getByRole("button", { name: "Dock device in its tab" }).click();
     await expect(player).toHaveCount(0);
 
@@ -304,8 +247,7 @@ test.describe("Simulator stream", () => {
     await expect(deviceTab("Checkout flow")).toHaveCount(0);
     await tools.getByRole("button", { name: "New workspace tab" }).click();
     const deviceLauncher = tools.getByRole("button", { name: "Device", exact: true });
-    if (!(await deviceLauncher.isVisible()))
-      await tools.getByRole("button", { name: "More tools…", exact: true }).click();
+    if (!(await deviceLauncher.isVisible())) await tools.getByRole("button", { name: "More tools…", exact: true }).click();
     await deviceLauncher.click();
     await expect(panel.getByRole("button", { name: `Open ${DEVICE_NAME}` })).toBeVisible();
     await expect(deviceTab("Checkout flow")).toHaveCount(0);

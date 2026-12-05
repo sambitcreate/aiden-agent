@@ -1,22 +1,14 @@
 import { hardenPrivateFile } from "./private-storage.js";
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { DataStore, type DataStorePublicationReceipt } from "./data-store.js";
-
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
-}
+import { deferred } from "../shared/async-test-support.js";
+import { temporaryDirectory } from "../shared/temp-dir-test-support.js";
 
 test("serializes full config mutations so a delayed write cannot resurrect stale settings", async (t) => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-data-store-"));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const directory = await temporaryDirectory(t, "aiden-data-store-");
   const store = new DataStore(
     "config.json",
     { settings: { computerUseEnabled: true, appearance: "system" }, providers: ["first"] },
@@ -53,56 +45,37 @@ test("serializes full config mutations so a delayed write cannot resurrect stale
 for (const protectedPublication of [false, true]) {
   for (const stage of ["before", "after", "success"] as const) {
     test(`DataStore receipt identifies ${stage} publication for ${protectedPublication ? "protected" : "ordinary"} updates`, async (t) => {
-      const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-data-store-receipt-"));
-      t.after(() => fs.rm(directory, { recursive: true, force: true }));
+      const directory = await temporaryDirectory(t, "aiden-data-store-receipt-");
       let fail = false;
       const error = new Error(`${stage} publication failure`);
       const store = new DataStore("receipt.json", { value: "previous" }, () => directory, {
         rejectExternalChanges: protectedPublication,
-        beforeWritePublish: () => {
-          if (fail && stage === "before") throw error;
-        },
-        afterWritePublish: () => {
-          if (fail && stage === "after") throw error;
-        },
+        beforeWritePublish: () => { if (fail && stage === "before") throw error; },
+        afterWritePublish: () => { if (fail && stage === "after") throw error; },
       });
       await store.update(() => undefined);
       const receipt: DataStorePublicationReceipt = { state: "uncertain" };
       fail = true;
-      const update = store.update(
-        (draft) => {
-          draft.value = "next";
-        },
-        undefined,
-        receipt,
-      );
+      const update = store.update((draft) => { draft.value = "next"; }, undefined, receipt);
       if (stage === "success") await update;
       else await assert.rejects(update, (caught) => caught === error);
       assert.equal(receipt.state, stage === "before" ? "not-published" : "published");
-      assert.equal(
-        JSON.parse(await fs.readFile(path.join(directory, "receipt.json"), "utf8")).value,
-        stage === "before" ? "previous" : "next",
-      );
+      assert.equal(JSON.parse(await fs.readFile(path.join(directory, "receipt.json"), "utf8")).value,
+        stage === "before" ? "previous" : "next");
     });
   }
 }
 
 test("a compact store writes single-line JSON and still loads an indented file", async (t) => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-data-store-compact-"));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const directory = await temporaryDirectory(t, "aiden-data-store-compact-");
   const file = path.join(directory, "journal.json");
   const previous = { version: 1, streams: [{ id: "stream-1", events: [1, 2, 3] }] };
   // Written by an earlier release with indentation.
   await fs.writeFile(file, `${JSON.stringify(previous, null, 2)}\n`);
 
-  const compact = new DataStore(
-    "journal.json",
-    { version: 1, streams: [] as unknown[] },
-    () => directory,
-    {
-      compact: true,
-    },
-  );
+  const compact = new DataStore("journal.json", { version: 1, streams: [] as unknown[] }, () => directory, {
+    compact: true,
+  });
   assert.deepEqual(await compact.load(), previous);
   assert.equal(await compact.loadedFromCorruptFile(), false);
 
@@ -110,68 +83,39 @@ test("a compact store writes single-line JSON and still loads an indented file",
   await compact.save(next);
   const written = await fs.readFile(file, "utf-8");
   assert.equal(written, `${JSON.stringify(next)}\n`);
-  assert.deepEqual(
-    await new DataStore(
-      "journal.json",
-      { version: 1, streams: [] as unknown[] },
-      () => directory,
-    ).load(),
-    next,
-  );
+  assert.deepEqual(await new DataStore("journal.json", { version: 1, streams: [] as unknown[] }, () => directory).load(), next);
 });
 
 test("a storage preparation failure does not load defaults or publish over existing data", async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-access-"));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "aiden-storage-access-");
   const target = path.join(root, "config.json");
   await fs.writeFile(target, '{"value":"preserve"}');
   const store = new DataStore("config.json", { value: "default" }, () => root, {
-    beforeAccess: async () => {
-      throw Object.assign(new Error("permission hardening failed"), { code: "EACCES" });
-    },
+    beforeAccess: async () => { throw Object.assign(new Error("permission hardening failed"), { code: "EACCES" }); },
   });
   await assert.rejects(store.load(), /permission hardening failed/u);
-  await assert.rejects(
-    store.update((draft) => {
-      draft.value = "lost";
-    }),
-    /permission hardening failed/u,
-  );
+  await assert.rejects(store.update((draft) => { draft.value = "lost"; }), /permission hardening failed/u);
   assert.equal(await fs.readFile(target, "utf8"), '{"value":"preserve"}');
 });
 
+
 test("a concurrent private-store read accepts only its own active publication link", async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-private-publication-"));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const file = path.join(root, "config.json"),
-    outside = path.join(root, "unapproved-link");
+  const root = await temporaryDirectory(t, "aiden-private-publication-");
+  const file = path.join(root, "config.json"), outside = path.join(root, "unapproved-link");
   await fs.writeFile(file, '{"value":1}');
-  const store: DataStore<{ value: number }> = new DataStore(
-    "config.json",
-    { value: 0 },
-    () => root,
-    {
-      fileMode: 0o600,
-      reloadBeforeWrite: true,
-      rejectExternalChanges: true,
-      beforeAccess: async (ownedPaths) => hardenPrivateFile(file, ownedPaths),
-      afterProtectedPublish: async (): Promise<void> => {
-        assert.equal(
-          (await fs.stat(file)).nlink,
-          2,
-          "publication temporarily owns canonical and staging names",
-        );
-        assert.equal((await store.load()).value, 2);
-        await fs.link(file, outside);
-        await assert.rejects(store.load(), /storage must be a private/u);
-        await fs.unlink(outside);
-        assert.equal((await store.load()).value, 2);
-      },
+  const store: DataStore<{ value: number }> = new DataStore("config.json", { value: 0 }, () => root, {
+    fileMode: 0o600, reloadBeforeWrite: true, rejectExternalChanges: true,
+    beforeAccess: async (ownedPaths) => hardenPrivateFile(file, ownedPaths),
+    afterProtectedPublish: async (): Promise<void> => {
+      assert.equal((await fs.stat(file)).nlink, 2, "publication temporarily owns canonical and staging names");
+      assert.equal((await store.load()).value, 2);
+      await fs.link(file, outside);
+      await assert.rejects(store.load(), /storage must be a private/u);
+      await fs.unlink(outside);
+      assert.equal((await store.load()).value, 2);
     },
-  );
-  await store.update((draft) => {
-    draft.value = 2;
   });
+  await store.update((draft) => { draft.value = 2; });
   assert.equal((await fs.stat(file)).nlink, 1);
   assert.equal((await store.load()).value, 2);
 });

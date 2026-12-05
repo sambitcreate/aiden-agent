@@ -15,6 +15,11 @@ struct AidenDockHost: View {
     let isAtRoot: Bool
     /// Switches tab, or returns the chosen one to its list.
     let onSelect: (AidenAppTab) -> Void
+    /// Shared across the shell's docks so scrub commits suppress duplicate
+    /// flight animation on the arriving tab's dock.
+    var scrubCoordinator: AidenDockScrubCoordinator? = nil
+    /// Fired when horizontal scrubbing across the dock crosses into a different tab slot.
+    var onScrubHoverChanged: (() -> Void)? = nil
     let recents: (AidenAppTab) -> AidenDockRecentsList
     /// A row was chosen in the tab's recents.
     let onOpen: (AidenAppTab, AidenAppRoute) -> Void
@@ -36,6 +41,8 @@ struct AidenDockHost: View {
             selection: selection,
             needsYouCount: needsYouCount,
             chosenTabHint: isAtRoot ? Self.opensHint(for: selection) : nil,
+            scrubCoordinator: scrubCoordinator,
+            onScrubHoverChanged: onScrubHoverChanged,
             onSelect: tapped
         )
         .equatable()
@@ -48,6 +55,8 @@ struct AidenDockHost: View {
                 list: list,
                 needsYouCount: needsYouCount,
                 dockFrame: memo.dockFrame,
+                scrubCoordinator: scrubCoordinator,
+                onScrubHoverChanged: onScrubHoverChanged,
                 onClose: { open = nil },
                 onOpen: { route in
                     open = nil
@@ -108,6 +117,8 @@ private struct AidenDockRecentsCover: View {
     let needsYouCount: Int
     /// The real dock's frame in the window.
     let dockFrame: CGRect
+    var scrubCoordinator: AidenDockScrubCoordinator? = nil
+    var onScrubHoverChanged: (() -> Void)? = nil
     let onClose: () -> Void
     let onOpen: (AidenAppRoute) -> Void
     let onFooter: (AidenDockRecentsList.Footer) -> Void
@@ -151,6 +162,8 @@ private struct AidenDockRecentsCover: View {
                     selection: list.tab,
                     needsYouCount: needsYouCount,
                     chosenTabHint: String(localized: "Tap again to close recents."),
+                    scrubCoordinator: scrubCoordinator,
+                    onScrubHoverChanged: onScrubHoverChanged,
                     onSelect: { tab in
                         if tab == list.tab.barTab { close() } else { onSelect(tab) }
                     }

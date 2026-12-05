@@ -44,10 +44,10 @@ beforeEach(() => {
   workspaces = [workspace("site", "/Users/person/site"), workspace("docs", "/Users/person/docs")];
   chats = [chat("hero", "site", 30), chat("pricing", "site", 20), chat("guide", "docs", 25)];
   installBotTestIpc({
+    "settings:get": () => null,
+    "shortcut:get": () => null,
     "workspaces:list": () => workspaces,
     "chats:list": () => chats,
-    "shortcut:get": () => null,
-    "settings:get": () => null,
     "browser:link-preference": () => "ask",
   });
 });

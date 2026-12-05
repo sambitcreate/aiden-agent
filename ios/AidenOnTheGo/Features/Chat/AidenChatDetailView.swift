@@ -137,6 +137,9 @@ final class AidenChatScreen {
     private var backstop: Task<Void, Never>?
     /// Home's Send, for the chat's model once a view makes it.
     private var launchSend: AidenLaunchSend?
+    /// One-shot ask to focus the chat's composer once its initial draft loads
+    /// (for example, "Ask Aiden" from Scheduled Tasks).
+    private(set) var wantsComposerFocus = false
     private let isOpen: @MainActor () -> Bool
     private let onLeft: @MainActor () -> Void
     private let pause: @MainActor (Duration) async -> Void
@@ -180,6 +183,19 @@ final class AidenChatScreen {
     func takeLaunchSend() -> AidenLaunchSend? {
         defer { launchSend = nil }
         return launchSend
+    }
+
+    /// Asks the chat's composer to raise the keyboard once the screen has
+    /// loaded its prefilled draft.
+    func queueComposerFocus() {
+        wantsComposerFocus = true
+    }
+
+    /// Consumes the one-shot composer focus request.
+    func takeComposerFocus() -> Bool {
+        guard wantsComposerFocus else { return false }
+        wantsComposerFocus = false
+        return true
     }
 
     /// The shell is about to swap its containers. A screen on screen now gets
@@ -477,11 +493,24 @@ struct AidenChatDetailView: View {
         .task(id: spendingRefreshKey) {
             await spending.refresh(owner: spendingOwner, transport: spendingTransport)
         }
+        .task(id: model.draft) {
+            // Prefilled draft chats (such as Scheduled Tasks' "Ask Aiden") load
+            // their saved draft from disk long before network refresh settles;
+            // focus the composer as soon as that draft arrives.
+            guard !model.draft.isEmpty, screen?.wantsComposerFocus == true else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            consumePendingComposerFocusIfReady()
+        }
         .task(id: chatLoadEpoch) {
             // Loads on appear and after each return from the background. A
             // newer epoch cancels an older load still in flight.
             guard scenePhase != .background else { return }
             await model.reload(observeProgress: true)
+            guard !Task.isCancelled else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            consumePendingComposerFocusIfReady()
         }
         .onChange(of: model.ownerConnectionState) { old, new in
             // A chat opened from its saved copy while connecting reloads once
@@ -996,6 +1025,17 @@ struct AidenChatDetailView: View {
     }
 
     private var dockContent: AidenDockContent { .resolve(model.dockInput) }
+
+    private func consumePendingComposerFocusIfReady() {
+        guard scenePhase == .active,
+              dockContent.keepsComposer,
+              effectiveAllowsMutations,
+              !model.isReadOnlyPresentation,
+              model.pendingQuestion == nil else { return }
+        if screen?.takeComposerFocus() == true {
+            composerSession.raiseKeyboard()
+        }
+    }
 
     /// The chat's composer and question card each hold their own Stop.
     private var dock: AidenChatDock {

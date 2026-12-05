@@ -170,51 +170,70 @@ enum AidenScheduledTaskPresentation {
         let month = normalized[3]
         let dayOfWeek = normalized[4]
 
-        guard dayOfMonth == "*", month == "*" else {
+        guard month == "*" else {
             return String(localized: "Custom schedule")
         }
-        if hourField == "*", dayOfWeek == "*" {
-            if minuteField == "*" { return String(localized: "Every minute") }
-            if let interval = interval(minuteField, range: 1...59) {
-                return interval == 1
-                    ? String(localized: "Every minute")
-                    : String(localized: "Every \(interval) minutes")
+        if dayOfMonth == "*" {
+            if hourField == "*", dayOfWeek == "*" {
+                if minuteField == "*" { return String(localized: "Every minute") }
+                if let interval = interval(minuteField, range: 1...59) {
+                    return interval == 1
+                        ? String(localized: "Every minute")
+                        : String(localized: "Every \(interval) minutes")
+                }
+                if let minute = number(minuteField, range: 0...59) {
+                    if minute == 0 { return String(localized: "Every hour") }
+                    return minute == 1
+                        ? String(localized: "Every hour at 1 minute past")
+                        : String(localized: "Every hour at \(minute) minutes past")
+                }
             }
-            if let minute = number(minuteField, range: 0...59) {
-                if minute == 0 { return String(localized: "Every hour") }
-                return minute == 1
-                    ? String(localized: "Every hour at 1 minute past")
-                    : String(localized: "Every hour at \(minute) minutes past")
+            if minuteField == "0", dayOfWeek == "*",
+               let hours = interval(hourField, range: 1...23) {
+                return hours == 1
+                    ? String(localized: "Every hour")
+                    : String(localized: "Every \(hours) hours")
             }
-        }
-        if minuteField == "0", dayOfWeek == "*",
-           let hours = interval(hourField, range: 1...23) {
-            return hours == 1
-                ? String(localized: "Every hour")
-                : String(localized: "Every \(hours) hours")
+
+            guard let minute = number(minuteField, range: 0...59),
+                  let hour = number(hourField, range: 0...23) else {
+                return String(localized: "Custom schedule")
+            }
+            let time = clockLabel(hour: hour, minute: minute, locale: locale)
+            if dayOfWeek == "*" { return String(localized: "Every day at \(time)") }
+            if dayOfWeek == "1-5" { return String(localized: "Weekdays at \(time)") }
+            guard let weekday = number(dayOfWeek, range: 0...7) else {
+                return String(localized: "Custom schedule")
+            }
+            let normalizedWeekday = weekday == 7 ? 0 : weekday
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            let weekdayName = formatter.weekdaySymbols[normalizedWeekday]
+            return String(localized: "Every \(weekdayName) at \(time)")
         }
 
-        guard let minute = number(minuteField, range: 0...59),
-              let hour = number(hourField, range: 0...23) else {
-            return String(localized: "Custom schedule")
+        if dayOfWeek == "*",
+           let day = number(dayOfMonth, range: 1...31),
+           let minute = number(minuteField, range: 0...59),
+           let hour = number(hourField, range: 0...23) {
+            let time = clockLabel(hour: hour, minute: minute, locale: locale)
+            let ordinal = ordinalDay(day, locale: locale)
+            return String(localized: "Monthly on the \(ordinal) at \(time)")
         }
-        let time = clockLabel(hour: hour, minute: minute, locale: locale)
-        if dayOfWeek == "*" { return String(localized: "Every day at \(time)") }
-        if dayOfWeek == "1-5" { return String(localized: "Weekdays at \(time)") }
-        guard let weekday = number(dayOfWeek, range: 0...7) else {
-            return String(localized: "Custom schedule")
-        }
-        let normalizedWeekday = weekday == 7 ? 0 : weekday
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        let weekdayName = formatter.weekdaySymbols[normalizedWeekday]
-        return String(localized: "Every \(weekdayName) at \(time)")
+        return String(localized: "Custom schedule")
     }
 
     private static func number(_ value: String, range: ClosedRange<Int>) -> Int? {
-        guard !value.isEmpty, value.allSatisfy(\.isNumber),
+        guard !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isNumber }),
               let number = Int(value), range.contains(number) else { return nil }
         return number
+    }
+
+    private static func ordinalDay(_ day: Int, locale: Locale) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .ordinal
+        return formatter.string(from: NSNumber(value: day)) ?? "\(day)"
     }
 
     private static func interval(_ value: String, range: ClosedRange<Int>) -> Int? {
@@ -366,6 +385,163 @@ struct AidenScheduledTaskDraft: Equatable, Sendable {
             notify: notify
         )
     }
+
+    /// Default draft for a newly created manual scheduled task, matching Desktop's
+    /// Weekdays at 9:00 AM schedule in the local timezone.
+    static func newManualDefault(timezone: String = TimeZone.current.identifier) -> Self {
+        var draft = Self()
+        draft.schedule = AidenScheduledCadence.defaultCron
+        draft.timezone = timezone
+        return draft
+    }
+}
+
+/// Friendly schedule cadence presets mirroring Desktop's `ScheduledTaskEditor`
+/// (`CADENCE_OPTIONS`) and round-tripping cleanly with 5-field cron strings.
+struct AidenScheduledCadence: Equatable, Sendable {
+    enum Kind: String, CaseIterable, Identifiable, Sendable {
+        case minutes
+        case hourly
+        case daily
+        case weekdays
+        case weekly
+        case monthly
+        case custom
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .minutes: String(localized: "Every few minutes")
+            case .hourly: String(localized: "Every hour")
+            case .daily: String(localized: "Every day")
+            case .weekdays: String(localized: "Weekdays")
+            case .weekly: String(localized: "Every week")
+            case .monthly: String(localized: "Every month")
+            case .custom: String(localized: "Custom schedule")
+            }
+        }
+    }
+
+    static let defaultCron = "0 9 * * 1-5"
+    static let weekdayNames: [(day: Int, title: String)] = [
+        (0, String(localized: "Sunday")),
+        (1, String(localized: "Monday")),
+        (2, String(localized: "Tuesday")),
+        (3, String(localized: "Wednesday")),
+        (4, String(localized: "Thursday")),
+        (5, String(localized: "Friday")),
+        (6, String(localized: "Saturday")),
+    ]
+
+    var kind: Kind = .weekdays
+    var intervalMinutes: Int = 15
+    var minute: Int = 0
+    var hour: Int = 9
+    var weekday: Int = 1
+    var dayOfMonth: Int = 1
+    var customCron: String = defaultCron
+
+    var cronExpression: String {
+        let clampedMinute = min(max(minute, 0), 59)
+        let clampedHour = min(max(hour, 0), 23)
+        let clampedInterval = min(max(intervalMinutes, 2), 59)
+        let clampedWeekday = min(max(weekday, 0), 6)
+        let clampedDay = min(max(dayOfMonth, 1), 31)
+        switch kind {
+        case .minutes: return "*/\(clampedInterval) * * * *"
+        case .hourly: return "\(clampedMinute) * * * *"
+        case .daily: return "\(clampedMinute) \(clampedHour) * * *"
+        case .weekdays: return "\(clampedMinute) \(clampedHour) * * 1-5"
+        case .weekly: return "\(clampedMinute) \(clampedHour) * * \(clampedWeekday)"
+        case .monthly: return "\(clampedMinute) \(clampedHour) \(clampedDay) * *"
+        case .custom: return customCron
+        }
+    }
+
+    static func parse(cron raw: String) -> Self {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return Self() }
+        let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard parts.count == 5 else {
+            return Self(kind: .custom, customCron: trimmed)
+        }
+        let (minField, hourField, domField, monthField, dowField) = (parts[0], parts[1], parts[2], parts[3], parts[4])
+
+        if minField.hasPrefix("*/"),
+           let interval = asciiNumber(String(minField.dropFirst(2)), range: 2...59),
+           hourField == "*", domField == "*", monthField == "*", dowField == "*" {
+            return Self(kind: .minutes, intervalMinutes: interval, customCron: trimmed)
+        }
+        if let m = asciiNumber(minField, range: 0...59),
+           hourField == "*", domField == "*", monthField == "*", dowField == "*" {
+            return Self(kind: .hourly, minute: m, customCron: trimmed)
+        }
+        if let m = asciiNumber(minField, range: 0...59),
+           let h = asciiNumber(hourField, range: 0...23),
+           monthField == "*" {
+            if domField == "*", dowField == "*" {
+                return Self(kind: .daily, minute: m, hour: h, customCron: trimmed)
+            }
+            if domField == "*", dowField == "1-5" {
+                return Self(kind: .weekdays, minute: m, hour: h, customCron: trimmed)
+            }
+            if domField == "*", let dow = asciiNumber(dowField, range: 0...7) {
+                return Self(kind: .weekly, minute: m, hour: h, weekday: dow == 7 ? 0 : dow, customCron: trimmed)
+            }
+            if let dom = asciiNumber(domField, range: 1...31), dowField == "*" {
+                return Self(kind: .monthly, minute: m, hour: h, dayOfMonth: dom, customCron: trimmed)
+            }
+        }
+        return Self(kind: .custom, customCron: trimmed)
+    }
+
+    private static func asciiNumber(_ value: String, range: ClosedRange<Int>) -> Int? {
+        guard !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let number = Int(value), range.contains(number) else { return nil }
+        return number
+    }
+}
+
+/// Starter prompts for the "Ask Aiden" scheduled-task chat flow, matching
+/// Desktop's suggestions plus the direct no-workspace handoff prompt.
+struct AidenScheduledTaskSuggestion: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let cadenceLabel: String
+    let subtitle: String
+    let systemImage: String
+    let prefillPrompt: String
+
+    /// Default composer prefill when choosing "Ask Aiden" on Scheduled Tasks.
+    static let defaultAskAidenPrompt = String(localized: "Let’s start a scheduled task")
+
+    static let all: [Self] = [
+        Self(
+            id: "daily-brief",
+            title: String(localized: "Daily brief"),
+            cadenceLabel: String(localized: "Weekdays, 8:00 AM"),
+            subtitle: String(localized: "Summarize open work and important updates each weekday morning."),
+            systemImage: "calendar.badge.clock",
+            prefillPrompt: String(localized: "Let’s start a scheduled task named \"Daily brief\". Summarize the important changes and open work each weekday at 8:00 AM.")
+        ),
+        Self(
+            id: "weekly-review",
+            title: String(localized: "Weekly review"),
+            cadenceLabel: String(localized: "Fridays, 4:00 PM"),
+            subtitle: String(localized: "Review progress, risks, and next actions every Friday afternoon."),
+            systemImage: "gauge.with.dots.needle.67percent",
+            prefillPrompt: String(localized: "Let’s start a scheduled task named \"Weekly review\". Review this week’s work, unresolved risks, and the best next actions every Friday at 4:00 PM.")
+        ),
+        Self(
+            id: "follow-up-monitor",
+            title: String(localized: "Follow-up monitor"),
+            cadenceLabel: String(localized: "Weekdays, 9:00 AM"),
+            subtitle: String(localized: "Check for noteworthy updates every weekday and alert when action is needed."),
+            systemImage: "bell.badge",
+            prefillPrompt: String(localized: "Let’s start a scheduled task named \"Follow-up monitor\". Check for noteworthy updates every weekday at 9:00 AM and alert me only when action is needed.")
+        ),
+    ]
 }
 
 enum AidenScheduledTaskValidation {

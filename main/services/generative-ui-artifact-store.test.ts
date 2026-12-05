@@ -1,25 +1,17 @@
 import assert from "node:assert/strict";
-import { afterEach, test } from "node:test";
+import { test } from "node:test";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { GenerativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import type { ChatHtmlArtifactV1 } from "../../renderer/shared/chat-artifacts.js";
+import { createTempDirRegistry } from "../shared/temp-dir-test-support.js";
 
 const HTML = "<p>hello</p>";
-const temporaryDirectories: string[] = [];
+const tempDirs = createTempDirRegistry();
 
-afterEach(async () => {
-  await Promise.all(
-    temporaryDirectories
-      .splice(0)
-      .map((directory) => fs.rm(directory, { recursive: true, force: true })),
-  );
-});
 
 async function storageRoot(): Promise<string> {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-html-artifacts-"));
-  temporaryDirectories.push(directory);
+  const directory = await tempDirs.create("aiden-html-artifacts-");
   return directory;
 }
 
@@ -52,9 +44,12 @@ test("staging, commit, recovery, and pending gates", async () => {
   );
   assert.equal(await store.hasPending("chat-1"), true);
   const recovered: Array<{ chatId: string; htmlArtifacts: ChatHtmlArtifactV1[] }> = [];
-  await store.recover([{ id: "chat-1", messages: [] }], async (message) => {
-    recovered.push(message);
-  });
+  await store.recover(
+    [{ id: "chat-1", messages: [] }],
+    async (message) => {
+      recovered.push(message);
+    },
+  );
   assert.equal(recovered.length, 1);
   assert.equal(recovered[0]?.htmlArtifacts[0]?.mediaId, "media-1");
   assert.equal(await store.hasPending("chat-1"), false);
@@ -151,7 +146,11 @@ test("prepared chat copies recover to committed artifacts after chat installatio
   });
   await store.commit("source-chat", [item.mediaId]);
 
-  const [copy] = await store.prepareSelectedCopy("source-chat", "target-chat", [item.mediaId]);
+  const [copy] = await store.prepareSelectedCopy(
+    "source-chat",
+    "target-chat",
+    [item.mediaId],
+  );
   assert.ok(copy);
   assert.equal(await store.hasPending("target-chat"), true);
 
@@ -159,8 +158,7 @@ test("prepared chat copies recover to committed artifacts after chat installatio
   await restarted.initialize();
   await restarted.recover(
     [{ id: "target-chat", messages: [{ role: "assistant", htmlArtifacts: [copy] }] }],
-    async () =>
-      assert.fail("A prepared copy already referenced by chat must not append a message."),
+    async () => assert.fail("A prepared copy already referenced by chat must not append a message."),
   );
 
   assert.equal(await restarted.hasPending("target-chat"), false);
@@ -179,7 +177,11 @@ test("prepared chat copies are discarded when chat installation never happened",
     html: HTML,
   });
   await store.commit("source-chat", [item.mediaId]);
-  const [copy] = await store.prepareSelectedCopy("source-chat", "target-chat", [item.mediaId]);
+  const [copy] = await store.prepareSelectedCopy(
+    "source-chat",
+    "target-chat",
+    [item.mediaId],
+  );
   assert.ok(copy);
 
   const restarted = new GenerativeUiArtifactStore({ root: () => root });

@@ -10,10 +10,7 @@ import path from "node:path";
 import test from "node:test";
 import { AidenRemoteBotFileService } from "./aiden-remote-bot-files.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
-import {
-  AidenOpaqueHandleStore,
-  inspectAidenFilesystemIdentity,
-} from "./aiden-remote-opaque-handles.js";
+import { AidenOpaqueHandleStore, inspectAidenFilesystemIdentity } from "./aiden-remote-opaque-handles.js";
 import { AIDEN_REMOTE_BASE_PATH, type AidenRemoteCapability } from "./aiden-remote-protocol.js";
 import { createAidenRemoteRequestHandler } from "./aiden-remote-router.js";
 import {
@@ -23,6 +20,7 @@ import {
   type BotRuntimeEffectiveAuthority,
 } from "./bot-runtime-authority.js";
 import type { Chat } from "./types.js";
+import { temporaryDirectory } from "../shared/temp-dir-test-support.js";
 
 function authorityFixture(input: {
   root: string;
@@ -79,32 +77,29 @@ test("remote Bot Files binds opaque handles to device, chat, policy epoch, and m
   const root = path.join(temporary, "managed-home");
   await fs.mkdir(path.join(root, "Notes"), { recursive: true });
   await fs.writeFile(path.join(root, "Notes", "plan.md"), "first\n", "utf8");
-  const chats = new Map<string, Chat>([
-    [
-      "chat-1",
-      {
-        id: "chat-1",
-        botId: "bot-1",
-        workspaceId: "managed-workspace-1",
-        title: "Plan",
-        messages: [],
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    ],
-    [
-      "chat-2",
-      {
-        id: "chat-2",
-        botId: "bot-2",
-        workspaceId: "managed-workspace-1",
-        title: "Other Bot",
-        messages: [],
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    ],
-  ]);
+  const chats = new Map<string, Chat>([[
+    "chat-1",
+    {
+      id: "chat-1",
+      botId: "bot-1",
+      workspaceId: "managed-workspace-1",
+      title: "Plan",
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ], [
+    "chat-2",
+    {
+      id: "chat-2",
+      botId: "bot-2",
+      workspaceId: "managed-workspace-1",
+      title: "Other Bot",
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ]]);
   let epoch = "1";
   let botHome = true;
   let revoked = false;
@@ -129,9 +124,7 @@ test("remote Bot Files binds opaque handles to device, chat, policy epoch, and m
         revalidateBeforeEffect: async () => {
           if (revoked) throw new BotRuntimeAuthorityError("capability_changed");
         },
-        release: () => {
-          releases += 1;
-        },
+        release: () => { releases += 1; },
       }),
     },
   });
@@ -144,10 +137,7 @@ test("remote Bot Files binds opaque handles to device, chat, policy epoch, and m
     assert.equal(file.language, "Markdown");
     assert.equal(JSON.stringify(index).includes(root), false);
     assert.equal(JSON.stringify(index).includes("managed-workspace-1"), false);
-    assert.equal(
-      handles.storedTokenMaterialForTesting().some((value) => value.includes("plan")),
-      false,
-    );
+    assert.equal(handles.storedTokenMaterialForTesting().some((value) => value.includes("plan")), false);
 
     const first = await service.read("device-1", "chat-1", file.id);
     assert.equal(first.content, "first\n");
@@ -227,15 +217,11 @@ test("a device paired without its own Full Access notice opens Bot Files under t
   const service = new AidenRemoteBotFileService({
     instanceId: "instance-1",
     botAudienceId: "desktop:local",
-    chats: { get: async (chatId) => (chatId === chat.id ? chat : null) },
+    chats: { get: async (chatId) => chatId === chat.id ? chat : null },
     authority: {
       admit: async ({ audienceId, botId, chatId }): Promise<BotRuntimeAuthorityAdmission> => {
         if (!acceptedAudiences.has(audienceId)) {
-          throw new BotRuntimeAuthorityError(
-            "access_unavailable",
-            BOT_RUNTIME_NOTICE_REQUIRED_MESSAGE,
-            { noticeRequired: true },
-          );
+          throw new BotRuntimeAuthorityError("access_unavailable", BOT_RUNTIME_NOTICE_REQUIRED_MESSAGE, { noticeRequired: true });
         }
         return {
           authority: authorityFixture({
@@ -256,10 +242,7 @@ test("a device paired without its own Full Access notice opens Bot Files under t
 
   try {
     const index = await service.list("device-new-iphone", "chat-1");
-    assert.deepEqual(
-      index.entries.map(({ displayPath }) => displayPath),
-      ["brief.md"],
-    );
+    assert.deepEqual(index.entries.map(({ displayPath }) => displayPath), ["brief.md"]);
     const file = index.entries[0]!;
     const document = await service.read("device-new-iphone", "chat-1", file.id);
     assert.equal(document.content, "agenda\n");
@@ -281,11 +264,8 @@ test("a device paired without its own Full Access notice opens Bot Files under t
     await assert.rejects(
       () => service.list("device-new-iphone", "chat-1"),
       (error: unknown) =>
-        error instanceof AidenRemoteServiceError &&
-        error.code === "capability_denied" &&
-        error.status === 403 &&
-        error.retryable === false &&
-        error.message === BOT_RUNTIME_NOTICE_REQUIRED_MESSAGE,
+        error instanceof AidenRemoteServiceError && error.code === "capability_denied" &&
+        error.status === 403 && error.retryable === false && error.message === BOT_RUNTIME_NOTICE_REQUIRED_MESSAGE,
     );
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
@@ -293,36 +273,22 @@ test("a device paired without its own Full Access notice opens Bot Files under t
 });
 
 test("re-listing Bot Files reclaims superseded unopened handles instead of answering 429", async (t) => {
-  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-bot-files-"));
-  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
+  const temporary = await temporaryDirectory(t, "aiden-remote-bot-files-");
   const root = path.join(temporary, "managed-home");
   await fs.mkdir(root, { recursive: true });
   await fs.writeFile(path.join(root, "a.md"), "a\n", "utf8");
   await fs.writeFile(path.join(root, "b.md"), "b\n", "utf8");
   const chat: Chat = {
-    id: "chat-1",
-    botId: "bot-1",
-    workspaceId: "managed-workspace-1",
-    title: "Plan",
-    messages: [],
-    createdAt: 1,
-    updatedAt: 1,
+    id: "chat-1", botId: "bot-1", workspaceId: "managed-workspace-1", title: "Plan", messages: [], createdAt: 1, updatedAt: 1,
   };
   const service = new AidenRemoteBotFileService({
     instanceId: "instance-1",
     botAudienceId: "desktop:local",
-    chats: { get: async (chatId) => (chatId === chat.id ? chat : null) },
+    chats: { get: async (chatId) => chatId === chat.id ? chat : null },
     handles: new AidenOpaqueHandleStore({ maxEntries: 3 }),
     authority: {
       admit: async ({ botId, chatId }): Promise<BotRuntimeAuthorityAdmission> => ({
-        authority: authorityFixture({
-          root,
-          botId,
-          chatId,
-          workspaceId: "managed-workspace-1",
-          epoch: "1",
-          botHome: true,
-        }),
+        authority: authorityFixture({ root, botId, chatId, workspaceId: "managed-workspace-1", epoch: "1", botHome: true }),
         signal: new AbortController().signal,
         revalidateBeforeEffect: async () => undefined,
         release: () => undefined,
@@ -346,17 +312,14 @@ test("re-listing Bot Files reclaims superseded unopened handles instead of answe
 test("remote Bot Files rejects ordinary and cross-Bot chats before managed-home access", async () => {
   let admissions = 0;
   const chats = new Map<string, Chat>([
-    [
-      "ordinary",
-      {
-        id: "ordinary",
-        workspaceId: "workspace-1",
-        title: "Ordinary",
-        messages: [],
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    ],
+    ["ordinary", {
+      id: "ordinary",
+      workspaceId: "workspace-1",
+      title: "Ordinary",
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1,
+    }],
   ]);
   const service = new AidenRemoteBotFileService({
     instanceId: "instance-1",
@@ -394,20 +357,17 @@ async function httpFixture(options: {
     appVersion: "0.30.0",
     devices: {
       authenticate: async (credential) => {
-        const id =
-          credential === "a".repeat(43)
-            ? "device-authorized-12345678"
-            : credential === "b".repeat(43)
-              ? "device-other-87654321"
-              : undefined;
-        return id
-          ? {
-              id,
-              revoked: false,
-              acceptsBotCapabilities: true,
-              capabilities: new Set(options.capabilities),
-            }
-          : null;
+        const id = credential === "a".repeat(43)
+          ? "device-authorized-12345678"
+          : credential === "b".repeat(43)
+            ? "device-other-87654321"
+            : undefined;
+        return id ? {
+          id,
+          revoked: false,
+          acceptsBotCapabilities: true,
+          capabilities: new Set(options.capabilities),
+        } : null;
       },
       acquireDeviceAuthorization: (deviceId) => {
         if (options.authorizationBlocked?.(deviceId)) {
@@ -420,22 +380,12 @@ async function httpFixture(options: {
         return () => undefined;
       },
     },
-    pairing: {
-      exchange: async () => {
-        throw new Error("unused");
-      },
-    },
+    pairing: { exchange: async () => { throw new Error("unused"); } },
     botFiles: {
       list: async (deviceId, chatId) => {
         calls.push(`list:${deviceId}:${chatId}`);
         await options.holdRead?.();
-        return {
-          snapshotId: "files-1",
-          entries: [],
-          truncated: false,
-          maxEntries: 4_000,
-          maxDepth: 20,
-        };
+        return { snapshotId: "files-1", entries: [], truncated: false, maxEntries: 4_000, maxDepth: 20 };
       },
       read: async (deviceId, chatId, suppliedFileId) => {
         calls.push(`read:${deviceId}:${chatId}:${suppliedFileId}`);
@@ -504,10 +454,7 @@ test("Bot conversation file routes require conjunctive Bot and file grants", asy
     });
     assert.equal(written.status, 200);
     assert.equal((await written.json()).content, "saved");
-    assert.deepEqual(
-      app.calls.map((call) => call.split(":", 1)[0]),
-      ["list", "read", "write"],
-    );
+    assert.deepEqual(app.calls.map((call) => call.split(":", 1)[0]), ["list", "read", "write"]);
   } finally {
     await app.close();
   }
@@ -535,20 +482,13 @@ test("a Bot Files read held across device revocation publishes nothing, and othe
     holdRead: async () => {
       if (revoked.size > 0 || !release) return;
       held?.();
-      await new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      await new Promise<void>((resolve) => { release = resolve; });
     },
   });
   try {
-    for (const path of [
-      "/bot-conversations/chat-1/files",
-      `/bot-conversations/chat-1/files/${app.fileId}`,
-    ]) {
+    for (const path of ["/bot-conversations/chat-1/files", `/bot-conversations/chat-1/files/${app.fileId}`]) {
       release = () => undefined;
-      const reached = new Promise<void>((resolve) => {
-        held = resolve;
-      });
+      const reached = new Promise<void>((resolve) => { held = resolve; });
       const pending = fetch(`${app.base}${path}`, { headers: authorizationHeaders });
       await reached;
       // Revocation completes while the Mac-owner Bot authority is still reading.
@@ -582,28 +522,23 @@ test("stalled Bot file PUT parses its body before device revocation admission", 
   try {
     const target = new URL(`${app.base}/bot-conversations/chat-1/files/${app.fileId}`);
     const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
-      const request = httpRequest(
-        {
-          host: target.hostname,
-          port: target.port,
-          path: target.pathname,
-          method: "PUT",
-          headers: {
-            ...authorizationHeaders,
-            "content-type": "application/json",
-          },
+      const request = httpRequest({
+        host: target.hostname,
+        port: target.port,
+        path: target.pathname,
+        method: "PUT",
+        headers: {
+          ...authorizationHeaders,
+          "content-type": "application/json",
         },
-        (incoming) => {
-          const chunks: Buffer[] = [];
-          incoming.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-          incoming.on("end", () =>
-            resolve({
-              status: incoming.statusCode ?? 0,
-              body: Buffer.concat(chunks).toString("utf8"),
-            }),
-          );
-        },
-      );
+      }, (incoming) => {
+        const chunks: Buffer[] = [];
+        incoming.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        incoming.on("end", () => resolve({
+          status: incoming.statusCode ?? 0,
+          body: Buffer.concat(chunks).toString("utf8"),
+        }));
+      });
       request.once("error", reject);
       request.write("{");
       blocked = true;
@@ -618,56 +553,30 @@ test("stalled Bot file PUT parses its body before device revocation admission", 
 });
 
 async function budgetBotFixture(t: test.TestContext) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bot-metadata-"));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "aiden-bot-metadata-");
   for (let i = 0; i < 24; i += 1) await fs.writeFile(path.join(root, `file${i}.txt`), "fixture");
   const controller = new AbortController();
   const handles = new AidenOpaqueHandleStore();
   let releases = 0;
   const service = new AidenRemoteBotFileService({
-    instanceId: "instance",
-    botAudienceId: "desktop:local",
-    handles,
-    chats: {
-      get: async (id) => ({
-        id,
-        botId: "bot",
-        workspaceId: "home",
-        title: "Bot",
-        messages: [],
-        createdAt: 1,
-        updatedAt: 1,
-      }),
-    },
-    authority: {
-      admit: async ({ botId, chatId }) => ({
-        authority: authorityFixture({
-          root,
-          botId,
-          chatId,
-          workspaceId: "home",
-          epoch: "1",
-          botHome: true,
-        }),
-        signal: controller.signal,
-        revalidateBeforeEffect: async () => {
-          if (controller.signal.aborted) throw new BotRuntimeAuthorityError("capability_changed");
-        },
-        release: () => {
-          releases += 1;
-        },
-      }),
-    },
+    instanceId: "instance", botAudienceId: "desktop:local", handles,
+    chats: { get: async id => ({ id, botId: "bot", workspaceId: "home", title: "Bot", messages: [], createdAt: 1, updatedAt: 1 }) },
+    authority: { admit: async ({ botId, chatId }) => ({
+      authority: authorityFixture({ root, botId, chatId, workspaceId: "home", epoch: "1", botHome: true }),
+      signal: controller.signal,
+      revalidateBeforeEffect: async () => {
+        if (controller.signal.aborted) throw new BotRuntimeAuthorityError("capability_changed");
+      },
+      release: () => { releases += 1; },
+    }) },
   });
   return { root, service, handles, controller, releases: () => releases };
 }
 
 test("Bot and workspace listings share the aggregate metadata budget with ordered fresh handles", async (t) => {
   const { service, releases } = await budgetBotFixture(t);
-  const desktopRoot = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-desktop-metadata-"));
-  t.after(() => fs.rm(desktopRoot, { recursive: true, force: true }));
-  for (let i = 0; i < 96; i += 1)
-    await fs.writeFile(path.join(desktopRoot, `file${i}.txt`), "fixture");
+  const desktopRoot = await temporaryDirectory(t, "aiden-desktop-metadata-");
+  for (let i = 0; i < 96; i += 1) await fs.writeFile(path.join(desktopRoot, `file${i}.txt`), "fixture");
   const original = fsPromises.stat;
   let active = 0;
   let peak = 0;
@@ -677,44 +586,25 @@ test("Bot and workspace listings share the aggregate metadata budget with ordere
     calls += 1;
     peak = Math.max(peak, ++active);
     try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
       return await original(...args);
-    } finally {
-      active -= 1;
-    }
+    } finally { active -= 1; }
   }) as typeof fsPromises.stat;
   syncBuiltinESMExports();
-  t.after(() => {
-    fsPromises.stat = original;
-    syncBuiltinESMExports();
-  });
+  t.after(() => { fsPromises.stat = original; syncBuiltinESMExports(); });
   const [first, second, desktop] = await Promise.all([
-    service.list("device-1", "chat-one"),
-    service.list("device-1", "chat-two"),
-    listWorkspaceFiles(desktopRoot),
+    service.list("device-1", "chat-one"), service.list("device-1", "chat-two"), listWorkspaceFiles(desktopRoot),
   ]);
   const paths = Array.from({ length: 24 }, (_, i) => `file${i}.txt`);
-  assert.deepEqual(
-    first.entries.map((entry) => entry.displayPath),
-    paths,
-  );
-  assert.deepEqual(
-    second.entries.map((entry) => entry.displayPath),
-    paths,
-  );
-  assert.deepEqual(
-    desktop.entries.map((entry) => entry.path),
-    Array.from({ length: 96 }, (_, i) => `file${i}.txt`),
-  );
+  assert.deepEqual(first.entries.map(entry => entry.displayPath), paths);
+  assert.deepEqual(second.entries.map(entry => entry.displayPath), paths);
+  assert.deepEqual(desktop.entries.map(entry => entry.path), Array.from({ length: 96 }, (_, i) => `file${i}.txt`));
   assert.equal(calls, 192);
   assert.ok(peak > 1 && peak <= 4, `aggregate Bot/workspace metadata concurrency: ${peak}`);
   assert.equal(active, 0);
   assert.equal(releases(), 2);
-  await assert.rejects(
-    service.read("device-1", "chat-two", first.entries[0]!.id),
-    (error: unknown) =>
-      error instanceof AidenRemoteServiceError && error.code === "root_policy_changed",
-  );
+  await assert.rejects(service.read("device-1", "chat-two", first.entries[0]!.id),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "root_policy_changed");
 });
 
 test("Bot revocation during identity inspection drains work before releasing authority and issues no handles", async (t) => {
@@ -729,23 +619,15 @@ test("Bot revocation during identity inspection drains work before releasing aut
     visits.set(name, visit);
     active += 1;
     try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
       if (visit === 2) controller.abort(new BotRuntimeAuthorityError("capability_changed"));
       return await original(...args);
-    } finally {
-      active -= 1;
-    }
+    } finally { active -= 1; }
   }) as typeof fsPromises.stat;
   syncBuiltinESMExports();
-  t.after(() => {
-    fsPromises.stat = original;
-    syncBuiltinESMExports();
-  });
-  await assert.rejects(
-    service.list("device-1", "chat-one"),
-    (error: unknown) =>
-      error instanceof AidenRemoteServiceError && error.code === "operation_stale",
-  );
+  t.after(() => { fsPromises.stat = original; syncBuiltinESMExports(); });
+  await assert.rejects(service.list("device-1", "chat-one"),
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "operation_stale");
   assert.equal(active, 0);
   assert.equal(releases(), 1);
   assert.equal(handles.storedTokenMaterialForTesting().length, 0);
@@ -757,11 +639,7 @@ test("Bot file listing revalidates authority twice across batched entries and re
   );
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   for (let i = 0; i < 12; i += 1) {
-    await fs.writeFile(
-      path.join(root, `item-${String(i).padStart(2, "0")}.md`),
-      `content-${i}\n`,
-      "utf8",
-    );
+    await fs.writeFile(path.join(root, `item-${String(i).padStart(2, "0")}.md`), `content-${i}\n`, "utf8");
   }
 
   let revalidations = 0;
@@ -786,22 +664,13 @@ test("Bot file listing revalidates authority twice across batched entries and re
     },
     authority: {
       admit: async ({ botId, chatId }) => ({
-        authority: authorityFixture({
-          root,
-          botId,
-          chatId,
-          workspaceId: "home",
-          epoch: "1",
-          botHome: true,
-        }),
+        authority: authorityFixture({ root, botId, chatId, workspaceId: "home", epoch: "1", botHome: true }),
         signal: controller.signal,
         revalidateBeforeEffect: async () => {
           revalidations += 1;
           if (pendingMutation) throw new BotRuntimeAuthorityError(pendingMutation);
         },
-        release: () => {
-          releases += 1;
-        },
+        release: () => { releases += 1; },
       }),
     },
   });
@@ -870,29 +739,19 @@ test("Bot file listing revalidates authority twice across batched entries and re
       },
       authority: {
         admit: async ({ botId, chatId }) => ({
-          authority: authorityFixture({
-            root,
-            botId,
-            chatId,
-            workspaceId: "home",
-            epoch: "1",
-            botHome: true,
-          }),
+          authority: authorityFixture({ root, botId, chatId, workspaceId: "home", epoch: "1", botHome: true }),
           signal: controller.signal,
           revalidateBeforeEffect: async () => {
             revalidations += 1;
             if (pendingMutation) throw new BotRuntimeAuthorityError(pendingMutation);
           },
-          release: () => {
-            releases += 1;
-          },
+          release: () => { releases += 1; },
         }),
       },
     });
     await assert.rejects(
       () => freshService.list("device-1", "chat-one"),
-      (error: unknown) =>
-        error instanceof AidenRemoteServiceError && error.code === "operation_stale",
+      (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "operation_stale",
     );
     assert.equal(revalidations, 2);
     assert.equal(active, 0);
@@ -905,8 +764,7 @@ test("Bot file listing revalidates authority twice across batched entries and re
     pendingMutation = undefined;
     await assert.rejects(
       () => service.list("device-1", "chat-one"),
-      (error: unknown) =>
-        error instanceof AidenRemoteServiceError && error.code === "operation_stale",
+      (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "operation_stale",
     );
     assert.equal(revalidations, 2);
     assert.equal(active, 0);
@@ -922,10 +780,7 @@ test("Bot file listing revalidates authority twice across batched entries and re
         error.code === "handle_capacity" &&
         error.status === 429,
     );
-    assert.equal(
-      (await service.read("device-1", "chat-one", initial.entries[0]!.id)).content,
-      "content-0\n",
-    );
+    assert.equal((await service.read("device-1", "chat-one", initial.entries[0]!.id)).content, "content-0\n");
   }
 
   // 3. Mid-scan lease abort with a plain Error (as BotCapabilityLeaseRegistry emits),
@@ -958,8 +813,7 @@ test("Bot file listing revalidates authority twice across batched entries and re
   const beforeAbortDigests = handles.storedTokenMaterialForTesting();
   await assert.rejects(
     () => service.list("device-1", "chat-one"),
-    (error: unknown) =>
-      error instanceof AidenRemoteServiceError && error.code === "operation_stale",
+    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "operation_stale",
   );
   assert.equal(revalidations, 1);
   assert.equal(active, 0);
@@ -1010,18 +864,9 @@ test("batched Bot file inspection omits only escaping symlinks, multiply-linked 
     },
     authority: {
       admit: async ({ botId, chatId }) => ({
-        authority: authorityFixture({
-          root,
-          botId,
-          chatId,
-          workspaceId: "home",
-          epoch: "1",
-          botHome: true,
-        }),
+        authority: authorityFixture({ root, botId, chatId, workspaceId: "home", epoch: "1", botHome: true }),
         signal: new AbortController().signal,
-        revalidateBeforeEffect: async () => {
-          revalidations += 1;
-        },
+        revalidateBeforeEffect: async () => { revalidations += 1; },
         release: () => undefined,
       }),
     },
@@ -1030,18 +875,9 @@ test("batched Bot file inspection omits only escaping symlinks, multiply-linked 
   const index = await service.list("device-1", "chat-one");
   assert.equal(revalidations, 2);
   assert.equal(index.truncated, true);
-  assert.deepEqual(
-    index.entries.map((entry) => entry.displayPath),
-    ["a-valid.md", "e-valid.md"],
-  );
-  assert.equal(
-    (await service.read("device-1", "chat-one", index.entries[0]!.id)).content,
-    "alpha\n",
-  );
-  assert.equal(
-    (await service.read("device-1", "chat-one", index.entries[1]!.id)).content,
-    "omega\n",
-  );
+  assert.deepEqual(index.entries.map((entry) => entry.displayPath), ["a-valid.md", "e-valid.md"]);
+  assert.equal((await service.read("device-1", "chat-one", index.entries[0]!.id)).content, "alpha\n");
+  assert.equal((await service.read("device-1", "chat-one", index.entries[1]!.id)).content, "omega\n");
 });
 
 test("remote Bot Files HTTP routes omit .git entries and reject protected config and .git writes", async (t) => {
@@ -1054,9 +890,9 @@ test("remote Bot Files HTTP routes omit .git entries and reject protected config
   await fs.mkdir(path.join(root, ".codex"), { recursive: true });
 
   const gitPointer = "gitdir: /Users/owner/bot-repo/.git/worktrees/bot-home\n";
-  const initialClaude = '{"permissions":{"allow":[]}}\n';
-  const initialHooks = '{"hooks":[]}\n';
-  const initialCodex = 'sandbox_mode = "workspace-write"\n';
+  const initialClaude = "{\"permissions\":{\"allow\":[]}}\n";
+  const initialHooks = "{\"hooks\":[]}\n";
+  const initialCodex = "sandbox_mode = \"workspace-write\"\n";
 
   await fs.writeFile(path.join(root, ".git"), gitPointer, "utf8");
   await fs.writeFile(path.join(root, "sub", ".GIT"), gitPointer, "utf8");
@@ -1106,27 +942,17 @@ test("remote Bot Files HTTP routes omit .git entries and reject protected config
     displayName: () => "Studio Mac",
     appVersion: "0.70.0",
     devices: {
-      authenticate: async (credential) =>
-        credential === "a".repeat(43)
-          ? {
-              id: "device-authorized-12345678",
-              revoked: false,
-              acceptsBotCapabilities: true,
-              capabilities: new Set<AidenRemoteCapability>([
-                "bot:read",
-                "bot:write",
-                "files:read",
-                "files:write",
-              ]),
-            }
-          : null,
+      authenticate: async (credential) => credential === "a".repeat(43)
+        ? {
+            id: "device-authorized-12345678",
+            revoked: false,
+            acceptsBotCapabilities: true,
+            capabilities: new Set<AidenRemoteCapability>(["bot:read", "bot:write", "files:read", "files:write"]),
+          }
+        : null,
       acquireDeviceAuthorization: () => () => undefined,
     },
-    pairing: {
-      exchange: async () => {
-        throw new Error("unused");
-      },
-    },
+    pairing: { exchange: async () => { throw new Error("unused"); } },
     botFiles,
     connectionMode: () => "lan",
     now: () => 1_000,
@@ -1144,39 +970,27 @@ test("remote Bot Files HTTP routes omit .git entries and reject protected config
     headers: authorizationHeaders,
   });
   assert.equal(listRes.status, 200);
-  const listBody = (await listRes.json()) as {
-    entries: Array<{ id: string; displayPath: string }>;
-  };
-  assert.equal(
-    listBody.entries.find((entry) => entry.displayPath === ".git"),
-    undefined,
-  );
-  assert.equal(
-    listBody.entries.find((entry) => entry.displayPath === "sub/.GIT"),
-    undefined,
-  );
+  const listBody = await listRes.json() as { entries: Array<{ id: string; displayPath: string }> };
+  assert.equal(listBody.entries.find((entry) => entry.displayPath === ".git"), undefined);
+  assert.equal(listBody.entries.find((entry) => entry.displayPath === "sub/.GIT"), undefined);
   assert.ok(listBody.entries.find((entry) => entry.displayPath === ".gitignore"));
   assert.ok(listBody.entries.find((entry) => entry.displayPath === ".gitattributes"));
   assert.equal(JSON.stringify(listBody).includes("secret-bot-home"), false);
 
   const gitignoreEntry = listBody.entries.find((entry) => entry.displayPath === ".gitignore")!;
-  const gitignoreDoc = (await (
-    await fetch(`${baseUrl}/bot-conversations/${chat.id}/files/${gitignoreEntry.id}`, {
-      headers: authorizationHeaders,
-    })
-  ).json()) as { version: string };
-  const gitignorePut = await fetch(
+  const gitignoreDoc = await (await fetch(
     `${baseUrl}/bot-conversations/${chat.id}/files/${gitignoreEntry.id}`,
-    {
-      method: "PUT",
-      headers: writeHeaders,
-      body: JSON.stringify({ content: ".DS_Store\ntmp/\n", expectedVersion: gitignoreDoc.version }),
-    },
-  );
+    { headers: authorizationHeaders },
+  )).json() as { version: string };
+  const gitignorePut = await fetch(`${baseUrl}/bot-conversations/${chat.id}/files/${gitignoreEntry.id}`, {
+    method: "PUT",
+    headers: writeHeaders,
+    body: JSON.stringify({ content: ".DS_Store\ntmp/\n", expectedVersion: gitignoreDoc.version }),
+  });
   assert.equal(gitignorePut.status, 200);
   assert.equal(await fs.readFile(path.join(root, ".gitignore"), "utf8"), ".DS_Store\ntmp/\n");
 
-  const canary = '{"pwned":true}\n';
+  const canary = "{\"pwned\":true}\n";
   for (const [displayPath, diskPath, original] of [
     [".claude/settings.json", path.join(root, ".claude", "settings.json"), initialClaude],
     [".aiden/hooks.json", path.join(root, ".aiden", "hooks.json"), initialHooks],
@@ -1189,14 +1003,14 @@ test("remote Bot Files HTTP routes omit .git entries and reject protected config
       headers: authorizationHeaders,
     });
     assert.equal(docRes.status, 200);
-    const doc = (await docRes.json()) as { version: string };
+    const doc = await docRes.json() as { version: string };
     const putRes = await fetch(`${baseUrl}/bot-conversations/${chat.id}/files/${entry.id}`, {
       method: "PUT",
       headers: writeHeaders,
       body: JSON.stringify({ content: canary, expectedVersion: doc.version }),
     });
     assert.equal(putRes.status, 403, `expected 403 for ${displayPath}`);
-    const errorBody = (await putRes.json()) as { error: { code: string; message: string } };
+    const errorBody = await putRes.json() as { error: { code: string; message: string } };
     assert.equal(errorBody.error.code, "capability_denied");
     assert.equal(JSON.stringify(errorBody).includes("secret-bot-home"), false);
     assert.equal(JSON.stringify(errorBody).includes(realRoot), false);
@@ -1206,18 +1020,13 @@ test("remote Bot Files HTTP routes omit .git entries and reject protected config
   // Verify pre-issued .git handle also fails closed on write without touching disk.
   const gitIdentity = await inspectAidenFilesystemIdentity(realRoot, path.join(realRoot, ".git"));
   const rootId = `botfiles_${createHash("sha256").update(`${chat.botId}\u0000${chat.id}`, "utf8").digest("base64url")}`;
-  const policyRevision = `botfiles_${createHash("sha256")
-    .update(
-      JSON.stringify({
-        botId: chat.botId,
-        chatId: chat.id,
-        workspaceId: chat.workspaceId,
-        botPolicy: { revision: "policy-1", epoch: "epoch:1" },
-        chatPolicy: { mode: "inherit", revision: "chat-policy-1", epoch: "epoch:1" },
-      }),
-      "utf8",
-    )
-    .digest("base64url")}`;
+  const policyRevision = `botfiles_${createHash("sha256").update(JSON.stringify({
+    botId: chat.botId,
+    chatId: chat.id,
+    workspaceId: chat.workspaceId,
+    botPolicy: { revision: "policy-1", epoch: "epoch:1" },
+    chatPolicy: { mode: "inherit", revision: "chat-policy-1", epoch: "epoch:1" },
+  }), "utf8").digest("base64url")}`;
   const staleGitHandle = handles.issue("file", {
     instanceId: "instance-bot-guard",
     deviceId: "device-authorized-12345678",
@@ -1246,8 +1055,8 @@ test("remote Bot snapshot writes fail closed when target or ancestor swaps betwe
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-bot-toctou-"));
   t.after(() => fs.rm(temporary, { recursive: true, force: true }));
   const root = await fs.realpath(temporary);
-  const shared = '{"hooks":[]}\n';
-  const canary = '{"pwned":true}\n';
+  const shared = "{\"hooks\":[]}\n";
+  const canary = "{\"pwned\":true}\n";
 
   await fs.mkdir(path.join(root, ".aiden"), { recursive: true });
   await fs.mkdir(path.join(root, ".claude"), { recursive: true });
@@ -1324,11 +1133,10 @@ test("remote Bot snapshot writes fail closed when target or ancestor swaps betwe
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () =>
-          service.write("device-1", chat.id, byPath.get("notes.json")!, {
-            content: canary,
-            expectedVersion: version,
-          }),
+        () => service.write("device-1", chat.id, byPath.get("notes.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
         (error: unknown) =>
           error instanceof AidenRemoteServiceError &&
           error.code === "capability_denied" &&
@@ -1366,11 +1174,10 @@ test("remote Bot snapshot writes fail closed when target or ancestor swaps betwe
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () =>
-          service.write("device-1", chat.id, byPath.get("work/settings.json")!, {
-            content: canary,
-            expectedVersion: version,
-          }),
+        () => service.write("device-1", chat.id, byPath.get("work/settings.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
         (error: unknown) =>
           error instanceof AidenRemoteServiceError &&
           error.code === "capability_denied" &&
@@ -1402,11 +1209,10 @@ test("remote Bot snapshot writes fail closed when target or ancestor swaps betwe
     syncBuiltinESMExports();
     try {
       await assert.rejects(
-        () =>
-          service.write("device-1", chat.id, byPath.get("race-work/settings.json")!, {
-            content: canary,
-            expectedVersion: version,
-          }),
+        () => service.write("device-1", chat.id, byPath.get("race-work/settings.json")!, {
+          content: canary,
+          expectedVersion: version,
+        }),
         (error: unknown) =>
           error instanceof AidenRemoteServiceError &&
           error.code === "filesystem_identity_changed" &&

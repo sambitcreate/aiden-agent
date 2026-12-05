@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import test, { type TestContext } from "node:test";
 import type { IpcMainInvokeEvent } from "electron";
 import { captureAnalyticsEvents } from "../services/analytics/test-support.js";
@@ -24,6 +21,7 @@ import {
 } from "./chat-renderer-mutations.js";
 import type { Workspace } from "../services/types.js";
 import { registerDesignAppHandlers, type DesignAppHandlerDeps } from "./design-app.js";
+import { temporaryDirectory } from "../shared/temp-dir-test-support.js";
 
 type Handler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 
@@ -67,8 +65,7 @@ async function fixture(
     rendererDocumentOwner?: RendererChatMutationDeps["rendererDocumentOwner"];
   } = {},
 ) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-renderer-chat-mutations-"));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const root = await temporaryDirectory(t, "aiden-renderer-chat-mutations-");
   const rawImages = createChatImageStore(async () => root);
   let imageReads = 0;
   const chatStore = createChatStore(async () => root, undefined, {
