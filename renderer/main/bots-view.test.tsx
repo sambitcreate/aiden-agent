@@ -257,6 +257,8 @@ test("BotsView surfaces safe Secret Service guidance and hides raw internal erro
   });
   await mountWithBotRouter(<BotsView />, { initialPath: "/bots" });
   assert.ok(await screen.findByText(lockedMessage));
+  // The guidance asks for a restart, so the page offers no Try again that can't deliver it.
+  assert.equal(screen.queryByRole("button", { name: "Try again" }), null);
   cleanup();
 
   installBotTestIpc({
@@ -266,5 +268,6 @@ test("BotsView surfaces safe Secret Service guidance and hides raw internal erro
   });
   await mountWithBotRouter(<BotsView />, { initialPath: "/bots" });
   assert.ok(await screen.findByText("Check that Aiden finished starting, then try again."));
+  assert.ok(screen.getByRole("button", { name: "Try again" }));
   assert.equal(screen.queryByText(/\/run\/user/u), null);
 });

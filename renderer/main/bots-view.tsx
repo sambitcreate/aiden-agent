@@ -5,10 +5,9 @@ import { Button, Callout, EmptyState, ScrollArea, Text } from "../components/ui"
 import { botChatPath, botListLocation } from "../lib/bot-routes";
 import { settingsLocation } from "../lib/settings-section";
 import { lastViewedBotId } from "../lib/bot-sidebar-preferences";
-import { stripIpcErrorPrefix } from "../lib/ipc-error";
+import { botsLoadError } from "../lib/bots-load-error";
 import { useBot } from "../lib/queries";
 import type { BotDefinition } from "../shared/bots";
-import { isBotSecretServiceGuidanceMessage } from "../shared/bot-secret-service-errors";
 import { BotLearningPage } from "./bots/bot-learning-page";
 import { BotCreateMenu, useBotCreateDialogs } from "./bots/bot-create-menu";
 import { useBotRows } from "./bots/bot-sidebar-rows";
@@ -22,19 +21,6 @@ import { useBotSidebarPreferences } from "./bots/use-bot-sidebar-preferences";
 const SUMMARIES_GRACE_MS = 800;
 /** How recent a cached Bots list must be for /bots to open the last viewed Bot from it while it refreshes. */
 const CACHED_LIST_TRUST_MS = 5 * 60 * 1000;
-
-const DEFAULT_BOTS_LOAD_ERROR = "Check that Aiden finished starting, then try again.";
-
-/**
- * Only allow closed, known-safe Secret Service guidance messages through to
- * the Bots error banner; unexpected errors keep the generic startup copy so
- * paths, bus details, or raw helper diagnostics never reach the UI.
- */
-export function botsLoadErrorDetail(error: unknown): string {
-  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  const stripped = stripIpcErrorPrefix(raw).trim();
-  return isBotSecretServiceGuidanceMessage(stripped) ? stripped : DEFAULT_BOTS_LOAD_ERROR;
-}
 
 /**
  * `/bots` with no Bot selected (spec §9): the Bot list lives in the sidebar, so
@@ -77,6 +63,7 @@ function BotsIndex() {
     if (target && !creating) void navigate({ ...botChatPath(target), replace: true });
   }, [creating, navigate, target]);
 
+  const loadError = bots.isError ? botsLoadError(bots.error) : null;
   if (hasBots && !creating) {
     return (
       <main className="mx-auto h-full w-full max-w-3xl px-5 pt-4">
@@ -97,19 +84,21 @@ function BotsIndex() {
       }
     >
       <main className="mx-auto w-full max-w-3xl px-5 pb-10 pt-4">
-        {bots.isError ? (
+        {loadError ? (
           <Callout color="red" role="alert" className="flex-row items-center justify-between gap-4">
             <div>
               <Text variant="small-strong" color="red">
                 Your Bots couldn’t be loaded
               </Text>
               <Text as="p" variant="small" color="secondary" className="mt-0.5">
-                {botsLoadErrorDetail(bots.error)}
+                {loadError.detail}
               </Text>
             </div>
-            <Button size="small" variant="filled" onClick={() => void bots.refetch()}>
-              <RotateCcw /> Try again
-            </Button>
+            {loadError.retry ? (
+              <Button size="small" variant="filled" onClick={() => void bots.refetch()}>
+                <RotateCcw /> Try again
+              </Button>
+            ) : null}
           </Callout>
         ) : bots.isLoading ? (
           <BotPageSkeleton label="Loading Bots" groups={[3]} />
