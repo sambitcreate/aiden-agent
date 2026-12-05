@@ -2,6 +2,7 @@ import { FolderOpen } from "lucide-react";
 import { Button, EmptyState, Text } from "../components/ui";
 import type { GalleryItem } from "../shared/images/ipc-types";
 import { groupGalleryByRun, imageCountLabel, relativeTime, runStateLabel } from "./gallery-core";
+import { ResilientImage } from "./resilient-image";
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
@@ -30,7 +31,16 @@ export function HistoryPanel({
   onRetry(): void;
 }) {
   if (status === "loading" && items.length === 0) {
-    return <Text variant="small" color="secondary" className="p-3">Loading images…</Text>;
+    return (
+      <div className="flex flex-col gap-3 p-3">
+        <Text variant="small" color="secondary">Loading images…</Text>
+        <div aria-hidden="true" className="image-history-grid">
+          {Array.from({ length: 6 }, (_, index) => (
+            <div key={index} className="aspect-square rounded-control bg-control motion-safe:animate-pulse" />
+          ))}
+        </div>
+      </div>
+    );
   }
   if (status === "error" && items.length === 0) {
     return (
@@ -90,7 +100,9 @@ export function HistoryPanel({
                 {group.entries.map(({ item, index }) => (
                   <li key={item.assetId}>
                     <button type="button" className="image-thumb" aria-label={`Open image ${index + 1} of ${items.length}`} onClick={() => onOpen(index)}>
-                      {item.thumbUrl ? <img src={item.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false} /> : null}
+                      {item.thumbUrl ? (
+                        <ResilientImage src={item.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false} />
+                      ) : null}
                     </button>
                   </li>
                 ))}

@@ -598,7 +598,8 @@ test("deleting a browser profile asks first, and a failure shows inside Browser 
   await profileMenu.waitForOpen();
   await profileMenu.close("Browser settings…");
   const settings = page.getByRole("dialog", { name: "Browser settings" });
-  await settings.getByRole("combobox", { name: "Manage profile" }).selectOption({ label: "Work" });
+  await settings.getByRole("combobox", { name: "Manage profile" }).click();
+  await page.getByRole("option", { name: "Work", exact: true }).click();
   const remove = settings.getByRole("button", { name: "Delete Work profile" });
   const confirm = page.getByRole("alertdialog", { name: "Delete the Work profile?" });
 

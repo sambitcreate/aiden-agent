@@ -16,6 +16,7 @@ import { returnFocus } from "../../lib/focus-return";
 import { useLayer } from "../../lib/layer-stack";
 import { useBot } from "../../lib/queries";
 import { cn } from "../../lib/ui-utils";
+import { useContainerWidth } from "../../lib/use-container-width";
 import { BotAdvancedTab, clearUnsavedBotName, getUnsavedBotName } from "./bot-advanced";
 import { BotBrowserTab, useBotBrowserPresence } from "./bot-browser-tab";
 import { useBotChatHome } from "./bot-bubble-card";
@@ -64,7 +65,7 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
   const backButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const searchButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const focusAfterNavigationRef = React.useRef<"subview" | "primary" | null>(null);
-  const [containerWidth, setContainerWidth] = React.useState(() => window.innerWidth);
+  const containerWidth = useContainerWidth(containerRef);
   const panelWidth = useWorkbenchWidth(BOT_PANEL_WIDTH_KEY, BOT_PANEL_WIDTH_BOUNDS);
   // Beside the chat, reflowing it, wherever the chat keeps a usable column.
   const { width, inline } = resolveEnvironmentPanelLayout(panelWidth.preferredWidth, containerWidth, BOT_PANEL_WIDTH_BOUNDS);
@@ -83,16 +84,6 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
   React.useEffect(() => {
     if (tab !== "files" && librarySearchOpen) setLibrarySearchOpen(false);
   }, [librarySearchOpen, tab]);
-
-  React.useLayoutEffect(() => {
-    const element = containerRef.current;
-    if (!element) return;
-    const measure = () => setContainerWidth(element.getBoundingClientRect().width);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
 
   // A person-initiated open focuses the selected primary tab (or sub-view Back button);
   // wait until the target is mounted so a loading Bot never drops the focus request.
@@ -307,8 +298,10 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
           // The Activity view's scroller takes a tab stop to scroll by keyboard.
           {...(id === "activity" ? { tabIndex: 0 } : {})}
           className={cn(
-            "h-full min-h-0 overflow-y-auto px-4 pt-2 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring",
-            id === "advanced" ? "pb-0" : "pb-5",
+            "h-full min-h-0 overflow-y-auto px-4 pt-2 outline-none [--keyboard-focus-offset:-2px]",
+            // `!` keeps the sticky Save flush: `.settings-page` would add its own bottom padding.
+            id === "advanced" ? "pb-0!" : "pb-5",
+            (id === "memory" || id === "routines" || id === "advanced") && "settings-responsive settings-page",
           )}
         >
           {body(id, presented && selected)}
@@ -331,7 +324,7 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
       <div
         aria-hidden="true"
         className={cn(
-          "h-full shrink-0 transition-[width] duration-300 ease-out motion-reduce:transition-none",
+          "h-full shrink-0 transition-[width] duration-(--motion-duration) ease-standard motion-reduce:transition-none",
           panelWidth.resizing && "transition-none",
         )}
         style={{ width: open && inline ? width : 0 }}

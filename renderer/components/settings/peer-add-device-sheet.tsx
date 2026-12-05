@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, KeyRound, Laptop, Link2, Loader2, Monitor, RotateCw, TriangleAlert } from "lucide-react";
 import { Badge, Button, Callout, Dialog, Input, Text, Textarea } from "../ui";
 import { peerHostsApi } from "../../lib/ipc";
+import { useNow } from "../../lib/use-now";
 import { hostQueryKeys } from "../../lib/hosts/host-query-keys";
 import {
   mintPeerPairingAttemptId,
@@ -76,7 +77,7 @@ function DiscoveredList({
         <span className="flex items-center gap-1.5">
           {discovery.scanning ? (
             <Text variant="small" color="secondary" role="status" className="flex items-center gap-1.5">
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
               Searching…
             </Text>
           ) : null}
@@ -113,11 +114,11 @@ function DiscoveredList({
           ) : null}
         </div>
       ) : (
-        <ul className="overflow-hidden rounded-card bg-well" aria-label="Discovered computers">
+        <ul className="@container overflow-visible rounded-card bg-well" aria-label="Discovered computers">
           {rows.map(({ device, connect, setupCode, note }) => (
             <li
               key={device.id}
-              className="relative flex items-center gap-3 px-4 py-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden max-[540px]:flex-wrap"
+              className="relative flex items-center gap-3 px-4 py-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden @max-[540px]:flex-wrap"
             >
               <DeviceIcon platform={device.platform} />
               <span className="min-w-0 flex-1">
@@ -268,7 +269,7 @@ function Waiting({
     return (
       <div className="flex flex-col gap-3">
         <div
-          className="flex flex-col items-center gap-1 rounded-control bg-well px-4 py-4 text-center"
+          className="flex flex-col items-center gap-1 rounded-card bg-well px-4 py-4 text-center"
           data-pairing-match-code={matchCode}
         >
           <Text variant="small" color="secondary" className="block">Match code</Text>
@@ -292,7 +293,7 @@ function Waiting({
   }
   return (
     <div className="flex items-center gap-3 rounded-card bg-well px-4 py-4" role="status">
-      <Loader2 className="size-4 shrink-0 animate-spin text-secondary" aria-hidden="true" />
+      <Loader2 className="size-4 shrink-0 text-secondary motion-safe:animate-spin" aria-hidden="true" />
       <Text variant="small">
         {step.method === "request" ? `Asking ${name}…` : `Pairing with ${name}…`}
       </Text>
@@ -385,7 +386,6 @@ export function PeerAddDeviceSheet({
   const queryClient = useQueryClient();
   const [step, setStep] = React.useState<PeerAddDeviceStep>({ kind: "choose" });
   const [discovery, setDiscovery] = React.useState<PeerDiscoveryState>(IDLE_DISCOVERY);
-  const [now, setNow] = React.useState(() => Date.now());
   const attemptRef = React.useRef<string | null>(null);
   const contentRef = React.useRef<HTMLDivElement>(null);
   const replaceHostId = replaceHost?.id;
@@ -425,12 +425,7 @@ export function PeerAddDeviceSheet({
   }, [open]);
 
   const counting = step.kind === "waiting" && step.progress !== undefined;
-  React.useEffect(() => {
-    if (!counting) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, [counting]);
+  const now = useNow(counting);
 
   // Move focus into the new step so it never falls back to the page.
   React.useEffect(() => {

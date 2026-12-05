@@ -50,7 +50,7 @@ test("a bubbled Bot's chat shows the bubble card instead of the chat, without op
   assert.ok(await screen.findByText("Planner is in a bubble"));
   assert.ok(screen.getByRole("button", { name: "Planner settings" }), "the header and its menus stay");
   assert.equal(screen.queryByText("Here is your plan."), null);
-  assert.equal(screen.queryByPlaceholderText("Ask Planner"), null, "no composer while the chat lives in its bubble");
+  assert.equal(screen.queryByPlaceholderText("Message Planner"), null, "no composer while the chat lives in its bubble");
   assert.equal(calls.some((call) => call.channel === "bots:live:subscribe"), false);
 });
 

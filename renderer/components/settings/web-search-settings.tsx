@@ -20,7 +20,6 @@ import {
   LockKeyhole,
   Plus,
   RefreshCw,
-  Search,
   ShieldCheck,
   Trash2,
   TriangleAlert,
@@ -33,11 +32,12 @@ import {
   Dialog,
   EmptyState,
   Field,
+  FieldRowButton,
   FieldSet,
   Input,
   InlineMetadata,
+  RadioChoiceCard,
   RadioGroup,
-  RadioGroupItem,
   Select,
   SelectContent,
   SelectItem,
@@ -48,6 +48,7 @@ import {
 } from "../ui";
 import { ProviderIcon } from "../provider-icon";
 import { webSearchApi } from "../../lib/ipc";
+import { errorMessage } from "../../lib/ipc-error";
 import { queryKeys, useWebSearch } from "../../lib/queries";
 import type {
   BoundedNonSecretProviderConfig,
@@ -61,6 +62,7 @@ import { useAppCapabilities } from "../../lib/app-capabilities";
 import { isWebSearchKeyPoolProviderId } from "../../shared/web-search-key-pool";
 import { WebSearchKeyPoolEditor } from "./web-search-key-pool";
 import { WebPageSettings } from "./web-page-settings";
+import { ListSearchField } from "../list-search-field";
 import { isEscapeKey } from "../../lib/dismiss-key";
 
 type WebSearchProvider = WebSearchProviderRendererMetadata;
@@ -250,12 +252,69 @@ function routeEntryFor(
   return snapshot.route.find((entry) => entry.providerId === providerId);
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
-
 function LinkIcon() {
   return <ExternalLink aria-hidden="true" className="size-3.5" />;
+}
+
+function ProviderPolicyLinks({ provider }: { provider: WebSearchProvider }) {
+  return (
+    <>
+      <a
+        href={provider.privacyUrl}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex items-center gap-1 text-secondary underline decoration-primary/20 underline-offset-2 outline-none hover:text-primary focus-visible:text-primary "
+      >
+        Privacy <LinkIcon />
+      </a>
+      <a
+        href={provider.termsUrl}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex items-center gap-1 text-secondary underline decoration-primary/20 underline-offset-2 outline-none hover:text-primary focus-visible:text-primary "
+      >
+        Terms <LinkIcon />
+      </a>
+    </>
+  );
+}
+
+function ProviderSubpage({
+  backLabel,
+  onBack,
+  title,
+  description,
+  headingRef,
+  children,
+}: {
+  backLabel: string;
+  onBack: () => void;
+  title: string;
+  description: string;
+  headingRef: React.RefObject<HTMLHeadingElement | null>;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-5 pb-8">
+      <Button variant="transparent" size="small" className="self-start" onClick={onBack}>
+        <ChevronLeft className="size-4" />
+        {backLabel}
+      </Button>
+      <header className="settings-page-heading px-1">
+        <h1
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-heading1 font-semibold text-primary outline-none"
+        >
+          {title}
+        </h1>
+        <Text as="p" variant="regular" color="secondary" className="mt-1 max-w-xl">
+          {description}
+        </Text>
+      </header>
+      {children}
+    </div>
+  );
 }
 
 function ProviderListGroup({
@@ -281,9 +340,9 @@ function ProviderListGroup({
         <Text id={headingId} variant="small-strong" color="secondary">
           {title}
         </Text>
-        <Badge>{providers.length}</Badge>
+        <Badge className="tabular-nums">{providers.length}</Badge>
       </div>
-      <div className="overflow-hidden rounded-card bg-popover shadow-control">
+      <div className="settings-card overflow-visible">
         {providers.map((provider) => (
           <ProviderListRow
             key={provider.id}
@@ -319,14 +378,13 @@ function ProviderListRow({
         ? "Connected"
         : "Setup required";
   return (
-    <button
-      type="button"
+    <FieldRowButton
       data-web-search-provider-row
       data-provider-id={provider.id}
       onClick={(event) => onSelect(provider, event.currentTarget)}
-      className="group flex w-full min-w-0 items-center gap-3 border-b border-separator px-3.5 py-3 text-left outline-none transition-colors duration-150 last:border-b-0 hover:bg-list-hover focus-visible:bg-list-hover motion-reduce:transition-none"
+      className="group"
     >
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-control bg-well text-secondary">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
         <ProviderIcon
           providerId={provider.id}
           providerLabel={provider.label}
@@ -334,8 +392,8 @@ function ProviderListRow({
         />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="flex flex-wrap items-center gap-1.5">
-          <Text as="span" variant="small-strong" truncate>
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <Text as="span" variant="small-strong" truncate title={provider.label} className="min-w-0">
             {provider.label}
           </Text>
           {isFixed ? <Badge color="blue">Active</Badge> : inRoute ? <Badge>In route</Badge> : null}
@@ -347,9 +405,9 @@ function ProviderListRow({
       <Badge color={status.color}>{status.label}</Badge>
       <ChevronRight
         aria-hidden="true"
-        className="size-4 shrink-0 text-tertiary transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transition-none"
+        className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-hover:translate-x-0.5 motion-reduce:transition-none"
       />
-    </button>
+    </FieldRowButton>
   );
 }
 
@@ -378,10 +436,10 @@ function ProviderCard({
       data-web-search-provider-card
       data-provider-id={provider.id}
       data-in-route={inRoute ? "true" : "false"}
-      className="flex min-w-0 flex-col gap-3 rounded-card bg-popover p-4 shadow-control transition-[background-color,box-shadow,transform] duration-150 ease-out hover:bg-control hover:shadow-control-hover motion-reduce:transition-none"
+      className="settings-card flex min-w-0 flex-col gap-3 p-4 transition-colors duration-(--motion-duration) ease-standard hover:bg-control motion-reduce:transition-none"
     >
       <div className="flex min-w-0 items-start gap-3">
-        <div className="flex size-10 shrink-0 items-center justify-center rounded-control bg-well text-secondary">
+        <div className="flex size-10 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
           <ProviderIcon
             providerId={provider.id}
             providerLabel={provider.label}
@@ -389,8 +447,8 @@ function ProviderCard({
           />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Text as="h3" variant="strong" truncate>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Text as="h3" variant="strong" truncate title={provider.label} className="min-w-0">
               {provider.label}
             </Text>
             <Badge color={status.color}>{status.label}</Badge>
@@ -420,22 +478,7 @@ function ProviderCard({
       </dl>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-small">
-        <a
-          href={provider.privacyUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 text-secondary underline decoration-primary/20 underline-offset-2 outline-none hover:text-primary focus-visible:text-primary "
-        >
-          Privacy <LinkIcon />
-        </a>
-        <a
-          href={provider.termsUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 text-secondary underline decoration-primary/20 underline-offset-2 outline-none hover:text-primary focus-visible:text-primary "
-        >
-          Terms <LinkIcon />
-        </a>
+        <ProviderPolicyLinks provider={provider} />
       </div>
 
       <div className="mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-separator pt-3">
@@ -512,15 +555,15 @@ function RouteEntryRow({
         event.preventDefault();
         onMove(index, event.key === "ArrowUp" ? -1 : 1);
       }}
-      className="group flex min-w-0 items-center gap-2 rounded-control bg-popover px-2.5 py-2 outline-none transition-[background-color,box-shadow] duration-150 ease-out hover:bg-list-hover focus-visible:bg-input focus-visible:shadow-control motion-reduce:transition-none"
+      className="group flex min-w-0 items-center gap-2 rounded-control bg-well px-2.5 py-2 outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-input [--keyboard-focus-offset:-2px] motion-reduce:transition-none"
     >
       <span
         aria-hidden="true"
-        className="grid size-6 shrink-0 place-items-center rounded-pill bg-well text-small-strong text-tertiary"
+        className="grid size-6 shrink-0 place-items-center rounded-pill bg-control text-small-strong tabular-nums text-tertiary"
       >
         {index + 1}
       </span>
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-control bg-well text-secondary">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
         <ProviderIcon
           providerId={provider?.id ?? "unavailable"}
           providerLabel={providerLabel}
@@ -528,8 +571,8 @@ function RouteEntryRow({
         />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="flex flex-wrap items-center gap-1.5">
-          <Text as="span" variant="small-strong" truncate>
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <Text as="span" variant="small-strong" truncate title={providerLabel} className="min-w-0">
             {providerLabel}
           </Text>
           <Badge color={status.color}>{status.label}</Badge>
@@ -538,7 +581,7 @@ function RouteEntryRow({
           {CREDENTIAL_MODE_LABELS[entry.credentialMode]}
         </Text>
       </span>
-      <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none">
+      <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity duration-(--motion-duration) ease-standard group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none">
         <Button
           iconOnly
           size="small"
@@ -654,101 +697,92 @@ function ProviderSetupDialog({
     (!providerNeedsEndpoint(provider) || endpointDraft.trim().length > 0) &&
     (!providerNeedsZone(provider) || zoneDraft.trim().length > 0);
 
-  const saveConfig = async () => {
-    if (!hasConfigFields || !configValid || busy) return;
-    setBusy("config");
+  const runProviderMutation = async (
+    kind: "credential" | "config" | "existing-auth",
+    work: () => Promise<WebSearchRendererSnapshot>,
+    success: string,
+    fallback: string,
+    onSaved?: () => void,
+  ) => {
+    setBusy(kind);
     setMessage(null);
     setError(null);
     try {
-      const nextConfig: BoundedNonSecretProviderConfig = {};
-      if (providerNeedsEndpoint(provider)) nextConfig.endpoint = endpointDraft.trim();
-      if (providerNeedsZone(provider)) nextConfig.zone = zoneDraft.trim();
-      const next = await webSearchApi.setProviderConfig(provider.id, nextConfig);
+      const next = await work();
       onSnapshot(next);
-      setMessage("Provider settings saved. Setup does not send a test request.");
+      onSaved?.();
+      setMessage(success);
     } catch (caught) {
-      setError(errorMessage(caught, "Couldn’t save provider settings."));
+      setError(errorMessage(caught, fallback));
     } finally {
       setBusy(null);
     }
+  };
+
+  const saveConfig = async () => {
+    if (!hasConfigFields || !configValid || busy) return;
+    await runProviderMutation(
+      "config",
+      () => {
+        const nextConfig: BoundedNonSecretProviderConfig = {};
+        if (providerNeedsEndpoint(provider)) nextConfig.endpoint = endpointDraft.trim();
+        if (providerNeedsZone(provider)) nextConfig.zone = zoneDraft.trim();
+        return webSearchApi.setProviderConfig(provider.id, nextConfig);
+      },
+      "Provider settings saved. Setup does not send a test request.",
+      "Couldn’t save provider settings.",
+    );
   };
 
   const saveCredential = async () => {
     const value = keyDraft.trim();
     if (!value || !providerNeedsApiKey(provider) || busy) return;
-    setBusy("credential");
-    setMessage(null);
-    setError(null);
-    try {
-      const next = await webSearchApi.setCredential(provider.id, value);
-      onSnapshot(next);
-      setKeyDraft("");
-      setMessage("API key saved. This does not select the provider or send a test request.");
-    } catch (caught) {
-      setError(errorMessage(caught, "Couldn’t save the API key."));
-    } finally {
-      setBusy(null);
-    }
+    await runProviderMutation(
+      "credential",
+      () => webSearchApi.setCredential(provider.id, value),
+      "API key saved. This does not select the provider or send a test request.",
+      "Couldn’t save the API key.",
+      () => setKeyDraft(""),
+    );
   };
 
   const removeCredential = async () => {
     if (!hasCredential || busy) return;
-    setBusy("credential");
-    setMessage(null);
-    setError(null);
-    try {
-      const next = await webSearchApi.removeCredential(provider.id);
-      onSnapshot(next);
-      setKeyDraft("");
-      setMessage(
-        "API key removed. The provider’s route membership and Web Search switch are unchanged.",
-      );
-    } catch (caught) {
-      setError(errorMessage(caught, "Couldn’t remove the API key."));
-    } finally {
-      setBusy(null);
-    }
+    await runProviderMutation(
+      "credential",
+      () => webSearchApi.removeCredential(provider.id),
+      "API key removed. The provider’s route membership and Web Search switch are unchanged.",
+      "Couldn’t remove the API key.",
+      () => setKeyDraft(""),
+    );
   };
 
   const consentExistingAuth = async () => {
     if (!supportsExistingAuth || !existingAuthAvailable || !existingAuthModelId || busy) {
       return;
     }
-    setBusy("existing-auth");
-    setMessage(null);
-    setError(null);
-    try {
-      const next = await webSearchApi.consentExistingAuth({
-        targetProviderId: "openai",
-        sourceProviderId: "openai",
-        modelId: existingAuthModelId,
-        consent: true,
-      });
-      onSnapshot(next);
-      setMessage("OpenAI account approved for Web Search. Route selection is unchanged.");
-    } catch (caught) {
-      setError(errorMessage(caught, "Couldn’t approve the saved OpenAI account."));
-    } finally {
-      setBusy(null);
-    }
+    await runProviderMutation(
+      "existing-auth",
+      () =>
+        webSearchApi.consentExistingAuth({
+          targetProviderId: "openai",
+          sourceProviderId: "openai",
+          modelId: existingAuthModelId,
+          consent: true,
+        }),
+      "OpenAI account approved for Web Search. Route selection is unchanged.",
+      "Couldn’t approve the saved OpenAI account.",
+    );
   };
 
   const revokeExistingAuth = async () => {
     if (!supportsExistingAuth || !existingAuthReady || busy) return;
-    setBusy("existing-auth");
-    setMessage(null);
-    setError(null);
-    try {
-      const next = await webSearchApi.revokeExistingAuth();
-      onSnapshot(next);
-      setMessage(
-        "OpenAI account approval revoked. The saved provider credential and route are unchanged.",
-      );
-    } catch (caught) {
-      setError(errorMessage(caught, "Couldn’t revoke the saved OpenAI account."));
-    } finally {
-      setBusy(null);
-    }
+    await runProviderMutation(
+      "existing-auth",
+      () => webSearchApi.revokeExistingAuth(),
+      "OpenAI account approval revoked. The saved provider credential and route are unchanged.",
+      "Couldn’t revoke the saved OpenAI account.",
+    );
   };
 
   const routeModeDescription =
@@ -806,22 +840,7 @@ function ProviderSetupDialog({
               <ShieldCheck aria-hidden="true" className="size-3.5 text-tertiary" />
               Queries go to {provider.label}
             </span>
-            <a
-              href={provider.privacyUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-secondary underline decoration-primary/20 underline-offset-2 outline-none hover:text-primary focus-visible:text-primary "
-            >
-              Privacy <LinkIcon />
-            </a>
-            <a
-              href={provider.termsUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-secondary underline decoration-primary/20 underline-offset-2 outline-none hover:text-primary focus-visible:text-primary "
-            >
-              Terms <LinkIcon />
-            </a>
+            <ProviderPolicyLinks provider={provider} />
           </div>
         </section>
 
@@ -838,66 +857,32 @@ function ProviderSetupDialog({
               className="grid gap-2"
             >
               {provider.credentialKind === "optional-api-key" ? (
-                <label
+                <RadioChoiceCard
                   htmlFor={`web-search-${provider.id}-anonymous`}
-                  className="flex cursor-default items-start gap-2.5 rounded-control bg-well px-3 py-2.5 transition-colors duration-150 hover:bg-list-hover has-[[data-state=checked]]:bg-accent/5 motion-reduce:transition-none"
-                >
-                  <RadioGroupItem
-                    id={`web-search-${provider.id}-anonymous`}
-                    value="anonymous"
-                    className="mt-0.5 shrink-0"
-                  />
-                  <span className="min-w-0">
-                    <Text as="span" variant="small-strong" className="block">
-                      Built-in free route
-                    </Text>
-                    <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
-                      Use anonymous access where this provider supports it; provider rate limits may
-                      apply.
-                    </Text>
-                  </span>
-                </label>
+                  value="anonymous"
+                  title="Built-in free route"
+                  description="Use anonymous access where this provider supports it; provider rate limits may apply."
+                  radioProps={{ id: `web-search-${provider.id}-anonymous` }}
+                />
               ) : null}
               {provider.credentialKind === "optional-api-key" || providerNeedsApiKey(provider) ? (
-                <label
+                <RadioChoiceCard
                   htmlFor={`web-search-${provider.id}-api-key`}
-                  className="flex cursor-default items-start gap-2.5 rounded-control bg-well px-3 py-2.5 transition-colors duration-150 hover:bg-list-hover has-[[data-state=checked]]:bg-accent/5 motion-reduce:transition-none"
-                >
-                  <RadioGroupItem
-                    id={`web-search-${provider.id}-api-key`}
-                    value="api-key"
-                    className="mt-0.5 shrink-0"
-                  />
-                  <span className="min-w-0">
-                    <Text as="span" variant="small-strong" className="block">
-                      Use my API key
-                    </Text>
-                    <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
-                      Store a provider-specific key encrypted on this device.
-                    </Text>
-                  </span>
-                </label>
+                  value="api-key"
+                  title="Use my API key"
+                  description="Store a provider-specific key encrypted on this device."
+                  radioProps={{ id: `web-search-${provider.id}-api-key` }}
+                />
               ) : null}
               {supportsExistingAuth ? (
-                <label
+                <RadioChoiceCard
                   htmlFor={`web-search-${provider.id}-existing-auth`}
-                  className="flex cursor-default items-start gap-2.5 rounded-control bg-well px-3 py-2.5 transition-[background-color,opacity] duration-150 hover:bg-list-hover has-[[data-state=checked]]:bg-accent/5 motion-reduce:transition-none"
-                >
-                  <RadioGroupItem
-                    id={`web-search-${provider.id}-existing-auth`}
-                    value="existing-provider-auth"
-                    disabled={!existingAuthAvailable}
-                    className="mt-0.5 shrink-0"
-                  />
-                  <span className="min-w-0">
-                    <Text as="span" variant="small-strong" className="block">
-                      Use approved OpenAI account
-                    </Text>
-                    <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
-                      Approve the saved account below; OpenAI quota and billing apply.
-                    </Text>
-                  </span>
-                </label>
+                  value="existing-provider-auth"
+                  disabled={!existingAuthAvailable}
+                  title="Use approved OpenAI account"
+                  description="Approve the saved account below; OpenAI quota and billing apply."
+                  radioProps={{ id: `web-search-${provider.id}-existing-auth` }}
+                />
               ) : null}
             </RadioGroup>
           </Field>
@@ -942,7 +927,7 @@ function ProviderSetupDialog({
               spellCheck={false}
               aria-label={`${provider.label} API key`}
               disabled={Boolean(busy)}
-              className="h-10 w-full"
+              className="w-full"
             />
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <Button
@@ -986,7 +971,7 @@ function ProviderSetupDialog({
                 </div>
               </div>
               {existingAuthAvailable ? (
-                <div className="mt-3 flex flex-col gap-2 min-[540px]:flex-row min-[540px]:items-center">
+                <div className="mt-3 flex flex-col gap-2 @[540px]:flex-row @[540px]:items-center">
                   <Select
                     value={existingAuthModelId}
                     onValueChange={setExistingAuthModelId}
@@ -995,7 +980,7 @@ function ProviderSetupDialog({
                     <SelectTrigger
                       size="small"
                       aria-label="OpenAI Web Search model"
-                      className="min-[540px]:max-w-sm"
+                      className="@[540px]:max-w-sm"
                     >
                       <SelectValue placeholder="Choose a Web Search model" />
                     </SelectTrigger>
@@ -1062,7 +1047,7 @@ function ProviderSetupDialog({
               spellCheck={false}
               aria-label={`${provider.label} endpoint`}
               disabled={Boolean(busy)}
-              className="h-10 w-full"
+              className="w-full"
             />
           </Field>
         ) : null}
@@ -1081,7 +1066,7 @@ function ProviderSetupDialog({
               spellCheck={false}
               aria-label={`${provider.label} zone`}
               disabled={Boolean(busy)}
-              className="h-10 w-full"
+              className="w-full"
             />
           </Field>
         ) : null}
@@ -1108,8 +1093,8 @@ function ProviderSetupDialog({
         {error ? (
           <Callout color="red" role="alert" aria-live="assertive">
             <div className="flex items-start gap-2">
-              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-red" />
-              <Text variant="small" color="red">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-red" />
+              <Text variant="small" color="status-red">
                 {error}
               </Text>
             </div>
@@ -1128,8 +1113,8 @@ function ProviderSetupDialog({
 function SettingsSkeleton() {
   return (
     <div role="status" aria-live="polite" aria-busy="true" className="flex flex-col gap-5">
-      <div className="h-28 animate-pulse rounded-card bg-well motion-reduce:animate-none" />
-      <div className="h-48 animate-pulse rounded-card bg-well motion-reduce:animate-none" />
+      <div className="h-28 rounded-card bg-well motion-safe:animate-pulse" />
+      <div className="h-48 rounded-card bg-well motion-safe:animate-pulse" />
       <Text variant="small" color="tertiary" className="text-center">
         Loading local Web Search settings…
       </Text>
@@ -1203,7 +1188,7 @@ export function WebSearchSettings() {
     return (
       <Callout color="red" role="alert">
         <div className="flex items-start gap-3">
-          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-red" />
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-red" />
           <div className="min-w-0 flex-1">
             <Text variant="small-strong">Web Search settings are unavailable</Text>
             <Text as="p" variant="small" color="secondary" className="mt-1">
@@ -1466,32 +1451,29 @@ export function WebSearchSettings() {
     (provider) => !activeRoute.some((entry) => entry.providerId === provider.id),
   );
 
+  const setupDialog = editing ? (
+    <ProviderSetupDialog
+      provider={editing}
+      snapshot={snapshot}
+      open={editing !== null}
+      onOpenChange={(open) => {
+        if (!open) setEditingProvider(null);
+      }}
+      onSnapshot={applySnapshot}
+      returnFocus={() => setupTriggerRef.current}
+    />
+  ) : null;
+
   if (view === "providers") {
     if (browserProvider) {
       return (
-        <div className="flex flex-col gap-5 pb-8">
-          <Button
-            variant="transparent"
-            size="small"
-            className="self-start"
-            onClick={closeProviderDetail}
-          >
-            <ChevronLeft className="size-4" />
-            All providers
-          </Button>
-          <header className="settings-page-heading px-1">
-            <h1
-              ref={providerDetailHeadingRef}
-              tabIndex={-1}
-              className="text-heading1 font-semibold text-primary outline-none"
-            >
-              {browserProvider.label}
-            </h1>
-            <Text as="p" variant="regular" color="secondary" className="mt-1 max-w-xl">
-              Review connection, cost, and privacy details. Configuration never sends a search or
-              changes the active route by itself.
-            </Text>
-          </header>
+        <ProviderSubpage
+          backLabel="All providers"
+          onBack={closeProviderDetail}
+          title={browserProvider.label}
+          description="Review connection, cost, and privacy details. Configuration never sends a search or changes the active route by itself."
+          headingRef={providerDetailHeadingRef}
+        >
           <ProviderCard
             provider={browserProvider}
             route={activeRoute}
@@ -1508,46 +1490,19 @@ export function WebSearchSettings() {
               enable Web Search, or select this provider.
             </Text>
           </Callout>
-          {editing ? (
-            <ProviderSetupDialog
-              provider={editing}
-              snapshot={snapshot}
-              open={editing !== null}
-              onOpenChange={(open) => {
-                if (!open) setEditingProvider(null);
-              }}
-              onSnapshot={applySnapshot}
-              returnFocus={() => setupTriggerRef.current}
-            />
-          ) : null}
-        </div>
+          {setupDialog}
+        </ProviderSubpage>
       );
     }
 
     return (
-      <div className="flex flex-col gap-5 pb-8">
-        <Button
-          variant="transparent"
-          size="small"
-          className="self-start"
-          onClick={closeProviderBrowser}
-        >
-          <ChevronLeft className="size-4" />
-          Back to Web Search
-        </Button>
-        <header className="settings-page-heading px-1">
-          <h1
-            ref={browserHeadingRef}
-            tabIndex={-1}
-            className="text-heading1 font-semibold text-primary outline-none"
-          >
-            Browse providers
-          </h1>
-          <Text as="p" variant="regular" color="secondary" className="mt-1 max-w-xl">
-            Compare reviewed search services, then open one to configure it. Saving credentials
-            never selects a provider or makes a network request.
-          </Text>
-        </header>
+      <ProviderSubpage
+        backLabel="Back to Web Search"
+        onBack={closeProviderBrowser}
+        title="Browse providers"
+        description="Compare reviewed search services, then open one to configure it. Saving credentials never selects a provider or makes a network request."
+        headingRef={browserHeadingRef}
+      >
 
         <section
           aria-label="Current Web Search route"
@@ -1570,35 +1525,23 @@ export function WebSearchSettings() {
             Provider catalog
           </Text>
           <div className="mt-3 flex flex-col gap-2">
-            <label className="flex h-10 items-center gap-2 rounded-control border border-field bg-input px-3 transition-[background-color,border-color,box-shadow] duration-150 ease-out hover:border-primary/30 focus-within:bg-popover motion-reduce:transition-none">
-              <Search aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-              <input
-                type="search"
+            <div
+              onKeyDownCapture={(event) => {
+                if (!isEscapeKey(event)) return;
+                event.preventDefault();
+                if (search) setSearch("");
+                else closeProviderBrowser();
+              }}
+            >
+              <ListSearchField
+                noun="shipped Web Search providers"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                onKeyDown={(event) => {
-                  if (!isEscapeKey(event)) return;
-                  event.preventDefault();
-                  if (search) setSearch("");
-                  else closeProviderBrowser();
-                }}
+                onChange={setSearch}
                 placeholder="Search shipped providers…"
-                aria-label="Search shipped Web Search providers"
-                className="h-full min-w-0 flex-1 bg-transparent text-regular text-primary outline-none placeholder:text-secondary"
+                fullWidth
+                clearable
               />
-              {search ? (
-                <Button
-                  iconOnly
-                  size="small"
-                  variant="transparent"
-                  className="size-7"
-                  aria-label="Clear provider search"
-                  onClick={() => setSearch("")}
-                >
-                  <X className="size-3.5" />
-                </Button>
-              ) : null}
-            </label>
+            </div>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter providers">
               {FILTERS.map((option) => (
                 <Button
@@ -1615,7 +1558,7 @@ export function WebSearchSettings() {
                 </Button>
               ))}
             </div>
-            <Text variant="small" color="tertiary" aria-live="polite">
+            <Text variant="small" color="tertiary" aria-live="polite" className="tabular-nums">
               {filteredProviders.length} shipped provider
               {filteredProviders.length === 1 ? "" : "s"} · select one for details
             </Text>
@@ -1647,13 +1590,14 @@ export function WebSearchSettings() {
             {moreProviders.length > 0 && !filtering ? (
               <Button
                 variant="transparent"
+                size="small"
                 className="self-start"
                 aria-expanded={showMoreProviders}
                 aria-controls="web-search-more-providers"
                 onClick={() => setShowMoreProviders((value) => !value)}
               >
                 <ChevronDown
-                  className={`size-4 transition-transform duration-150 motion-reduce:transition-none ${showMoreProviders ? "rotate-180" : ""}`}
+                  className={`size-4 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none ${showMoreProviders ? "rotate-180" : ""}`}
                 />
                 {showMoreProviders
                   ? "Show fewer providers"
@@ -1661,32 +1605,32 @@ export function WebSearchSettings() {
               </Button>
             ) : null}
             {filteredProviders.length === 0 ? (
-              <EmptyState
-                placement="inline"
-                title="No shipped providers match"
-                description="Clear the search and filters to browse every reviewed provider."
-              />
-            ) : null}
-            {filteredProviders.length === 0 ? (
-              <Button
-                variant="transparent"
-                className="self-center"
-                onClick={() => {
-                  setSearch("");
-                  setFilter("all");
-                }}
-              >
-                Clear search and filters
-              </Button>
+              <>
+                <EmptyState
+                  placement="inline"
+                  title="No shipped providers match"
+                  description="Clear the search and filters to browse every reviewed provider."
+                />
+                <Button
+                  variant="transparent"
+                  className="self-center"
+                  onClick={() => {
+                    setSearch("");
+                    setFilter("all");
+                  }}
+                >
+                  Clear search and filters
+                </Button>
+              </>
             ) : null}
           </div>
         </section>
-      </div>
+      </ProviderSubpage>
     );
   }
 
   return (
-    <div className="flex flex-col gap-6 pb-8">
+    <div>
       <header className="settings-page-heading flex items-start justify-between gap-4 px-1">
         <div className="min-w-0">
           <Text as="h1" variant="heading1">
@@ -1719,7 +1663,7 @@ export function WebSearchSettings() {
 
       <section
         aria-labelledby="web-search-current-setup"
-        className="overflow-hidden rounded-card bg-popover shadow-control"
+        className="settings-card mb-7 overflow-visible"
       >
         <div className="p-4">
           <div className="flex items-start gap-3">
@@ -1734,7 +1678,7 @@ export function WebSearchSettings() {
                 <Badge color={snapshot.settings.enabled ? "green" : undefined}>
                   {snapshot.settings.enabled ? "Available" : "Turned off"}
                 </Badge>
-                <Badge color={routeStatusColor}>
+                <Badge color={routeStatusColor} className="tabular-nums">
                   {routeReadyCount}/{activeRoute.length} ready
                 </Badge>
                 <Badge>{routeCostSummary}</Badge>
@@ -1756,7 +1700,7 @@ export function WebSearchSettings() {
           </div>
           {routeReadyCount === 0 ? (
             <Callout color="red" className="mt-3" role="alert">
-              <Text variant="small-strong" color="red">
+              <Text variant="small-strong" color="status-red">
                 No listed provider is ready
               </Text>
               <Text as="p" variant="small" color="secondary">
@@ -1780,13 +1724,14 @@ export function WebSearchSettings() {
               size="small"
               aria-expanded={routingExpanded}
               aria-controls="web-search-routing-options"
+              className="max-w-full min-w-0 shrink flex-wrap whitespace-normal text-left"
               onClick={() => setRoutingExpanded((value) => !value)}
             >
               <ChevronDown
-                className={`size-4 transition-transform duration-150 motion-reduce:transition-none ${routingExpanded ? "rotate-180" : ""}`}
+                className={`size-4 shrink-0 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none ${routingExpanded ? "rotate-180" : ""}`}
               />
               Routing options
-              <Text as="span" variant="small" color="tertiary">
+              <Text as="span" variant="small" color="tertiary" className="min-w-0 tabular-nums">
                 {routeModeSummary} · {routeReadyCount}/{activeRoute.length} ready
               </Text>
             </Button>
@@ -1800,10 +1745,10 @@ export function WebSearchSettings() {
       </section>
 
       {error ? (
-        <Callout color="red" role="alert" aria-live="assertive">
+        <Callout color="red" role="alert" aria-live="assertive" className="mb-7">
           <div className="flex items-start gap-2">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-red" />
-            <Text variant="small" color="red">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-red" />
+            <Text variant="small" color="status-red">
               {error}
             </Text>
             <Button
@@ -1820,7 +1765,7 @@ export function WebSearchSettings() {
         </Callout>
       ) : null}
       {notice ? (
-        <Text role="status" aria-live="polite" variant="small" color="secondary" className="px-1">
+        <Text role="status" aria-live="polite" variant="small" color="secondary" className="mb-4 block px-1">
           {notice}
         </Text>
       ) : null}
@@ -1845,44 +1790,22 @@ export function WebSearchSettings() {
                   }
                 }}
                 aria-label="Web Search routing policy"
-                className="grid gap-2 min-[560px]:grid-cols-2"
+                className="grid gap-2 @[560px]:grid-cols-2"
               >
-                <label
+                <RadioChoiceCard
                   htmlFor="web-search-routing-automatic"
-                  className="flex cursor-default items-start gap-2.5 rounded-control bg-well px-3 py-3 transition-colors duration-150 hover:bg-list-hover has-[[data-state=checked]]:bg-accent/5 motion-reduce:transition-none"
-                >
-                  <RadioGroupItem
-                    id="web-search-routing-automatic"
-                    value="automatic"
-                    className="mt-0.5 shrink-0"
-                  />
-                  <span className="min-w-0">
-                    <Text as="span" variant="small-strong" className="block">
-                      Automatic
-                    </Text>
-                    <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
-                      Try listed destinations in order after an eligible failure.
-                    </Text>
-                  </span>
-                </label>
-                <label
+                  value="automatic"
+                  title="Automatic"
+                  description="Try listed destinations in order after an eligible failure."
+                  radioProps={{ id: "web-search-routing-automatic" }}
+                />
+                <RadioChoiceCard
                   htmlFor="web-search-routing-fixed"
-                  className="flex cursor-default items-start gap-2.5 rounded-control bg-well px-3 py-3 transition-colors duration-150 hover:bg-list-hover has-[[data-state=checked]]:bg-accent/5 motion-reduce:transition-none"
-                >
-                  <RadioGroupItem
-                    id="web-search-routing-fixed"
-                    value="fixed"
-                    className="mt-0.5 shrink-0"
-                  />
-                  <span className="min-w-0">
-                    <Text as="span" variant="small-strong" className="block">
-                      Fixed provider
-                    </Text>
-                    <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
-                      Send only to one destination; failures stay visible.
-                    </Text>
-                  </span>
-                </label>
+                  value="fixed"
+                  title="Fixed provider"
+                  description="Send only to one destination; failures stay visible."
+                  radioProps={{ id: "web-search-routing-fixed" }}
+                />
               </RadioGroup>
             </Field>
 
@@ -1916,7 +1839,7 @@ export function WebSearchSettings() {
                     />
                   ))}
                 </ol>
-                <div className="mt-3 flex flex-col gap-2 min-[540px]:flex-row min-[540px]:items-center">
+                <div className="mt-3 flex flex-col gap-2 @[540px]:flex-row @[540px]:items-center">
                   <Select
                     value=""
                     onValueChange={(providerId) => {
@@ -1928,8 +1851,9 @@ export function WebSearchSettings() {
                     disabled={routeProviderOptions.length === 0 || Boolean(mutation)}
                   >
                     <SelectTrigger
+                      size="small"
                       aria-label="Add provider to automatic route"
-                      className="min-[540px]:max-w-sm"
+                      className="@[540px]:max-w-sm"
                     >
                       <SelectValue placeholder="Add a provider to the route…" />
                     </SelectTrigger>
@@ -1947,11 +1871,11 @@ export function WebSearchSettings() {
                     </Text>
                   ) : null}
                 </div>
-                <details className="mt-3 rounded-control bg-well px-3 py-2">
-                  <summary className="flex cursor-default list-none items-center gap-2 rounded-control text-small-strong text-secondary outline-none marker:hidden focus-visible:text-primary ">
+                <details className="group mt-3 rounded-control bg-well px-3 py-2">
+                  <summary className="flex cursor-default list-none items-center gap-2 rounded-control text-small-strong text-secondary outline-none marker:hidden focus-visible:text-primary">
                     <ChevronDown
                       aria-hidden="true"
-                      className="size-3.5 transition-transform duration-150 open:rotate-180 motion-reduce:transition-none"
+                      className="size-3.5 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180 motion-reduce:transition-none"
                     />
                     Fallback conditions
                   </summary>
@@ -1979,7 +1903,7 @@ export function WebSearchSettings() {
                   }
                   disabled={Boolean(mutation)}
                 >
-                  <SelectTrigger aria-label="Fixed Web Search provider">
+                  <SelectTrigger size="small" aria-label="Fixed Web Search provider">
                     <SelectValue>{fixedProvider?.label ?? "Unavailable provider"}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
@@ -1993,9 +1917,9 @@ export function WebSearchSettings() {
                 <Callout className="mt-3" aria-live="polite">
                   <div className="flex items-start gap-2.5">
                     {selectedFixedStatus.color === "red" ? (
-                      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-red" />
+                      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-red" />
                     ) : (
-                      <Check className="mt-0.5 size-4 shrink-0 text-green" />
+                      <Check className="mt-0.5 size-4 shrink-0 text-status-green" />
                     )}
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -2019,33 +1943,33 @@ export function WebSearchSettings() {
       ) : null}
 
       {configuredProviders.length > 0 ? (
-        <section aria-labelledby="web-search-connected-providers">
+        <section aria-labelledby="web-search-connected-providers" className="mb-7">
           <div className="mb-2 flex items-center justify-between gap-3 px-1">
             <div className="flex items-center gap-2">
               <Text id="web-search-connected-providers" variant="small-strong" color="secondary">
                 Connected providers
               </Text>
-              <Badge>{configuredProviders.length}</Badge>
+              <Badge className="tabular-nums">{configuredProviders.length}</Badge>
             </div>
             <Button variant="transparent" size="small" onClick={openProviderBrowser}>
               Manage
               <ChevronRight className="size-4" />
             </Button>
           </div>
-          <div className="overflow-hidden rounded-card bg-popover">
+          <div className="settings-card overflow-visible">
             {configuredProviders.slice(0, 3).map((provider) => (
               <div
                 key={provider.id}
-                className="flex items-center gap-3 border-b border-separator px-3.5 py-2.5 last:border-b-0"
+                className="relative flex min-w-0 items-center gap-3 px-4 py-3 after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden"
               >
-                <span className="flex size-8 shrink-0 items-center justify-center rounded-control bg-well text-secondary">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
                   <ProviderIcon
                     providerId={provider.id}
                     providerLabel={provider.label}
                     className="size-4"
                   />
                 </span>
-                <Text variant="small-strong" className="min-w-0 flex-1" truncate>
+                <Text variant="small-strong" className="min-w-0 flex-1" truncate title={provider.label}>
                   {provider.label}
                 </Text>
                 <Text variant="small" color="secondary">
@@ -2102,18 +2026,7 @@ export function WebSearchSettings() {
         </div>
       </section>
 
-      {editing ? (
-        <ProviderSetupDialog
-          provider={editing}
-          snapshot={snapshot}
-          open={editing !== null}
-          onOpenChange={(open) => {
-            if (!open) setEditingProvider(null);
-          }}
-          onSnapshot={applySnapshot}
-          returnFocus={() => setupTriggerRef.current}
-        />
-      ) : null}
+      {setupDialog}
     </div>
   );
 }

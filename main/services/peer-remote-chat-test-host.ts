@@ -22,6 +22,7 @@ import { RemoteHostAdapter, type PeerHostTransport } from "../../renderer/lib/ho
 import type { FrameScheduler } from "../../renderer/lib/hosts/frame-scheduler.js";
 import { RemoteChatSession } from "../../renderer/lib/hosts/remote-chat-session.js";
 import { remoteRunTranscript } from "../../renderer/lib/hosts/remote-stream-translator.js";
+import { FakeTimers } from "./peer-timers-test-support.js";
 
 /**
  * Test host for the remote chat suites: the renderer's adapter and session
@@ -48,28 +49,6 @@ const ENDPOINT = "https://server.example/api/aiden/v1";
 /** What a suite's extra route returns for a request it does not answer. */
 export const UNHANDLED: unique symbol = Symbol("unhandled");
 export type FakeHostRoute = (input: PeerRequest, deviceId: string) => Promise<unknown>;
-
-export class FakeTimers {
-  now = 1_000_000;
-  private next = 1;
-  private readonly pending = new Map<number, { at: number; callback: () => void }>();
-  set = (callback: () => void, ms: number): unknown => {
-    const id = this.next++;
-    this.pending.set(id, { at: this.now + ms, callback });
-    return id;
-  };
-  clear = (handle: unknown): void => {
-    this.pending.delete(handle as number);
-  };
-  advance(ms: number): void {
-    this.now += ms;
-    for (const [id, timer] of [...this.pending].sort((a, b) => a[1].at - b[1].at)) {
-      if (timer.at > this.now || !this.pending.has(id)) continue;
-      this.pending.delete(id);
-      timer.callback();
-    }
-  }
-}
 
 /** Lets promise chains and SSE pumps run to quiescence. */
 export async function settle(): Promise<void> {
@@ -548,7 +527,7 @@ export function rendererIpc() {
  * the same host.
  */
 export async function setup(host: FakeHost, deviceId = "desktop", options: { frame?: FrameScheduler } = {}) {
-  const timers = new FakeTimers();
+  const timers = new FakeTimers(1_000_000);
   let saved: StoredPeerHost[] = [
     {
       id: host.id,

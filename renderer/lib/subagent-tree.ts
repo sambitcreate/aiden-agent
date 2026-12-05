@@ -2,6 +2,219 @@ import {
   isSubagentRunViewStateActive,
   type SubagentRunView,
 } from "./subagent-view-state";
+import type {
+  SubagentWorkflowIsolation,
+  SubagentWorkflowLaneStatus,
+} from "../shared/subagent-runs";
+
+export interface SubagentWorkflowStageNode {
+  readonly stageKey: string;
+  readonly stageIndex: number;
+  readonly stageCount: number;
+  readonly status: SubagentWorkflowLaneStatus;
+  readonly blockedByStageKey?: string;
+  readonly skipReason?: string;
+  readonly run: SubagentRunView;
+}
+
+export interface SubagentWorkflowLaneNode {
+  readonly workflowId: string;
+  readonly laneId: string;
+  readonly laneIndex: number;
+  readonly label: string;
+  readonly stageCount: number;
+  readonly currentStageNumber: number;
+  readonly completedStages: number;
+  readonly status: SubagentWorkflowLaneStatus;
+  readonly isolation: SubagentWorkflowIsolation;
+  readonly blockedByStageKey?: string;
+  readonly skipReason?: string;
+  readonly stages: SubagentWorkflowStageNode[];
+}
+
+export interface SubagentWorkflowTreeNode {
+  readonly workflowId: string;
+  readonly label: string;
+  readonly active: boolean;
+  readonly canResumeWorkflow: boolean;
+  readonly totalStages: number;
+  readonly completedStages: number;
+  readonly blockedLanes: number;
+  readonly failedLanes: number;
+  readonly completedLanes: number;
+  readonly lanes: SubagentWorkflowLaneNode[];
+}
+
+export interface SubagentWorkflowPartition {
+  readonly workflows: SubagentWorkflowTreeNode[];
+  readonly standaloneRuns: SubagentRunView[];
+}
+
+/**
+ * Group V2 workflow stage snapshots into `WorkflowNode -> LaneNode[] -> StageNode[]`
+ * while keeping all non-workflow depth-1 and depth-2 runs untouched in `standaloneRuns`.
+ */
+export function buildSubagentWorkflowTrees(
+  runs: readonly SubagentRunView[],
+): SubagentWorkflowPartition {
+  const standaloneRuns: SubagentRunView[] = [];
+  const byWorkflow = new Map<
+    string,
+    {
+      label?: string;
+      firstOrder: number;
+      lanes: Map<
+        string,
+        {
+          laneId: string;
+          laneIndex: number;
+          label?: string;
+          stageCount: number;
+          isolation: SubagentWorkflowIsolation;
+          stages: SubagentWorkflowStageNode[];
+        }
+      >;
+    }
+  >();
+
+  runs.forEach((run, order) => {
+    const snapshot = run.snapshot;
+    if (snapshot?.version !== 2 || !snapshot.workflow) {
+      standaloneRuns.push(run);
+      return;
+    }
+    const wf = snapshot.workflow;
+    let workflowEntry = byWorkflow.get(wf.workflowId);
+    if (!workflowEntry) {
+      workflowEntry = {
+        label: wf.workflowLabel,
+        firstOrder: order,
+        lanes: new Map(),
+      };
+      byWorkflow.set(wf.workflowId, workflowEntry);
+    } else if (!workflowEntry.label && wf.workflowLabel) {
+      workflowEntry.label = wf.workflowLabel;
+    }
+
+    let laneEntry = workflowEntry.lanes.get(wf.laneId);
+    if (!laneEntry) {
+      laneEntry = {
+        laneId: wf.laneId,
+        laneIndex: wf.laneIndex,
+        label: wf.laneLabel,
+        stageCount: wf.stageCount,
+        isolation: wf.isolation ?? "shared",
+        stages: [],
+      };
+      workflowEntry.lanes.set(wf.laneId, laneEntry);
+    } else {
+      if (!laneEntry.label && wf.laneLabel) laneEntry.label = wf.laneLabel;
+      laneEntry.stageCount = Math.max(laneEntry.stageCount, wf.stageCount);
+      if (wf.isolation === "lane-worktree") laneEntry.isolation = "lane-worktree";
+    }
+
+    laneEntry.stages.push({
+      stageKey: wf.stageKey,
+      stageIndex: wf.stageIndex,
+      stageCount: wf.stageCount,
+      status: wf.laneStatus,
+      ...(wf.blockedByStageKey !== undefined ? { blockedByStageKey: wf.blockedByStageKey } : {}),
+      ...(wf.skipReason !== undefined ? { skipReason: wf.skipReason } : {}),
+      run,
+    });
+  });
+
+  const workflows: SubagentWorkflowTreeNode[] = [...byWorkflow.entries()]
+    .sort(([, left], [, right]) => left.firstOrder - right.firstOrder)
+    .map(([workflowId, entry]) => {
+      const lanes: SubagentWorkflowLaneNode[] = [...entry.lanes.values()]
+        .sort((left, right) => left.laneIndex - right.laneIndex || left.laneId.localeCompare(right.laneId))
+        .map((lane) => {
+          const stages = [...lane.stages].sort(
+            (left, right) => left.stageIndex - right.stageIndex || left.stageKey.localeCompare(right.stageKey),
+          );
+          const hasRunning = stages.some(
+            (stage) => stage.status === "running" || isSubagentRunViewStateActive(stage.run.state),
+          );
+          const blockedStage = stages.find((stage) => stage.status === "blocked");
+          const failedStage = stages.find((stage) => stage.status === "failed");
+          const skippedStage = stages.find((stage) => stage.status === "skipped");
+          const allSkipped = stages.length > 0 && stages.every((stage) => stage.status === "skipped");
+          const status: SubagentWorkflowLaneStatus = hasRunning
+            ? "running"
+            : blockedStage
+              ? "blocked"
+              : failedStage
+                ? "failed"
+                : allSkipped
+                  ? "skipped"
+                  : "completed";
+          const completedStages = stages.filter((stage) => stage.status === "completed").length;
+          const activeStage = stages.find(
+            (stage) => stage.status === "running" || isSubagentRunViewStateActive(stage.run.state),
+          );
+          const currentStageIndex = activeStage
+            ? activeStage.stageIndex
+            : blockedStage
+              ? blockedStage.stageIndex
+              : failedStage
+                ? failedStage.stageIndex
+                : Math.max(0, stages.filter((stage) => stage.status !== "skipped").length - 1);
+          const currentStageNumber = Math.min(lane.stageCount, currentStageIndex + 1);
+          const blockedByStageKey =
+            blockedStage?.blockedByStageKey ??
+            failedStage?.blockedByStageKey ??
+            skippedStage?.blockedByStageKey;
+          const skipReason =
+            blockedStage?.skipReason ?? failedStage?.skipReason ?? skippedStage?.skipReason;
+          return {
+            workflowId,
+            laneId: lane.laneId,
+            laneIndex: lane.laneIndex,
+            label: lane.label ?? lane.laneId,
+            stageCount: lane.stageCount,
+            currentStageNumber,
+            completedStages,
+            status,
+            isolation: lane.isolation,
+            ...(blockedByStageKey !== undefined ? { blockedByStageKey } : {}),
+            ...(skipReason !== undefined ? { skipReason } : {}),
+            stages,
+          };
+        });
+
+      const active = lanes.some((lane) => lane.status === "running");
+      const canResumeWorkflow =
+        !active &&
+        lanes.some((lane) =>
+          lane.stages.some(
+            (stage) =>
+              stage.run.snapshot?.version === 2 &&
+              stage.run.snapshot.canResumeWorkflow === true,
+          ),
+        );
+      const totalStages = lanes.reduce((sum, lane) => sum + lane.stageCount, 0);
+      const completedStages = lanes.reduce((sum, lane) => sum + lane.completedStages, 0);
+      const blockedLanes = lanes.filter((lane) => lane.status === "blocked").length;
+      const failedLanes = lanes.filter((lane) => lane.status === "failed").length;
+      const completedLanes = lanes.filter((lane) => lane.status === "completed").length;
+
+      return {
+        workflowId,
+        label: entry.label ?? "Pipeline",
+        active,
+        canResumeWorkflow,
+        totalStages,
+        completedStages,
+        blockedLanes,
+        failedLanes,
+        completedLanes,
+        lanes,
+      };
+    });
+
+  return { workflows, standaloneRuns };
+}
 
 export interface SubagentTreeNode {
   run: SubagentRunView;

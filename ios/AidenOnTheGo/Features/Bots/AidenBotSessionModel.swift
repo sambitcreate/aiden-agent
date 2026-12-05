@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Observation
 import UIKit
@@ -329,6 +328,8 @@ enum AidenBotSessionCopy {
     static func pausedTitle(_ name: String) -> String { "\(name) is paused." }
     static func pausedDetail(_ name: String) -> String { "\(name) won’t reply or run routines until you resume it." }
     static func pausedPlaceholder(_ name: String) -> String { "\(name) is paused" }
+    /// The composer placeholder when nothing holds it, naming the Bot it messages.
+    static func composerPlaceholder(name: String) -> String { "Message \(name)" }
 
     // Revision 42 (`bot:issues`), shared with desktop and Android.
     static let issueNeedsYou = "Needs you"
@@ -942,7 +943,7 @@ actor AidenBotOutboxStore {
             revokedDevices.insert(Self.pairing(AidenBotSessionKey(instanceId: instanceId, deviceId: device, botID: "")))
         }
         stuckFiles = stuckFiles.filter { $0.instanceId != instanceId }
-        try? fileManager.removeItem(at: root.appending(path: digest(instanceId), directoryHint: .isDirectory))
+        try? fileManager.removeItem(at: root.appending(path: aidenSHA256Hex(instanceId), directoryHint: .isDirectory))
     }
 
     private func write(_ records: [Record], for key: AidenBotSessionKey) throws {
@@ -971,12 +972,12 @@ actor AidenBotOutboxStore {
 
     private func fileURL(_ key: AidenBotSessionKey) -> URL {
         pairingDirectory(instanceId: key.instanceId, deviceId: key.deviceId)
-            .appending(path: "\(digest(key.botID)).json")
+            .appending(path: "\(aidenSHA256Hex(key.botID)).json")
     }
 
     private func pairingDirectory(instanceId: String, deviceId: String) -> URL {
-        root.appending(path: digest(instanceId), directoryHint: .isDirectory)
-            .appending(path: digest(deviceId), directoryHint: .isDirectory)
+        root.appending(path: aidenSHA256Hex(instanceId), directoryHint: .isDirectory)
+            .appending(path: aidenSHA256Hex(deviceId), directoryHint: .isDirectory)
     }
 
     // MARK: A New Bot on its way (R15)
@@ -1054,10 +1055,6 @@ actor AidenBotOutboxStore {
 
     func removePendingCreate(instanceId: String, deviceId: String) {
         try? fileManager.removeItem(at: pendingCreateURL(instanceId: instanceId, deviceId: deviceId))
-    }
-
-    private func digest(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 

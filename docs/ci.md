@@ -142,7 +142,9 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     `.executableTarget`, and `.testTarget` is statically parsed and must map to a
     workflow-invoked build or test script (`build:native`, `test:native`,
     `test:form-fill:native`) or be allowlisted in `manualSwiftTargets` with a
-    reason.
+    reason. A `node scripts/build-*.mjs --required` helper covers the
+    `const product` it builds, whether it calls `swift build` itself or
+    through the shared `buildSwiftHelperApp` in `scripts/swift-helper-build.mjs`.
   - **iOS UI tests (`ios/AidenOnTheGoUITests/*.swift`)**: every `XCTestCase`
     subclass (direct, or through another parsed test class in any file;
     including cross-file `extension` methods) and zero-argument
@@ -235,10 +237,10 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `darwin`, add it to `macos` (or `hostOnly` if it requires host permissions) in
   `scripts/ci-e2e-spec-map.json`; `npm run test:ci-policy` fails if any
   `darwin`-divergent spec in `tests/e2e/` is missing from both lists.
-- Linux runs the same Electron shards on three Ubuntu runners in `linux-e2e`,
+- Linux runs the same Electron shards on four Ubuntu runners in `linux-e2e`,
   beside the packaging job rather than after it. Any `desktop` or `linux` change
   selects `linux-build` and `linux-e2e`, so a renderer-only PR builds once on
-  `ubuntu-24.04` and runs its E2E specs across the three shards without waiting
+  `ubuntu-24.04` and runs its E2E specs across the four shards without waiting
   on the macOS queue. `jobs.linux` uses `if: ${{ !failure() && !cancelled() }}`
   so its matrix still expands when `linux-build` skips on non-desktop PRs, and
   the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
@@ -407,6 +409,14 @@ on `main` run 45004973683 earlier the same day, so even a perfect four-way split
 leaves under two minutes of headroom per job. CI now runs five macOS shards,
 which brings an even split to about 14 minutes per job for one more runner
 setup. The 20-minute job limit, retries and the flaky-test gate are unchanged.
+
+On 2026-12-04 the cold fallback weights outgrew both shard plans once the
+subagent background and workflow specs joined `main`'s suite: the busiest of five
+macOS shards came to 906 s and of three Linux shards to 1,507 s, each a few
+seconds past the 900 s and 1,500 s windows that keep 180 s of headroom after the
+120 s setup reserve. With no measured timing for the new specs, `main` now plans
+six macOS shards (`E2E_SHARD_COUNT`) and `linux-e2e` runs four. The job limits,
+the headroom and reserve, retries and the flaky-test gate are unchanged.
 
 On 2026-11-11 the flakes that kept `main` red between 2026-11-05 and 2026-11-10
 were fixed at their causes, without adding a retry or weakening an assertion.
@@ -626,6 +636,35 @@ On 2026-11-30 the recurring `electronApplication.evaluate: Resulting promise was
 - For synchronous return values (such as `undefined` from `BrowserWindow.setSize` / `setBounds`), V8 Inspector's `ProtocolPromiseHandler` wraps the value in a new unreferenced `v8::Promise` tracked with a weak handle and queues its `.then` response microtask. An ordinary V8 GC during the remainder of the interrupted turn collects that unreferenced promise before microtasks drain and rejects the CDP call with `Promise was collected`, which Playwright rewrites to `Resulting promise was garbage collected.`
 - A Linux Cua Space probe against unmodified Aiden on Electron 43.8.4 / Playwright 1.62.1 reproduced `14/240` hits across 8 launches with raw `app.evaluate`, and `0/240` hits when execution is deferred through `setImmediate`.
 - `tests/e2e/electron-evaluate.ts` (`patchElectronEvaluate`) now wraps `app.evaluate`, `app.evaluateHandle`, and handles returned by `app.evaluateHandle` on every launch in `tests/e2e/fixtures.ts`, deferring execution into a `setImmediate`-backed Promise so libuv's immediate queue strongly roots the Promise across any interrupted turn and settles it on a clean event-loop turn. `withStartupMilestones` retains the unpatched `rawEvaluate` for startup-hang diagnostics. `tests/e2e/electron-evaluate.test.ts` covers the V8 inspector reproduction and evaluate semantics.
+
+On 2026-12-04 and 2026-12-05 these CI failures did not come from the PRs'
+changes. No check, timeout, retry or the flaky-test gate was changed for them.
+
+- Pullfrog failed on #1068 and #1065 after 46 to 47 minute runs, with no
+  failed step and a missing log blob. Each was rerun once.
+- iOS build and simulator tests (required) on #1070: `xcodebuild
+  test-without-building` printed nothing for about 35 minutes, until the
+  50-minute job limit cancelled it, with no test failure. The failed jobs were
+  rerun once.
+- iOS (Xcode 27, non-blocking) on #1061 exited 65 with "Early unexpected exit,
+  operation never finished bootstrapping" and "Lost pending connection to the
+  test runner before launch". Sandboxed-page timeouts in that job were also
+  seen on `main`. The job does not block, so it was left alone.
+- Android build and APK on #1061 failed after about 3 minutes while Gradle
+  downloaded a Maven artifact (`DefaultExternalResourceArtifactResolver.downloadByCoords`).
+  A fresh run after merging `main` cleared it.
+- Linux E2E (1/4) on #1047, which touches no design-mode code, failed
+  `design-live-directions.spec.ts` "C: Adopt v2 writes v2's code into the page,
+  sends both copies to the Trash and takes their frames off" on its first
+  attempt. The dependent Linux arm64 and Linux x64 jobs then failed only at
+  "Require selected Linux builds". The test was identified by matching the safe
+  test reporter's sha256 `testId` against `playwright test --list`.
+- Earlier in the same window: the `portable-config-core` concurrency test, the
+  Android emulator zip download, `design-live-components.spec.ts` Scenario B,
+  `crash-reporting.spec.ts` and `inline-visuals.spec.ts`, an `ENOTEMPTY` in
+  `forked-context-pruned`, and an `ENOTCONN` in
+  `scripts/bot-inbox-writer.test.mjs:103`, thrown synchronously by
+  `child.stdin.end`.
 
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has

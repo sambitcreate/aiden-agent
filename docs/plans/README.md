@@ -2,7 +2,7 @@
 
 This directory tracks **genuinely active, unshipped, or partially shipped plans** only. Code and git history are the source of truth for shipped behavior — update a row as milestones land, and when one finishes shipping, update the relevant guide in [`docs/`](../README.md) and delete the plan.
 
-Last refreshed 2026-12-03 against `main` (`v0.72.0`, Remote API revision 72, Pi `1.6.0`).
+Last refreshed 2026-12-04 against `main` (`v0.72.0`, Remote API revision 73, Pi `1.6.0`).
 
 ---
 
@@ -33,8 +33,9 @@ Last refreshed 2026-12-03 against `main` (`v0.72.0`, Remote API revision 72, Pi 
 | [Cache-first loading states](cache-first-loading-states-plan.md) | iOS I1 + partial I2 (`#516`); write-side optimistic updates shipped (`#576`) | Remaining read-side cache-first screens across iOS (I3–I8), Android (A1–A5), and desktop renderer (D1–D5). |
 | [Long-thread payload upgrade](long-thread-payload-upgrade-plan.md) | No-op timeline skip, compact chat JSON, content-addressed chat images, stream-journal coalescing, Remote HTTP gzip, phone 50-message window | Text-attachment externalization, consecutive timeline coalescing, desktop transcript windowing, bounded Pi blobs, `chats:get` projection. |
 | [Managed worktree lifecycle](managed-worktree-lifecycle-plan.md) | P0 (`#185`), admission hardening (`#221`), process-before-files delete (`#500`), deleted-folder restore | Owner kinds, opt-in retention policy, automatic GC, worktree setup scripts, lifecycle UI. |
-| [Subagent orchestration expansion](subagent-orchestration-expansion-plan.md) | Phases 0–6, 7A lifecycle core, 7B1 storage seam, implementer role, helper chat (`#885`) | Activating `BackgroundSubagentCoordinatorV2` in production (blocks Proactive Aiden Phase 3), P1 child-model Settings UI & mobile display. |
+| [Subagent orchestration expansion](subagent-orchestration-expansion-plan.md) | Complete on `feature/subagents-pi-parity` (Tracks A–D, 16 slices, Remote rev `73`): background subagents & worktrees, ReDoS-safe structured output, acceptance gates, LSP pre-pass, watchdog, custom Markdown agents, per-agent memory & refinements, role-model routing & response-model verification, smart fork, declarative pipelines, 6-layer sandboxed scripted workflows, and content-addressed step reuse + 24h auto-resume | Archive under `completed/` once merged. |
 | [Durable jobs & leases](durable-jobs-leases-plan.md) | PR 1 SQLite ledger (`main/services/durable-jobs/`, unwired); Bot slice superseded by Pi Durable | Decision on wiring for ordinary workspace chats (or retiring the unwired ledger). |
+| [Code simplification](code-simplification-plan.md) | Phase 1 test-harness consolidation (`[Simplify v2]`); shared structural guards via `#1001` | Dead-code sweep, shared parsers, Remote/IPC, renderer, tools/subagents, storage/build/native, design system and mobile phases, each re-verified against current `main` before it lands. |
 | [Audit (39 claims): confirmed fixes](audit-39-confirmed-fixes-plan.md) | Units A–F landed (`#1013`): parallel startup, table-driven `settings:set`, shared `handleIpc`/guards, woff2-only KaTeX, CLI/renderer hot-path wins | Disposition record for deferred follow-ups (#16 `ChatRow` memoization, #21 legacy PID, #23–#25 per-turn/re-read lifecycle redesigns). |
 
 ### Narrow Follow-Ups From Shipped Features

@@ -20,7 +20,7 @@ export function ChatLineageLine({
       {onClick ? (
         <button
           type="button"
-          className="min-w-0 truncate rounded-control text-left outline-none hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          className="no-squircle min-w-0 truncate rounded-control text-left outline-none hover:text-primary"
           onClick={onClick}
         >
           {label}

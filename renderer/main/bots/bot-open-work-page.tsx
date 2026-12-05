@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronRight, ListTodo, Pencil, Plus } from "lucide-react";
-import { Button, Dialog, Field, FieldSet, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Text, Textarea } from "../../components/ui";
+import { Button, Callout, Dialog, Field, FieldRowButton, FieldSet, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Text, Textarea } from "../../components/ui";
 import { botsApi } from "../../lib/ipc";
 import { botChatPath } from "../../lib/bot-routes";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
@@ -61,7 +61,7 @@ function WorkEditor({ draft, disabled, saveDisabled, onChange, onSave, onCancel 
       {draft.state === "waiting" && <Input aria-label="Waiting reason" placeholder="What is this waiting for?" value={draft.waitingReason} disabled={disabled} onChange={(event) => onChange({ ...draft, waitingReason: entryText(event.target.value, limits.waitingReasonScalars, limits.waitingReasonBytes) })} />}
     </Field>}
     <Field label={draft.id ? "Save these changes" : "Keep this for the Bot’s next turn"}>
-      <div className="flex flex-wrap gap-2"><Button size="small" disabled={disabled || saveDisabled || !valid} onClick={onSave}>{draft.id ? "Save work" : "Add work"}</Button><Button size="small" variant="transparent" disabled={disabled} onClick={onCancel}>Cancel</Button></div>
+      <div className="flex flex-wrap gap-2"><Button size="small" variant="accent" disabled={disabled || saveDisabled || !valid} onClick={onSave}>{draft.id ? "Save work" : "Add work"}</Button><Button size="small" variant="transparent" disabled={disabled} onClick={onCancel}>Cancel</Button></div>
     </Field>
   </FieldSet>;
 }
@@ -107,7 +107,18 @@ function Evidence({ botId, selection, api, onClose }: {
     enabled: selection !== null,
   });
   return <Dialog open={selection !== null} confirmHidden title={result.data?.title ?? (selection?.kind === "result" ? "Supporting reply" : "Original request")} onOpenChange={(open) => { if (!open) onClose(); }}>
-    {result.isPending ? <Text role="status">Loading…</Text> : result.isError ? <div role="alert"><Text>Aiden couldn’t load this entry.</Text><Button size="small" variant="filled" onClick={() => void result.refetch()}>Try again</Button></div> : result.data
+    {result.isPending ? (
+      <div role="status" aria-label="Loading entry" className="grid gap-2 py-2">
+        <span className="h-3 w-40 rounded-pill bg-control motion-safe:animate-pulse" />
+        <span className="h-3 w-full rounded-pill bg-control motion-safe:animate-pulse" />
+        <span className="h-3 w-4/5 rounded-pill bg-control motion-safe:animate-pulse" />
+      </div>
+    ) : result.isError ? (
+      <Callout color="red" role="alert" className="flex flex-wrap items-center justify-between gap-3">
+        <Text variant="small" color="status-red">Aiden couldn’t load this entry.</Text>
+        <Button size="small" variant="filled" onClick={() => void result.refetch()}>Try again</Button>
+      </Callout>
+    ) : result.data
       ? <><Text as="p" className="whitespace-pre-wrap break-words">{result.data.text || "This entry has no text."}</Text>{result.data.truncated && <Text variant="small" color="tertiary">An excerpt of the original entry is shown.</Text>}</>
       : <Text>This entry is no longer available.</Text>}
   </Dialog>;
@@ -204,8 +215,8 @@ function OpenWorkBody({ bot, api, onDirtyChange }: { bot: Pick<BotDefinition, "i
   const active = snapshot.items.filter((item) => item.state === "open" || item.state === "waiting");
   const closed = snapshot.items.filter((item) => item.state === "done" || item.state === "dismissed");
   return <>
-    {(error || saved.error) && <Text as="p" role="alert" color="red">{error ?? saved.error}</Text>}
-    {message && <Text as="p" role="status" color="secondary">{message}</Text>}
+    {(error || saved.error) && <Callout color="red" role="alert" className="mb-4"><Text as="p" variant="small" color="status-red">{error ?? saved.error}</Text></Callout>}
+    {message && <Callout role="status" className="mb-4"><Text as="p" variant="small" color="secondary">{message}</Text></Callout>}
     {saved.requests.map((request) => <FieldSet key={request.mutation.mutationId} title="Change waiting for confirmation"><Field label={request.mutation.action === "add" ? request.mutation.title : "Saved " + request.mutation.action.split("_").join(" ") + " change"} description="The saved identity is retained on this device. A retry checks that same change."><Button size="small" disabled={busy || Boolean(saved.error)} onClick={() => void perform(request.mutation, true)}>Retry same request</Button></Field></FieldSet>)}
     {conflict && <FieldSet title="Work changed elsewhere"><Field label="Review the current version" description="Your draft is kept. Saving again will use the newer version only after you choose to continue."><Button size="small" variant="filled" disabled={disabled} onClick={review}>Keep my edits against this version</Button></Field></FieldSet>}
     {draft && <WorkEditor draft={draft} disabled={disabled} saveDisabled={!dirty || Boolean(conflict) || editingStop} onChange={setDraft} onSave={save} onCancel={() => { setDraft(null); setConflict(null); }} />}
@@ -233,10 +244,25 @@ export function BotOpenWorkPage({ bot, onClose }: { bot: BotDefinition; onClose(
 export function BotOpenWorkRow({ botId, onOpen, compact = false }: { botId: string; onOpen(): void; compact?: boolean }) {
   const view = useBotOpenWork(botId);
   const count = view.data?.items.filter((item) => item.state === "open" || item.state === "waiting").length;
-  return <Button variant="transparent" onClick={onOpen} className={compact ? "bot-panel-row w-full justify-start" : "bot-panel-row settings-field h-auto min-h-16 w-full justify-start gap-3 p-4 text-left"}>
-    <ListTodo aria-hidden="true" className="size-4 shrink-0 text-secondary" /><span className="min-w-0 flex-1 text-strong">Open work</span>
-    <span className="text-small text-secondary">{view.isError ? "Unavailable" : count === undefined ? "Loading…" : String(count)}</span><ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-  </Button>;
+  const countText = view.isError ? "Unavailable" : count === undefined ? "Loading…" : String(count);
+  if (compact) {
+    return (
+      <Button variant="transparent" onClick={onOpen} className="bot-panel-row w-full justify-start">
+        <ListTodo aria-hidden="true" className="size-4 shrink-0 text-secondary" />
+        <span className="min-w-0 flex-1 text-strong font-medium">Open work</span>
+        <span className="text-small tabular-nums text-secondary">{countText}</span>
+        <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
+      </Button>
+    );
+  }
+  return (
+    <FieldRowButton className="bot-panel-row settings-field min-h-16 p-4" onClick={onOpen}>
+      <ListTodo aria-hidden="true" className="size-4 shrink-0 text-secondary" />
+      <span className="min-w-0 flex-1 text-strong font-medium">Open work</span>
+      <span className="text-small tabular-nums text-secondary">{countText}</span>
+      <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
+    </FieldRowButton>
+  );
 }
 
 export function BotOpenWorkPanelRow({ botId }: { botId: string }) {

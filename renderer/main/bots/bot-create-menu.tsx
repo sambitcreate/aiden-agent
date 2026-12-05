@@ -55,7 +55,7 @@ export function BotCreateMenu({
             <Plus />
           </Button>
         ) : (
-          <Button ref={ref} variant="toolbar" size="medium">
+          <Button ref={ref} variant="bar" size="small">
             <Plus /> Create
           </Button>
         )}

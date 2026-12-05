@@ -10,8 +10,8 @@ import {
   Field,
   FieldSet,
   Input,
+  RadioChoiceCard,
   RadioGroup,
-  RadioGroupItem,
   Switch,
   Text,
   toast,
@@ -21,6 +21,7 @@ import { CopyButton } from "../copy-button";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { aidenMcpApi } from "../../lib/ipc";
+import { errorMessage } from "../../lib/ipc-error";
 import { aidenMcpQueryKeys } from "../../lib/aiden-mcp";
 import { localComputerNoun, type LocalComputerNoun } from "../../shared/computer-noun";
 import {
@@ -36,10 +37,6 @@ const MAX_APP_NAME_LENGTH = 80;
 /** Characters as Aiden counts them for a name: code points, so an emoji is one. */
 function nameLength(name: string): number {
   return [...name].length;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 function formatDate(epochMs: number): string {
@@ -169,20 +166,13 @@ function AddAppDialog({
             className="gap-1"
           >
             {ACCESS_CHOICES.map(([value, description]) => (
-              <label
+              <RadioChoiceCard
                 key={value}
-                className={`flex cursor-pointer items-start gap-3 rounded-lg p-3 transition-colors hover:bg-control-hover ${access === value ? "bg-control" : ""}`}
-              >
-                <RadioGroupItem
-                  value={value}
-                  aria-label={AIDEN_MCP_ACCESS_LABELS[value]}
-                  className="mt-0.5 shrink-0 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover"
-                />
-                <span className="flex flex-col gap-1">
-                  <Text>{AIDEN_MCP_ACCESS_LABELS[value]}</Text>
-                  <Text as="span" variant="small" color="secondary">{description}</Text>
-                </span>
-              </label>
+                value={value}
+                title={AIDEN_MCP_ACCESS_LABELS[value]}
+                description={description}
+                radioProps={{ "aria-label": AIDEN_MCP_ACCESS_LABELS[value] }}
+              />
             ))}
           </RadioGroup>
         </div>
@@ -198,7 +188,7 @@ function AddAppDialog({
 
 function CodeLine({ text, copyLabel }: { text: string; copyLabel: string }) {
   return (
-    <div className="flex items-start gap-2 rounded-lg bg-control py-2 pl-3 pr-1.5">
+    <div className="flex items-start gap-2 rounded-control bg-well py-2 pl-3 pr-1.5">
       <code className="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono text-small text-primary">{text}</code>
       <CopyButton text={text} label={copyLabel} className="shrink-0" />
     </div>
@@ -265,7 +255,7 @@ export function AidenMcpAppRow({ app, onRevoke }: AidenMcpAppRowProps) {
   return (
     <div
       data-aiden-mcp-app={app.id}
-      className="relative flex items-center gap-3 p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden max-[540px]:flex-wrap"
+      className="relative flex items-center gap-3 p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden @max-[540px]:flex-wrap"
     >
       <AppWindow className="size-4 shrink-0 text-secondary" aria-hidden="true" />
       <div className="min-w-0 flex-1">
@@ -369,7 +359,7 @@ function AidenMcpSettingsView({ computer }: { computer: LocalComputerNoun }) {
         </Field>
         {server.enabled && server.url ? (
           <Field label="Address" description={`Apps on this ${computer} connect here.`}>
-            <div className="flex items-center justify-end gap-2 max-[540px]:justify-start">
+            <div className="flex items-center justify-end gap-2 @max-[540px]:justify-start">
               <code className="min-w-0 truncate font-mono text-small text-secondary">{server.url}</code>
               <CopyButton text={server.url} label="Copy address" />
             </div>
@@ -377,7 +367,7 @@ function AidenMcpSettingsView({ computer }: { computer: LocalComputerNoun }) {
         ) : null}
         {presentation.canRetry ? (
           <Field label="Start again" description="Aiden tries the same port again.">
-            <div className="flex justify-end max-[540px]:justify-start">
+            <div className="flex justify-end @max-[540px]:justify-start">
               <Button size="small" variant="filled" disabled={switching} onClick={() => void setEnabled(true)}>
                 <RotateCw /> Try again
               </Button>

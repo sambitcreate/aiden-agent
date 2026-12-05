@@ -27,7 +27,7 @@ export async function createCliRemoteChats(agentDir: string, daemon: ReturnType<
   // Remote must not serve a chat whose deletion could not finish.
   await daemon.recoverChatDeletions();
   const privateHistory = {
-    async deleteChat(id: string) { await deleting.update((values) => { if (!values.includes(id)) values.push(id); }); await deleteCliBotSubagentHistory(agentDir, id); },
+    async deleteChat(id: string) { await deleting.update((values) => { if (!values.includes(id)) values.push(id); }); await deleteCliBotSubagentHistory(agentDir, id); await daemon.backgroundSubagents.deleteChat(id); },
     async completeChatDeletion(id: string) { await deleting.update((values) => { const index = values.indexOf(id); if (index >= 0) values.splice(index, 1); }); },
     pendingChatDeletions: () => deleting.load(),
   };

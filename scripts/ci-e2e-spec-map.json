@@ -731,6 +731,20 @@
       "main/services/subagents/subagent-transcript",
       "renderer/shared/subagent-transcript"
     ],
+    "subagent-background.spec.ts": [
+      "main/handlers/subagents",
+      "main/services/chat-activity",
+      "main/services/subagents/",
+      "renderer/components/chat-sidebar",
+      "renderer/components/environment-panel",
+      "renderer/components/message-list",
+      "renderer/components/subagent-chips",
+      "renderer/components/subagent-composer-pill",
+      "renderer/components/subagent-helper-chat",
+      "renderer/components/subagents-panel",
+      "renderer/lib/subagent-view-state",
+      "renderer/shared/subagent-management-v2"
+    ],
     "subagent-pill.spec.ts": [
       "renderer/components/chat-top-bar",
       "renderer/components/message-list",
@@ -738,6 +752,18 @@
       "renderer/components/subagent-composer-pill",
       "renderer/components/todo-panel",
       "renderer/lib/subagent-group-visibility"
+    ],
+    "subagent-workflows.spec.ts": [
+      "main/services/subagents/workflow-lanes-core",
+      "main/services/subagents/workflow-lanes-executor",
+      "main/services/subagents/subagent-tool",
+      "main/services/subagents/subagent-supervisor-core",
+      "main/services/subagents/subagent-foreground-persistence-v2",
+      "renderer/components/subagent-roster",
+      "renderer/components/subagent-detail",
+      "renderer/components/subagents-panel",
+      "renderer/lib/subagent-tree",
+      "renderer/shared/subagent-runs"
     ],
     "svg-code-preview.spec.ts": [
       "renderer/components/code-block",

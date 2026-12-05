@@ -1,4 +1,4 @@
-/* Create Images: semantic tokens only. Imported only by the lazy images route. */
+/* Create Images: live :root semantic tokens only. Imported only by the lazy images route. */
 /* Width comes from ImageNodeFrame (IMAGE_NODE_WIDTH); a sized node fills exactly its stored box. */
 .image-node[data-sized="true"] > [role="group"],
 .image-node[data-sized="true"] .image-node-body {
@@ -9,8 +9,8 @@
   display: block;
   width: 100%;
   height: auto;
-  border-radius: var(--radius-control);
-  background: var(--color-control);
+  border-radius: var(--radius-control, 12px);
+  background: var(--surface-control);
 }
 
 .image-node[data-sized="true"] .image-node-media {
@@ -33,33 +33,49 @@
   height: auto;
   aspect-ratio: 1;
   object-fit: cover;
-  border-radius: var(--radius-control);
-  background: var(--color-control);
+  border-radius: var(--radius-control, 12px);
+  background: var(--surface-control);
 }
 
-.studio-canvas .image-port {
+/* Surface-specific overrides for ResilientImage's fallback placeholder (base layout/surface lives on ResilientImage). */
+.image-workflow-card-media .image-broken-placeholder {
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+
+.image-node-media.image-broken-placeholder {
+  display: grid;
+  min-height: 96px;
+  aspect-ratio: 4 / 3;
+  background: var(--surface-well);
+}
+
+/* Outranks :root :is(button, [role="button"], ...) in styles.css so 10px ports stay true circles. */
+:root .studio-canvas .image-port {
   width: 10px;
   height: 10px;
   border: none;
-  background: var(--color-tertiary);
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--text-tertiary);
 }
 
 /* A port started from the keyboard or a click stays filled until the connection completes or is abandoned. */
-.studio-canvas .image-port.clickconnecting {
-  background: var(--color-accent);
+:root .studio-canvas .image-port.clickconnecting {
+  background: var(--accent);
 }
 
 .studio-canvas .image-port:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  --keyboard-focus-offset: 2px;
 }
 
 .image-side-panel {
   width: 300px;
   flex-shrink: 0;
   overflow-y: auto;
-  background: var(--color-popover);
-  box-shadow: inset 1px 0 0 var(--color-separator);
+  background: var(--surface-popover);
+  box-shadow: inset 1px 0 0 var(--border-separator);
 }
 
 @media (max-width: 720px) {
@@ -68,21 +84,22 @@
   }
 }
 
-/* A thumbnail that opens the viewer: the image is the control; no outline at rest. */
-.image-thumb {
+/* A thumbnail that opens the viewer: the image is the control; match inner 12px control corners. */
+:root .image-thumb {
   position: relative;
   display: block;
   width: 100%;
   padding: 0;
   border: none;
-  border-radius: var(--radius-control);
-  background: var(--color-control);
+  border-radius: var(--radius-control, 12px);
+  corner-shape: round;
+  background: var(--surface-control);
   cursor: default;
 }
 
 .image-thumb:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  --keyboard-focus-offset: 2px;
 }
 
 .image-thumb-more {
@@ -90,11 +107,12 @@
   inset: 0;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--color-background) 55%, transparent);
-  color: var(--color-primary);
-  font: inherit;
-  font-weight: 600;
+  border-radius: var(--radius-control, 12px);
+  background: color-mix(in srgb, var(--surface-background) 55%, transparent);
+  color: var(--text-primary);
+  font-size: var(--text-strong);
+  line-height: var(--text-strong--line-height);
+  font-weight: 500;
 }
 
 .image-history-grid {
@@ -110,12 +128,18 @@
   flex-shrink: 0;
   /* The end padding keeps the label and Show Folder clear of the app's floating Live control. */
   padding: 8px 112px 8px 12px;
-  box-shadow: inset 0 1px 0 var(--color-separator);
+  box-shadow: inset 0 1px 0 var(--border-separator);
 }
 
-/* All Images lines its footer up with the grid's 24px gutter. */
+/* All Images lines its footer up with StudioSurface's 16px gutter. */
 .image-history-footer.image-library-footer {
-  padding-left: 24px;
+  padding-left: 16px;
+}
+
+@media (max-width: 720px) {
+  .image-side-panel .image-history-footer {
+    padding-right: 12px;
+  }
 }
 
 /* Images home: a card per workflow, and the All Images grid (one product with the History tab). */
@@ -132,13 +156,13 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-card);
-  background: var(--color-well);
+  border-radius: var(--radius-card, 12px);
+  background: var(--surface-well);
   transition: background-color var(--motion-duration) var(--motion-easing);
 }
 
 .image-workflow-card:hover {
-  background: var(--color-list-hover);
+  background: var(--surface-list-hover);
 }
 
 .image-workflow-card-media {
@@ -146,8 +170,8 @@
   place-items: center;
   aspect-ratio: 4 / 3;
   overflow: hidden;
-  border-radius: var(--radius-card) var(--radius-card) 0 0;
-  background: var(--color-control);
+  border-radius: var(--radius-card, 12px) var(--radius-card, 12px) 0 0;
+  background: var(--surface-control);
 }
 
 .image-workflow-card-media img {
@@ -157,24 +181,32 @@
   object-fit: cover;
 }
 
-/* The title is the card's one opening control; its hit area stretches over the whole card. */
-.image-workflow-card-open {
+/* The title is the card's one opening control; its hit area stretches over the whole card.
+   Suppress the inner button ring so only the card-level ::after outline draws on keyboard focus,
+   and honor pointer modality so clicking never leaves a focus ring behind. */
+:root .image-workflow-card-open {
   min-width: 0;
   padding: 0;
   border: none;
+  border-radius: 0;
+  corner-shape: round;
   background: transparent;
   outline: none;
   cursor: default;
+}
+
+:root .image-workflow-card-open:focus-visible {
+  outline: none !important;
 }
 
 .image-workflow-card-open::after {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-card, 12px);
 }
 
-.image-workflow-card-open:focus-visible::after {
+:root:not([data-input-modality="pointer"]) .image-workflow-card-open:focus-visible::after {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -202,7 +234,7 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-control, 12px);
 }
 
 :root[data-reduce-motion="true"] .image-workflow-card {
@@ -231,8 +263,8 @@
   flex: 1 1 0;
   min-height: 0;
   overflow: hidden;
-  border-radius: var(--radius-card);
-  background: var(--color-well);
+  border-radius: var(--radius-card, 12px);
+  background: var(--surface-well);
   touch-action: none;
   user-select: none;
 }
@@ -259,6 +291,7 @@
 .image-viewer-placeholder {
   position: absolute;
   inset: 0;
+  background: var(--surface-control);
 }
 
 .image-viewer-filmstrip {
@@ -268,19 +301,21 @@
   justify-content: safe center;
   gap: 6px;
   margin: 0;
-  padding: 2px;
+  /* 6px clearance keeps 2px focus outline + 2px offset unclipped inside the horizontal scroller. */
+  padding: 6px 4px;
   list-style: none;
   overflow-x: auto;
 }
 
-.image-viewer-filmstrip button {
+:root .image-viewer-filmstrip button {
   display: block;
   width: 48px;
   height: 48px;
   padding: 0;
   border: none;
-  border-radius: var(--radius-control);
-  background: var(--color-control);
+  border-radius: var(--radius-control, 12px);
+  corner-shape: round;
+  background: var(--surface-control);
   opacity: 0.5;
   transition: opacity var(--motion-duration) var(--motion-easing);
 }
@@ -292,7 +327,7 @@
 
 .image-viewer-filmstrip button:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  --keyboard-focus-offset: 2px;
 }
 
 .image-viewer-filmstrip img {
@@ -300,7 +335,7 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-control, 12px);
 }
 
 .image-viewer-panel {
@@ -319,7 +354,9 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
-  color: var(--color-primary);
+  color: var(--text-primary);
+  font-size: var(--text-regular);
+  line-height: var(--text-regular--line-height);
 }
 
 .image-viewer-prompt[data-expanded="true"] {
@@ -332,16 +369,18 @@
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 4px 12px;
   margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .image-viewer-details dt {
-  color: var(--color-secondary);
+  color: var(--text-secondary);
 }
 
 .image-viewer-details dd {
   margin: 0;
   overflow-wrap: anywhere;
-  color: var(--color-primary);
+  color: var(--text-primary);
 }
 
 :root[data-reduce-motion="true"] .image-viewer-filmstrip button {

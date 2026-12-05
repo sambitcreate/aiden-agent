@@ -319,6 +319,41 @@ final class AidenComposerSurfaceTests: XCTestCase {
         XCTAssertEqual(height(30), height(6), accuracy: 0.5)
     }
 
+    func testEmptyConditionalAccessoryAddsNoPhantomHeightToHomeComposer() {
+        let plain = AidenComposerSurface(
+            session: AidenComposerSession(),
+            config: .home(),
+            onSend: {},
+            onStop: nil
+        )
+        let conditionalEmpty = AidenComposerSurface(
+            session: AidenComposerSession(),
+            config: .home(),
+            onSend: {},
+            onStop: nil,
+            accessory: {
+                if false {
+                    Text("Never shown")
+                }
+            }
+        )
+
+        let width: CGFloat = 366 // 390pt iPhone 13 Pro minus 12pt horizontal padding each side
+        let plainHeight = UIHostingController(rootView: plain)
+            .sizeThatFits(in: CGSize(width: width, height: 2_000)).height
+        let conditionalHeight = UIHostingController(rootView: conditionalEmpty)
+            .sizeThatFits(in: CGSize(width: width, height: 2_000)).height
+
+        XCTAssertEqual(conditionalHeight, plainHeight, accuracy: 0.5, "An empty conditional accessory must not inflate composer height")
+        XCTAssertLessThanOrEqual(plainHeight, 56, "Home's empty single-line composer must stay compact on 390pt screens")
+        XCTAssertEqual(AidenHomeComposerPlaceholder.prompt(at: 0), "Ask anything…")
+        XCTAssertTrue(AidenHomeComposerPlaceholder.prompts.contains("Let’s build…"))
+        XCTAssertEqual(
+            AidenHomeComposerPlaceholder.prompt(at: AidenHomeComposerPlaceholder.prompts.count),
+            AidenHomeComposerPlaceholder.defaultPrompt
+        )
+    }
+
     // MARK: - Harness
 
     private static let attachment = AidenAttachmentReference(

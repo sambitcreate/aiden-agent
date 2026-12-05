@@ -4,6 +4,7 @@ import { HistoryNavButtons } from "../components/history-nav";
 import * as React from "react";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { Button, ScrollArea, Sidebar, SplitView } from "../components/ui";
+import { ListSearchField } from "../components/list-search-field";
 import {
   ChevronLeft,
   Server,
@@ -15,7 +16,6 @@ import {
   Mic,
   Keyboard,
   ListFilter,
-  Search,
   Monitor,
   SlidersHorizontal,
   Info,
@@ -27,6 +27,7 @@ import {
   HardDrive,
   MessageCircle,
   Webhook,
+  Users,
 } from "lucide-react";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
@@ -66,6 +67,9 @@ function ApprovalsSettings() {
 }
 import { LimitsSettings } from "../components/settings/limits-settings";
 import { HooksSettings } from "../components/settings/hooks-settings";
+import { SubagentAgentsSettings } from "../components/settings/subagent-agents-settings";
+import { SubagentModelsSettings } from "../components/settings/subagent-models-settings";
+import { SubagentWatchdogSettings } from "../components/settings/subagent-watchdog-settings";
 import {
   availableSettingsPages,
   firstMatchingSettingsSection,
@@ -93,6 +97,7 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   providers: <Server className="size-5" />,
   agentSlider: <SlidersHorizontal className="size-5" />,
   limits: <Hourglass className="size-5" />,
+  subagents: <Users className="size-5" />,
   skills: <Wand2 className="size-5" />,
   mcp: <Plug className="size-5" />,
   hooks: <Webhook className="size-5" />,
@@ -127,6 +132,9 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   providers: ProvidersSettings,
   agentSlider: AgentSliderSettings,
   limits: LimitsSettings,
+  subagentModels: SubagentModelsSettings,
+  subagents: SubagentAgentsSettings,
+  subagentWatchdog: SubagentWatchdogSettings,
   skills: SkillsSettings,
   telegram: TelegramSettings,
   remoteAccess: RemoteAccessSettings,
@@ -183,6 +191,9 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "mcp",
   "scheduledTasks",
   "limits",
+  "subagentModels",
+  "subagents",
+  "subagentWatchdog",
   "hooks",
   "storage",
 ]);
@@ -208,6 +219,9 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   providers: "Connect models to Aiden and manage the providers you use.",
   agentSlider: "Choose the model and effort behind each stop of the composer’s slider. Changes save as you make them.",
   limits: "Choose how long chats stay manageable, how replies wait out usage limits, and how much chats and Bots may spend.",
+  subagentModels: "Choose default models for subagent roles, constrain allowed models, and verify response model IDs.",
+  subagents: "Review built-in subagent roles and approve custom Markdown agents by digest.",
+  subagentWatchdog: "Configure local LSP verification, the opt-in second-model subagent watchdog, and digest-approved WATCHDOG.md rules.",
   skills: "Choose the reusable instructions Aiden can load in chats.",
   mcp: "Connect tools and services to extend what Aiden can do.",
   hooks: "Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it.",
@@ -295,37 +309,38 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
           <div className="flex min-h-full flex-col px-3 pb-4">
             <Button
               variant="transparent"
-              className="mb-2 h-10 justify-start gap-3 px-2 text-[15px] font-normal text-secondary"
+              className="mb-2 min-h-10 justify-start gap-3 px-2 text-regular font-normal text-secondary"
               onClick={() => router.history.back()}
             >
-              <ChevronLeft className="size-5" />
+              <ChevronLeft className="size-5 shrink-0" />
               Back to app
             </Button>
 
-            <div className="mb-4 flex h-10 items-center gap-3 px-2 text-primary">
-              <ListFilter className="size-5" />
-              <span className="text-[16px] font-medium">All settings</span>
+            <div className="mb-4 flex min-h-10 items-center gap-3 px-2 text-primary">
+              <ListFilter className="size-5 shrink-0" />
+              <span className="text-large-strong font-medium">All settings</span>
             </div>
 
-            <label className="mb-6 flex h-10 items-center gap-2 rounded-control border border-field bg-background px-3 shadow-control transition-[background-color,border-color,box-shadow] duration-150 ease-out hover:border-primary/30 focus-within:bg-input">
-              <Search className="size-5 shrink-0 text-tertiary" />
-              <input
-                type="search"
+            <div
+              className="mb-6"
+              onKeyDownCapture={(event) => {
+                if (isEscapeKey(event)) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setSearch("");
+                  if (event.target instanceof HTMLElement) event.target.blur();
+                }
+              }}
+            >
+              <ListSearchField
+                noun="settings"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                onKeyDown={(event) => {
-                  if (isEscapeKey(event)) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setSearch("");
-                    event.currentTarget.blur();
-                  }
-                }}
+                onChange={setSearch}
                 placeholder="Search settings…"
-                aria-label="Search settings"
-                className="h-full min-w-0 flex-1 bg-transparent text-[15px] text-primary outline-none placeholder:text-tertiary"
+                fullWidth
+                clearable
               />
-            </label>
+            </div>
 
             <nav aria-label="Settings" className="space-y-5">
               {SETTINGS_GROUPS.map((group) => {
@@ -334,7 +349,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
 
                 return (
                   <div key={group}>
-                    <div className="mb-2 px-3 text-[13px] font-medium text-tertiary">{group}</div>
+                    <div className="mb-2 px-3 text-small-strong font-medium text-tertiary">{group}</div>
                     <div className="space-y-0.5">
                       {items.map(({ page, target }) => {
                         const selected = activePage.id === page.id;
@@ -344,7 +359,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
                             type="button"
                             aria-current={selected ? "page" : undefined}
                             onClick={() => open(target)}
-                            className={`flex min-h-10 w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[15px] outline-none transition-[background-color,box-shadow] duration-150 ease-out hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                            className={`flex min-h-10 w-full items-center gap-3 px-3 py-2 text-left text-regular outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection ${
                               selected
                                 ? "bg-list-selection text-primary hover:bg-list-selection"
                                 : "text-primary"
@@ -361,7 +376,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
               })}
 
               {rows.length === 0 ? (
-                <p role="status" className="px-3 py-2 text-[13px] leading-relaxed text-tertiary">
+                <p role="status" className="px-3 py-2 text-small leading-relaxed text-tertiary">
                   No settings match “{search.trim()}”.
                 </p>
               ) : null}
