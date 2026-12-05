@@ -34,6 +34,7 @@ import { ChatApprovalCard } from "../components/chat-approval-card";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
 import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
+import { QUICK_CHAT_COMPACT_STARTER_SIZE } from "../shared/quick-chat";
 import {
   chatsApi,
   createChatTurnId,
@@ -1044,17 +1045,30 @@ export function FloatingChatApp() {
     [clearPopoverShrinkTimer],
   );
 
+  const compactStage =
+    typeof window !== "undefined" &&
+    (window as { aidenAPI?: { window?: { compactStage?: unknown } } }).aidenAPI?.window
+      ?.compactStage === true;
+  const stageClassName = compactStage
+    ? "flex h-screen w-screen flex-col items-center justify-end bg-transparent p-0"
+    : "flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]";
+
   // State 1: Compact floating starter bar anchored to the bottom of the stage
   // so opening popovers expands the window upward without shifting the bar.
   if (stage === "starter") {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]"
+        className={stageClassName}
+        data-compact-stage={compactStage ? "true" : undefined}
         data-testid="quick-chat-stage-starter"
       >
-        <div className="w-full max-w-[512px]">
+        <div
+          className={compactStage ? "flex w-full shrink-0" : "w-full max-w-[512px]"}
+          style={compactStage ? { height: QUICK_CHAT_COMPACT_STARTER_SIZE.height } : undefined}
+        >
           <FloatingComposer
             variant="starter"
+            compactStage={compactStage}
             text={text}
             onTextChange={setText}
             attachments={attachments}
@@ -1100,9 +1114,16 @@ export function FloatingChatApp() {
   const hasLifecycleMenu = Boolean(chat && (chat.ephemeral || isNoWorkspace(activeWorkspace)));
 
   return (
-    <div className="flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]">
+    <div
+      className={stageClassName}
+      data-compact-stage={compactStage ? "true" : undefined}
+      data-testid="quick-chat-stage-modal"
+    >
       <div
-        className="qc-modal-card flex h-full w-full flex-col overflow-hidden rounded-sheet bg-background shadow-dialog"
+        className={cn(
+          "qc-modal-card flex h-full w-full flex-col overflow-hidden rounded-sheet bg-background",
+          compactStage ? "qc-compact-card shadow-none" : "shadow-dialog",
+        )}
         role="dialog"
         aria-label="Aiden Quick Chat"
         data-testid="quick-chat-mini-modal"

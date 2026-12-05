@@ -2029,6 +2029,7 @@ async function createMainWindow(options: { startupAdmissionHeld?: boolean } = {}
       nativeTheme.shouldUseDarkColors,
       windowChrome,
       resolveMainWindowTranslucentSidebar(appearance, nativeTheme.shouldUseDarkColors),
+      process.env,
     ),
     ...restoredWindowState.bounds,
     title: app.getName(),

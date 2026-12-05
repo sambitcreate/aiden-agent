@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
 import {
   advanceBrowserPresentationIntent,
+  BROWSER_POPUP_WINDOW_TITLE,
   canAdmitRestoreSelection,
+  keepBrowserPopupWindowTitle,
   findReusableBrowserTab,
   planBrowserTabActivation,
   pruneRememberedBrowserTab,
@@ -622,4 +625,25 @@ test("ownerless popup activates in foreground when its presenting chat is still 
   assert.equal(unattributedPopupPlan.preserveForeground, true);
   assert.equal(unattributedPopupPlan.hidePrevious, false);
   assert.equal(unattributedPopupPlan.rememberChatSelection, undefined);
+});
+
+test("a popup's document title never replaces its fixed native title", () => {
+  // Mirrors Electron: the window takes the page title unless the event is prevented.
+  class FakePopupWindow extends EventEmitter {
+    title = BROWSER_POPUP_WINDOW_TITLE;
+    pageTitleUpdated(pageTitle: string): void {
+      let prevented = false;
+      this.emit("page-title-updated", { preventDefault: () => (prevented = true) }, pageTitle);
+      if (!prevented) this.title = pageTitle;
+    }
+  }
+  const unpinned = new FakePopupWindow();
+  unpinned.pageTitleUpdated("Sign in - Provider");
+  assert.equal(unpinned.title, "Sign in - Provider");
+
+  const popup = new FakePopupWindow();
+  keepBrowserPopupWindowTitle(popup);
+  popup.pageTitleUpdated("Sign in - Provider");
+  popup.pageTitleUpdated("Consent");
+  assert.equal(popup.title, "Aiden Browser Popup");
 });

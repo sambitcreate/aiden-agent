@@ -51,6 +51,13 @@ body,
   animation: qc-modal-enter var(--motion-large-duration) var(--motion-large-easing) both;
 }
 
+/* Compact stage (Wayland tiling WMs): the card is the whole window, so the
+   compositor draws its frame and any rounding; square corners leave no
+   transparent wedges inside that frame. */
+.qc-compact-card {
+  border-radius: 0;
+}
+
 :root[data-reduce-motion="true"] .qc-starter-card,
 :root[data-reduce-motion="true"] .qc-modal-card {
   animation: none;

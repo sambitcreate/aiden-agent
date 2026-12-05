@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import {
   LinuxDictationPortal,
+  acceleratorToXdgPortalTrigger,
   linuxDictationDesktopEntryAvailable,
   resolveDictationPortalHelper,
 } from "./linux-dictation-portal.js";
@@ -430,7 +431,7 @@ export function bindLinuxDictationHoldShortcut(): Promise<{ triggerDescription: 
       registered.delete("dictation.toggle");
     }
     try {
-      const result = await linuxDictationPortal.bind();
+      const result = await linuxDictationPortal.bind(acceleratorToXdgPortalTrigger(binding));
       linuxHoldTriggerDescription = result.triggerDescription;
       announceLinuxDictationShortcut();
       return result;
