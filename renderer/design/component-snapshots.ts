@@ -6,7 +6,10 @@
 // the canvas unmounts.
 
 import * as React from "react";
-import { readAppliedAppearanceScheme, subscribeAppliedAppearanceScheme } from "../lib/appearance-runtime";
+import {
+  readAppliedAppearanceScheme,
+  subscribeAppliedAppearanceScheme,
+} from "../lib/appearance-runtime";
 import { designCanvasApi } from "../lib/ipc-design";
 import type { DesignBoardSnapshot, DesignBoardStatus } from "../shared/design-app";
 import type { DesignAppSaved } from "../shared/design-canvas/app-saved";
@@ -47,7 +50,10 @@ function saveKey(workspaceId: string, appRoot: string): string {
   return `${workspaceId}\u0000${appRoot}`;
 }
 
-function recordBoardSave(saved: Pick<DesignAppSaved, "workspaceId" | "appRoot">, now = Date.now()): void {
+function recordBoardSave(
+  saved: Pick<DesignAppSaved, "workspaceId" | "appRoot">,
+  now = Date.now(),
+): void {
   const key = saveKey(saved.workspaceId, saved.appRoot);
   const prev = boardSaveGenerations.get(key) ?? EMPTY_SAVE_STATE;
   boardSaveGenerations.set(key, { gen: prev.gen + 1, lastSavedAt: now });
@@ -131,7 +137,9 @@ export function useAppliedAppearanceScheme(): "light" | "dark" {
 
 /** Run key identifying one running board process instance, or null when not running. */
 export function boardRunKeyFor(board: DesignBoardStatus | undefined): string | null {
-  return board && board.phase === "running" && board.origin ? `${board.origin}#${board.since}` : null;
+  return board && board.phase === "running" && board.origin
+    ? `${board.origin}#${board.since}`
+    : null;
 }
 
 export interface ComponentSnapshotTarget {
@@ -280,7 +288,10 @@ function snapshotDataUrlFingerprint(stableKey: string, dataUrl: string): Snapsho
   return { stableKey, length: dataUrl.length, hashA: hashA >>> 0, hashB: hashB >>> 0 };
 }
 
-function sameSnapshotFingerprint(a: SnapshotFingerprint | undefined, b: SnapshotFingerprint): boolean {
+function sameSnapshotFingerprint(
+  a: SnapshotFingerprint | undefined,
+  b: SnapshotFingerprint,
+): boolean {
   return (
     a !== undefined &&
     a.stableKey === b.stableKey &&
@@ -291,7 +302,12 @@ function sameSnapshotFingerprint(a: SnapshotFingerprint | undefined, b: Snapshot
 }
 
 function matchesRenderedMetadata(
-  res: { origin: string; viewport: { width: number; height: number }; appScheme: "light" | "dark"; frameDark: boolean },
+  res: {
+    origin: string;
+    viewport: { width: number; height: number };
+    appScheme: "light" | "dark";
+    frameDark: boolean;
+  },
   target: ComponentSnapshotTarget,
 ): boolean {
   return (
@@ -395,7 +411,10 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
       const cur = latestRef.current;
       if (!cur.enabled || cur.hidden || !(cur.viewport.zoom >= DESIGN_LIVE_MIN_ZOOM)) return null;
       if (cur.live.has(frameId)) return null;
-      const frame = cur.frames.find((candidate) => candidate.id === frameId && candidate.kind === "component" && !candidate.hidden);
+      const frame = cur.frames.find(
+        (candidate) =>
+          candidate.id === frameId && candidate.kind === "component" && !candidate.hidden,
+      );
       if (!frame) return null;
       const appRoot = frame.appRoot ?? ".";
       const board = boardStatusFor(cur.boardSnapshot, appRoot);
@@ -462,7 +481,8 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
           const rKey = targetRetryKey(target.frameId, target.key);
           const after = retryAfterRef.current.get(rKey) ?? 0;
           if (after > nowTs) return false;
-          if (target.saveGen > 0 && target.lastSavedAt + COMPONENT_SNAPSHOT_SAVE_SETTLE_MS > nowTs) return false;
+          if (target.saveGen > 0 && target.lastSavedAt + COMPONENT_SNAPSHOT_SAVE_SETTLE_MS > nowTs)
+            return false;
           return true;
         });
 
@@ -494,7 +514,12 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
           const rKey = targetRetryKey(target.frameId, target.key);
           const chatId = latestRef.current.chatId;
           const stamp = cacheRef.current.stamp(target.frameId);
-          const active = { frameId: target.frameId, key: target.key, chatId, locallyCanceled: false };
+          const active = {
+            frameId: target.frameId,
+            key: target.key,
+            chatId,
+            locallyCanceled: false,
+          };
           inFlightRef.current = active;
 
           let res;
@@ -520,7 +545,10 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
               const count = (mismatchRetriesRef.current.get(rKey) ?? 0) + 1;
               mismatchRetriesRef.current.set(rKey, count);
               if (count <= 1) {
-                retryAfterRef.current.set(rKey, clockRef.current() + COMPONENT_SNAPSHOT_DEBOUNCE_MS);
+                retryAfterRef.current.set(
+                  rKey,
+                  clockRef.current() + COMPONENT_SNAPSHOT_DEBOUNCE_MS,
+                );
               } else {
                 markSkipped(target.frameId, target.key);
               }
@@ -534,7 +562,13 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
               target.saveGen > 0 &&
               sameSnapshotFingerprint(prevCaptured, nextFingerprint);
 
-            const stored = cacheRef.current.set(target.frameId, target.key, res.dataUrl, stamp, "offscreen");
+            const stored = cacheRef.current.set(
+              target.frameId,
+              target.key,
+              res.dataUrl,
+              stamp,
+              "offscreen",
+            );
             if (stored) {
               capturedKeyRef.current.set(target.frameId, target.key);
             }
@@ -569,7 +603,11 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
 
           // For a 1-shot save recheck, keep the already-cached snapshot on per-card failures.
           if (isForcedRecheck) {
-            if (res.error === "app-not-running" || res.error === "live-off" || res.error === "unavailable") {
+            if (
+              res.error === "app-not-running" ||
+              res.error === "live-off" ||
+              res.error === "unavailable"
+            ) {
               stoppedOnTransientBoard = true;
               break;
             }
@@ -588,7 +626,10 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
               const count = (cancelRetriesRef.current.get(rKey) ?? 0) + 1;
               cancelRetriesRef.current.set(rKey, count);
               if (count <= COMPONENT_SNAPSHOT_MAX_RETRIES) {
-                retryAfterRef.current.set(rKey, clockRef.current() + COMPONENT_SNAPSHOT_RETRY_BACKOFF_MS);
+                retryAfterRef.current.set(
+                  rKey,
+                  clockRef.current() + COMPONENT_SNAPSHOT_RETRY_BACKOFF_MS,
+                );
               } else {
                 markSkipped(target.frameId, target.key);
               }
@@ -598,7 +639,10 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
               const count = (timeoutRetriesRef.current.get(rKey) ?? 0) + 1;
               timeoutRetriesRef.current.set(rKey, count);
               if (count <= COMPONENT_SNAPSHOT_MAX_TIMEOUT_RETRIES) {
-                retryAfterRef.current.set(rKey, clockRef.current() + COMPONENT_SNAPSHOT_TIMEOUT_RETRY_MS);
+                retryAfterRef.current.set(
+                  rKey,
+                  clockRef.current() + COMPONENT_SNAPSHOT_TIMEOUT_RETRY_MS,
+                );
               } else {
                 markSkipped(target.frameId, target.key);
               }
@@ -620,7 +664,11 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
           if (rescheduleNeededRef.current) {
             rescheduleNeededRef.current = false;
             bumpSchedule();
-          } else if (sessionTokenRef.current === sessionToken && !stoppedOnTransientBoard && computeTargets().length > 0) {
+          } else if (
+            sessionTokenRef.current === sessionToken &&
+            !stoppedOnTransientBoard &&
+            computeTargets().length > 0
+          ) {
             bumpSchedule();
           }
         }
@@ -636,7 +684,9 @@ export function useComponentSnapshots(input: UseComponentSnapshotsInput): {
     if (active && !active.locallyCanceled) {
       if (active.chatId !== input.chatId || !currentTargetState(active.frameId, active.key)) {
         active.locallyCanceled = true;
-        void apiRef.current.cancelComponentSnapshots(active.chatId, [active.frameId]).catch(() => undefined);
+        void apiRef.current
+          .cancelComponentSnapshots(active.chatId, [active.frameId])
+          .catch(() => undefined);
       }
     }
     for (const [frameId, entry] of recheckTimersRef.current) {

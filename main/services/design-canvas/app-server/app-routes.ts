@@ -46,7 +46,10 @@ export type RouteFs = {
 export async function readRouteFile(file: string, cap: number): Promise<HandleRead<string> | null> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    handle = await open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    handle = await open(
+      file,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
     const info = await handle.stat();
     if (!info.isFile()) return null;
     const buffer = Buffer.alloc(cap + 1);
@@ -73,7 +76,13 @@ export async function readRouteFile(file: string, cap: number): Promise<HandleRe
 export async function listOpenedDir(dir: string): Promise<HandleRead<Dirent[]> | null> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    handle = await open(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    handle = await open(
+      dir,
+      fsConstants.O_RDONLY |
+        fsConstants.O_DIRECTORY |
+        fsConstants.O_NOFOLLOW |
+        fsConstants.O_NONBLOCK,
+    );
     const info = await handle.stat();
     if (!info.isDirectory()) return null;
     const entries = await readdir(`/proc/self/fd/${handle.fd}`, { withFileTypes: true });
@@ -120,7 +129,11 @@ async function kindOf(fs: RouteFs, target: string): Promise<Kind> {
 }
 
 /** The app root's real folder inside the workspace, or null when it or a parent is a link, not a folder, or outside. */
-export async function confinedRoot(fs: RouteFs, workspaceRoot: string, appRoot: string): Promise<string | null> {
+export async function confinedRoot(
+  fs: RouteFs,
+  workspaceRoot: string,
+  appRoot: string,
+): Promise<string | null> {
   if (!isAppRoot(appRoot)) return null;
   let realWorkspace: string;
   try {
@@ -142,7 +155,11 @@ export async function confinedRoot(fs: RouteFs, workspaceRoot: string, appRoot: 
 }
 
 /** A convention folder's path when each of its segments is a real folder; null (skip it) when one is missing, a link or a file. */
-async function conventionFolder(fs: RouteFs, root: string, relative: string): Promise<string | null> {
+async function conventionFolder(
+  fs: RouteFs,
+  root: string,
+  relative: string,
+): Promise<string | null> {
   let current = root;
   for (const segment of relative.split("/")) {
     current = path.join(current, segment);
@@ -179,7 +196,8 @@ async function confinedRead<T>(
   kind: "dir" | "file",
   read: (before: Stats) => Promise<HandleRead<T> | null>,
 ): Promise<T | null> {
-  const isKind = (info: Stats) => (kind === "dir" ? info.isDirectory() : info.isFile()) && !info.isSymbolicLink();
+  const isKind = (info: Stats) =>
+    (kind === "dir" ? info.isDirectory() : info.isFile()) && !info.isSymbolicLink();
   try {
     const before = await fs.lstat(target);
     if (!isKind(before)) return null;
@@ -196,7 +214,9 @@ async function confinedRead<T>(
 
 async function readRealDir(fs: RouteFs, dir: string): Promise<Dirent[] | null> {
   return confinedRead(fs, dir, "dir", async (before) =>
-    fs.listOpened ? fs.listOpened(dir) : { value: await fs.readdir(dir), dev: before.dev, ino: before.ino },
+    fs.listOpened
+      ? fs.listOpened(dir)
+      : { value: await fs.readdir(dir), dev: before.dev, ino: before.ino },
   );
 }
 
@@ -209,7 +229,13 @@ function abortError(): Error {
 }
 
 /** Every file under `folder`, as POSIX paths relative to `root`, breadth-first, skipping links, node_modules and hidden folders. */
-async function walk(fs: RouteFs, root: string, folder: string, budget: Budget, signal: AbortSignal | undefined): Promise<string[]> {
+async function walk(
+  fs: RouteFs,
+  root: string,
+  folder: string,
+  budget: Budget,
+  signal: AbortSignal | undefined,
+): Promise<string[]> {
   const files: string[] = [];
   let level: string[] = [folder];
   for (let depth = 0; level.length > 0; depth += 1) {
@@ -228,7 +254,8 @@ async function walk(fs: RouteFs, root: string, folder: string, budget: Budget, s
           return files;
         }
         budget.entries += 1;
-        if (entry.isSymbolicLink() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
+        if (entry.isSymbolicLink() || entry.name.startsWith(".") || entry.name === "node_modules")
+          continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) next.push(full);
         else if (entry.isFile()) files.push(path.relative(root, full).split(path.sep).join("/"));
@@ -255,19 +282,31 @@ export async function conventionFiles(
   return files;
 }
 
-async function walkConvention(fs: RouteFs, root: string, convention: RouteConvention, budget: Budget, signal: AbortSignal | undefined): Promise<string[]> {
+async function walkConvention(
+  fs: RouteFs,
+  root: string,
+  convention: RouteConvention,
+  budget: Budget,
+  signal: AbortSignal | undefined,
+): Promise<string[]> {
   return routesFromFiles(convention, await conventionFiles(fs, root, convention, budget, signal));
 }
 
 /** A parsed file's text: null when it is missing (`"missing"`), and `"refused"` when it is a link, not a file or too big. */
-export async function readParsedFile(fs: RouteFs, root: string, relative: string): Promise<string | "missing" | "refused"> {
+export async function readParsedFile(
+  fs: RouteFs,
+  root: string,
+  relative: string,
+): Promise<string | "missing" | "refused"> {
   const folder = await conventionFolder(fs, root, path.posix.dirname(relative));
   if (!folder) return "missing";
   const file = path.join(folder, path.posix.basename(relative));
   const kind = await kindOf(fs, file);
   if (kind === "missing") return "missing";
   // Read through one handle, which must be the file at its own real path afterwards.
-  const text = await confinedRead(fs, file, "file", () => fs.readFile(file, ROUTE_LIMITS.fileBytes));
+  const text = await confinedRead(fs, file, "file", () =>
+    fs.readFile(file, ROUTE_LIMITS.fileBytes),
+  );
   return text ?? "refused";
 }
 
@@ -317,16 +356,23 @@ export async function discoverRoutes(
     patterns.push(...(await walkConvention(fs, root, convention, budget, signal)));
   }
   // 3d (S108): a design app has no router to fill a pattern, so only concrete routes are pages.
-  const unique = [...new Set(patterns)].filter((pattern) => !routeAppOf(app).mock || isConcreteRoute(pattern));
+  const unique = [...new Set(patterns)].filter(
+    (pattern) => !routeAppOf(app).mock || isConcreteRoute(pattern),
+  );
   if (unique.length > ROUTE_LIMITS.routes) budget.truncated = true;
   return { patterns: unique.slice(0, ROUTE_LIMITS.routes), truncated: budget.truncated };
 }
 
 /** The pattern a written workspace file maps to under `appRoot`, by its path alone (S83); no disk read. */
-export function routeForWrittenFile(appRoot: string, app: RouteApp | FrameworkId | undefined, workspaceRelPath: string): string | null {
+export function routeForWrittenFile(
+  appRoot: string,
+  app: RouteApp | FrameworkId | undefined,
+  workspaceRelPath: string,
+): string | null {
   let relative: string;
   if (appRoot === ".") relative = workspaceRelPath;
-  else if (workspaceRelPath.startsWith(`${appRoot}/`)) relative = workspaceRelPath.slice(appRoot.length + 1);
+  else if (workspaceRelPath.startsWith(`${appRoot}/`))
+    relative = workspaceRelPath.slice(appRoot.length + 1);
   else return null;
   for (const convention of routeConventionsOf(app)) {
     const route = routeFromFile(convention, relative);

@@ -19,11 +19,15 @@ function deps(cleared?: string[]) {
       store: {
         update: async (_workspaceId: Update[0], updater: Update[1]) => {
           await updater(emptyDesignCanvas());
-          throw new Error("an empty canvas has nothing of the chat's, so the updater refuses before this");
+          throw new Error(
+            "an empty canvas has nothing of the chat's, so the updater refuses before this",
+          );
         },
       },
       views: { forget: async (chatId, workspaceId) => void forgotten.push([chatId, workspaceId]) },
-      ...(cleared ? { stylesWatch: { clearChat: (chatId: string) => void cleared.push(chatId) } } : {}),
+      ...(cleared
+        ? { stylesWatch: { clearChat: (chatId: string) => void cleared.push(chatId) } }
+        : {}),
     }),
   };
 }

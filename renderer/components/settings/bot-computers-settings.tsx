@@ -110,20 +110,31 @@ export function BotComputersSettings() {
   const [renameValue, setRenameValue] = React.useState("");
   const [resetTargetId, setResetTargetId] = React.useState<string | null>(null);
   const [deleteTargetId, setDeleteTargetId] = React.useState<string | null>(null);
-  const [pendingFocusTarget, setPendingFocusTarget] = React.useState<string | "computers" | null>(null);
+  const [pendingFocusTarget, setPendingFocusTarget] = React.useState<string | "computers" | null>(
+    null,
+  );
   const actionCellRef = React.useRef<HTMLDivElement>(null);
   const focusedInActionRef = React.useRef(false);
   const newComputerButtonRef = React.useRef<HTMLButtonElement>(null);
   const vmFocusRefs = React.useRef(new Map<string, HTMLButtonElement | null>());
   const status = query.data;
   const setupKind = status?.setup.kind;
-  const renameTarget = renameTargetId ? (status?.vms.find((vm) => vm.id === renameTargetId) ?? null) : null;
-  const resetTarget = resetTargetId ? (status?.vms.find((vm) => vm.id === resetTargetId) ?? null) : null;
-  const deleteTarget = deleteTargetId ? (status?.vms.find((vm) => vm.id === deleteTargetId) ?? null) : null;
+  const renameTarget = renameTargetId
+    ? (status?.vms.find((vm) => vm.id === renameTargetId) ?? null)
+    : null;
+  const resetTarget = resetTargetId
+    ? (status?.vms.find((vm) => vm.id === resetTargetId) ?? null)
+    : null;
+  const deleteTarget = deleteTargetId
+    ? (status?.vms.find((vm) => vm.id === deleteTargetId) ?? null)
+    : null;
   const needsBotNames = Boolean(
     status &&
-      status.setup.kind !== "unsupported" &&
-      status.vms.some((vm) => vm.assignedBotIds.length > 0 || vm.activeBotId !== undefined || vm.queuedBotIds.length > 0),
+    status.setup.kind !== "unsupported" &&
+    status.vms.some(
+      (vm) =>
+        vm.assignedBotIds.length > 0 || vm.activeBotId !== undefined || vm.queuedBotIds.length > 0,
+    ),
   );
   const botsQuery = useBots(false, needsBotNames);
   const botNames = React.useMemo(() => {
@@ -160,7 +171,10 @@ export function BotComputersSettings() {
   if (!query.supported) {
     return (
       <FieldSet>
-        <Field label="Not available on this computer" description="Bot computers need a Mac with Apple silicon." />
+        <Field
+          label="Not available on this computer"
+          description="Bot computers need a Mac with Apple silicon."
+        />
       </FieldSet>
     );
   }
@@ -169,7 +183,10 @@ export function BotComputersSettings() {
       <FieldSet>
         <Field
           label="Couldn't check Bot computers"
-          description={userFacingErrorMessage(query.error, "Aiden couldn't read the Bot computer status.")}
+          description={userFacingErrorMessage(
+            query.error,
+            "Aiden couldn't read the Bot computer status.",
+          )}
         >
           <Button size="small" variant="filled" onClick={() => void query.refetch()}>
             <RefreshCw /> Try again
@@ -196,9 +213,17 @@ export function BotComputersSettings() {
   };
 
   const setUp = () =>
-    run("setUp", async () => cache.set(await botComputersApi.setUp()), "Aiden couldn't start setting up Bot computers.");
+    run(
+      "setUp",
+      async () => cache.set(await botComputersApi.setUp()),
+      "Aiden couldn't start setting up Bot computers.",
+    );
   const updateBase = () =>
-    run("updateBase", async () => cache.set(await botComputersApi.updateBase()), "Aiden couldn't start updating the base.");
+    run(
+      "updateBase",
+      async () => cache.set(await botComputersApi.updateBase()),
+      "Aiden couldn't start updating the base.",
+    );
   const cancel = () =>
     run(
       "cancel",
@@ -330,7 +355,11 @@ export function BotComputersSettings() {
   const percent = botComputerSetupPercent(setup);
   const summary = botComputerSetupSummary(setup);
   const offerSetUp = setup.kind === "not_set_up" || setup.kind === "failed";
-  const hasAnything = setup.kind !== "not_set_up" || status.diskUsedBytes > 0 || status.vms.length > 0 || status.computers.length > 0;
+  const hasAnything =
+    setup.kind !== "not_set_up" ||
+    status.diskUsedBytes > 0 ||
+    status.vms.length > 0 ||
+    status.computers.length > 0;
   const memory = botComputerMemoryLabel(status.requirements.memoryPerComputerBytes);
   const maxRunningLimit: BotComputerMaxRunning = status.requirements.maxRunningLimit ?? 4;
   const maxRunningChoices = botComputerMaxRunningChoices(maxRunningLimit);
@@ -340,9 +369,13 @@ export function BotComputersSettings() {
 
   const formatAssignedBots = (vm: BotComputerVmStatus): string => {
     if (vm.assignedBotIds.length === 0) return "Not assigned";
-    const resolved = vm.assignedBotIds.map((id) => botNames.get(id)).filter((name): name is string => Boolean(name));
+    const resolved = vm.assignedBotIds
+      .map((id) => botNames.get(id))
+      .filter((name): name is string => Boolean(name));
     if (resolved.length === vm.assignedBotIds.length) {
-      return resolved.length <= 3 ? resolved.join(", ") : `${resolved.slice(0, 2).join(", ")} +${resolved.length - 2}`;
+      return resolved.length <= 3
+        ? resolved.join(", ")
+        : `${resolved.slice(0, 2).join(", ")} +${resolved.length - 2}`;
     }
     return vm.assignedBotIds.length === 1 ? "1 Bot" : `${vm.assignedBotIds.length} Bots`;
   };
@@ -377,10 +410,15 @@ export function BotComputersSettings() {
           description={
             <>
               <span className="block">{summary}</span>
-              {offerSetUp ? <span className="mt-1 block text-tertiary">{botComputersSetupDisclosure(status.requirements)}</span> : null}
+              {offerSetUp ? (
+                <span className="mt-1 block text-tertiary">
+                  {botComputersSetupDisclosure(status.requirements)}
+                </span>
+              ) : null}
               {setup.kind === "ready" ? (
                 <span className="mt-1 block text-tertiary">
-                  Assign Bots to the shared computer or a dedicated Linux computer from their profile. Each computer starts as a copy of this base.
+                  Assign Bots to the shared computer or a dedicated Linux computer from their
+                  profile. Each computer starts as a copy of this base.
                 </span>
               ) : null}
             </>
@@ -400,18 +438,33 @@ export function BotComputersSettings() {
             }}
           >
             {offerSetUp ? (
-              <Button size="small" variant="accent" disabled={acting !== null} onClick={() => void setUp()}>
+              <Button
+                size="small"
+                variant="accent"
+                disabled={acting !== null}
+                onClick={() => void setUp()}
+              >
                 {setup.kind === "failed" ? <RotateCcw /> : <Download />}
                 {setup.kind === "failed" ? "Try again" : "Set up"}
               </Button>
             ) : null}
             {busy ? (
-              <Button size="small" variant="transparent" disabled={acting === "cancel"} onClick={() => void cancel()}>
+              <Button
+                size="small"
+                variant="transparent"
+                disabled={acting === "cancel"}
+                onClick={() => void cancel()}
+              >
                 <X /> Cancel
               </Button>
             ) : null}
             {setup.kind === "ready" && setup.updateAvailable ? (
-              <Button size="small" variant="accent" disabled={acting !== null} onClick={() => void updateBase()}>
+              <Button
+                size="small"
+                variant="accent"
+                disabled={acting !== null}
+                onClick={() => void updateBase()}
+              >
                 <Download /> Update base
               </Button>
             ) : null}
@@ -460,10 +513,12 @@ export function BotComputersSettings() {
             status.vms.map((vm) => {
               const badge = vmStateBadge(vm.state);
               const details: string[] = [formatAssignedBots(vm)];
-              if (vm.diskUsedBytes !== undefined) details.push(formatBotComputerBytes(vm.diskUsedBytes));
+              if (vm.diskUsedBytes !== undefined)
+                details.push(formatBotComputerBytes(vm.diskUsedBytes));
               if (vm.activeBotId) {
                 const holder = botNames.get(vm.activeBotId) ?? "a Bot";
-                const waiting = vm.queuedBotIds.length > 0 ? ` · ${vm.queuedBotIds.length} waiting` : "";
+                const waiting =
+                  vm.queuedBotIds.length > 0 ? ` · ${vm.queuedBotIds.length} waiting` : "";
                 details.push(`In use by ${holder}${waiting}`);
               }
               return (
@@ -502,7 +557,9 @@ export function BotComputersSettings() {
                       size="small"
                       variant={vm.state === "stale" || vm.outdated ? "filled" : "transparent"}
                       aria-label={`Reset ${vm.name}`}
-                      disabled={acting !== null || vm.state === "starting" || vm.state === "stopping"}
+                      disabled={
+                        acting !== null || vm.state === "starting" || vm.state === "stopping"
+                      }
                       onClick={() => setResetTargetId(vm.id)}
                     >
                       <RotateCcw aria-hidden /> Reset
@@ -511,7 +568,9 @@ export function BotComputersSettings() {
                       size="small"
                       variant="transparent"
                       aria-label={`Delete ${vm.name}`}
-                      disabled={acting !== null || vm.state === "starting" || vm.state === "stopping"}
+                      disabled={
+                        acting !== null || vm.state === "starting" || vm.state === "stopping"
+                      }
                       onClick={() => setDeleteTargetId(vm.id)}
                     >
                       <Trash2 aria-hidden /> Delete
@@ -533,7 +592,9 @@ export function BotComputersSettings() {
             <Select
               value={status.settings.defaultComputerMode}
               disabled={acting === "settings"}
-              onValueChange={(value) => changeSettings({ defaultComputerMode: value as BotComputerDefaultMode })}
+              onValueChange={(value) =>
+                changeSettings({ defaultComputerMode: value as BotComputerDefaultMode })
+              }
             >
               <SelectTrigger aria-label="Default for new Bots" className="max-w-56">
                 <SelectValue />
@@ -549,15 +610,25 @@ export function BotComputersSettings() {
           </Field>
           <Field
             label="Computers running at once"
-            hint={<InfoHint topic="running limit">At the limit, the computer used longest ago stops, or the next Bot waits its turn.</InfoHint>}
+            hint={
+              <InfoHint topic="running limit">
+                At the limit, the computer used longest ago stops, or the next Bot waits its turn.
+              </InfoHint>
+            }
             description={`Each running computer uses about ${memory} of memory.`}
           >
             <Select
               value={String(displayedMaxRunning)}
               disabled={acting === "settings"}
-              onValueChange={(value) => changeSettings({ maxRunning: Number(value) as BotComputerMaxRunning })}
+              onValueChange={(value) =>
+                changeSettings({ maxRunning: Number(value) as BotComputerMaxRunning })
+              }
             >
-              <SelectTrigger size="small" aria-label="Computers running at once" className="max-w-40">
+              <SelectTrigger
+                size="small"
+                aria-label="Computers running at once"
+                className="max-w-40"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -605,7 +676,9 @@ export function BotComputersSettings() {
           >
             <Text variant="small" color="secondary" className="justify-self-end tabular-nums">
               {formatBotComputerBytes(status.diskUsedBytes)}
-              {status.freeDiskBytes !== undefined ? ` · ${formatBotComputerBytes(status.freeDiskBytes)} free` : ""}
+              {status.freeDiskBytes !== undefined
+                ? ` · ${formatBotComputerBytes(status.freeDiskBytes)} free`
+                : ""}
             </Text>
           </Field>
           <Field

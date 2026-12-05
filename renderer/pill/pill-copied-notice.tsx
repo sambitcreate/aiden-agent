@@ -28,7 +28,10 @@ export function PillCopiedNotice(props: PillCopiedNoticeProps) {
     return (
       <>
         <ShieldAlert className="size-4 shrink-0 text-support-warning" aria-hidden="true" />
-        <span className="flex min-w-0 max-w-56 flex-col leading-tight" title={SECURE_INPUT_EXPLANATION}>
+        <span
+          className="flex min-w-0 max-w-56 flex-col leading-tight"
+          title={SECURE_INPUT_EXPLANATION}
+        >
           <Text variant="small-strong" truncate>
             Secure Input blocked paste
           </Text>

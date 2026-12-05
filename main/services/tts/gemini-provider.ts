@@ -18,10 +18,7 @@ import type { TtsProviderPort } from "./service.js";
 /** Minimal structural surface the service needs from the SDK client. */
 interface GeminiTtsClient {
   interactions: {
-    create(
-      params: Record<string, unknown>,
-      options?: Record<string, unknown>,
-    ): Promise<unknown>;
+    create(params: Record<string, unknown>, options?: Record<string, unknown>): Promise<unknown>;
   };
 }
 

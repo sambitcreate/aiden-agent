@@ -85,7 +85,8 @@ function sortedIndex(sorted: readonly number[], value: number): number {
 
 function frameRms(samples: Int16Array, start: number): number {
   let sum = 0;
-  for (let index = start; index < start + FRAME_SAMPLES; index += 1) sum += samples[index]! * samples[index]!;
+  for (let index = start; index < start + FRAME_SAMPLES; index += 1)
+    sum += samples[index]! * samples[index]!;
   return Math.sqrt(sum / FRAME_SAMPLES);
 }
 
@@ -126,7 +127,12 @@ export class LivePreviewSession {
     const accepted = Math.min(pcm.length, MAX_LIVE_PREVIEW_SAMPLES - this.length);
     if (accepted <= 0) return;
     if (this.length + accepted > this.samples.length) {
-      const grown = new Int16Array(Math.min(MAX_LIVE_PREVIEW_SAMPLES, Math.max(this.samples.length * 2, this.length + accepted)));
+      const grown = new Int16Array(
+        Math.min(
+          MAX_LIVE_PREVIEW_SAMPLES,
+          Math.max(this.samples.length * 2, this.length + accepted),
+        ),
+      );
       grown.set(this.samples.subarray(0, this.length));
       this.samples = grown;
     }
@@ -189,7 +195,8 @@ export class LivePreviewSession {
   }
 
   private isSpeech(rms: number): boolean {
-    const floor = this.sortedEnergy[Math.floor((this.sortedEnergy.length - 1) * FLOOR_PERCENTILE)] ?? 0;
+    const floor =
+      this.sortedEnergy[Math.floor((this.sortedEnergy.length - 1) * FLOOR_PERCENTILE)] ?? 0;
     return rms > Math.max(MIN_SPEECH_RMS, floor * 3);
   }
 
@@ -216,7 +223,10 @@ export class LivePreviewSession {
     }
     if (this.speechFrames === 0) return;
     if (this.length - this.decodedUpTo < MIN_NEW_SAMPLES) return;
-    const wait = this.lastDecodeStartedAt + Math.max(MIN_DECODE_INTERVAL_MS, 1.5 * this.lastDecodeMs) - this.now();
+    const wait =
+      this.lastDecodeStartedAt +
+      Math.max(MIN_DECODE_INTERVAL_MS, 1.5 * this.lastDecodeMs) -
+      this.now();
     if (wait > 0) {
       this.cancelTimer ??= this.schedule(() => {
         this.cancelTimer = null;
@@ -255,7 +265,11 @@ export class LivePreviewSession {
   private revise(text: string): void {
     const next = words(text);
     let stable = 0;
-    while (stable < next.length && stable < this.hypothesis.length && sameWord(next[stable]!, this.hypothesis[stable]!)) {
+    while (
+      stable < next.length &&
+      stable < this.hypothesis.length &&
+      sameWord(next[stable]!, this.hypothesis[stable]!)
+    ) {
       stable += 1;
     }
     this.hypothesis = next;
@@ -276,7 +290,11 @@ export class LivePreviewSession {
 
   private countSpeechSince(sample: number): number {
     let count = 0;
-    for (let frame = Math.floor(sample / FRAME_SAMPLES); frame < this.frameEnergy.length; frame += 1) {
+    for (
+      let frame = Math.floor(sample / FRAME_SAMPLES);
+      frame < this.frameEnergy.length;
+      frame += 1
+    ) {
       if (this.isSpeech(this.frameEnergy[frame]!)) count += 1;
     }
     return count;
@@ -354,7 +372,11 @@ function cancellationError(): Error {
 }
 
 /** Resolves `promise`, or rejects as cancelled once `signal` aborts (calling `onAbort` first). */
-function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort: () => void): Promise<T> {
+function abortable<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort: () => void,
+): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) {
     onAbort();
@@ -459,7 +481,10 @@ export class StreamingLiveSession {
     const cancel = () => this.stop();
     try {
       if (this.failed) return this.giveUp();
-      if (this.received > pcm.length || hashSamples(HASH_SEED, pcm.subarray(0, this.received)) !== this.hash) {
+      if (
+        this.received > pcm.length ||
+        hashSamples(HASH_SEED, pcm.subarray(0, this.received)) !== this.hash
+      ) {
         return this.giveUp();
       }
       if (pcm.length > this.received) this.enqueue(pcm.subarray(this.received));
@@ -521,7 +546,11 @@ export class StreamingLiveSession {
       .feed(chunk)
       .then((snapshot) => {
         if (this.stopped || this.failed) return;
-        if (snapshot.committed === this.published.committed && snapshot.tentative === this.published.tentative) return;
+        if (
+          snapshot.committed === this.published.committed &&
+          snapshot.tentative === this.published.tentative
+        )
+          return;
         this.published = { committed: snapshot.committed, tentative: snapshot.tentative };
         if (!this.finishing) this.options.publish(this.snapshot());
       })
@@ -544,7 +573,8 @@ export class StreamingLiveSession {
 
   /** Resolves once every queued chunk has been fed, or the stream has ended. */
   private drain(): Promise<void> {
-    if (this.failed || this.stopped || (!this.feeding && this.queued === 0)) return Promise.resolve();
+    if (this.failed || this.stopped || (!this.feeding && this.queued === 0))
+      return Promise.resolve();
     return new Promise((resolve) => this.drained.push(resolve));
   }
 
@@ -631,13 +661,18 @@ export class LivePreviewManager {
    * itself: the owner hands them to its final transcription (`takeStream`)
    * instead of stopping them.
    */
-  start(owner: LivePreviewOwner, modelId: string): { sessionId: string; streaming: boolean } | null {
+  start(
+    owner: LivePreviewOwner,
+    modelId: string,
+  ): { sessionId: string; streaming: boolean } | null {
     this.stopOwner(owner);
-    const streaming = this.deps.openStream !== undefined && this.deps.supportsStreaming?.(modelId) === true;
+    const streaming =
+      this.deps.openStream !== undefined && this.deps.supportsStreaming?.(modelId) === true;
     if (!streaming && !this.deps.supportsLivePreview(modelId)) return null;
     const id = this.deps.newId();
     const ownerKey = `${owner.id}:${owner.documentId}`;
-    const publish = (snapshot: LiveTranscriptSnapshot) => owner.send("voice:stream-text", { sessionId: id, ...snapshot });
+    const publish = (snapshot: LiveTranscriptSnapshot) =>
+      owner.send("voice:stream-text", { sessionId: id, ...snapshot });
     const onFailure = (error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error);
       this.deps.warn?.(
@@ -677,7 +712,12 @@ export class LivePreviewManager {
     const ownerKey = `${owner.id}:${owner.documentId}`;
     const id = this.byOwner.get(ownerKey);
     const record = id ? this.sessions.get(id) : undefined;
-    if (!record || !(record.session instanceof StreamingLiveSession) || record.modelId !== modelId || !record.session.active) {
+    if (
+      !record ||
+      !(record.session instanceof StreamingLiveSession) ||
+      record.modelId !== modelId ||
+      !record.session.active
+    ) {
       this.stopOwner(owner);
       return null;
     }

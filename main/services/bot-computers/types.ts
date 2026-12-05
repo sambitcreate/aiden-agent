@@ -75,13 +75,19 @@ export interface BotComputerHost {
   /** Assign a Bot to `"shared"`, an existing Linux computer, or a newly cloned dedicated Linux computer. */
   assignComputer(botId: string, target: BotComputerAssignTarget): Promise<BotComputerStatus>;
   /** Same as `assignComputer`, also returning creation provenance if this call cloned a VM. */
-  assignComputerWithProvenance(botId: string, target: BotComputerAssignTarget): Promise<BotComputerAssignResult>;
+  assignComputerWithProvenance(
+    botId: string,
+    target: BotComputerAssignTarget,
+  ): Promise<BotComputerAssignResult>;
   /** Create a new standalone dedicated Linux computer cloned from `aiden-base`. */
   createComputer(name?: string): Promise<BotComputerVmStatus>;
   /** Rename an existing Linux computer. */
   renameComputer(computerId: string, name: string): Promise<BotComputerVmStatus>;
   /** Delete a Linux computer; refuses while Bots are assigned or active unless `options.force` is true. */
-  deleteComputer(computerId: string, options?: { force?: boolean; creationToken?: string }): Promise<void>;
+  deleteComputer(
+    computerId: string,
+    options?: { force?: boolean; creationToken?: string },
+  ): Promise<void>;
   /** Stop, delete, and re-clone a Linux computer from the current `aiden-base`. */
   resetComputer(computerId: string, options?: { force?: boolean }): Promise<BotComputerVmStatus>;
   /**
@@ -96,7 +102,11 @@ export interface BotComputerHost {
   ): Promise<BotComputerLeaseRelease>;
   ensureRunning(
     botId: string,
-    options: { reason: BotComputerStartReason; signal?: AbortSignal; onProgress?(text: string): void },
+    options: {
+      reason: BotComputerStartReason;
+      signal?: AbortSignal;
+      onProgress?(text: string): void;
+    },
   ): Promise<BotComputerConnection>;
   /**
    * Stops the computer. A start in progress is cancelled, and this waits until what it launched
@@ -177,7 +187,11 @@ export interface BotComputerControl {
   takeOver(botId: string, by: BotComputerTakeOverSource): void;
   giveBack(botId: string): void;
   /** Throws `BotComputerTakenOverError` while, or once, the person has control. */
-  run<T>(botId: string, signal: AbortSignal | undefined, action: (signal: AbortSignal) => Promise<T>): Promise<T>;
+  run<T>(
+    botId: string,
+    signal: AbortSignal | undefined,
+    action: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T>;
   waitForBot(botId: string, signal: AbortSignal | undefined): Promise<void>;
   onChange(listener: (botId: string) => void): () => void;
 }

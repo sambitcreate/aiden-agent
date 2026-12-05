@@ -8,7 +8,11 @@
 // Paths are resolved below the Bot's folder by the shared workspace file
 // readers (no traversal, no symlink escape). Nothing here writes.
 
-import type { WorkspaceFileDocument, WorkspaceFileIndex, WorkspaceImageDocument } from "../services/workspace-files.js";
+import type {
+  WorkspaceFileDocument,
+  WorkspaceFileIndex,
+  WorkspaceImageDocument,
+} from "../services/workspace-files.js";
 
 export const BOT_FILES_LIST_CHANNEL = "bots:files:list";
 export const BOT_FILES_READ_CHANNEL = "bots:files:read";
@@ -29,14 +33,24 @@ export interface BotFileHandlerDependencies {
 }
 
 function botIdOf(value: unknown): string {
-  if (typeof value !== "string" || !value || value.length > MAX_BOT_ID_CHARS || !/^[A-Za-z0-9._:-]+$/u.test(value)) {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > MAX_BOT_ID_CHARS ||
+    !/^[A-Za-z0-9._:-]+$/u.test(value)
+  ) {
     throw new Error("Invalid bot id.");
   }
   return value;
 }
 
 function pathOf(value: unknown): string {
-  if (typeof value !== "string" || !value.trim() || value.length > MAX_PATH_CHARS || value.includes("\0")) {
+  if (
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.length > MAX_PATH_CHARS ||
+    value.includes("\0")
+  ) {
     throw new Error("Invalid file path.");
   }
   return value;

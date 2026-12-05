@@ -14,6 +14,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -43,11 +44,15 @@ import sbtbiswas.AidenOnTheGo.networking.AidenHostQuery
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunEvent
 import sbtbiswas.AidenOnTheGo.networking.AidenSSEParser
+import sbtbiswas.AidenOnTheGo.protocol.AidenCurrentRunPrompt
+import sbtbiswas.AidenOnTheGo.protocol.AidenInboxHintDomain
+import sbtbiswas.AidenOnTheGo.protocol.AidenInboxHintEvent
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteEventType
+import sbtbiswas.AidenOnTheGo.protocol.AidenSeamlessSyncWire
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -1694,7 +1699,7 @@ class AidenRemoteClientTest {
     @Test
     fun streamSnapshotReasonsDecodeSharedFixtureRejectInvalidReasonsAndNegotiateSolo() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(73, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(74, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("streamRecovery").jsonObject
         assertEquals("stream:snapshot-reasons", section.getValue("capability").jsonPrimitive.content)
 
@@ -1952,5 +1957,203 @@ class AidenRemoteClientTest {
         // off the stop chosen on the computer.
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installation).contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
         assertFalse(AidenRemoteCapability.NEGOTIABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+    }
+
+    @Test
+    fun seamlessSyncSharedFixtureDecodesAndEnforcesStrictContract() = runBlocking {
+        val fixture = contractFixture()
+        assertEquals(74, fixture.getValue("contractRevision").jsonPrimitive.int)
+        val section = fixture.getValue("seamlessSync").jsonObject
+
+        val capabilities = section.getValue("capabilities").jsonArray.map {
+            AidenRemoteCapability(it.jsonPrimitive.content)
+        }
+        assertEquals(
+            listOf(AidenRemoteCapability.INBOX_EVENTS, AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT),
+            capabilities
+        )
+        for (capability in capabilities) {
+            assertFalse(AidenRemoteCapability.V1_KNOWN.contains(capability))
+            assertTrue(AidenRemoteCapability.NEGOTIABLE.contains(capability))
+            assertTrue(AidenRemoteCapability.PHONE_KNOWN.contains(capability))
+        }
+
+        val inboxEvents = section.getValue("inboxEvents").jsonArray.map {
+            AidenSeamlessSyncWire.inboxHintEvent(it.toString().toByteArray())
+        }
+        assertEquals(
+            listOf(
+                AidenInboxHintEvent.Ready,
+                AidenInboxHintEvent.Hint(listOf(AidenInboxHintDomain.CHATS, AidenInboxHintDomain.RUNS))
+            ),
+            inboxEvents
+        )
+
+        // All 8 hint domains round-trip through wireName / fromWire.
+        val allDomainsJson = """{"protocolVersion":1,"type":"hint","domains":[${
+            AidenInboxHintDomain.entries.joinToString(",") { "\"${it.wireName}\"" }
+        }]}"""
+        assertEquals(
+            AidenInboxHintEvent.Hint(AidenInboxHintDomain.entries.toList()),
+            AidenSeamlessSyncWire.inboxHintEvent(allDomainsJson.toByteArray())
+        )
+
+        val promptSection = section.getValue("currentRunPrompt").jsonObject
+        val waiting = AidenSeamlessSyncWire.currentRunPrompt(promptSection.getValue("waiting").toString().toByteArray())
+        assertEquals(1, waiting.protocolVersion)
+        assertEquals("chat_fixture_01", waiting.chatId)
+        assertEquals("run_fixture_01", waiting.runId)
+        assertEquals("needs_approval", waiting.state)
+        assertEquals(1, waiting.approvals.size)
+        assertEquals("approval_fixture_01", waiting.approvals.single().approvalId)
+        assertEquals("bash", waiting.approvals.single().toolName)
+        assertEquals("Run npm test", waiting.approvals.single().summary)
+        assertTrue(waiting.approvals.single().canAllow)
+        assertEquals(listOf(AidenApprovalScope.ONCE), waiting.approvals.single().scopes)
+        assertTrue(waiting.questions.isEmpty())
+
+        val idle = AidenSeamlessSyncWire.currentRunPrompt(promptSection.getValue("idle").toString().toByteArray())
+        assertEquals(
+            AidenCurrentRunPrompt(
+                protocolVersion = 1,
+                chatId = "chat_fixture_01",
+                runId = null,
+                state = null,
+                approvals = emptyList(),
+                questions = emptyList()
+            ),
+            idle
+        )
+
+        // Strict inbox hint rejections.
+        for (badInbox in listOf(
+            """{"protocolVersion":2,"type":"ready"}""",
+            """{"protocolVersion":1,"type":"ready","extra":true}""",
+            """{"protocolVersion":1,"type":"hint","domains":[]}""",
+            """{"protocolVersion":1,"type":"hint","domains":["unknown_domain"]}""",
+            """{"protocolVersion":1,"type":"hint","domains":["chats","chats"]}""",
+            """{"protocolVersion":1,"type":"hint","domains":["chats"],"extra":1}""",
+            """{"protocolVersion":1,"type":"other"}"""
+        )) {
+            assertTrue(
+                "expected refusal for $badInbox",
+                runCatching { AidenSeamlessSyncWire.inboxHintEvent(badInbox.toByteArray()) }.exceptionOrNull() is AidenRemoteContractException
+            )
+        }
+
+        // Strict current run prompt rejections.
+        val waitingObj = promptSection.getValue("waiting").jsonObject
+        val idleObj = promptSection.getValue("idle").jsonObject
+        for (badPrompt in listOf(
+            kotlinx.serialization.json.JsonObject(waitingObj + ("protocolVersion" to JsonPrimitive(2))),
+            kotlinx.serialization.json.JsonObject(waitingObj + ("extra" to JsonPrimitive(true))),
+            kotlinx.serialization.json.JsonObject(waitingObj - "runId"),
+            kotlinx.serialization.json.JsonObject(waitingObj + ("runId" to JsonNull)),
+            kotlinx.serialization.json.JsonObject(waitingObj + ("state" to JsonNull)),
+            kotlinx.serialization.json.JsonObject(waitingObj + ("state" to JsonPrimitive("bogus"))),
+            kotlinx.serialization.json.JsonObject(idleObj + ("approvals" to waitingObj.getValue("approvals")))
+        )) {
+            assertTrue(
+                "expected refusal for $badPrompt",
+                runCatching { AidenSeamlessSyncWire.currentRunPrompt(badPrompt) }.exceptionOrNull() is AidenRemoteContractException
+            )
+        }
+
+        // Capabilities are negotiable via POST /device/capabilities.
+        val grantedCaps = listOf(
+            AidenRemoteCapability.SERVER_READ,
+            AidenRemoteCapability.CHAT_READ,
+            AidenRemoteCapability.INBOX_EVENTS,
+            AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"capabilities":${JsonArray(grantedCaps.map { JsonPrimitive(it.rawValue) })}}""")
+        )
+        val updated = client.updateDeviceCapabilities(
+            listOf(AidenRemoteCapability.INBOX_EVENTS, AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT)
+        )
+        assertEquals(grantedCaps, updated)
+        val capRequest = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("POST", capRequest.method)
+        assertEquals("/api/aiden/v1/device/capabilities", capRequest.path)
+        assertEquals(
+            listOf("inbox:events", "runs:prompt-snapshot"),
+            Json.parseToJsonElement(capRequest.body.readUtf8()).jsonObject
+                .getValue("accepts").jsonArray.map { it.jsonPrimitive.content }
+        )
+    }
+
+    @Test
+    fun currentRunPendingPromptCallsSnapshotRouteAndValidatesChatId() = runBlocking {
+        val fixture = contractFixture()
+        val promptSection = fixture.getValue("seamlessSync").jsonObject.getValue("currentRunPrompt").jsonObject
+        val waitingBody = promptSection.getValue("waiting").toString()
+        val idleBody = promptSection.getValue("idle").toString()
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(waitingBody))
+        val waiting = client.currentRunPendingPrompt("chat_fixture_01")
+        assertEquals("run_fixture_01", waiting.runId)
+        assertEquals("needs_approval", waiting.state)
+        assertEquals("approval_fixture_01", waiting.approvals.single().approvalId)
+        val req1 = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("GET", req1.method)
+        assertEquals("/api/aiden/v1/chats/chat_fixture_01/runs/current/prompt", req1.path)
+        assertEquals("1", req1.getHeader("Aiden-Protocol-Version"))
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(idleBody))
+        val idle = client.currentRunPendingPrompt("chat_fixture_01")
+        assertNull(idle.runId)
+        assertNull(idle.state)
+        assertTrue(idle.approvals.isEmpty())
+        assertTrue(idle.questions.isEmpty())
+        val req2 = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/api/aiden/v1/chats/chat_fixture_01/runs/current/prompt", req2.path)
+
+        // Mismatched chatId in response body is refused.
+        server.enqueue(MockResponse().setResponseCode(200).setBody(waitingBody))
+        val mismatch = runCatching { client.currentRunPendingPrompt("chat_other_99") }.exceptionOrNull()
+        assertTrue("expected contract mismatch refusal, got $mismatch", mismatch is AidenRemoteContractException.ProtocolViolation)
+        server.takeRequest(5, TimeUnit.SECONDS)
+
+        // Unsafe chatId is rejected locally without touching the network.
+        val unsafe = runCatching { client.currentRunPendingPrompt("../escape") }.exceptionOrNull()
+        assertNotNull(unsafe)
+        assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun botSessionEventsSendsLastEventIdHeaderOnlyWithoutAfterQuery() = runBlocking {
+        val fixture = contractFixture()
+        val botId = fixture.getValue("botSession").jsonObject.getValue("botId").jsonPrimitive.content
+        val eventJson = fixture.getValue("botSessionEvents").jsonArray.first().toString()
+        val sseBody = "id: ep_fixture:1\nevent: snapshot\ndata: $eventJson\n\n"
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(sseBody)
+        )
+        val resumed = client.botSessionEvents(botId, lastEventId = "ep_fixture:42").toList()
+        assertEquals(1, resumed.size)
+        val reqWithCursor = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("GET", reqWithCursor.method)
+        assertEquals("/api/aiden/v1/bots/$botId/session/events", reqWithCursor.path)
+        assertFalse(reqWithCursor.path!!.contains("after="))
+        assertEquals("ep_fixture:42", reqWithCursor.getHeader("Last-Event-ID"))
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(sseBody)
+        )
+        val fresh = client.botSessionEvents(botId).toList()
+        assertEquals(1, fresh.size)
+        val reqWithoutCursor = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/api/aiden/v1/bots/$botId/session/events", reqWithoutCursor.path)
+        assertNull(reqWithoutCursor.getHeader("Last-Event-ID"))
     }
 }

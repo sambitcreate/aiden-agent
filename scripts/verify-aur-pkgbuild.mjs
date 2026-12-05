@@ -175,7 +175,8 @@ function assertChecksums(label, sums, { requireChecksums }) {
 
 export function verifyAurPkgbuild({
   pkgbuildPath = DEFAULT_PKGBUILD_PATH,
-  expectedVersion = JSON.parse(readFileSync(path.join(repositoryRoot, "package.json"), "utf8")).version,
+  expectedVersion = JSON.parse(readFileSync(path.join(repositoryRoot, "package.json"), "utf8"))
+    .version,
   requireChecksums = false,
 } = {}) {
   const metadata = inspectPkgbuild(pkgbuildPath);
@@ -209,15 +210,25 @@ export function verifyAurPkgbuild({
     throw new Error("PKGBUILD conflicts must include 'aiden-agent'.");
   }
   if (!metadata.options.includes("!strip")) {
-    throw new Error("PKGBUILD options must include '!strip' to preserve Electron fuses and ASAR integrity.");
+    throw new Error(
+      "PKGBUILD options must include '!strip' to preserve Electron fuses and ASAR integrity.",
+    );
   }
 
   const expectedX64Url = `https://github.com/sambitcreate/aiden-agent/releases/download/v${expectedVersion}/Aiden-Agent-${expectedVersion}-amd64-linux.deb`;
   const expectedArm64Url = `https://github.com/sambitcreate/aiden-agent/releases/download/v${expectedVersion}/Aiden-Agent-${expectedVersion}-arm64-linux.deb`;
-  if (!metadata.source_x86_64.some((entry) => entry === expectedX64Url || entry.endsWith(`::${expectedX64Url}`))) {
+  if (
+    !metadata.source_x86_64.some(
+      (entry) => entry === expectedX64Url || entry.endsWith(`::${expectedX64Url}`),
+    )
+  ) {
     throw new Error(`PKGBUILD source_x86_64 must reference ${expectedX64Url}.`);
   }
-  if (!metadata.source_aarch64.some((entry) => entry === expectedArm64Url || entry.endsWith(`::${expectedArm64Url}`))) {
+  if (
+    !metadata.source_aarch64.some(
+      (entry) => entry === expectedArm64Url || entry.endsWith(`::${expectedArm64Url}`),
+    )
+  ) {
     throw new Error(`PKGBUILD source_aarch64 must reference ${expectedArm64Url}.`);
   }
 
@@ -227,7 +238,9 @@ export function verifyAurPkgbuild({
   const declaredDepends = new Set(metadata.depends);
   const missingDepends = REQUIRED_ARCH_DEPENDS.filter((dep) => !declaredDepends.has(dep));
   if (missingDepends.length > 0) {
-    throw new Error(`PKGBUILD depends is missing required Arch packages: ${missingDepends.join(", ")}.`);
+    throw new Error(
+      `PKGBUILD depends is missing required Arch packages: ${missingDepends.join(", ")}.`,
+    );
   }
 
   const declaredOptdepends = new Set(
@@ -277,5 +290,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === modulePath) {
     }
   }
   const metadata = verifyAurPkgbuild({ pkgbuildPath, requireChecksums });
-  console.log(`Verified AUR PKGBUILD ${metadata.pkgname} ${metadata.pkgver}-${metadata.pkgrel}: ${path.resolve(pkgbuildPath)}`);
+  console.log(
+    `Verified AUR PKGBUILD ${metadata.pkgname} ${metadata.pkgver}-${metadata.pkgrel}: ${path.resolve(pkgbuildPath)}`,
+  );
 }

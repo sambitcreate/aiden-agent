@@ -83,7 +83,18 @@ const CODE_EXTENSIONS = new Set([
   "xml",
   "sql",
 ]);
-const DOCUMENT_EXTENSIONS = new Set(["md", "mdx", "txt", "pdf", "doc", "docx", "rtf", "pages", "odt", "log"]);
+const DOCUMENT_EXTENSIONS = new Set([
+  "md",
+  "mdx",
+  "txt",
+  "pdf",
+  "doc",
+  "docx",
+  "rtf",
+  "pages",
+  "odt",
+  "log",
+]);
 
 const PREVIEWABLE_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp"]);
 const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "webm", "mkv", "avi", "m4v"]);
@@ -177,7 +188,11 @@ const BUCKET_LABELS: Record<BotLibraryBucketId, string> = {
 
 const BUCKET_ORDER: readonly BotLibraryBucketId[] = ["today", "this_week", "older"];
 
-function bucketFor(modifiedAt: number | undefined, startOfToday: number, sevenDaysAgo: number): BotLibraryBucketId {
+function bucketFor(
+  modifiedAt: number | undefined,
+  startOfToday: number,
+  sevenDaysAgo: number,
+): BotLibraryBucketId {
   if (modifiedAt === undefined || !Number.isFinite(modifiedAt)) return "older";
   if (modifiedAt >= startOfToday) return "today";
   if (modifiedAt >= sevenDaysAgo) return "this_week";
@@ -211,7 +226,11 @@ export function buildLibrarySections(
 
     const showParentPath = Boolean(entry.parentPath) && (nameCounts.get(displayName) ?? 0) > 1;
     if (!trimmedQuery) {
-      matched.push({ item: { entry, displayName, kind, ranges: [], showParentPath }, score: 0, index });
+      matched.push({
+        item: { entry, displayName, kind, ranges: [], showParentPath },
+        score: 0,
+        index,
+      });
       return;
     }
 
@@ -241,8 +260,16 @@ export function buildLibrarySections(
   }
 
   const nowDate = new Date(options.now ?? Date.now());
-  const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
-  const sevenDaysAgo = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 6).getTime();
+  const startOfToday = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+  ).getTime();
+  const sevenDaysAgo = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate() - 6,
+  ).getTime();
 
   const grouped = new Map<BotLibraryBucketId, BotLibraryItem[]>();
   for (const { item } of matched) {

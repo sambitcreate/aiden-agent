@@ -154,7 +154,11 @@ test("edits modelScope patterns, strict mode, and Advanced response-model verifi
   fireEvent.click(screen.getByRole("switch", { name: "Strict mode" }));
   await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 5));
   assert.deepEqual(callsTo("settings:setSubagentModels")[4]?.[0], {
-    modelScope: { mode: "selected", patterns: ["anthropic/claude-*", "inherit", "slider"], strict: true },
+    modelScope: {
+      mode: "selected",
+      patterns: ["anthropic/claude-*", "inherit", "slider"],
+      strict: true,
+    },
   });
 
   // Expand Advanced disclosure, reject wildcard alias, then add exact alias.
@@ -172,7 +176,11 @@ test("edits modelScope patterns, strict mode, and Advanced response-model verifi
   fireEvent.click(screen.getByRole("button", { name: "Add alias" }));
   await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 6));
   assert.deepEqual(callsTo("settings:setSubagentModels")[5]?.[0], {
-    modelScope: { mode: "selected", patterns: ["anthropic/claude-*", "inherit", "slider"], strict: true },
+    modelScope: {
+      mode: "selected",
+      patterns: ["anthropic/claude-*", "inherit", "slider"],
+      strict: true,
+    },
     modelResponseAliases: {
       "anthropic/claude-sonnet-4": ["claude-sonnet-4-20250514"],
     },

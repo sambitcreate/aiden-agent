@@ -18,7 +18,10 @@ import { BotComputersSettings } from "./bot-computers-settings";
 afterEach(cleanup);
 const flush = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
-function status(setup: BotComputerSetupState, extra: Partial<BotComputersStatus> = {}): BotComputersStatus {
+function status(
+  setup: BotComputerSetupState,
+  extra: Partial<BotComputersStatus> = {},
+): BotComputersStatus {
   return {
     setup,
     settings: { ...DEFAULT_BOT_COMPUTERS_SETTINGS },
@@ -47,13 +50,24 @@ const READY: BotComputerSetupState = {
 /** Main as the page sees it: a status that Set up, Remove everything, dismiss and settings change. */
 function mount(
   initial: BotComputersStatus,
-  options: { botComputers?: boolean; failSettings?: boolean; handlers?: Record<string, (...args: unknown[]) => unknown> } = {},
+  options: {
+    botComputers?: boolean;
+    failSettings?: boolean;
+    handlers?: Record<string, (...args: unknown[]) => unknown>;
+  } = {},
 ) {
   let current = initial;
   const calls = installBotTestIpc({
     "botComputers:status": () => current,
     "botComputers:setUp": () => {
-      current = { ...current, setup: { kind: "downloading", receivedBytes: 0, totalBytes: current.requirements.downloadBytes } };
+      current = {
+        ...current,
+        setup: {
+          kind: "downloading",
+          receivedBytes: 0,
+          totalBytes: current.requirements.downloadBytes,
+        },
+      };
       return current;
     },
     "botComputers:cancelSetUp": () => {
@@ -70,7 +84,10 @@ function mount(
       current = next;
     },
     "botComputers:updateSettings": (patch) => {
-      if (options.failSettings) throw new Error("Error invoking remote method 'botComputers:updateSettings': Error: The disk is full.");
+      if (options.failSettings)
+        throw new Error(
+          "Error invoking remote method 'botComputers:updateSettings': Error: The disk is full.",
+        );
       current = { ...current, settings: { ...current.settings, ...(patch as object) } };
       return current.settings;
     },
@@ -79,7 +96,12 @@ function mount(
   render(
     <QueryClientProvider client={createBotTestQueryClient()}>
       <AppCapabilitiesProvider
-        capabilities={{ ...DISABLED_APP_CAPABILITIES, platform: "darwin", computerUse: true, botComputers: options.botComputers ?? true }}
+        capabilities={{
+          ...DISABLED_APP_CAPABILITIES,
+          platform: "darwin",
+          computerUse: true,
+          botComputers: options.botComputers ?? true,
+        }}
       >
         <BotComputersSettings />
       </AppCapabilitiesProvider>
@@ -123,12 +145,23 @@ test("the download shows its percentage and Cancel, which takes focus from Set u
   await flush();
   const cancel = await screen.findByRole("button", { name: "Cancel" });
   assert.equal(document.activeElement, cancel, "focus moves to the control that replaced Set up");
-  act(() => push(status({ kind: "downloading", receivedBytes: 1_610_612_736, totalBytes: 3_221_225_472 })));
+  act(() =>
+    push(status({ kind: "downloading", receivedBytes: 1_610_612_736, totalBytes: 3_221_225_472 })),
+  );
   await waitFor(() =>
-    assert.equal(screen.getByRole("progressbar", { name: "Downloading Debian Linux" }).getAttribute("aria-valuenow"), "50"),
+    assert.equal(
+      screen
+        .getByRole("progressbar", { name: "Downloading Debian Linux" })
+        .getAttribute("aria-valuenow"),
+      "50",
+    ),
   );
   assert.match(document.body.textContent ?? "", /Downloading Debian Linux 1\.6 GB of 3\.2 GB/u);
-  assert.equal(screen.getByRole("button", { name: "Remove everything" }).hasAttribute("disabled"), true, "Cancel first");
+  assert.equal(
+    screen.getByRole("button", { name: "Remove everything" }).hasAttribute("disabled"),
+    true,
+    "Cancel first",
+  );
   fireEvent.click(cancel);
   await flush();
   assert.ok(channels().includes("botComputers:cancelSetUp"));
@@ -136,7 +169,13 @@ test("the download shows its percentage and Cancel, which takes focus from Set u
 });
 
 test("a failed setup shows why and offers Try again", async () => {
-  mount(status({ kind: "failed", message: "The download stalled. Choose Set up to continue where it stopped.", resumable: true }));
+  mount(
+    status({
+      kind: "failed",
+      message: "The download stalled. Choose Set up to continue where it stopped.",
+      resumable: true,
+    }),
+  );
   await screen.findByRole("button", { name: "Try again" });
   assert.match(document.body.textContent ?? "", /The download stalled/u);
 });
@@ -160,17 +199,25 @@ test("changing a setting saves up to 4 computers, and a refused save restores th
   fireEvent.click(screen.getByRole("option", { name: "4 computers" }));
   await flush();
   assert.deepEqual(
-    calls.filter((call) => call.channel === "botComputers:updateSettings").map((call) => call.args[0]),
+    calls
+      .filter((call) => call.channel === "botComputers:updateSettings")
+      .map((call) => call.args[0]),
     [{ maxRunning: 4 }],
   );
-  assert.match(screen.getByRole("combobox", { name: "Computers running at once" }).textContent ?? "", /4 computers/u);
+  assert.match(
+    screen.getByRole("combobox", { name: "Computers running at once" }).textContent ?? "",
+    /4 computers/u,
+  );
   cleanup();
 
   mount(status(READY), { failSettings: true });
   fireEvent.click(await screen.findByRole("combobox", { name: "Stop when idle" }));
   fireEvent.click(await screen.findByRole("option", { name: "30 minutes" }));
   await flush();
-  assert.match(screen.getByRole("combobox", { name: "Stop when idle" }).textContent ?? "", /10 minutes/u);
+  assert.match(
+    screen.getByRole("combobox", { name: "Stop when idle" }).textContent ?? "",
+    /10 minutes/u,
+  );
 });
 
 test("running-at-once choices are capped by maxRunningLimit from host memory", async () => {
@@ -220,10 +267,17 @@ test("Remove everything asks first with Linux copy, then empties the page back t
   const dialog = await screen.findByRole("alertdialog");
   assert.match(dialog.textContent ?? "", /download Debian Linux again/u);
   assert.match(dialog.textContent ?? "", /Files in each Bot's Computer folder stay/u);
-  assert.equal(channels().includes("botComputers:removeEverything"), false, "nothing is removed before confirming");
+  assert.equal(
+    channels().includes("botComputers:removeEverything"),
+    false,
+    "nothing is removed before confirming",
+  );
   fireEvent.click(within(dialog).getByRole("button", { name: "Remove everything" }));
   await screen.findByRole("button", { name: "Set up" });
-  assert.equal(channels().filter((channel) => channel === "botComputers:removeEverything").length, 1);
+  assert.equal(
+    channels().filter((channel) => channel === "botComputers:removeEverything").length,
+    1,
+  );
 });
 
 test("a newer pinned base offers Update base and omits macOS element-control controls", async () => {
@@ -237,7 +291,10 @@ test("a newer pinned base offers Update base and omits macOS element-control con
 test("a Mac older than macOS 14 says why and offers nothing to set up", async () => {
   mount(status({ kind: "unsupported", reason: "host_os" }));
   await screen.findByRole("group", { name: "Base computer" });
-  assert.match(document.body.textContent ?? "", /Bot computers need macOS 14 or later on this Mac\./u);
+  assert.match(
+    document.body.textContent ?? "",
+    /Bot computers need macOS 14 or later on this Mac\./u,
+  );
   assert.equal(screen.queryByRole("button", { name: "Set up" }), null);
   assert.equal(screen.queryByRole("combobox"), null);
 });
@@ -389,7 +446,9 @@ test("Default for new Bots saves defaultComputerMode and Computers section manag
   await waitFor(() => assert.deepEqual(resetIds, [["research", { force: true }]]));
 
   // Wait for Reset's acting state to clear, then verify Cancel restores focus to the triggering Delete button.
-  const deleteSharedBtn = screen.getByRole("button", { name: "Delete Shared computer" }) as HTMLButtonElement;
+  const deleteSharedBtn = screen.getByRole("button", {
+    name: "Delete Shared computer",
+  }) as HTMLButtonElement;
   await waitFor(() => assert.equal(deleteSharedBtn.disabled, false));
   deleteSharedBtn.focus();
   fireEvent.click(deleteSharedBtn);
@@ -408,7 +467,10 @@ test("Default for new Bots saves defaultComputerMode and Computers section manag
   await waitFor(() => assert.deepEqual(deleted, [["shared", { force: true }]]));
   await waitFor(() => {
     const active = document.activeElement;
-    assert.ok(active && active !== document.body, "focus moves to a remaining VM control or New computer");
+    assert.ok(
+      active && active !== document.body,
+      "focus moves to a remaining VM control or New computer",
+    );
   });
 });
 

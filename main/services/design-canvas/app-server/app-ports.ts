@@ -20,7 +20,13 @@ function answers(host: string, port: number): Promise<boolean> {
     // No refusal in time is not proof the port is free.
     const timer = setTimeout(() => done(true), CONNECT_WAIT_MS);
     socket.once("connect", () => done(true));
-    socket.once("error", (error: NodeJS.ErrnoException) => done(!["ECONNREFUSED", "EADDRNOTAVAIL", "ENETUNREACH", "EAFNOSUPPORT"].includes(error.code ?? "")));
+    socket.once("error", (error: NodeJS.ErrnoException) =>
+      done(
+        !["ECONNREFUSED", "EADDRNOTAVAIL", "ENETUNREACH", "EAFNOSUPPORT"].includes(
+          error.code ?? "",
+        ),
+      ),
+    );
   });
 }
 

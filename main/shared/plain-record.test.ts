@@ -69,8 +69,5 @@ test("snapshotExactPlainRecord enforces required and optional key allowlists on 
   assert.deepEqual(snapshotExactPlainRecord({ a: 1 }, new Set(["a"]), new Set(["b"])), { a: 1 });
   assert.equal(snapshotExactPlainRecord({ b: 2 }, ["a"], ["b"]), undefined);
   assert.equal(snapshotExactPlainRecord({ a: 1, extra: 3 }, ["a"], ["b"]), undefined);
-  assert.equal(
-    snapshotExactPlainRecord(new Proxy({ a: 1 }, {}), ["a"]),
-    undefined,
-  );
+  assert.equal(snapshotExactPlainRecord(new Proxy({ a: 1 }, {}), ["a"]), undefined);
 });

@@ -23,15 +23,36 @@ import { constants as fsConstants, watch as fsWatch } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { DESIGN_APP_SAVED_LIMITS, type DesignAppSaved } from "../../../../renderer/shared/design-canvas/app-saved.js";
+import {
+  DESIGN_APP_SAVED_LIMITS,
+  type DesignAppSaved,
+} from "../../../../renderer/shared/design-canvas/app-saved.js";
 import { pageText } from "../../../../renderer/shared/design-canvas/page-text.js";
-import type { DesignAppsSnapshot, DesignBoardSnapshot } from "../../../../renderer/shared/design-app.js";
+import type {
+  DesignAppsSnapshot,
+  DesignBoardSnapshot,
+} from "../../../../renderer/shared/design-app.js";
 import { aliasPathShapeRefused, aliasTargetRefused } from "../app-server/mock-app-core.js";
 
-export const APP_SAVE_WATCH_LIMITS = { quietMs: 300, capMs: 2000, folders: 2000, depth: 12, aliases: 20, ownWriteMs: 3000, mockBytes: 65_536 } as const;
+export const APP_SAVE_WATCH_LIMITS = {
+  quietMs: 300,
+  capMs: 2000,
+  folders: 2000,
+  depth: 12,
+  aliases: 20,
+  ownWriteMs: 3000,
+  mockBytes: 65_536,
+} as const;
 
 /** Folder names never watched or reported (S150); `node_modules` is compared lower-cased. */
-export const APP_SAVE_EXCLUDED_NAMES: ReadonlySet<string> = new Set(["node_modules", "dist", "build", "out", "coverage", "storybook-static"]);
+export const APP_SAVE_EXCLUDED_NAMES: ReadonlySet<string> = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "coverage",
+  "storybook-static",
+]);
 
 /**
  * Whether a workspace-relative path is never a save: a hidden segment, an
@@ -42,17 +63,27 @@ export const APP_SAVE_EXCLUDED_NAMES: ReadonlySet<string> = new Set(["node_modul
  * `.aiden/canvas/.env`) and all other `.aiden/*` paths excluded.
  */
 export function appSaveExcluded(relativePath: string): boolean {
-  const segments = relativePath.split("/").filter((segment) => segment.length > 0 && segment !== ".");
+  const segments = relativePath
+    .split("/")
+    .filter((segment) => segment.length > 0 && segment !== ".");
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i]!;
     if (segment === ".aiden" && segments[i + 1] === "canvas") continue;
-    if (segment.startsWith(".") || segment.toLowerCase() === "node_modules" || APP_SAVE_EXCLUDED_NAMES.has(segment)) return true;
+    if (
+      segment.startsWith(".") ||
+      segment.toLowerCase() === "node_modules" ||
+      APP_SAVE_EXCLUDED_NAMES.has(segment)
+    )
+      return true;
   }
   const name = segments[segments.length - 1] ?? "";
   return name.endsWith("~") || name.startsWith("#") || name === "4913";
 }
 
-type WatchHandle = { close(): void; on(event: "error", listener: (error: NodeJS.ErrnoException) => void): unknown };
+type WatchHandle = {
+  close(): void;
+  on(event: "error", listener: (error: NodeJS.ErrnoException) => void): unknown;
+};
 export type WatchFn = (
   folder: string,
   options: { recursive: boolean; persistent: false },
@@ -84,7 +115,9 @@ export type DesignAppSaveWatcherDeps = {
 };
 
 const defaultWatch: WatchFn = (folder, options, listener) =>
-  fsWatch(folder, { recursive: options.recursive, persistent: false }, (event, filename) => listener(event, typeof filename === "string" ? filename : null));
+  fsWatch(folder, { recursive: options.recursive, persistent: false }, (event, filename) =>
+    listener(event, typeof filename === "string" ? filename : null),
+  );
 
 /** S310: a folder pin failing with these lost a race with the folder's own change; it is skipped. */
 export const PIN_RACE_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
@@ -98,7 +131,10 @@ export type PinnedFolder = { watchPath: string; real: string; close(): Promise<v
  * becomes. Its link names the real path, so a parent swapped for a link shows too.
  */
 export async function linuxPinFolder(folder: string): Promise<PinnedFolder> {
-  const handle = await fs.open(folder, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  const handle = await fs.open(
+    folder,
+    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+  );
   try {
     const watchPath = `/proc/self/fd/${handle.fd}`;
     return { watchPath, real: await fs.readlink(watchPath), close: () => handle.close() };
@@ -110,13 +146,22 @@ export async function linuxPinFolder(folder: string): Promise<PinnedFolder> {
 
 async function defaultListDirectory(folder: string): Promise<DirectoryEntry[]> {
   const entries = await fs.readdir(folder, { withFileTypes: true });
-  return entries.map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory(), isSymbolicLink: entry.isSymbolicLink() }));
+  return entries.map((entry) => ({
+    name: entry.name,
+    isDirectory: entry.isDirectory(),
+    isSymbolicLink: entry.isSymbolicLink(),
+  }));
 }
 
 /** One watched root: its absolute folder and its workspace-relative path. */
 export type Root = { absolute: string; relative: string };
 type FolderWatch = { absolute: string; relative: string; depth: number; handle: WatchHandle };
-type Burst = { first: number; paths: string[]; quiet: ReturnType<typeof setTimeout> | null; cap: ReturnType<typeof setTimeout> | null };
+type Burst = {
+  first: number;
+  paths: string[];
+  quiet: ReturnType<typeof setTimeout> | null;
+  cap: ReturnType<typeof setTimeout> | null;
+};
 type AppWatch = {
   workspaceId: string;
   appRoot: string;
@@ -131,8 +176,10 @@ type AppWatch = {
 };
 
 const keyOf = (workspaceId: string, appRoot: string) => `${workspaceId}\u0000${appRoot}`;
-const joinRelative = (base: string, rest: string) => (base === "." || base === "" ? rest : rest === "" ? base : `${base}/${rest}`);
-const isInsideRelative = (parent: string, child: string) => parent === "." || child === parent || child.startsWith(`${parent}/`);
+const joinRelative = (base: string, rest: string) =>
+  base === "." || base === "" ? rest : rest === "" ? base : `${base}/${rest}`;
+const isInsideRelative = (parent: string, child: string) =>
+  parent === "." || child === parent || child.startsWith(`${parent}/`);
 
 /**
  * Why a folder wasn't confined: `config` when the folder named is itself not
@@ -147,8 +194,12 @@ const CONFIG_REFUSAL_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"])
  * The workspace-relative folder confined under S151: inside the workspace's
  * real path, every segment a real folder and none a link. A refusal otherwise.
  */
-export async function confinedFolder(workspaceReal: string, relative: string): Promise<Root | ConfineRefusal> {
-  if (relative !== "." && aliasPathShapeRefused(relative)) return { refused: "shape", config: true };
+export async function confinedFolder(
+  workspaceReal: string,
+  relative: string,
+): Promise<Root | ConfineRefusal> {
+  if (relative !== "." && aliasPathShapeRefused(relative))
+    return { refused: "shape", config: true };
   const segments = relative === "." ? [] : relative.split("/");
   let current = workspaceReal;
   for (const segment of segments) {
@@ -187,10 +238,15 @@ export async function readMockAliases(appRootAbsolute: string): Promise<string[]
   const NO_FOLLOW = process.platform === "darwin" ? 0x20000000 : (fsConstants.O_NOFOLLOW ?? 0);
   let handle: fs.FileHandle | null = null;
   try {
-    handle = await fs.open(expected, fsConstants.O_RDONLY | NO_FOLLOW | (fsConstants.O_NONBLOCK ?? 0));
+    handle = await fs.open(
+      expected,
+      fsConstants.O_RDONLY | NO_FOLLOW | (fsConstants.O_NONBLOCK ?? 0),
+    );
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > APP_SAVE_WATCH_LIMITS.mockBytes) return [];
-    const real = await fs.realpath(process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : expected);
+    const real = await fs.realpath(
+      process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : expected,
+    );
     if (real !== expected) return [];
     const buffer = Buffer.alloc(APP_SAVE_WATCH_LIMITS.mockBytes + 1);
     let length = 0;
@@ -205,7 +261,10 @@ export async function readMockAliases(appRootAbsolute: string): Promise<string[]
     const aliases = (data as { aliases?: unknown }).aliases;
     if (!aliases || typeof aliases !== "object" || Array.isArray(aliases)) return [];
     const out: string[] = [];
-    for (const value of Object.values(aliases as Record<string, unknown>).slice(0, APP_SAVE_WATCH_LIMITS.aliases)) {
+    for (const value of Object.values(aliases as Record<string, unknown>).slice(
+      0,
+      APP_SAVE_WATCH_LIMITS.aliases,
+    )) {
       if (aliasPathShapeRefused(value) || aliasTargetRefused(value as string)) continue;
       if (!out.includes(value as string)) out.push(value as string);
     }
@@ -340,10 +399,13 @@ export class DesignAppSaveWatcher {
   forgetWorkspace(workspaceId: string): void {
     const prefix = `${workspaceId}\u0000`;
     for (const key of [...this.phases.keys()]) if (key.startsWith(prefix)) this.phases.delete(key);
-    for (const key of [...this.runningApps.keys()]) if (key.startsWith(prefix)) this.runningApps.delete(key);
-    for (const key of [...this.runningBoards.keys()]) if (key.startsWith(prefix)) this.runningBoards.delete(key);
+    for (const key of [...this.runningApps.keys()])
+      if (key.startsWith(prefix)) this.runningApps.delete(key);
+    for (const key of [...this.runningBoards.keys()])
+      if (key.startsWith(prefix)) this.runningBoards.delete(key);
     for (const [key, app] of [...this.apps]) if (app.workspaceId === workspaceId) this.close(key);
-    for (let index = this.ownWrites.length - 1; index >= 0; index -= 1) if (this.ownWrites[index]!.workspaceId === workspaceId) this.ownWrites.splice(index, 1);
+    for (let index = this.ownWrites.length - 1; index >= 0; index -= 1)
+      if (this.ownWrites[index]!.workspaceId === workspaceId) this.ownWrites.splice(index, 1);
   }
 
   closeAll(): void {
@@ -355,7 +417,11 @@ export class DesignAppSaveWatcher {
   }
 
   private pruneOwnWrites(now: number): void {
-    while (this.ownWrites.length > 0 && now - this.ownWrites[0]!.at > APP_SAVE_WATCH_LIMITS.ownWriteMs) this.ownWrites.shift();
+    while (
+      this.ownWrites.length > 0 &&
+      now - this.ownWrites[0]!.at > APP_SAVE_WATCH_LIMITS.ownWriteMs
+    )
+      this.ownWrites.shift();
   }
 
   private close(key: string): void {
@@ -392,22 +458,45 @@ export class DesignAppSaveWatcher {
       this.deps.log(`save-watch-${code}`);
       const key = keyOf(app.workspaceId, app.appRoot);
       // S314: kept for the run, so a canvas that wasn't on screen can ask.
-      if (this.apps.get(key) === app) this.off.set(key, { workspaceId: app.workspaceId, appRoot: app.appRoot, since: app.since });
-      this.deps.onStopped?.({ workspaceId: app.workspaceId, appRoot: app.appRoot, since: app.since });
+      if (this.apps.get(key) === app)
+        this.off.set(key, { workspaceId: app.workspaceId, appRoot: app.appRoot, since: app.since });
+      this.deps.onStopped?.({
+        workspaceId: app.workspaceId,
+        appRoot: app.appRoot,
+        since: app.since,
+      });
     }
     this.shut(app);
   }
 
   /** S314/S325: this workspace's running apps whose save watch gave up in their current run, with that run's `since`. */
   stoppedApps(workspaceId: string): Array<{ appRoot: string; since: number }> {
-    return [...this.off.values()].filter((entry) => entry.workspaceId === workspaceId).map(({ appRoot, since }) => ({ appRoot, since }));
+    return [...this.off.values()]
+      .filter((entry) => entry.workspaceId === workspaceId)
+      .map(({ appRoot, since }) => ({ appRoot, since }));
   }
 
-  private async open(workspaceId: string, appRoot: string, mock: boolean, since: number, includeCanvasSetup = false): Promise<void> {
+  private async open(
+    workspaceId: string,
+    appRoot: string,
+    mock: boolean,
+    since: number,
+    includeCanvasSetup = false,
+  ): Promise<void> {
     const key = keyOf(workspaceId, appRoot);
     const generation = this.generations.get(key) ?? 0;
     const current = () => !app.closed && this.generations.get(key) === generation;
-    const app: AppWatch = { workspaceId, appRoot, generation, since, roots: [], folders: new Map(), burst: null, closed: false, logged: false };
+    const app: AppWatch = {
+      workspaceId,
+      appRoot,
+      generation,
+      since,
+      roots: [],
+      folders: new Map(),
+      burst: null,
+      closed: false,
+      logged: false,
+    };
     this.apps.set(key, app);
     try {
       // S314: a running app whose folder can't be resolved or held gives up out loud, like a cap.
@@ -429,7 +518,10 @@ export class DesignAppSaveWatcher {
       if (includeCanvasSetup) {
         // 6a (m5, m-D): watch confined `.aiden/canvas` in the app root (and workspace root for nested apps)
         // when present so edits to `.aiden/canvas/setup.*` fire DesignAppSaved on both macOS and Linux.
-        const setupRelatives = appRoot === "." ? [".aiden/canvas"] : [joinRelative(appRoot, ".aiden/canvas"), ".aiden/canvas"];
+        const setupRelatives =
+          appRoot === "."
+            ? [".aiden/canvas"]
+            : [joinRelative(appRoot, ".aiden/canvas"), ".aiden/canvas"];
         for (const setupRel of setupRelatives) {
           const confined = await confinedFolder(workspaceReal, setupRel);
           if (!current()) return;
@@ -439,7 +531,10 @@ export class DesignAppSaveWatcher {
         }
       }
       if (mock) {
-        const aliases = (await this.deps.readMockAliases(root.absolute)).slice(0, APP_SAVE_WATCH_LIMITS.aliases);
+        const aliases = (await this.deps.readMockAliases(root.absolute)).slice(
+          0,
+          APP_SAVE_WATCH_LIMITS.aliases,
+        );
         for (const alias of aliases) {
           if (!current()) return;
           if (aliasPathShapeRefused(alias) || aliasTargetRefused(alias)) continue;
@@ -459,7 +554,10 @@ export class DesignAppSaveWatcher {
       // Watch each folder once: a root inside another root is left out, the
       // app's own folder too when an alias holds it. Shallowest first; on a tie the app's folder leads.
       const depth = (root: Root) => (root.relative === "." ? 0 : root.relative.split("/").length);
-      const ordered = candidates.map((root, index) => ({ root, index })).sort((a, b) => depth(a.root) - depth(b.root) || a.index - b.index).map(({ root }) => root);
+      const ordered = candidates
+        .map((root, index) => ({ root, index }))
+        .sort((a, b) => depth(a.root) - depth(b.root) || a.index - b.index)
+        .map(({ root }) => root);
       for (const candidate of ordered) {
         if (app.roots.some((kept) => isInsideRelative(kept.relative, candidate.relative))) continue;
         app.roots.push(candidate);
@@ -468,7 +566,8 @@ export class DesignAppSaveWatcher {
       // On macOS/Windows recursive watches cover `.aiden/canvas` inside an already-watched root, so only add those outside existing roots.
       for (const setupRoot of explicitSetupRoots) {
         if (this.deps.platform === "linux") {
-          if (!app.roots.some((kept) => kept.relative === setupRoot.relative)) app.roots.push(setupRoot);
+          if (!app.roots.some((kept) => kept.relative === setupRoot.relative))
+            app.roots.push(setupRoot);
         } else if (!app.roots.some((kept) => isInsideRelative(kept.relative, setupRoot.relative))) {
           app.roots.push(setupRoot);
         }
@@ -478,7 +577,8 @@ export class DesignAppSaveWatcher {
           if (!(await this.walk(app, current, kept.absolute, kept.relative, 0))) return;
         }
       } else {
-        for (const kept of app.roots) if (!this.watchFolder(app, kept.absolute, kept.relative, 0, true)) return;
+        for (const kept of app.roots)
+          if (!this.watchFolder(app, kept.absolute, kept.relative, 0, true)) return;
       }
     } catch (error) {
       if (current()) this.giveUp(app, codeOf(error));
@@ -489,8 +589,16 @@ export class DesignAppSaveWatcher {
   }
 
   /** Watches `absolute` and every folder below it on Linux; false when the app's watch closed. */
-  private async walk(app: AppWatch, current: () => boolean, absolute: string, relative: string, depth: number): Promise<boolean> {
-    const queue: Array<{ absolute: string; relative: string; depth: number }> = [{ absolute, relative, depth }];
+  private async walk(
+    app: AppWatch,
+    current: () => boolean,
+    absolute: string,
+    relative: string,
+    depth: number,
+  ): Promise<boolean> {
+    const queue: Array<{ absolute: string; relative: string; depth: number }> = [
+      { absolute, relative, depth },
+    ];
     while (queue.length > 0) {
       // A failed listing skips its folder, so check here too: a closed app opens nothing.
       if (!current()) return false;
@@ -531,7 +639,8 @@ export class DesignAppSaveWatcher {
       const reach = pinned?.watchPath ?? next.absolute;
       let entries: DirectoryEntry[] | null = null;
       try {
-        if (!this.watchFolder(app, next.absolute, next.relative, next.depth, false, reach)) return false;
+        if (!this.watchFolder(app, next.absolute, next.relative, next.depth, false, reach))
+          return false;
         if (next.depth >= APP_SAVE_WATCH_LIMITS.depth) continue;
         entries = await this.listDirectory(reach).catch(() => null);
       } finally {
@@ -543,17 +652,30 @@ export class DesignAppSaveWatcher {
         if (!entry.isDirectory || entry.isSymbolicLink) continue;
         const childRelative = joinRelative(next.relative, entry.name);
         if (appSaveExcluded(childRelative)) continue;
-        queue.push({ absolute: path.join(next.absolute, entry.name), relative: childRelative, depth: next.depth + 1 });
+        queue.push({
+          absolute: path.join(next.absolute, entry.name),
+          relative: childRelative,
+          depth: next.depth + 1,
+        });
       }
     }
     return true;
   }
 
-  private watchFolder(app: AppWatch, absolute: string, relative: string, depth: number, recursive: boolean, reach = absolute): boolean {
+  private watchFolder(
+    app: AppWatch,
+    absolute: string,
+    relative: string,
+    depth: number,
+    recursive: boolean,
+    reach = absolute,
+  ): boolean {
     if (app.closed) return false;
     let handle: WatchHandle;
     try {
-      handle = this.watchFn(reach, { recursive, persistent: false }, (event, filename) => this.event(app, absolute, relative, depth, event, filename));
+      handle = this.watchFn(reach, { recursive, persistent: false }, (event, filename) =>
+        this.event(app, absolute, relative, depth, event, filename),
+      );
     } catch (error) {
       this.giveUp(app, codeOf(error));
       return false;
@@ -595,17 +717,31 @@ export class DesignAppSaveWatcher {
     }
   }
 
-  private event(app: AppWatch, absolute: string, relative: string, depth: number, event: string, filename: string | null): void {
+  private event(
+    app: AppWatch,
+    absolute: string,
+    relative: string,
+    depth: number,
+    event: string,
+    filename: string | null,
+  ): void {
     if (app.closed) return;
     const name = filename === null ? null : filename.replace(/\\/gu, "/");
     const changed = name === null ? relative : joinRelative(relative, name);
     if (name !== null && appSaveExcluded(changed)) return;
-    if (this.deps.platform === "linux" && name !== null && event === "rename") void this.followRename(app, absolute, name, changed, depth);
+    if (this.deps.platform === "linux" && name !== null && event === "rename")
+      void this.followRename(app, absolute, name, changed, depth);
     this.note(app, name === null ? null : changed);
   }
 
   /** Linux: a new folder adds its subtree; a gone one releases its watches (S175). */
-  private async followRename(app: AppWatch, parent: string, name: string, relative: string, depth: number): Promise<void> {
+  private async followRename(
+    app: AppWatch,
+    parent: string,
+    name: string,
+    relative: string,
+    depth: number,
+  ): Promise<void> {
     if (name.includes("/")) return;
     const absolute = path.join(parent, name);
     let stat;
@@ -615,7 +751,8 @@ export class DesignAppSaveWatcher {
       this.release(app, absolute);
       return;
     }
-    if (app.closed || stat.isSymbolicLink() || !stat.isDirectory() || app.folders.has(absolute)) return;
+    if (app.closed || stat.isSymbolicLink() || !stat.isDirectory() || app.folders.has(absolute))
+      return;
     if (depth + 1 > APP_SAVE_WATCH_LIMITS.depth) return;
     const key = keyOf(app.workspaceId, app.appRoot);
     const current = () => !app.closed && this.generations.get(key) === app.generation;
@@ -634,7 +771,8 @@ export class DesignAppSaveWatcher {
       app.burst.cap = setTimeout(() => this.flush(app), APP_SAVE_WATCH_LIMITS.capMs);
     }
     const burst = app.burst;
-    if (changed !== null && !burst.paths.includes(changed) && burst.paths.length < 1000) burst.paths.push(changed);
+    if (changed !== null && !burst.paths.includes(changed) && burst.paths.length < 1000)
+      burst.paths.push(changed);
     if (burst.quiet) clearTimeout(burst.quiet);
     burst.quiet = setTimeout(() => this.flush(app), APP_SAVE_WATCH_LIMITS.quietMs);
   }
@@ -648,8 +786,14 @@ export class DesignAppSaveWatcher {
     const now = this.now();
     this.pruneOwnWrites(now);
     // Matched at the flush, so a write whose event came first still counts (S175).
-    const own = this.ownWrites.filter((write) => write.workspaceId === app.workspaceId && burst.paths.includes(write.path));
-    const saved: DesignAppSaved = { workspaceId: app.workspaceId, appRoot: app.appRoot, elapsedMs: Math.min(2300, Math.max(0, Math.round(now - burst.first))) };
+    const own = this.ownWrites.filter(
+      (write) => write.workspaceId === app.workspaceId && burst.paths.includes(write.path),
+    );
+    const saved: DesignAppSaved = {
+      workspaceId: app.workspaceId,
+      appRoot: app.appRoot,
+      elapsedMs: Math.min(2300, Math.max(0, Math.round(now - burst.first))),
+    };
     if (own.length > 0) {
       const latest = own.reduce((a, b) => (b.at >= a.at ? b : a));
       // One clean line within the contract's cap: a long or odd name never drops the save (S152).

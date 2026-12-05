@@ -125,7 +125,10 @@ function buildDirectoryRecord(options: {
   const rawLen = 33 + idLen + padLen + sysUse.length;
   const recordLen = rawLen % 2 === 0 ? rawLen : rawLen + 1;
   if (recordLen > 254) {
-    throw new BotComputerError("invalid", "ISO directory entry exceeds the 254-byte ISO 9660 limit.");
+    throw new BotComputerError(
+      "invalid",
+      "ISO directory entry exceeds the 254-byte ISO 9660 limit.",
+    );
   }
   const rec = Buffer.alloc(recordLen);
   rec[0] = recordLen;
@@ -167,7 +170,10 @@ function packDirectoryRecords(records: readonly Buffer[]): Buffer {
 export function buildIso9660Image(options: Iso9660ImageOptions): Buffer {
   const label = options.volumeLabel;
   if (!/^[A-Z0-9_-]{1,32}$/u.test(label)) {
-    throw new BotComputerError("invalid", "ISO volume label must be 1–32 uppercase letters, digits, underscores, or hyphens.");
+    throw new BotComputerError(
+      "invalid",
+      "ISO volume label must be 1–32 uppercase letters, digits, underscores, or hyphens.",
+    );
   }
   if (options.files.length === 0) {
     throw new BotComputerError("invalid", "An ISO image needs at least one file.");
@@ -184,11 +190,16 @@ export function buildIso9660Image(options: Iso9660ImageOptions): Buffer {
       throw new BotComputerError("invalid", `Duplicate ISO filename: ${entry.name}`);
     }
     seenIsoNames.add(isoId);
-    const data = typeof entry.content === "string" ? Buffer.from(entry.content, "utf8") : Buffer.from(entry.content);
+    const data =
+      typeof entry.content === "string"
+        ? Buffer.from(entry.content, "utf8")
+        : Buffer.from(entry.content);
     return { name: entry.name, isoId, data };
   });
   // ECMA-119 requires directory entries sorted ascending by ISO file identifier.
-  normalized.sort((left, right) => (left.isoId < right.isoId ? -1 : left.isoId > right.isoId ? 1 : 0));
+  normalized.sort((left, right) =>
+    left.isoId < right.isoId ? -1 : left.isoId > right.isoId ? 1 : 0,
+  );
 
   // Two-pass root directory sizing: compute how many sectors the root directory
   // takes before laying out file extents right after it.
@@ -386,10 +397,12 @@ export function sha512Crypt(password: string, salt?: string): string {
     throw new BotComputerError("invalid", "A guest password is required.");
   }
   const resolvedSalt =
-    salt ??
-    Array.from(randomBytes(16), (byte) => CRYPT_B64[byte % CRYPT_B64.length]).join("");
+    salt ?? Array.from(randomBytes(16), (byte) => CRYPT_B64[byte % CRYPT_B64.length]).join("");
   if (!/^[./0-9A-Za-z]{1,16}$/u.test(resolvedSalt)) {
-    throw new BotComputerError("invalid", "SHA-512 crypt salt must be 1–16 base64-crypt characters.");
+    throw new BotComputerError(
+      "invalid",
+      "SHA-512 crypt salt must be 1–16 base64-crypt characters.",
+    );
   }
 
   const key = Buffer.from(password, "utf8");
@@ -496,7 +509,9 @@ export function renderCloudInitMetaData(options: { instanceId: string; hostname:
   return `instance-id: ${yamlString(instanceId)}\nlocal-hostname: ${yamlString(hostname)}\n`;
 }
 
-export function renderCloudInitUserData(options: Omit<CloudInitSeedOptions, "instanceId" | "hostname" | "timestamp">): string {
+export function renderCloudInitUserData(
+  options: Omit<CloudInitSeedOptions, "instanceId" | "hostname" | "timestamp">,
+): string {
   const username = options.username ?? BOT_COMPUTER_GUEST_USER;
   if (!/^[a-z_][a-z0-9_-]{0,31}$/u.test(username)) {
     throw new BotComputerError("invalid", "The guest username has an unexpected shape.");
@@ -519,7 +534,10 @@ export function renderCloudInitUserData(options: Omit<CloudInitSeedOptions, "ins
   };
   const validateSnapshotUrl = (candidate: string): string => {
     if (candidate.length === 0 || !/^[!-~]+$/u.test(candidate)) {
-      throw new BotComputerError("invalid", "APT snapshot URLs must not contain whitespace or control characters.");
+      throw new BotComputerError(
+        "invalid",
+        "APT snapshot URLs must not contain whitespace or control characters.",
+      );
     }
     let parsed: URL;
     try {
@@ -531,7 +549,10 @@ export function renderCloudInitUserData(options: Omit<CloudInitSeedOptions, "ins
       throw new BotComputerError("invalid", "APT snapshot URLs must use https.");
     }
     if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-      throw new BotComputerError("invalid", "APT snapshot URLs must not contain credentials, query strings, or fragments.");
+      throw new BotComputerError(
+        "invalid",
+        "APT snapshot URLs must not contain credentials, query strings, or fragments.",
+      );
     }
     return parsed.href.replace(/\/+$/u, "");
   };
@@ -602,7 +623,10 @@ export function renderCloudInitNetworkConfig(): string {
 }
 
 export function buildCloudInitSeedIso(options: CloudInitSeedOptions): Buffer {
-  const metaData = renderCloudInitMetaData({ instanceId: options.instanceId, hostname: options.hostname });
+  const metaData = renderCloudInitMetaData({
+    instanceId: options.instanceId,
+    hostname: options.hostname,
+  });
   const userData = renderCloudInitUserData(options);
   const networkConfig = renderCloudInitNetworkConfig();
   return buildIso9660Image({
@@ -616,7 +640,10 @@ export function buildCloudInitSeedIso(options: CloudInitSeedOptions): Buffer {
   });
 }
 
-export async function writeCloudInitSeedIso(filePath: string, options: CloudInitSeedOptions): Promise<Buffer> {
+export async function writeCloudInitSeedIso(
+  filePath: string,
+  options: CloudInitSeedOptions,
+): Promise<Buffer> {
   const iso = buildCloudInitSeedIso(options);
   await writeFileAtomic(filePath, iso, { mode: 0o600, mkdirMode: 0o700 });
   return iso;

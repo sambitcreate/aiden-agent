@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,17 +24,9 @@ import { parseAidenRemoteChatAgentWorktree } from "../aiden-remote-protocol.js";
 import { isProtectedAgentConfigPath } from "../protected-agent-config-paths.js";
 import type { Workspace } from "../types.js";
 import { SUBAGENT_READ_TOOL_NAMES } from "./capability-profile.js";
-import {
-  SubagentApprovalLedgerV2,
-  SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS,
-} from "./approval-v2.js";
-import {
-  createSubagentAuthorityV2,
-  type SubagentAuthorityV2,
-} from "./authority-v2.js";
-import {
-  createBackgroundSubagentRuntimeV2,
-} from "./background-subagent-runtime-core.js";
+import { SubagentApprovalLedgerV2, SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS } from "./approval-v2.js";
+import { createSubagentAuthorityV2, type SubagentAuthorityV2 } from "./authority-v2.js";
+import { createBackgroundSubagentRuntimeV2 } from "./background-subagent-runtime-core.js";
 import type {
   BackgroundSubagentRunV2,
   BackgroundSubagentStoreV2,
@@ -437,11 +438,16 @@ test("real Git worktree lifecycle: clean auto-remove, dirty/committed preservati
       workspace: env.workspace,
     });
     if (process.platform === "darwin") {
-      assert.equal(await readFile(join(clean.worktreeRoot, "local.env"), "utf8"), "SECRET_FIXTURE=1\n");
+      assert.equal(
+        await readFile(join(clean.worktreeRoot, "local.env"), "utf8"),
+        "SECRET_FIXTURE=1\n",
+      );
     } else {
       // `.worktreeinclude` provisioning needs the macOS file-transfer helper; elsewhere
       // the worktree is still allocated, just without the ignored file.
-      await assert.rejects(readFile(join(clean.worktreeRoot, "local.env"), "utf8"), { code: "ENOENT" });
+      await assert.rejects(readFile(join(clean.worktreeRoot, "local.env"), "utf8"), {
+        code: "ENOENT",
+      });
     }
     const metaStat = await stat(join(env.registryDir, "subagent-worktrees.json"));
     assert.equal(metaStat.mode & 0o777, 0o600);
@@ -484,7 +490,10 @@ test("real Git worktree lifecycle: clean auto-remove, dirty/committed preservati
     assert.equal(commitSummary?.changedFileCount, 0);
     assert.equal(commitSummary?.aheadCommitCount, 1);
     await makeManager().reconcileStartup();
-    assert.equal(await readFile(join(committed.worktreeRoot, "committed.txt"), "utf8"), "in commit\n");
+    assert.equal(
+      await readFile(join(committed.worktreeRoot, "committed.txt"), "utf8"),
+      "in commit\n",
+    );
 
     // 4. Explicit Discard requires confirmed: true and matching (chatId, workspaceId)
     await assert.rejects(
@@ -666,7 +675,11 @@ test("D3 mid-run needs_attention pauses child deadline, yields local inference s
   });
 
   // Acquire the single local inference slot for our background child
-  let releaseBgLease: (() => void) | undefined = await gate.acquire("local", undefined, "background");
+  let releaseBgLease: (() => void) | undefined = await gate.acquire(
+    "local",
+    undefined,
+    "background",
+  );
   const withoutInferenceLease = async <T>(operation: () => Promise<T>): Promise<T> => {
     releaseBgLease?.();
     releaseBgLease = undefined;
@@ -775,9 +788,18 @@ test("SubagentWorktreeSummary parser rejects unsafe host paths and V1 rollback a
 
   // Reject unsafe inputs
   assert.equal(parseSubagentWorktreeSummary({ ...valid, branch: "-flag" }), undefined);
-  assert.equal(parseSubagentWorktreeSummary({ ...valid, changedFiles: ["/etc/passwd"] }), undefined);
-  assert.equal(parseSubagentWorktreeSummary({ ...valid, changedFiles: ["../secret.txt"] }), undefined);
-  assert.equal(parseSubagentWorktreeSummary({ ...valid, changedFiles: ["C:\\temp\\a.txt"] }), undefined);
+  assert.equal(
+    parseSubagentWorktreeSummary({ ...valid, changedFiles: ["/etc/passwd"] }),
+    undefined,
+  );
+  assert.equal(
+    parseSubagentWorktreeSummary({ ...valid, changedFiles: ["../secret.txt"] }),
+    undefined,
+  );
+  assert.equal(
+    parseSubagentWorktreeSummary({ ...valid, changedFiles: ["C:\\temp\\a.txt"] }),
+    undefined,
+  );
   assert.equal(
     parseSubagentWorktreeSummary({ ...valid, worktreePath: "/Users/alice/repo" }),
     undefined,
@@ -836,7 +858,13 @@ test("background runtime integrates worktree isolation end-to-end: isolates chil
           role: "implementer",
           label: "Isolated README edit",
           summary: "Edited README in isolated worktree.",
-          usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 1 },
+          usage: {
+            inputTokens: 100,
+            outputTokens: 20,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            turns: 1,
+          },
           warnings: [],
         };
       },
@@ -936,7 +964,10 @@ test("worktree inspection retains dirty worktrees with unsanitizable tilde-prefi
     assert.deepEqual(summary.changedFiles, []);
     assert.equal(summary.truncated, true);
     // Worktree directory MUST still exist on disk (not auto-removed).
-    assert.equal(await readFile(join(allocated.worktreeRoot, "~backup.txt"), "utf8"), "unsaved edit\n");
+    assert.equal(
+      await readFile(join(allocated.worktreeRoot, "~backup.txt"), "utf8"),
+      "unsaved edit\n",
+    );
     // Summary must satisfy both desktop parser and Remote Rev 71 parser.
     assert.deepEqual(parseSubagentWorktreeSummary(summary), summary);
     assert.deepEqual(parseAidenRemoteChatAgentWorktree(summary), summary);
@@ -945,19 +976,39 @@ test("worktree inspection retains dirty worktrees with unsanitizable tilde-prefi
     assert.equal(parseSubagentWorktreeSummary({ ...summary, branch: "feat@{1}" }), undefined);
     assert.equal(parseSubagentWorktreeSummary({ ...summary, branch: "feat bad" }), undefined);
     assert.equal(
-      parseSubagentWorktreeSummary({ ...summary, changedFiles: ["~backup.txt"], changedFileCount: 1, truncated: false }),
+      parseSubagentWorktreeSummary({
+        ...summary,
+        changedFiles: ["~backup.txt"],
+        changedFileCount: 1,
+        truncated: false,
+      }),
       undefined,
     );
     assert.equal(
-      parseSubagentWorktreeSummary({ ...summary, changedFiles: ["a.md", "a.md"], changedFileCount: 2, truncated: false }),
+      parseSubagentWorktreeSummary({
+        ...summary,
+        changedFiles: ["a.md", "a.md"],
+        changedFileCount: 2,
+        truncated: false,
+      }),
       undefined,
     );
     assert.equal(
-      parseSubagentWorktreeSummary({ ...summary, changedFiles: ["a.md", "b.md"], changedFileCount: 1, truncated: false }),
+      parseSubagentWorktreeSummary({
+        ...summary,
+        changedFiles: ["a.md", "b.md"],
+        changedFileCount: 1,
+        truncated: false,
+      }),
       undefined,
     );
     assert.equal(
-      parseSubagentWorktreeSummary({ ...summary, changedFiles: ["a.md"], changedFileCount: 3, truncated: false }),
+      parseSubagentWorktreeSummary({
+        ...summary,
+        changedFiles: ["a.md"],
+        changedFileCount: 3,
+        truncated: false,
+      }),
       undefined,
     );
   } finally {
@@ -1135,7 +1186,11 @@ test("background runtime rolls back pre-allocated worktree on launch error and p
         resolveTerminal();
       },
       runChild: async (input) => {
-        await writeFile(join(input.workspaceRoot, "README.md"), "partial work before crash\n", "utf8");
+        await writeFile(
+          join(input.workspaceRoot, "README.md"),
+          "partial work before crash\n",
+          "utf8",
+        );
         throw new Error("provider boom");
       },
     });
@@ -1265,7 +1320,10 @@ test("foreground SubagentSupervisor auto-isolates 2+ concurrent writers, keeps s
       runChild: async (child) => {
         observedRoots.set(child.request.label, child.workspaceRoot);
         await writeFile(
-          join(child.workspaceRoot, `${child.request.label.toLowerCase().replace(/\s+/g, "-")}.txt`),
+          join(
+            child.workspaceRoot,
+            `${child.request.label.toLowerCase().replace(/\s+/g, "-")}.txt`,
+          ),
           `written by ${child.request.label}\n`,
           "utf8",
         );
@@ -1486,7 +1544,12 @@ test("readWorktreeDiff enforces managed worktree admission, rejects discarded wo
       workspaceId: env.workspace.id,
     });
     assert.equal(diffResult.truncated, true);
-    assert.equal(/[\uD800-\uDFFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(diffResult.diff), false);
+    assert.equal(
+      /[\uD800-\uDFFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(
+        diffResult.diff,
+      ),
+      false,
+    );
     assert.equal(diffResult.diff.includes("\uFFFD"), false);
 
     // 2. Failing canonical admission blocks diff reads before git diff runs.

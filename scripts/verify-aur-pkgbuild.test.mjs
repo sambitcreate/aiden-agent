@@ -16,9 +16,7 @@ import {
 } from "./verify-aur-pkgbuild.mjs";
 import { findSharedWritableEntries } from "./verify-linux-package.mjs";
 
-const packageJson = JSON.parse(
-  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-);
+const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const checkedInPkgbuild = readFileSync(DEFAULT_PKGBUILD_PATH, "utf8");
 
 function runOrThrow(command, args, options = {}) {
@@ -72,7 +70,10 @@ test("PKGBUILD verifier rejects syntax errors, version drift, missing pacman ove
   await withMutatedPkgbuild(
     (source) => source.replace(`pkgver=${packageJson.version}`, "pkgver=0.0.1"),
     async (file) => {
-      assert.throws(() => verifyAurPkgbuild({ pkgbuildPath: file }), /does not match package\.json version/u);
+      assert.throws(
+        () => verifyAurPkgbuild({ pkgbuildPath: file }),
+        /does not match package\.json version/u,
+      );
     },
   );
 
@@ -84,7 +85,11 @@ test("PKGBUILD verifier rejects syntax errors, version drift, missing pacman ove
   );
 
   await withMutatedPkgbuild(
-    (source) => source.replace('rm -f "${pkgdir}/opt/Aiden Agent/Helpers/aiden-package-install"', "# kept helper"),
+    (source) =>
+      source.replace(
+        'rm -f "${pkgdir}/opt/Aiden Agent/Helpers/aiden-package-install"',
+        "# kept helper",
+      ),
     async (file) => {
       assert.throws(() => verifyAurPkgbuild({ pkgbuildPath: file }), /aiden-package-install/u);
     },
@@ -93,21 +98,30 @@ test("PKGBUILD verifier rejects syntax errors, version drift, missing pacman ove
   await withMutatedPkgbuild(
     (source) => source.replace("  'bzip2'\n", ""),
     async (file) => {
-      assert.throws(() => verifyAurPkgbuild({ pkgbuildPath: file }), /missing required Arch packages: bzip2/u);
+      assert.throws(
+        () => verifyAurPkgbuild({ pkgbuildPath: file }),
+        /missing required Arch packages: bzip2/u,
+      );
     },
   );
 
   await withMutatedPkgbuild(
     (source) => source.replace(/depends=\([\s\S]*?\)/u, "depends=()"),
     async (file) => {
-      assert.throws(() => verifyAurPkgbuild({ pkgbuildPath: file }), /missing required Arch packages:/u);
+      assert.throws(
+        () => verifyAurPkgbuild({ pkgbuildPath: file }),
+        /missing required Arch packages:/u,
+      );
     },
   );
 
   await withMutatedPkgbuild(
     (source) => source.replace(/ {2}'vulkan-icd-loader:[^\n]*\n/u, ""),
     async (file) => {
-      assert.throws(() => verifyAurPkgbuild({ pkgbuildPath: file }), /optdepends.*vulkan-icd-loader/u);
+      assert.throws(
+        () => verifyAurPkgbuild({ pkgbuildPath: file }),
+        /optdepends.*vulkan-icd-loader/u,
+      );
     },
   );
 
@@ -192,12 +206,27 @@ test("PKGBUILD package() unpacks a .deb into /opt/Aiden Agent, forces pacman pac
       mode: 0o777,
     });
     await writeFile(
-      path.join(debPayloadRoot, "usr", "share", "applications", "com.sambitcreate.aiden-agent.desktop"),
+      path.join(
+        debPayloadRoot,
+        "usr",
+        "share",
+        "applications",
+        "com.sambitcreate.aiden-agent.desktop",
+      ),
       "[Desktop Entry]\nName=Aiden Agent\nStartupWMClass=com.sambitcreate.aiden-agent\n",
       { mode: 0o666 },
     );
     await writeFile(
-      path.join(debPayloadRoot, "usr", "share", "icons", "hicolor", "512x512", "apps", "aiden-agent.png"),
+      path.join(
+        debPayloadRoot,
+        "usr",
+        "share",
+        "icons",
+        "hicolor",
+        "512x512",
+        "apps",
+        "aiden-agent.png",
+      ),
       "png",
       { mode: 0o666 },
     );
@@ -220,7 +249,9 @@ test("PKGBUILD package() unpacks a .deb into /opt/Aiden Agent, forces pacman pac
     const debPath = path.join(srcdir, debName);
     runOrThrow("ar", ["rcS", debPath, path.join(debBuildDir, "debian-binary"), dataTar]);
 
-    const envPath = shimDir ? `${shimDir}:${process.env.PATH ?? "/usr/bin:/bin"}` : process.env.PATH ?? "/usr/bin:/bin";
+    const envPath = shimDir
+      ? `${shimDir}:${process.env.PATH ?? "/usr/bin:/bin"}`
+      : (process.env.PATH ?? "/usr/bin:/bin");
     runOrThrow(
       "bash",
       [
@@ -237,9 +268,17 @@ test("PKGBUILD package() unpacks a .deb into /opt/Aiden Agent, forces pacman pac
     );
 
     const installedApp = path.join(pkgdir, "opt", "Aiden Agent");
-    assert.equal(await readFile(path.join(installedApp, "resources", "package-type"), "utf8"), "pacman\n");
-    await assert.rejects(lstat(path.join(installedApp, "Helpers", "aiden-package-install")), { code: "ENOENT" });
-    assert.equal(await readlink(path.join(pkgdir, "usr", "bin", "aiden-agent")), "/opt/Aiden Agent/aiden-agent");
+    assert.equal(
+      await readFile(path.join(installedApp, "resources", "package-type"), "utf8"),
+      "pacman\n",
+    );
+    await assert.rejects(lstat(path.join(installedApp, "Helpers", "aiden-package-install")), {
+      code: "ENOENT",
+    });
+    assert.equal(
+      await readlink(path.join(pkgdir, "usr", "bin", "aiden-agent")),
+      "/opt/Aiden Agent/aiden-agent",
+    );
     assert.deepEqual(await findSharedWritableEntries(installedApp), []);
 
     const sandboxStat = await lstat(path.join(installedApp, "chrome-sandbox"));

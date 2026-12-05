@@ -101,18 +101,49 @@ function stubContext(overrides: Partial<DesignNodeContextValue> = {}): DesignNod
 }
 
 test("componentNodeOverlay maps board phases, 6-live cap, and live-off flag accurately", () => {
-  assert.equal(componentNodeOverlay({ designLive: false, live: true, board: board(), mountResult: null })?.title, "Live apps are off");
-  assert.deepEqual(componentNodeOverlay({ designLive: true, live: true, board: undefined, mountResult: null }), {
-    title: "Not running",
-    detail: "Start the component board to preview this card live.",
-    action: "start",
-  });
-  assert.equal(componentNodeOverlay({ designLive: true, live: true, board: board({ phase: "consent" }), mountResult: null })?.title, "Waiting for approval");
-  assert.deepEqual(componentNodeOverlay({ designLive: true, live: true, board: board({ phase: "installing", runtime: "bundled-vite" }), mountResult: null }), {
-    title: "Installing…",
-    detail: "Installing the component board runtime.",
-  });
-  assert.equal(componentNodeOverlay({ designLive: true, live: true, board: board({ phase: "starting" }), mountResult: null })?.title, "Starting…");
+  assert.equal(
+    componentNodeOverlay({ designLive: false, live: true, board: board(), mountResult: null })
+      ?.title,
+    "Live apps are off",
+  );
+  assert.deepEqual(
+    componentNodeOverlay({ designLive: true, live: true, board: undefined, mountResult: null }),
+    {
+      title: "Not running",
+      detail: "Start the component board to preview this card live.",
+      action: "start",
+    },
+  );
+  assert.equal(
+    componentNodeOverlay({
+      designLive: true,
+      live: true,
+      board: board({ phase: "consent" }),
+      mountResult: null,
+    })?.title,
+    "Waiting for approval",
+  );
+  assert.deepEqual(
+    componentNodeOverlay({
+      designLive: true,
+      live: true,
+      board: board({ phase: "installing", runtime: "bundled-vite" }),
+      mountResult: null,
+    }),
+    {
+      title: "Installing…",
+      detail: "Installing the component board runtime.",
+    },
+  );
+  assert.equal(
+    componentNodeOverlay({
+      designLive: true,
+      live: true,
+      board: board({ phase: "starting" }),
+      mountResult: null,
+    })?.title,
+    "Starting…",
+  );
   const crashed = componentNodeOverlay({
     designLive: true,
     live: true,
@@ -122,8 +153,23 @@ test("componentNodeOverlay maps board phases, 6-live cap, and live-off flag accu
   assert.equal(crashed?.title, "Crashed");
   assert.equal(crashed?.action, "retry");
   assert.equal(crashed?.fixWithAiden, true);
-  assert.equal(componentNodeOverlay({ designLive: true, live: false, board: board(), mountResult: null })?.title, "Not live");
-  assert.equal(componentNodeOverlay({ designLive: true, live: true, board: board(), mountResult: { origin: "http://127.0.0.1:5174", cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary" } }), null);
+  assert.equal(
+    componentNodeOverlay({ designLive: true, live: false, board: board(), mountResult: null })
+      ?.title,
+    "Not live",
+  );
+  assert.equal(
+    componentNodeOverlay({
+      designLive: true,
+      live: true,
+      board: board(),
+      mountResult: {
+        origin: "http://127.0.0.1:5174",
+        cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary",
+      },
+    }),
+    null,
+  );
 });
 
 test("ComponentNodeView renders Start board when stopped, Retry + Fix with Aiden when crashed, and Live apps are off when disabled", () => {
@@ -148,12 +194,20 @@ test("ComponentNodeView renders Start board when stopped, Retry + Fix with Aiden
   assert.match(stoppedHtml, /Start board/);
   assert.doesNotMatch(stoppedHtml, /Explore 3 directions|Adopt|Move page file to Trash/);
 
-  const crashedHtml = renderWith({ workspaceId: "ws-1", boards: [board({ phase: "crashed", exitCode: 1 })] }, true, true);
+  const crashedHtml = renderWith(
+    { workspaceId: "ws-1", boards: [board({ phase: "crashed", exitCode: 1 })] },
+    true,
+    true,
+  );
   assert.match(crashedHtml, /Crashed/);
   assert.match(crashedHtml, /Retry/);
   assert.match(crashedHtml, /Fix with Aiden/);
 
-  const installingHtml = renderWith({ workspaceId: "ws-1", boards: [board({ phase: "installing", runtime: "bundled-vite" })] }, true, true);
+  const installingHtml = renderWith(
+    { workspaceId: "ws-1", boards: [board({ phase: "installing", runtime: "bundled-vite" })] },
+    true,
+    true,
+  );
   assert.match(installingHtml, /Installing…/);
   assert.match(installingHtml, /Installing the component board runtime\./);
   assert.doesNotMatch(installingHtml, /Start board|Retry/);
@@ -184,7 +238,12 @@ test("UI B1 + n8 + M2: mounted iframe has inert before entering, drops inert + s
     cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary",
   });
   // Wide card (w: 640) renders Dark + Download directly in header
-  const wideFrame = sampleFrame({ w: 640, h: 356, viewport: { width: 640, height: 320 }, scale: 1 });
+  const wideFrame = sampleFrame({
+    w: 640,
+    h: 356,
+    viewport: { width: 640, height: 320 },
+    scale: 1,
+  });
 
   const baseCtx = stubContext({
     boardSnapshot: snap,
@@ -236,14 +295,24 @@ test("UI B1 + n8 + M2: mounted iframe has inert before entering, drops inert + s
       </DesignNodeContext.Provider>
     </ReactFlowProvider>,
   );
-  assert.equal(iframe.hasAttribute("inert"), false, "entered component card iframe must NOT be inert");
+  assert.equal(
+    iframe.hasAttribute("inert"),
+    false,
+    "entered component card iframe must NOT be inert",
+  );
   assert.equal(iframe.getAttribute("data-app-frame-entered"), "true");
 
   // Bridge escape message from another source is ignored; from iframe's own contentWindow leaves!
   const fakeFrameWin = { postMessage: () => {} } as unknown as Window;
   Object.defineProperty(iframe, "contentWindow", { value: fakeFrameWin, configurable: true });
   act(() => {
-    window.dispatchEvent(new window.MessageEvent("message", { origin: "http://127.0.0.1:5174", source: window, data: { type: "aiden-app:escape" } }));
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        origin: "http://127.0.0.1:5174",
+        source: window,
+        data: { type: "aiden-app:escape" },
+      }),
+    );
   });
   assert.deepEqual(left, [], "escape from non-iframe source is ignored");
   act(() => {
@@ -265,7 +334,10 @@ test("UI B1 + n8 + M2: mounted iframe has inert before entering, drops inert + s
         value={{
           ...baseCtx,
           entered: "card-1",
-          boardSnapshot: { workspaceId: "ws-1", boards: [board({ phase: "crashed", exitCode: 1 })] },
+          boardSnapshot: {
+            workspaceId: "ws-1",
+            boards: [board({ phase: "crashed", exitCode: 1 })],
+          },
         }}
       >
         <ComponentNodeView frame={wideFrame} selected deps={{ designLive: true, mountFrame }} />
@@ -284,7 +356,12 @@ test("UI m2-R2: default compact (260px) card folds Dark and Download (PDF) into 
     origin: "http://127.0.0.1:5174",
     cardPath: "/__aiden/card?file=src%2FButton.canvas.tsx&export=Primary",
   });
-  const compactFrame = sampleFrame({ w: 260, h: 176, viewport: { width: 260, height: 140 }, scale: 1 });
+  const compactFrame = sampleFrame({
+    w: 260,
+    h: 176,
+    viewport: { width: 260, height: 140 },
+    scale: 1,
+  });
   const ctx = stubContext({
     boardSnapshot: snap,
     update: (id, patch) => updated.push({ id, patch }),
@@ -353,11 +430,35 @@ test("6c: off-live component card renders crisp snapshot without Not live, hides
   });
 
   // Pure helper: hasSnapshot hides Not live
-  assert.equal(componentNodeOverlay({ designLive: true, live: false, board: running, mountResult: null, hasSnapshot: true }), null);
-  assert.equal(componentNodeOverlay({ designLive: true, live: false, board: running, mountResult: null, hasSnapshot: false })?.title, "Not live");
+  assert.equal(
+    componentNodeOverlay({
+      designLive: true,
+      live: false,
+      board: running,
+      mountResult: null,
+      hasSnapshot: true,
+    }),
+    null,
+  );
+  assert.equal(
+    componentNodeOverlay({
+      designLive: true,
+      live: false,
+      board: running,
+      mountResult: null,
+      hasSnapshot: false,
+    })?.title,
+    "Not live",
+  );
 
   // Populate snapshot cache and live-only feedback (error hidden + updated dot)
-  designFrameSnapshots.set("snap-card", key0, "data:image/png;base64,OFFSCREEN0", undefined, "offscreen");
+  designFrameSnapshots.set(
+    "snap-card",
+    key0,
+    "data:image/png;base64,OFFSCREEN0",
+    undefined,
+    "offscreen",
+  );
   notePageError("snap-card", { origin: "page", kind: "error", message: "boom", more: 0 }, 100);
   hideFrameError("snap-card");
   noteFrameSignal("snap-card", "hmr", 200);
@@ -367,7 +468,10 @@ test("6c: off-live component card renders crisp snapshot without Not live, hides
     saveGen?: number;
     skipped?: boolean;
   }) => {
-    const snap: DesignBoardSnapshot = { workspaceId: "ws-1", boards: opts.boardStatus ?? [running] };
+    const snap: DesignBoardSnapshot = {
+      workspaceId: "ws-1",
+      boards: opts.boardStatus ?? [running],
+    };
     return (
       <ReactFlowProvider>
         <DesignNodeContext.Provider
@@ -387,7 +491,9 @@ test("6c: off-live component card renders crisp snapshot without Not live, hides
 
   try {
     const view = render(renderCard({}));
-    const img = view.container.querySelector<HTMLImageElement>('img[data-component-snapshot="true"]');
+    const img = view.container.querySelector<HTMLImageElement>(
+      'img[data-component-snapshot="true"]',
+    );
     assert.ok(img, "off-live snapshot img is rendered");
     assert.equal(img.getAttribute("src"), "data:image/png;base64,OFFSCREEN0");
     assert.equal(img.getAttribute("alt"), "");
@@ -395,14 +501,20 @@ test("6c: off-live component card renders crisp snapshot without Not live, hides
     assert.match(view.container.textContent ?? "", /Snapshot\. Select to load live\./);
     // m5: 0 tabbable elements inside the snapshot wrapper
     const snapWrapper = img.parentElement!;
-    assert.equal(snapWrapper.querySelectorAll('a,button,input,select,textarea,[tabindex]:not([tabindex="-1"])').length, 0);
+    assert.equal(
+      snapWrapper.querySelectorAll('a,button,input,select,textarea,[tabindex]:not([tabindex="-1"])')
+        .length,
+      0,
+    );
     // m4: live-only Show error button and updated dot are suppressed while off-live
     assert.equal(view.container.querySelector("[data-updated-dot]"), null);
     assert.equal(screen.queryByRole("button", { name: "Show error" }), null);
 
     // Flicker-free save refresh: saveGen bumps 0 -> 1 before new PNG arrives -> keeps lastGood
     view.rerender(renderCard({ saveGen: 1, skipped: false }));
-    const stillImg = view.container.querySelector<HTMLImageElement>('img[data-component-snapshot="true"]');
+    const stillImg = view.container.querySelector<HTMLImageElement>(
+      'img[data-component-snapshot="true"]',
+    );
     assert.equal(stillImg?.getAttribute("src"), "data:image/png;base64,OFFSCREEN0");
 
     // If new saveGen is marked skipped (e.g. too-large), falls back cleanly to Not live
@@ -417,7 +529,10 @@ test("6c: off-live component card renders crisp snapshot without Not live, hides
     assert.equal(view.container.querySelector('img[data-component-snapshot="true"]'), null);
     assert.match(view.container.textContent ?? "", /Not running/);
     // FrameSkeleton renders role="img" aria-label={frame.title} underneath the Not running overlay
-    assert.ok(view.container.querySelector('[role="img"][aria-label="Primary"]'), "FrameSkeleton renders when board stops");
+    assert.ok(
+      view.container.querySelector('[role="img"][aria-label="Primary"]'),
+      "FrameSkeleton renders when board stops",
+    );
 
     // Board restarts with new since (11) -> old since=10 snapshot does NOT show
     view.rerender(renderCard({ boardStatus: [board({ since: 11 })] }));
@@ -426,7 +541,10 @@ test("6c: off-live component card renders crisp snapshot without Not live, hides
 
     // UI m2: cache eviction immediately drops the rendered image with zero data URL retained in React state
     view.rerender(renderCard({ boardStatus: [running], saveGen: 0, skipped: false }));
-    assert.ok(view.container.querySelector('img[data-component-snapshot="true"]'), "snapshot visible while cached");
+    assert.ok(
+      view.container.querySelector('img[data-component-snapshot="true"]'),
+      "snapshot visible while cached",
+    );
     act(() => {
       designFrameSnapshots.forget("snap-card");
     });
@@ -476,7 +594,9 @@ test("6c (UI n2): off-live snapshot img renders at viewport × scale from top-le
         </DesignNodeContext.Provider>
       </ReactFlowProvider>,
     );
-    const img = view.container.querySelector<HTMLImageElement>('img[data-component-snapshot="true"]');
+    const img = view.container.querySelector<HTMLImageElement>(
+      'img[data-component-snapshot="true"]',
+    );
     assert.ok(img, "off-live snapshot img rendered");
     assert.equal(img.style.width, "200px", "img width matches viewport.width * scale");
     assert.equal(img.style.height, "140px", "img height matches viewport.height * scale");

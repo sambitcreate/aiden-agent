@@ -13,7 +13,8 @@ test("theme vars keep allowlisted names with safe values only", () => {
     "--status-warning-surface": "rgb(255 176 32 / 0.080)",
     "--radius-card": "12px",
     "--ui-font-size": "14px",
-    "--font-ui-family": '\n    -apple-system, BlinkMacSystemFont, "SF Pro Text",\n    system-ui, sans-serif',
+    "--font-ui-family":
+      '\n    -apple-system, BlinkMacSystemFont, "SF Pro Text",\n    system-ui, sans-serif',
     "--motion-easing": "cubic-bezier(0.16, 1, 0.3, 1)",
     "--text-primary": "red; background: url(https://evil)",
     "--font-code-family": "x}body{display:none",
@@ -41,7 +42,8 @@ test("non-object input yields no vars", () => {
 });
 
 test("the allowlist includes the categorical chart series", () => {
-  for (let i = 1; i <= 8; i += 1) assert.ok(GENERATIVE_UI_THEME_VARIABLES.includes(`--chart-${i}` as never));
+  for (let i = 1; i <= 8; i += 1)
+    assert.ok(GENERATIVE_UI_THEME_VARIABLES.includes(`--chart-${i}` as never));
 });
 
 test("every default theme variable passes sanitization and includes Aiden semantic fills and motion", () => {

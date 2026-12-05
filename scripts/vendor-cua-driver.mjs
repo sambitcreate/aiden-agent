@@ -692,14 +692,18 @@ async function main() {
         const bundle = path.join(temporary, `${artifact.asset}.sigstore.json`);
         await downloadArtifact(CUA_DRIVER_SIGSTORE_BUNDLE, bundle, MAX_SIGSTORE_BUNDLE_BYTES);
         await verifySigstoreBundle(archive, bundle);
-        console.log(`Sigstore bundle verified for ${CUA_DRIVER_SIGSTORE_BUNDLE.certificateIdentity}`);
+        console.log(
+          `Sigstore bundle verified for ${CUA_DRIVER_SIGSTORE_BUNDLE.certificateIdentity}`,
+        );
       }
 
       const extractDirectory = path.join(temporary, "extracted");
       await mkdir(extractDirectory, { mode: 0o700 });
       const extractedBinary = await extractDriverMember(archive, extractDirectory);
       if (!(await validateVendoredBinary(extractedBinary))) {
-        throw new Error("The downloaded cua-driver failed its binary hash or signing identity pin.");
+        throw new Error(
+          "The downloaded cua-driver failed its binary hash or signing identity pin.",
+        );
       }
 
       await installBinary(extractedBinary);

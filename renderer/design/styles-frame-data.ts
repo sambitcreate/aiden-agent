@@ -32,7 +32,13 @@ const UNAVAILABLE: DesignSystemRead = Object.freeze({ status: "unavailable" });
 export function stylesFrameRoots(frames: readonly DesignFrame[], pageId: string): string[] {
   const roots: string[] = [];
   for (const frame of frames) {
-    if (frame.kind !== "styles" || frame.pageId !== pageId || frame.hidden || typeof frame.appRoot !== "string") continue;
+    if (
+      frame.kind !== "styles" ||
+      frame.pageId !== pageId ||
+      frame.hidden ||
+      typeof frame.appRoot !== "string"
+    )
+      continue;
     if (!roots.includes(frame.appRoot)) roots.push(frame.appRoot);
   }
   return roots;
@@ -51,7 +57,10 @@ export function useDesignSystemRead(
   refreshTrigger = 0,
 ): DesignSystemRead {
   const key = `${chatId}\u0000${workspaceId}\u0000${appRoot}`;
-  const [state, setState] = React.useState<{ key: string; read: DesignSystemRead }>({ key, read: enabled ? LOADING : UNAVAILABLE });
+  const [state, setState] = React.useState<{ key: string; read: DesignSystemRead }>({
+    key,
+    read: enabled ? LOADING : UNAVAILABLE,
+  });
   const readFnRef = React.useRef<(() => void) | null>(null);
 
   React.useLayoutEffect(() => {
@@ -68,7 +77,8 @@ export function useDesignSystemRead(
       void Promise.resolve()
         .then(() => designCanvasApi.designSystem(chatId, appRoot))
         .then(
-          (reply): DesignSystemRead => ("error" in reply ? UNAVAILABLE : { status: "ready", reply }),
+          (reply): DesignSystemRead =>
+            "error" in reply ? UNAVAILABLE : { status: "ready", reply },
           (): DesignSystemRead => UNAVAILABLE,
         )
         .then((next) => {
@@ -76,7 +86,9 @@ export function useDesignSystemRead(
         });
     };
     readFnRef.current = read;
-    setState((current) => (current.key === key && current.read.status === "ready" ? current : { key, read: LOADING }));
+    setState((current) =>
+      current.key === key && current.read.status === "ready" ? current : { key, read: LOADING },
+    );
     const stop = designCanvasApi.onDesignSystemChanged((event) => {
       if (event.workspaceId === workspaceId && event.appRoot === appRoot) read();
     });
@@ -119,19 +131,29 @@ function sendStylesWatch(chatId: string, appRoots: string[]) {
  * A list that only changes sends the new list; `[]` goes when it empties,
  * the hook moves to another chat, or it unmounts.
  */
-export function useStylesWatch(chatId: string, workspaceId: string, appRoots: readonly string[], shown: boolean): { failed: ReadonlySet<string> } {
+export function useStylesWatch(
+  chatId: string,
+  workspaceId: string,
+  appRoots: readonly string[],
+  shown: boolean,
+): { failed: ReadonlySet<string> } {
   const roots = React.useMemo(() => (shown ? [...new Set(appRoots)] : []), [shown, appRoots]);
   const rootsKey = roots.join("\u0000");
   const watchKey = `${chatId}\u0000${workspaceId}\u0000${rootsKey}`;
-  const [failed, setFailed] = React.useState<{ key: string; roots: ReadonlySet<string> }>({ key: "", roots: NONE });
+  const [failed, setFailed] = React.useState<{ key: string; roots: ReadonlySet<string> }>({
+    key: "",
+    roots: NONE,
+  });
   /** The chat this hook last sent a list for, and whether that list held anything. */
   const sent = React.useRef<{ chatId: string; any: boolean } | null>(null);
 
   React.useLayoutEffect(() => {
     const before = sent.current;
-    if (before?.any && before.chatId !== chatId) void sendStylesWatch(before.chatId, []).catch(() => undefined);
+    if (before?.any && before.chatId !== chatId)
+      void sendStylesWatch(before.chatId, []).catch(() => undefined);
     if (roots.length === 0) {
-      if (before?.any && before.chatId === chatId) void sendStylesWatch(chatId, []).catch(() => undefined);
+      if (before?.any && before.chatId === chatId)
+        void sendStylesWatch(chatId, []).catch(() => undefined);
       sent.current = { chatId, any: false };
       // Nothing is watched, so no failure is either: the same roots shown again wait for their new answer.
       setFailed((current) => (current.key === "" ? current : { key: "", roots: NONE }));
@@ -149,14 +171,17 @@ export function useStylesWatch(chatId: string, workspaceId: string, appRoots: re
       setFailed({ key: watchKey, roots: next.size === 0 ? NONE : next });
     };
     const stop = designCanvasApi.onDesignSystemChanged((event: DesignSystemChanged) => {
-      if (!event.watchFailed || event.workspaceId !== workspaceId || !listed.has(event.appRoot)) return;
+      if (!event.watchFailed || event.workspaceId !== workspaceId || !listed.has(event.appRoot))
+        return;
       told.add(event.appRoot);
       show();
     });
     void sendStylesWatch(chatId, [...roots])
       .then(
         (answer): ReadonlySet<string> =>
-          "failed" in answer && Array.isArray(answer.failed) ? new Set(answer.failed.filter((root) => listed.has(root))) : listed,
+          "failed" in answer && Array.isArray(answer.failed)
+            ? new Set(answer.failed.filter((root) => listed.has(root)))
+            : listed,
         // An unavailable answer or a failed call: no root of this list is watched.
         (): ReadonlySet<string> => listed,
       )

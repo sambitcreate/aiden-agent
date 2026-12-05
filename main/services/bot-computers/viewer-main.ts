@@ -18,7 +18,11 @@ import {
   BOT_COMPUTER_VIEWER_HOST_ID,
   type BotComputerViewerGrant,
 } from "../../../renderer/shared/bot-computers.js";
-import { rendererProxyOrigins, startDeviceHubProxy, type DeviceHubProxy } from "../devices/device-hub-proxy.js";
+import {
+  rendererProxyOrigins,
+  startDeviceHubProxy,
+  type DeviceHubProxy,
+} from "../devices/device-hub-proxy.js";
 import { isLiveScreen, type BotComputerLiveScreen } from "./rfb-screen.js";
 import {
   BotComputerError,
@@ -26,7 +30,11 @@ import {
   type BotComputerHost,
   type BotComputerSessions,
 } from "./types.js";
-import { BOT_COMPUTER_VIEWER_KEY_HEADER, startBotComputerViewerHub, type BotComputerViewerHub } from "./viewer-hub.js";
+import {
+  BOT_COMPUTER_VIEWER_KEY_HEADER,
+  startBotComputerViewerHub,
+  type BotComputerViewerHub,
+} from "./viewer-hub.js";
 
 export interface BotComputerViewerDependencies {
   host: Pick<BotComputerHost, "computer" | "ensureRunning" | "touch" | "onChange">;
@@ -41,7 +49,10 @@ export interface BotComputerViewerDependencies {
 
 export interface BotComputerViewer {
   /** Where the Computer tab connects for this Bot's computer. */
-  grant(botId: string, options: { start: boolean; signal?: AbortSignal }): Promise<BotComputerViewerGrant>;
+  grant(
+    botId: string,
+    options: { start: boolean; signal?: AbortSignal },
+  ): Promise<BotComputerViewerGrant>;
   /** Open MJPEG streams and input sockets for a Bot's computer. */
   viewers(botId: string): number;
   close(): Promise<void>;
@@ -76,7 +87,8 @@ export function createBotComputerViewer(deps: BotComputerViewerDependencies): Bo
    */
   const liveScreen = async (botId: string, signal: AbortSignal): Promise<BotComputerLiveScreen> => {
     const screen = await deps.sessions.runningScreen(botId, signal);
-    if (!isLiveScreen(screen)) throw new BotComputerError("unsupported", "This computer's screen can't be viewed.");
+    if (!isLiveScreen(screen))
+      throw new BotComputerError("unsupported", "This computer's screen can't be viewed.");
     return screen;
   };
 
@@ -144,11 +156,18 @@ export function createBotComputerViewer(deps: BotComputerViewerDependencies): Bo
     async grant(botId, { start: startIt, signal }) {
       if (closed) throw new BotComputerError("cancelled", "Aiden is quitting.");
       const computer = await deps.host.computer(botId);
-      if (!computer) throw new BotComputerError("no_computer", `${await possessive(botId)} computer has been removed.`);
+      if (!computer)
+        throw new BotComputerError(
+          "no_computer",
+          `${await possessive(botId)} computer has been removed.`,
+        );
       if (startIt) {
         await deps.host.ensureRunning(botId, { reason: "viewer", signal });
       } else if (computer.state !== "running") {
-        throw new BotComputerError("cancelled", `${await possessive(botId)} computer isn't running.`);
+        throw new BotComputerError(
+          "cancelled",
+          `${await possessive(botId)} computer isn't running.`,
+        );
       }
       const vmName = (await deps.host.computer(botId))?.vmName ?? computer.vmName;
       for (const [otherVm, members] of [...vms]) {

@@ -17,12 +17,30 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_JOB_MARKER } from "../../follow-through/background-jobs.js";
-import { defaultSocketReaderDeps, jobProcessTree, portHolders, processTable, readJobSockets } from "../../follow-through/listening-ports.js";
-import { checkAttach, findRebind, rebindHolder, recheckAttached, scanRunningServers, type AttachScanDeps } from "./app-attach.js";
+import {
+  defaultSocketReaderDeps,
+  jobProcessTree,
+  portHolders,
+  processTable,
+  readJobSockets,
+} from "../../follow-through/listening-ports.js";
+import {
+  checkAttach,
+  findRebind,
+  rebindHolder,
+  recheckAttached,
+  scanRunningServers,
+  type AttachScanDeps,
+} from "./app-attach.js";
 import { defaultOsPort } from "./app-ports.js";
 
-const skip = process.platform === "win32" || typeof process.getuid !== "function" ? "attaching reads Unix process tables" : false;
-const SERVER = fileURLToPath(new URL("../../../../tests/fixtures/design-app-server/server.mjs", import.meta.url));
+const skip =
+  process.platform === "win32" || typeof process.getuid !== "function"
+    ? "attaching reads Unix process tables"
+    : false;
+const SERVER = fileURLToPath(
+  new URL("../../../../tests/fixtures/design-app-server/server.mjs", import.meta.url),
+);
 
 function alive(pid: number): boolean {
   try {
@@ -33,7 +51,11 @@ function alive(pid: number): boolean {
   }
 }
 
-async function eventually<T>(read: () => Promise<T | undefined | false>, what: string, timeoutMs = 20_000): Promise<T> {
+async function eventually<T>(
+  read: () => Promise<T | undefined | false>,
+  what: string,
+  timeoutMs = 20_000,
+): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const value = await read();
@@ -82,7 +104,10 @@ async function harness(t: test.TestContext) {
   /** A server whose parent (a shell) exits at once, so it isn't this process's descendant. Resolves to its pid. */
   const startOrphan = async (cwd: string, args: readonly string[]): Promise<number> => {
     const line = [process.execPath, SERVER, ...args, marker].map(shellQuote).join(" ");
-    const shell = spawn("/bin/sh", ["-c", `${line} >/dev/null 2>&1 & echo $!`], { cwd, stdio: ["ignore", "pipe", "ignore"] });
+    const shell = spawn("/bin/sh", ["-c", `${line} >/dev/null 2>&1 & echo $!`], {
+      cwd,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     let out = "";
     shell.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
     await new Promise((resolve) => shell.once("close", resolve));
@@ -96,7 +121,11 @@ async function harness(t: test.TestContext) {
     direct.push(child.pid!);
     return child.pid!;
   };
-  const scan = () => scanRunningServers({ workspacePath: workspace, roots: ["apps/web"], busyRoots: new Set() }, deps());
+  const scan = () =>
+    scanRunningServers(
+      { workspacePath: workspace, roots: ["apps/web"], busyRoots: new Set() },
+      deps(),
+    );
   const listed = (port: number) =>
     eventually(async () => {
       const result = await scan();
@@ -105,18 +134,22 @@ async function harness(t: test.TestContext) {
   return { workspace, web, outside, startOrphan, startChild, scan, listed };
 }
 
-test("a server started from apps/web on 127.0.0.1 is listed under apps/web with its real process name", { skip }, async (t) => {
-  const h = await harness(t);
-  const port = await defaultOsPort();
-  const pid = await h.startOrphan(h.web, ["--host", "127.0.0.1", "--port", String(port)]);
-  const server = await h.listed(port);
-  assert.equal(server.pid, pid);
-  assert.equal(server.appRoot, "apps/web");
-  assert.equal(server.folder, "apps/web");
-  assert.equal(server.connectable, true);
-  assert.equal(server.origin, `http://127.0.0.1:${port}`);
-  assert.match(server.processName, /node/iu);
-});
+test(
+  "a server started from apps/web on 127.0.0.1 is listed under apps/web with its real process name",
+  { skip },
+  async (t) => {
+    const h = await harness(t);
+    const port = await defaultOsPort();
+    const pid = await h.startOrphan(h.web, ["--host", "127.0.0.1", "--port", String(port)]);
+    const server = await h.listed(port);
+    assert.equal(server.pid, pid);
+    assert.equal(server.appRoot, "apps/web");
+    assert.equal(server.folder, "apps/web");
+    assert.equal(server.connectable, true);
+    assert.equal(server.origin, `http://127.0.0.1:${port}`);
+    assert.match(server.processName, /node/iu);
+  },
+);
 
 test("the same server started from outside the workspace isn't listed", { skip }, async (t) => {
   const h = await harness(t);
@@ -130,8 +163,14 @@ test("the same server started from outside the workspace isn't listed", { skip }
   assert.ok(alive(pid));
   const result = await h.scan();
   assert.ok(result.ok);
-  assert.equal(result.servers.some((server) => server.port === port), false);
-  const check = await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port }, deps());
+  assert.equal(
+    result.servers.some((server) => server.port === port),
+    false,
+  );
+  const check = await checkAttach(
+    { workspacePath: h.workspace, appRoot: "apps/web", port },
+    deps(),
+  );
   assert.deepEqual(check, { ok: false, problem: "attach-not-in-app" });
 });
 
@@ -143,43 +182,67 @@ test("a server on 0.0.0.0 is listed as not connectable", { skip }, async (t) => 
   assert.equal(server.connectable, false);
   assert.equal(server.why, "beyond-loopback");
   assert.equal(server.origin, undefined);
-  assert.deepEqual(await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port }, deps()), {
-    ok: false,
-    problem: "attach-not-loopback",
-  });
+  assert.deepEqual(
+    await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port }, deps()),
+    {
+      ok: false,
+      problem: "attach-not-loopback",
+    },
+  );
 });
 
 test("a server whose child binds 0.0.0.0 is listed as not connectable", { skip }, async (t) => {
   const h = await harness(t);
   const port = await defaultOsPort();
-  await h.startOrphan(h.web, ["--host", "127.0.0.1", "--port", String(port), "--fake-child-wildcard"]);
+  await h.startOrphan(h.web, [
+    "--host",
+    "127.0.0.1",
+    "--port",
+    String(port),
+    "--fake-child-wildcard",
+  ]);
   const server = await eventually(async () => {
     const result = await h.scan();
-    const found = result.ok ? result.servers.find((candidate) => candidate.port === port) : undefined;
+    const found = result.ok
+      ? result.servers.find((candidate) => candidate.port === port)
+      : undefined;
     // The child starts after the parent listens; wait until its socket shows.
     return found && !found.connectable ? found : undefined;
   }, "the child's wildcard to show");
   assert.equal(server.why, "beyond-loopback");
 });
 
-test("checkAttach passes for the loopback server and gives the 127.0.0.1 origin", { skip }, async (t) => {
-  const h = await harness(t);
-  const port = await defaultOsPort();
-  const pid = await h.startOrphan(h.web, ["--host", "127.0.0.1", "--port", String(port)]);
-  const check = await eventually(async () => {
-    const result = await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port, pid }, deps());
-    return result.ok ? result : undefined;
-  }, "the check to pass");
-  assert.equal(check.pid, pid);
-  assert.equal(check.origin, `http://127.0.0.1:${port}`);
-  assert.deepEqual(check.held, ["127.0.0.1"]);
-  assert.equal(check.folder, "apps/web");
-  // Bound to the pid: another pid for the same port is refused.
-  assert.deepEqual(await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port, pid: pid + 100_000 }, deps()), {
-    ok: false,
-    problem: "attach-not-in-app",
-  });
-});
+test(
+  "checkAttach passes for the loopback server and gives the 127.0.0.1 origin",
+  { skip },
+  async (t) => {
+    const h = await harness(t);
+    const port = await defaultOsPort();
+    const pid = await h.startOrphan(h.web, ["--host", "127.0.0.1", "--port", String(port)]);
+    const check = await eventually(async () => {
+      const result = await checkAttach(
+        { workspacePath: h.workspace, appRoot: "apps/web", port, pid },
+        deps(),
+      );
+      return result.ok ? result : undefined;
+    }, "the check to pass");
+    assert.equal(check.pid, pid);
+    assert.equal(check.origin, `http://127.0.0.1:${port}`);
+    assert.deepEqual(check.held, ["127.0.0.1"]);
+    assert.equal(check.folder, "apps/web");
+    // Bound to the pid: another pid for the same port is refused.
+    assert.deepEqual(
+      await checkAttach(
+        { workspacePath: h.workspace, appRoot: "apps/web", port, pid: pid + 100_000 },
+        deps(),
+      ),
+      {
+        ok: false,
+        problem: "attach-not-in-app",
+      },
+    );
+  },
+);
 
 test("the test runner's own process tree is never listed", { skip }, async (t) => {
   const h = await harness(t);
@@ -187,101 +250,171 @@ test("the test runner's own process tree is never listed", { skip }, async (t) =
   h.startChild(h.web, ["--host", "127.0.0.1", "--port", String(port)]);
   // It listens, as the same scan with another `self` shows.
   await eventually(async () => {
-    const result = await scanRunningServers({ workspacePath: h.workspace, roots: ["apps/web"], busyRoots: new Set() }, deps({ self: 1 }));
+    const result = await scanRunningServers(
+      { workspacePath: h.workspace, roots: ["apps/web"], busyRoots: new Set() },
+      deps({ self: 1 }),
+    );
     return result.ok && result.servers.some((server) => server.port === port);
   }, "the child to listen");
   const result = await h.scan();
   assert.ok(result.ok);
-  assert.equal(result.servers.some((server) => server.port === port), false);
-  assert.deepEqual(await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port }, deps()), {
-    ok: false,
-    problem: "attach-not-in-app",
-  });
+  assert.equal(
+    result.servers.some((server) => server.port === port),
+    false,
+  );
+  assert.deepEqual(
+    await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port }, deps()),
+    {
+      ok: false,
+      problem: "attach-not-in-app",
+    },
+  );
 });
 
-test("after the server exits, readJobSockets with its root pid shows no sockets", { skip }, async (t) => {
-  const h = await harness(t);
-  const port = await defaultOsPort();
-  const pid = await h.startOrphan(h.web, ["--host", "127.0.0.1", "--port", String(port)]);
-  await h.listed(port);
-  const before = (await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["attach:web", pid]]))).get("attach:web");
-  assert.ok(before?.ok);
-  assert.ok(before.sockets.some((socket) => socket.port === port && socket.pid === pid));
-  process.kill(pid, "SIGKILL");
-  await eventually(async () => !alive(pid), "the server to exit");
-  const after = (await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["attach:web", pid]]))).get("attach:web");
-  assert.ok(after?.ok);
-  assert.deepEqual(after.sockets, []);
-  assert.deepEqual(after.rows ?? [], []);
-});
+test(
+  "after the server exits, readJobSockets with its root pid shows no sockets",
+  { skip },
+  async (t) => {
+    const h = await harness(t);
+    const port = await defaultOsPort();
+    const pid = await h.startOrphan(h.web, ["--host", "127.0.0.1", "--port", String(port)]);
+    await h.listed(port);
+    const before = (
+      await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["attach:web", pid]]))
+    ).get("attach:web");
+    assert.ok(before?.ok);
+    assert.ok(before.sockets.some((socket) => socket.port === port && socket.pid === pid));
+    process.kill(pid, "SIGKILL");
+    await eventually(async () => !alive(pid), "the server to exit");
+    const after = (
+      await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["attach:web", pid]]))
+    ).get("attach:web");
+    assert.ok(after?.ok);
+    assert.deepEqual(after.sockets, []);
+    assert.deepEqual(after.rows ?? [], []);
+  },
+);
 
-test("with --respawn-child, killing the child leaves a new child under the same parent holding the port, which the re-bind rule accepts", { skip }, async (t) => {
-  const h = await harness(t);
-  const port = await defaultOsPort();
-  const parent = await h.startOrphan(h.web, ["--respawn-child", "--host", "127.0.0.1", "--port", String(port)]);
-  const first = await eventually(async () => {
-    const result = await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port }, deps());
-    return result.ok ? result : undefined;
-  }, "the first child to listen");
-  assert.notEqual(first.pid, parent, "the child holds the port, not the parent");
-  assert.equal(first.ppid, parent);
-  process.kill(first.pid, "SIGKILL");
-  // Read the old parent's subtree the way the watch does, then apply the pure rule.
-  const found = await eventually(async () => {
-    const read = (await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["parent", parent]]))).get("parent");
-    if (!read?.ok || !read.rows) return undefined;
-    const socketsOf = (pid: number) => read.sockets.filter((socket) => socket.pid === pid);
-    const next = rebindHolder(read.rows, socketsOf, { ppid: parent, uid: process.getuid!(), port, held: first.held });
-    const ident = read.rows.find((row) => row.pid === next?.pid)?.ident;
-    return next && next.pid !== first.pid && ident ? { ...next, ident } : undefined;
-  }, "a new child to hold the port");
-  assert.equal(found.ppid, parent);
-  assert.ok(alive(found.pid));
-  // The identity (start time to the second, plus the command name) can match a child respawned within the same second, so the watch keys on the PID as well. The new holder is a different PID.
-  assert.notEqual(found.pid, first.pid, "another process");
-  // The async helper over a fresh table agrees, binds the identity the watch's look shows, and reads the new holder's folder: it's in apps/web.
-  const where = { workspacePath: h.workspace, appRoot: "apps/web" };
-  assert.deepEqual(await findRebind({ ppid: parent, port, held: first.held, ...where }, deps()), { ok: true, ...found });
-  // For another app root of the same workspace, the same holder is outside it.
-  await mkdir(path.join(h.workspace, "apps", "admin"), { recursive: true });
-  assert.deepEqual(await findRebind({ ppid: parent, port, held: first.held, workspacePath: h.workspace, appRoot: "apps/admin" }, deps()), {
-    ok: false,
-    problem: "attach-not-in-app",
-  });
-  // Under launchd or init there's no re-bind.
-  assert.equal(await findRebind({ ppid: 1, port, held: first.held, ...where }, deps()), undefined);
-});
+test(
+  "with --respawn-child, killing the child leaves a new child under the same parent holding the port, which the re-bind rule accepts",
+  { skip },
+  async (t) => {
+    const h = await harness(t);
+    const port = await defaultOsPort();
+    const parent = await h.startOrphan(h.web, [
+      "--respawn-child",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+    ]);
+    const first = await eventually(async () => {
+      const result = await checkAttach(
+        { workspacePath: h.workspace, appRoot: "apps/web", port },
+        deps(),
+      );
+      return result.ok ? result : undefined;
+    }, "the first child to listen");
+    assert.notEqual(first.pid, parent, "the child holds the port, not the parent");
+    assert.equal(first.ppid, parent);
+    process.kill(first.pid, "SIGKILL");
+    // Read the old parent's subtree the way the watch does, then apply the pure rule.
+    const found = await eventually(async () => {
+      const read = (
+        await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["parent", parent]]))
+      ).get("parent");
+      if (!read?.ok || !read.rows) return undefined;
+      const socketsOf = (pid: number) => read.sockets.filter((socket) => socket.pid === pid);
+      const next = rebindHolder(read.rows, socketsOf, {
+        ppid: parent,
+        uid: process.getuid!(),
+        port,
+        held: first.held,
+      });
+      const ident = read.rows.find((row) => row.pid === next?.pid)?.ident;
+      return next && next.pid !== first.pid && ident ? { ...next, ident } : undefined;
+    }, "a new child to hold the port");
+    assert.equal(found.ppid, parent);
+    assert.ok(alive(found.pid));
+    // The identity (start time to the second, plus the command name) can match a child respawned within the same second, so the watch keys on the PID as well. The new holder is a different PID.
+    assert.notEqual(found.pid, first.pid, "another process");
+    // The async helper over a fresh table agrees, binds the identity the watch's look shows, and reads the new holder's folder: it's in apps/web.
+    const where = { workspacePath: h.workspace, appRoot: "apps/web" };
+    assert.deepEqual(await findRebind({ ppid: parent, port, held: first.held, ...where }, deps()), {
+      ok: true,
+      ...found,
+    });
+    // For another app root of the same workspace, the same holder is outside it.
+    await mkdir(path.join(h.workspace, "apps", "admin"), { recursive: true });
+    assert.deepEqual(
+      await findRebind(
+        { ppid: parent, port, held: first.held, workspacePath: h.workspace, appRoot: "apps/admin" },
+        deps(),
+      ),
+      {
+        ok: false,
+        problem: "attach-not-in-app",
+      },
+    );
+    // Under launchd or init there's no re-bind.
+    assert.equal(
+      await findRebind({ ppid: 1, port, held: first.held, ...where }, deps()),
+      undefined,
+    );
+  },
+);
 
-test("a server that a background job started and that left the job's tree with setsid is neither listed nor attachable", { skip }, async (t) => {
-  const h = await harness(t);
-  const port = await defaultOsPort();
-  const marker = `--aiden-attach-test=${path.basename(path.dirname(h.workspace))}`;
-  // The job's leader: a shell carrying the job marker, as BackgroundJobs starts one. A node it runs starts the
-  // server in its own session and exits, so the server is re-parented out of the job's process tree.
-  const launcher = `require("node:child_process").spawn(process.execPath, ${JSON.stringify([SERVER, "--host", "127.0.0.1", "--port", String(port), marker])}, { detached: true, stdio: "ignore" }).unref()`;
-  const leader = spawn("/bin/sh", ["-c", `${shellQuote(process.execPath)} -e ${shellQuote(launcher)}; exec sleep 60`], {
-    cwd: h.web,
-    detached: true,
-    stdio: "ignore",
-    env: { ...process.env, [BACKGROUND_JOB_MARKER]: "job_0badc0de" },
-  });
-  t.after(() => {
-    if (leader.pid && alive(leader.pid)) process.kill(leader.pid, "SIGKILL");
-  });
-  const jobDeps = deps({ ownedPids: (rows) => new Set(jobProcessTree(rows, leader.pid!)) });
-  const reader = defaultSocketReaderDeps();
-  const escapee = await eventually(async () => {
-    const holders = await portHolders(port, process.getuid!(), reader);
-    return holders.ok ? holders.pids[0] : undefined;
-  }, "the escapee to listen");
-  const table = await processTable(reader);
-  assert.ok(table.ok);
-  assert.equal(jobProcessTree(table.rows, leader.pid!).includes(escapee), false, "it left the job's tree");
-  const result = await scanRunningServers({ workspacePath: h.workspace, roots: ["apps/web"], busyRoots: new Set() }, jobDeps);
-  assert.ok(result.ok);
-  assert.equal(result.servers.some((server) => server.port === port), false);
-  assert.deepEqual(await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port }, jobDeps), { ok: false, problem: "attach-not-in-app" });
-});
+test(
+  "a server that a background job started and that left the job's tree with setsid is neither listed nor attachable",
+  { skip },
+  async (t) => {
+    const h = await harness(t);
+    const port = await defaultOsPort();
+    const marker = `--aiden-attach-test=${path.basename(path.dirname(h.workspace))}`;
+    // The job's leader: a shell carrying the job marker, as BackgroundJobs starts one. A node it runs starts the
+    // server in its own session and exits, so the server is re-parented out of the job's process tree.
+    const launcher = `require("node:child_process").spawn(process.execPath, ${JSON.stringify([SERVER, "--host", "127.0.0.1", "--port", String(port), marker])}, { detached: true, stdio: "ignore" }).unref()`;
+    const leader = spawn(
+      "/bin/sh",
+      ["-c", `${shellQuote(process.execPath)} -e ${shellQuote(launcher)}; exec sleep 60`],
+      {
+        cwd: h.web,
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, [BACKGROUND_JOB_MARKER]: "job_0badc0de" },
+      },
+    );
+    t.after(() => {
+      if (leader.pid && alive(leader.pid)) process.kill(leader.pid, "SIGKILL");
+    });
+    const jobDeps = deps({ ownedPids: (rows) => new Set(jobProcessTree(rows, leader.pid!)) });
+    const reader = defaultSocketReaderDeps();
+    const escapee = await eventually(async () => {
+      const holders = await portHolders(port, process.getuid!(), reader);
+      return holders.ok ? holders.pids[0] : undefined;
+    }, "the escapee to listen");
+    const table = await processTable(reader);
+    assert.ok(table.ok);
+    assert.equal(
+      jobProcessTree(table.rows, leader.pid!).includes(escapee),
+      false,
+      "it left the job's tree",
+    );
+    const result = await scanRunningServers(
+      { workspacePath: h.workspace, roots: ["apps/web"], busyRoots: new Set() },
+      jobDeps,
+    );
+    assert.ok(result.ok);
+    assert.equal(
+      result.servers.some((server) => server.port === port),
+      false,
+    );
+    assert.deepEqual(
+      await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port }, jobDeps),
+      { ok: false, problem: "attach-not-in-app" },
+    );
+  },
+);
 
 /**
  * A Python that can keep a listening socket open across an exec. Not one in
@@ -317,9 +450,14 @@ test(
     const port = await defaultOsPort();
     const trigger = path.join(h.outside, "exec-now");
     const marker = `--aiden-attach-test=${path.basename(path.dirname(h.workspace))}`;
-    const line = [PYTHON!, "-c", EXEC_IN_PLACE, String(port), trigger, marker].map(shellQuote).join(" ");
+    const line = [PYTHON!, "-c", EXEC_IN_PLACE, String(port), trigger, marker]
+      .map(shellQuote)
+      .join(" ");
     // Its shell exits at once, so the holder is no descendant of the test runner (whose tree is Aiden's).
-    const shell = spawn("/bin/sh", ["-c", `${line} >/dev/null 2>&1 & echo $!`], { cwd: h.web, stdio: ["ignore", "pipe", "ignore"] });
+    const shell = spawn("/bin/sh", ["-c", `${line} >/dev/null 2>&1 & echo $!`], {
+      cwd: h.web,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     let out = "";
     shell.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
     await new Promise((resolve) => shell.once("close", resolve));
@@ -330,13 +468,23 @@ test(
       if (alive(pid)) process.kill(pid, "SIGKILL");
     });
     const attached = await eventually(async () => {
-      const result = await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port, pid }, deps());
+      const result = await checkAttach(
+        { workspacePath: h.workspace, appRoot: "apps/web", port, pid },
+        deps(),
+      );
       return result.ok ? result : undefined;
     }, "the holder to listen and pass the check");
-    const look = async () => (await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["attach:web", pid]]))).get("attach:web");
+    const look = async () =>
+      (
+        await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["attach:web", pid]]))
+      ).get("attach:web");
     const before = await look();
     assert.ok(before?.ok);
-    assert.equal(before.rows?.find((row) => row.pid === pid)?.ident, attached.ident, "the watch's look sees the checked process while it runs");
+    assert.equal(
+      before.rows?.find((row) => row.pid === pid)?.ident,
+      attached.ident,
+      "the watch's look sees the checked process while it runs",
+    );
     await writeFile(trigger, "");
     const after = await eventually(async () => {
       const read = await look();
@@ -382,9 +530,25 @@ for (const mode of ["cwd", "marker"] as const) {
       const port = await defaultOsPort();
       const trigger = path.join(h.outside, `exec-${mode}`);
       const marker = `--aiden-attach-test=${path.basename(path.dirname(h.workspace))}`;
-      const line = [PYTHON!, "-c", SAME_NAME_EXEC, PYTHON!, String(port), trigger, mode, h.outside, BACKGROUND_JOB_MARKER, marker].map(shellQuote).join(" ");
+      const line = [
+        PYTHON!,
+        "-c",
+        SAME_NAME_EXEC,
+        PYTHON!,
+        String(port),
+        trigger,
+        mode,
+        h.outside,
+        BACKGROUND_JOB_MARKER,
+        marker,
+      ]
+        .map(shellQuote)
+        .join(" ");
       // Its shell exits at once, so the holder is no descendant of the test runner (whose tree is Aiden's).
-      const shell = spawn("/bin/sh", ["-c", `${line} >/dev/null 2>&1 & echo $!`], { cwd: h.web, stdio: ["ignore", "pipe", "ignore"] });
+      const shell = spawn("/bin/sh", ["-c", `${line} >/dev/null 2>&1 & echo $!`], {
+        cwd: h.web,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
       let out = "";
       shell.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
       await new Promise((resolve) => shell.once("close", resolve));
@@ -394,14 +558,29 @@ for (const mode of ["cwd", "marker"] as const) {
         if (alive(pid)) process.kill(pid, "SIGKILL");
       });
       const attached = await eventually(async () => {
-        const result = await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port, pid }, deps());
+        const result = await checkAttach(
+          { workspacePath: h.workspace, appRoot: "apps/web", port, pid },
+          deps(),
+        );
         return result.ok ? result : undefined;
       }, "the holder to listen and pass the check");
-      const look = async () => (await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["attach:web", pid]]))).get("attach:web");
+      const look = async () =>
+        (
+          await readJobSockets(new Map(), defaultSocketReaderDeps(), new Map([["attach:web", pid]]))
+        ).get("attach:web");
       const recheck = async () => {
         const read = await look();
-        if (!read?.ok) return { ok: false as const, reason: `the watch's socket look failed: ${read?.reason}` };
-        return recheckAttached({ holder: pid, subtree: read.rows!.map((row) => row.pid), workspacePath: h.workspace, appRoot: "apps/web" }, deps());
+        if (!read?.ok)
+          return { ok: false as const, reason: `the watch's socket look failed: ${read?.reason}` };
+        return recheckAttached(
+          {
+            holder: pid,
+            subtree: read.rows!.map((row) => row.pid),
+            workspacePath: h.workspace,
+            appRoot: "apps/web",
+          },
+          deps(),
+        );
       };
       assert.deepEqual(await recheck(), { ok: true }, "before the exec, the tick keeps it");
       await writeFile(trigger, "");
@@ -429,14 +608,38 @@ for (const mode of ["cwd", "marker"] as const) {
 
 test(
   "a same-name exec in place that lands between macOS's two environment reads is a failed look, and the next look refuses it as outside the app",
-  { skip: skip || (process.platform !== "darwin" ? "macOS reads the environment with two ps calls" : PYTHON ? false : "needs a python3 to exec in place with the socket kept") },
+  {
+    skip:
+      skip ||
+      (process.platform !== "darwin"
+        ? "macOS reads the environment with two ps calls"
+        : PYTHON
+          ? false
+          : "needs a python3 to exec in place with the socket kept"),
+  },
   async (t) => {
     const h = await harness(t);
     const port = await defaultOsPort();
     const trigger = path.join(h.outside, "exec-mid-read");
     const marker = `--aiden-attach-test=${path.basename(path.dirname(h.workspace))}`;
-    const line = [PYTHON!, "-c", SAME_NAME_EXEC, PYTHON!, String(port), trigger, "cwd", h.outside, BACKGROUND_JOB_MARKER, marker].map(shellQuote).join(" ");
-    const shell = spawn("/bin/sh", ["-c", `${line} >/dev/null 2>&1 & echo $!`], { cwd: h.web, stdio: ["ignore", "pipe", "ignore"] });
+    const line = [
+      PYTHON!,
+      "-c",
+      SAME_NAME_EXEC,
+      PYTHON!,
+      String(port),
+      trigger,
+      "cwd",
+      h.outside,
+      BACKGROUND_JOB_MARKER,
+      marker,
+    ]
+      .map(shellQuote)
+      .join(" ");
+    const shell = spawn("/bin/sh", ["-c", `${line} >/dev/null 2>&1 & echo $!`], {
+      cwd: h.web,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     let out = "";
     shell.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
     await new Promise((resolve) => shell.once("close", resolve));
@@ -446,7 +649,10 @@ test(
       if (alive(pid)) process.kill(pid, "SIGKILL");
     });
     await eventually(async () => {
-      const result = await checkAttach({ workspacePath: h.workspace, appRoot: "apps/web", port, pid }, deps());
+      const result = await checkAttach(
+        { workspacePath: h.workspace, appRoot: "apps/web", port, pid },
+        deps(),
+      );
       return result.ok ? result : undefined;
     }, "the holder to listen and pass the check");
     // The holder execs right after the `ps -E` read and before the plain `ps`: this look reads its folder
@@ -455,14 +661,26 @@ test(
     let armed = true;
     const reader = {
       ...real,
-      exec: async (file: string, args: readonly string[], limits: { timeoutMs: number; maxBuffer: number }) => {
+      exec: async (
+        file: string,
+        args: readonly string[],
+        limits: { timeoutMs: number; maxBuffer: number },
+      ) => {
         const result = await real.exec(file, args, limits);
         if (armed && file === "ps" && args.includes("-E")) {
           armed = false;
           await writeFile(trigger, "");
           await eventually(async () => {
-            const shown = await real.exec("ps", ["-ww", "-o", "command=", "-p", String(pid)], limits);
-            return shown.ok && shown.stdout.includes("time.sleep(60)") && !shown.stdout.includes("socket");
+            const shown = await real.exec(
+              "ps",
+              ["-ww", "-o", "command=", "-p", String(pid)],
+              limits,
+            );
+            return (
+              shown.ok &&
+              shown.stdout.includes("time.sleep(60)") &&
+              !shown.stdout.includes("socket")
+            );
           }, "the exec to replace the holder's command");
         }
         return result;
@@ -471,7 +689,14 @@ test(
     const input = { holder: pid, subtree: [pid], workspacePath: h.workspace, appRoot: "apps/web" };
     const torn = await recheckAttached(input, deps({ reader }));
     assert.equal(armed, false, "the look read the environment");
-    assert.ok(!torn.ok && "reason" in torn, `a failed look, not a verdict: ${JSON.stringify(torn)}`);
-    assert.deepEqual(await recheckAttached(input, deps()), { ok: false, problem: "attach-not-in-app" }, "the next tick's look");
+    assert.ok(
+      !torn.ok && "reason" in torn,
+      `a failed look, not a verdict: ${JSON.stringify(torn)}`,
+    );
+    assert.deepEqual(
+      await recheckAttached(input, deps()),
+      { ok: false, problem: "attach-not-in-app" },
+      "the next tick's look",
+    );
   },
 );

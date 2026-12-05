@@ -119,8 +119,7 @@ export function parseStoredMessageFields(
     inputSource: user ? parseChatInputSource(message.inputSource) : undefined,
     ...(includeFromLeadChat
       ? {
-          fromLeadChat:
-            user && message.fromLeadChat === true && !message.notice ? true : undefined,
+          fromLeadChat: user && message.fromLeadChat === true && !message.notice ? true : undefined,
         }
       : {}),
   };
@@ -150,9 +149,7 @@ export function parseStoredAssistantProtocol(
   const assistant = message.role === "assistant";
   return {
     reasoning:
-      assistant &&
-      typeof message.reasoning === "string" &&
-      message.reasoning.trim()
+      assistant && typeof message.reasoning === "string" && message.reasoning.trim()
         ? message.reasoning
         : undefined,
     pi: assistant ? parseStoredPiAssistantMessage(message.pi) : undefined,

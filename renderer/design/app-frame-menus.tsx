@@ -32,17 +32,36 @@ import {
 import { returnFocus } from "../lib/focus-return";
 import { focusRegionEntry } from "../lib/focus-regions";
 import { ariaKeyShortcut, prettyAccelerator } from "../shared/keybindings";
-import { APP_DEVICE_NAMES, APP_DEVICES, isAppDevice, type AppDevice } from "../shared/design-canvas/app-devices";
-import { APP_DEFAULT_VIEWPORT, APP_FRAME_LIMITS, isAppViewportSide } from "../shared/design-canvas/app-frame";
+import {
+  APP_DEVICE_NAMES,
+  APP_DEVICES,
+  isAppDevice,
+  type AppDevice,
+} from "../shared/design-canvas/app-devices";
+import {
+  APP_DEFAULT_VIEWPORT,
+  APP_FRAME_LIMITS,
+  isAppViewportSide,
+} from "../shared/design-canvas/app-frame";
 import type { ReadyForDevStatus } from "../shared/design-canvas/ready-for-dev";
 import type { DesignFrame } from "../shared/design-canvas/schema";
-import { adoptAsksAiden, adoptMessage, toastAdoptLocked, type AdoptOpener, type AdoptState, type AppAdopt } from "./app-adopt";
+import {
+  adoptAsksAiden,
+  adoptMessage,
+  toastAdoptLocked,
+  type AdoptOpener,
+  type AdoptState,
+  type AppAdopt,
+} from "./app-adopt";
 
 export type AppViewportSize = { width: number; height: number };
 
 /** The device whose size the viewport is exactly, if any. */
 export function deviceOf(viewport: AppViewportSize): AppDevice | undefined {
-  return APP_DEVICE_NAMES.find((name) => APP_DEVICES[name].width === viewport.width && APP_DEVICES[name].height === viewport.height);
+  return APP_DEVICE_NAMES.find(
+    (name) =>
+      APP_DEVICES[name].width === viewport.width && APP_DEVICES[name].height === viewport.height,
+  );
 }
 
 const RANGE = `${APP_FRAME_LIMITS.minViewport}–${APP_FRAME_LIMITS.maxViewport}`;
@@ -74,7 +93,12 @@ export function AppViewportFields({
   const [height, setHeight] = React.useState(String(initial.height));
   const w = typedSide(width);
   const h = typedSide(height);
-  const field = (name: "Width" | "Height", value: string, set: (value: string) => void, valid: boolean) => (
+  const field = (
+    name: "Width" | "Height",
+    value: string,
+    set: (value: string) => void,
+    valid: boolean,
+  ) => (
     <label className="flex flex-col gap-1 text-small text-secondary" htmlFor={`${id}-${name}`}>
       {name}
       <Input
@@ -159,7 +183,13 @@ export function AppDeviceMenu({
               disabled={frame.locked === true}
               className={compact ? undefined : "tabular-nums"}
             >
-              {compact ? <MonitorSmartphone aria-hidden /> : device ? APP_DEVICES[device].label : size}
+              {compact ? (
+                <MonitorSmartphone aria-hidden />
+              ) : device ? (
+                APP_DEVICES[device].label
+              ) : (
+                size
+              )}
             </Button>
           </DropdownMenuTrigger>
         </PopoverAnchor>
@@ -177,7 +207,8 @@ export function AppDeviceMenu({
           <DropdownMenuRadioGroup
             value={device ?? ""}
             onValueChange={(value) => {
-              if (isAppDevice(value)) onViewport({ width: APP_DEVICES[value].width, height: APP_DEVICES[value].height });
+              if (isAppDevice(value))
+                onViewport({ width: APP_DEVICES[value].width, height: APP_DEVICES[value].height });
             }}
           >
             {APP_DEVICE_NAMES.map((name) => (
@@ -233,7 +264,10 @@ export type AppDirectionInfo = { n: number; originalRoute: string; locked: boole
 export const ADOPT_LOCKED_REASON = "Unlock the frames first";
 
 /** The Adopt dialog's state and actions, as the canvas's `useAppAdopt` gives them. */
-export type AppMoreAdopt = { state: AdoptState } & Pick<AppAdopt, "confirmAdopt" | "askAidenToAdopt" | "closeAdopt">;
+export type AppMoreAdopt = { state: AdoptState } & Pick<
+  AppAdopt,
+  "confirmAdopt" | "askAidenToAdopt" | "closeAdopt"
+>;
 
 /**
  * The Adopt dialog's title (round 1, m3): what is being confirmed, such as
@@ -241,7 +275,8 @@ export type AppMoreAdopt = { state: AdoptState } & Pick<AppAdopt, "confirmAdopt"
  * else from the direction on the canvas; an unknown number isn't made up (n3).
  */
 function adoptTitle(n: number | undefined, originalRoute: string | undefined): string {
-  if (n === undefined) return originalRoute ? `Adopt a direction into ${originalRoute}?` : "Adopt this direction?";
+  if (n === undefined)
+    return originalRoute ? `Adopt a direction into ${originalRoute}?` : "Adopt this direction?";
   return originalRoute ? `Adopt v${n} into ${originalRoute}?` : `Adopt v${n}?`;
 }
 
@@ -291,7 +326,9 @@ function AdoptDialogBody({
           <p>{adoptMessage(state.error, state.at)}</p>
         ) : plan ? (
           <>
-            {state.status === "ready" && state.changed ? <p>The page's files changed. Check the list again.</p> : null}
+            {state.status === "ready" && state.changed ? (
+              <p>The page's files changed. Check the list again.</p>
+            ) : null}
             <p>
               <span className="break-all text-secondary">{plan.original.file}</span>
               {` gets v${plan.n}'s code.`}
@@ -325,7 +362,12 @@ function AdoptDialogBody({
             </Button>
           ) : null
         ) : plan ? (
-          <Button type="button" size="small" disabled={state.status === "adopting"} onClick={onConfirm}>
+          <Button
+            type="button"
+            size="small"
+            disabled={state.status === "adopting"}
+            onClick={onConfirm}
+          >
             {state.status === "adopting" ? "Adopting…" : `Adopt v${plan.n}`}
           </Button>
         ) : null}
@@ -442,13 +484,19 @@ export function AppMoreMenu({
   }, [focusRequest, adoptOpen]);
 
   const popoverOpen = adoptOpen || layer === "custom" || layer === "trash";
-  const kind: "adopt" | "custom" | "trash" | null = adoptOpen ? "adopt" : layer === "custom" || layer === "trash" ? layer : null;
+  const kind: "adopt" | "custom" | "trash" | null = adoptOpen
+    ? "adopt"
+    : layer === "custom" || layer === "trash"
+      ? layer
+      : null;
   // S348: one virtual anchor, under whichever control opened the layer; More when the header button folded away.
   // Radix reads it in an effect, after this commit has detached a header button that folded away.
   const anchorTo = React.useRef<() => HTMLElement | null>(() => null);
   anchorTo.current = () => {
     const header = headerTrigger?.current ?? null;
-    return kind === "adopt" && ownAdopt?.opener === "header" && header?.isConnected ? header : trigger.current;
+    return kind === "adopt" && ownAdopt?.opener === "header" && header?.isConnected
+      ? header
+      : trigger.current;
   };
   const anchor = React.useMemo(
     () => ({
@@ -473,7 +521,14 @@ export function AppMoreMenu({
       <PopoverAnchor virtualRef={anchor as React.RefObject<HTMLElement>} />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button ref={trigger} iconOnly size="small" variant="transparent" aria-label={`More actions for ${name}`} title="More">
+          <Button
+            ref={trigger}
+            iconOnly
+            size="small"
+            variant="transparent"
+            aria-label={`More actions for ${name}`}
+            title="More"
+          >
             <Ellipsis aria-hidden />
           </Button>
         </DropdownMenuTrigger>
@@ -512,7 +567,9 @@ export function AppMoreMenu({
               <DropdownMenuItem onSelect={() => open("custom")}>Custom…</DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
-          {onCheckConsistency ? <DropdownMenuItem onSelect={onCheckConsistency}>Check consistency</DropdownMenuItem> : null}
+          {onCheckConsistency ? (
+            <DropdownMenuItem onSelect={onCheckConsistency}>Check consistency</DropdownMenuItem>
+          ) : null}
           {onExplore ? (
             <DropdownMenuItem
               onSelect={() => {
@@ -574,7 +631,11 @@ export function AppMoreMenu({
               ) : null}
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuItem disabled={locked} aria-keyshortcuts={ariaKeyShortcut("Command+D")} onSelect={onDuplicate}>
+          <DropdownMenuItem
+            disabled={locked}
+            aria-keyshortcuts={ariaKeyShortcut("Command+D")}
+            onSelect={onDuplicate}
+          >
             <span className="flex-1">Duplicate page as variant</span>
             <span aria-hidden className="text-tertiary">
               {prettyAccelerator("Command+D")}
@@ -595,7 +656,13 @@ export function AppMoreMenu({
       <PopoverContent
         role={kind === "trash" || kind === "adopt" ? "alertdialog" : "dialog"}
         // Round 1 (m3): Adopt is named by its visible title.
-        aria-label={kind === "adopt" ? undefined : kind === "trash" ? "Move page file to Trash" : "Add view at width"}
+        aria-label={
+          kind === "adopt"
+            ? undefined
+            : kind === "trash"
+              ? "Move page file to Trash"
+              : "Add view at width"
+        }
         aria-labelledby={kind === "adopt" ? titleId : undefined}
         aria-describedby={kind === "trash" || kind === "adopt" ? textId : undefined}
         align="end"
@@ -608,7 +675,13 @@ export function AppMoreMenu({
         onInteractOutside={(event) => {
           // Round 1 (n6): the header's Adopt button, pressed while its own dialog is open, keeps it open; its click only focuses it.
           const header = headerTrigger?.current;
-          if (kind === "adopt" && header && event.target instanceof Node && header.contains(event.target)) event.preventDefault();
+          if (
+            kind === "adopt" &&
+            header &&
+            event.target instanceof Node &&
+            header.contains(event.target)
+          )
+            event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
           // Round 5: read and reset both signals first, so a later open never reuses a dirty one.
@@ -622,7 +695,10 @@ export function AppMoreMenu({
           if (moved || wasConfirmed) return;
           // Another frame's Adopt dialog is taking focus.
           if (latestAdoptState.current !== null) return;
-          returnFocus([opener === "header" ? (headerTrigger?.current ?? null) : null, trigger.current]);
+          returnFocus([
+            opener === "header" ? (headerTrigger?.current ?? null) : null,
+            trigger.current,
+          ]);
         }}
       >
         {kind === "adopt" && ownAdopt ? (

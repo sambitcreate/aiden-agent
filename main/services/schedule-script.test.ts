@@ -61,7 +61,10 @@ test("same-file edits take effect but atomic replacement and retargeted symlinks
       homeDirectory: files.home,
     });
     await fs.writeFile(selected, "printf edited");
-    assert.equal((await runBoundScheduledScript(binding, { cwd: files.workspace })).stdout, "edited");
+    assert.equal(
+      (await runBoundScheduledScript(binding, { cwd: files.workspace })).stdout,
+      "edited",
+    );
     await fs.rename(selected, `${selected}.old`);
     await fs.writeFile(selected, "printf replaced");
     await assert.rejects(runBoundScheduledScript(binding, { cwd: files.workspace }), /review/i);
@@ -110,7 +113,10 @@ test("script root, workspace reincarnation, and script/workspace mismatches fail
       homeDirectory: files.home,
     });
     await assert.rejects(assertScheduledScriptBinding(binding, null, "report.sh"), /review/i);
-    await assert.rejects(assertScheduledScriptBinding(binding, files.workspace, "other.sh"), /review/i);
+    await assert.rejects(
+      assertScheduledScriptBinding(binding, files.workspace, "other.sh"),
+      /review/i,
+    );
     await fs.rename(root, `${root}.old`);
     await fs.mkdir(root);
     await fs.link(path.join(`${root}.old`, "report.sh"), selected);
@@ -124,8 +130,18 @@ test("script root, workspace reincarnation, and script/workspace mismatches fail
 for (const [extension, source, dependencyName, dependency] of [
   ["sh", 'source "$(dirname "$0")/helper.sh"; printf "$value"', "helper.sh", "value=relative-bash"],
   ["py", 'import helper\nprint(helper.value, end="")', "helper.py", 'value="relative-python"'],
-  ["cjs", 'process.stdout.write(require("./helper.cjs"))', "helper.cjs", 'module.exports="relative-cjs"'],
-  ["mjs", 'import value from "../helper.mjs"; process.stdout.write(value)', "../helper.mjs", 'export default "relative-esm"'],
+  [
+    "cjs",
+    'process.stdout.write(require("./helper.cjs"))',
+    "helper.cjs",
+    'module.exports="relative-cjs"',
+  ],
+  [
+    "mjs",
+    'import value from "../helper.mjs"; process.stdout.write(value)',
+    "../helper.mjs",
+    'export default "relative-esm"',
+  ],
 ] as const) {
   test(`private entry handoff preserves ordinary ${extension} relative imports`, async () => {
     const files = await fixture();
@@ -185,7 +201,10 @@ test("entry size limits fail before starting a child and listing filters invalid
       workspaceRoot: files.workspace,
       homeDirectory: files.home,
     });
-    await assert.rejects(runBoundScheduledScript(binding, { cwd: files.workspace }), /at most 2 MB/);
+    await assert.rejects(
+      runBoundScheduledScript(binding, { cwd: files.workspace }),
+      /at most 2 MB/,
+    );
   } finally {
     await files.cleanup();
   }
@@ -326,11 +345,18 @@ test("a script that leaves a background job on its output still finishes", async
     await fs.writeFile(script, "#!/bin/bash\nsleep 30 &\necho started", { mode: 0o755 });
     const startedAt = Date.now();
     const result = await runScheduledScript(script, { cwd: files.root, timeoutMs: 35_000 });
-    assert.ok(Date.now() - startedAt < 10_000, "the run must not wait for the 30 s job or the timeout");
+    assert.ok(
+      Date.now() - startedAt < 10_000,
+      "the run must not wait for the 30 s job or the timeout",
+    );
     assert.equal(result.exitCode, 0);
     assert.equal(result.timedOut, false);
     assert.equal(result.stdout.trim(), "started");
-    assert.equal(result.backgroundStopped, true, "the caller learns the background job was stopped");
+    assert.equal(
+      result.backgroundStopped,
+      true,
+      "the caller learns the background job was stopped",
+    );
   } finally {
     await files.cleanup();
   }
@@ -339,7 +365,11 @@ test("a script that leaves a background job on its output still finishes", async
 test("scripts run without Aiden's own credentials and with the agent PATH", async () => {
   if (process.platform === "win32") return;
   const files = await fixture();
-  const saved = { secret: process.env.AIDEN_TELEGRAM_BOT_TOKEN, tooling: process.env.NPM_TOKEN, path: process.env.PATH };
+  const saved = {
+    secret: process.env.AIDEN_TELEGRAM_BOT_TOKEN,
+    tooling: process.env.NPM_TOKEN,
+    path: process.env.PATH,
+  };
   try {
     process.env.AIDEN_TELEGRAM_BOT_TOKEN = "aiden-secret";
     process.env.NPM_TOKEN = "tooling-token";
@@ -359,7 +389,11 @@ test("scripts run without Aiden's own credentials and with the agent PATH", asyn
       assert.ok(scriptPath!.split(":").includes("/opt/homebrew/bin"));
     }
   } finally {
-    for (const [name, value] of [["AIDEN_TELEGRAM_BOT_TOKEN", saved.secret], ["NPM_TOKEN", saved.tooling], ["PATH", saved.path]] as const) {
+    for (const [name, value] of [
+      ["AIDEN_TELEGRAM_BOT_TOKEN", saved.secret],
+      ["NPM_TOKEN", saved.tooling],
+      ["PATH", saved.path],
+    ] as const) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }

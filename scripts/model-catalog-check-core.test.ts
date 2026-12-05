@@ -14,7 +14,10 @@ test("a model live on pi.dev but not bundled is missing; a bundled one pi.dev dr
 test("the report warns once per provider that is behind and names the missing models", () => {
   const report = formatCatalogReport(
     [
-      checkProviderCatalog("google", ["gemini-4-argon"], { kind: "models", ids: ["gemini-4-argon", "gemini-4-neon"] }),
+      checkProviderCatalog("google", ["gemini-4-argon"], {
+        kind: "models",
+        ids: ["gemini-4-argon", "gemini-4-neon"],
+      }),
       checkProviderCatalog("openai", ["gpt-6"], { kind: "models", ids: ["gpt-6"] }),
       checkProviderCatalog("future", [], { kind: "needs-pi", version: "1.7.0" }),
       checkProviderCatalog("offline", ["x"], { kind: "error", message: "HTTP 503" }),

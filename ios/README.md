@@ -72,6 +72,7 @@ Hosts offering Remote revision 57’s `bot:allowed` are asked for that capabilit
 A Mac offering Remote revision 61 is asked for `approval:cards`, `approvals:settings`, `bot:settings-changes`, `bot:suggestions` and `bot:templates`, one call each; the phone keeps today's screens for any it does not hold. With `approval:cards`, chat, run and Bot approvals render the Mac's typed card (title, arguments, body and what it replaces, rows, notes, then the buttons with Deny first) and send only the decision and scope of the tapped button; a Deny-only card says to allow it on the Mac, and a scheduled task still offers Deny on a device without schedule write access. The answered line ("Allowed once", or "Denied" with a cross) shows at once and goes if the answer doesn't land; the card returns while the Mac still waits. Bot chats show held settings changes with the full instructions and a diff (Apply / Dismiss), applied changes as receipts with Undo, and skill, lesson and memory tidy-up cards answered through their own routes; a truncated skill offers Not now only, and a 404 removes the card. `bot:templates` adds **Templates** with each version and **Open** for a template that already made a Bot (a 409 reloads the list), lists the same presets under **Start from a template** at the foot of the Bots gallery, and New Bot becomes the single **Name your Bot** field (or **Meet your Bot** on iPhone). `approvals:settings` (with `approval:respond`) adds **Settings → Approvals**: the Mac's mode, with Auto disabled until the Mac has an approval model, and its rules grouped as on the Mac, each with Allow / Ask / Block and Remove, plus **Add Rule** from the Mac's picker. Mode and rule changes are optimistic and roll back on failure. On the same Mac, hand-offs take two steps (**Take Control**, then **I’m Done**, Skip or Open Again), Advanced offers **Disable a Tool**, and Bot chats show tool steps only with the per-device **Show tool activity** switch in Settings.
 
 On hosts at Remote revisions 68–72, iOS additionally negotiates:
+
 - `bot:needs-you` (rev 68): Bots waiting on you show **Waiting for you** on the Bots list and surface under **Needs you** in the unified Inbox.
 - `approval:plain-words` (rev 69): shell approval cards open on the plain-words explanation and risk/calm tags with a flip button to view the exact command.
 - `chat:agent-slider` (rev 70): the composer model chip opens the desktop's configured Agent Slider stops and per-chat `thinkingLevel`, persisting explicit picks on send (`saveSelection: true`).
@@ -110,19 +111,19 @@ A finished `svg` code block in a reply has **View** beside **Copy**. It opens th
 
 An HTML preview starts from a style sheet built from your Appearance settings, so a page with no styles of its own looks like the rest of Aiden: the theme's canvas, text and accent colors, your interface and code fonts, and your text size. Every rule sits under `:where()`, which has zero specificity, so any style the page sets for itself wins. Changing the theme reloads the preview. The variables have the same names as on the desktop:
 
-| Variable | Value |
-| --- | --- |
-| `--surface-background` | The theme's canvas |
-| `--surface-popover` | The raised surface |
-| `--text-primary` | Primary text |
-| `--text-secondary` | Secondary text |
-| `--border-separator` | Primary text at 8.7% opacity |
-| `--accent` | The accent, for links and marks |
-| `--fill-accent` | The accent fill for labelled buttons |
-| `--fill-accent-foreground` | Text on `--fill-accent` |
-| `--font-ui-family` | The interface font (System, Rounded or Humanist) |
-| `--font-code-family` | The code font (SF Mono, Menlo or Monaco) |
-| `--ui-font-size` | The body text size, which follows Dynamic Type |
+| Variable                   | Value                                            |
+| -------------------------- | ------------------------------------------------ |
+| `--surface-background`     | The theme's canvas                               |
+| `--surface-popover`        | The raised surface                               |
+| `--text-primary`           | Primary text                                     |
+| `--text-secondary`         | Secondary text                                   |
+| `--border-separator`       | Primary text at 8.7% opacity                     |
+| `--accent`                 | The accent, for links and marks                  |
+| `--fill-accent`            | The accent fill for labelled buttons             |
+| `--fill-accent-foreground` | Text on `--fill-accent`                          |
+| `--font-ui-family`         | The interface font (System, Rounded or Humanist) |
+| `--font-code-family`       | The code font (SF Mono, Menlo or Monaco)         |
+| `--ui-font-size`           | The body text size, which follows Dynamic Type   |
 
 To have an agent make pages that follow your theme, you can tell it:
 

@@ -34,7 +34,15 @@ function isSelinuxDistroRequiredInCi(osReleaseText) {
   const fields = parseOsRelease(osReleaseText);
   const id = (fields.ID ?? "").toLowerCase();
   const idLike = (fields.ID_LIKE ?? "").toLowerCase().split(/\s+/u).filter(Boolean);
-  const requiredIds = new Set(["ubuntu", "debian", "fedora", "rhel", "centos", "rocky", "almalinux"]);
+  const requiredIds = new Set([
+    "ubuntu",
+    "debian",
+    "fedora",
+    "rhel",
+    "centos",
+    "rocky",
+    "almalinux",
+  ]);
   return requiredIds.has(id) || idLike.some((entry) => requiredIds.has(entry));
 }
 
@@ -146,10 +154,10 @@ test("managed payload non-SELinux host guard skips cleanly on Arch without weake
 
   // Ubuntu and Fedora never skip when libselinux headers are missing.
   for (const osReleaseText of [
-    'ID=ubuntu\nID_LIKE=debian\n',
-    'ID=fedora\n',
-    'ID=debian\n',
-    'ID=rhel\n',
+    "ID=ubuntu\nID_LIKE=debian\n",
+    "ID=fedora\n",
+    "ID=debian\n",
+    "ID=rhel\n",
   ]) {
     assert.equal(
       evaluateManagedPayloadSkipReason({

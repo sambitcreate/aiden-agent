@@ -49,9 +49,7 @@ export function isValidResponseAliasValue(value: unknown): value is string {
  * Strict server-side parser for `settings:setSubagentModels`.
  * Rejects prototype-pollution keys, invalid types, wildcards, control/bidi chars, and out-of-bounds maps.
  */
-export function parseSubagentModelResponseAliasesStrict(
-  value: unknown,
-): Record<string, string[]> {
+export function parseSubagentModelResponseAliasesStrict(value: unknown): Record<string, string[]> {
   if (!isPlainObject(value)) {
     throw new Error("modelResponseAliases must be a plain object.");
   }
@@ -128,9 +126,7 @@ export function parseSubagentModelResponseAliasesLenient(
 
 export function sanitizeVerificationModelDisplay(value: unknown): string {
   if (typeof value !== "string") return "(missing)";
-  const cleaned = sanitizeSubagentText(value)
-    .replace(/\s+/gu, " ")
-    .trim();
+  const cleaned = sanitizeSubagentText(value).replace(/\s+/gu, " ").trim();
   if (!cleaned) return "(empty)";
   if (cleaned.length <= MAX_VERIFICATION_DISPLAY_ID_CHARS) return cleaned;
   return `${cleaned.slice(0, MAX_VERIFICATION_DISPLAY_ID_CHARS - 1)}…`;
@@ -205,10 +201,7 @@ export function verifySubagentResponseModel(
   if (slashIndex > 0 && slashIndex < input.expectedModelId.length - 1) {
     exactAllowed.add(input.expectedModelId.slice(slashIndex + 1));
   }
-  if (
-    input.aliases &&
-    Object.prototype.hasOwnProperty.call(input.aliases, expectedKey)
-  ) {
+  if (input.aliases && Object.prototype.hasOwnProperty.call(input.aliases, expectedKey)) {
     const configured = input.aliases[expectedKey];
     if (Array.isArray(configured)) {
       for (const alias of configured) {

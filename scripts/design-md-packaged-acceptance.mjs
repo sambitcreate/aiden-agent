@@ -17,7 +17,15 @@ import { chromium } from "playwright";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const distributionRoot = path.join(repositoryRoot, "release", "distribution");
-const fixture = path.join(repositoryRoot, "main", "services", "design-canvas", "design-md", "fixtures", "valid.md");
+const fixture = path.join(
+  repositoryRoot,
+  "main",
+  "services",
+  "design-canvas",
+  "design-md",
+  "fixtures",
+  "valid.md",
+);
 const timeoutMs = 45_000;
 
 async function findApps(root) {
@@ -37,8 +45,11 @@ async function freePort() {
     server.listen(0, "127.0.0.1", resolve);
   });
   const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Could not reserve a DevTools port.");
-  await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  if (!address || typeof address === "string")
+    throw new Error("Could not reserve a DevTools port.");
+  await new Promise((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve())),
+  );
   return address.port;
 }
 
@@ -46,10 +57,15 @@ async function waitForRenderer(journal, child) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`Packaged Aiden exited before its window was ready (${child.exitCode ?? child.signalCode}).`);
+      throw new Error(
+        `Packaged Aiden exited before its window was ready (${child.exitCode ?? child.signalCode}).`,
+      );
     }
     try {
-      const records = (await readFile(journal, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+      const records = (await readFile(journal, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
       if (records.some((record) => record.event === "renderer-ready")) return;
     } catch (error) {
       if ((error?.code ?? "") !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
@@ -61,7 +77,8 @@ async function waitForRenderer(journal, child) {
 
 const supplied = process.argv[2] ? path.resolve(process.argv[2]) : null;
 const apps = supplied ? [supplied] : await findApps(distributionRoot);
-if (apps.length !== 1) throw new Error(`Expected exactly one packaged Aiden app, found ${apps.length}.`);
+if (apps.length !== 1)
+  throw new Error(`Expected exactly one packaged Aiden app, found ${apps.length}.`);
 const app = apps[0];
 const executable = path.join(app, "Contents", "MacOS", path.basename(app, ".app"));
 if (!(await stat(executable)).isFile()) throw new Error("Packaged Aiden executable is missing.");
@@ -74,11 +91,25 @@ const xdgCache = path.join(root, "xdg-cache");
 const xdgConfig = path.join(root, "xdg-config");
 const xdgData = path.join(root, "xdg-data");
 await Promise.all(
-  [userData, config, xdgCache, xdgConfig, xdgData].map((directory) => mkdir(directory, { recursive: true, mode: 0o700 })),
+  [userData, config, xdgCache, xdgConfig, xdgData].map((directory) =>
+    mkdir(directory, { recursive: true, mode: 0o700 }),
+  ),
 );
 
 const environment = {};
-for (const name of ["LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "TEMP", "TMP", "TMPDIR", "TZ", "USER"]) {
+for (const name of [
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "LOGNAME",
+  "PATH",
+  "SHELL",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "TZ",
+  "USER",
+]) {
   if (process.env[name] !== undefined) environment[name] = process.env[name];
 }
 Object.assign(environment, {
@@ -93,11 +124,15 @@ Object.assign(environment, {
 });
 
 const devtoolsPort = await freePort();
-const child = spawn(executable, [`--user-data-dir=${userData}`, `--remote-debugging-port=${devtoolsPort}`, "--disable-gpu"], {
-  cwd: root,
-  env: environment,
-  stdio: "ignore",
-});
+const child = spawn(
+  executable,
+  [`--user-data-dir=${userData}`, `--remote-debugging-port=${devtoolsPort}`, "--disable-gpu"],
+  {
+    cwd: root,
+    env: environment,
+    stdio: "ignore",
+  },
+);
 let browser;
 try {
   await waitForRenderer(path.join(userData, "logs", "aiden.log"), child);
@@ -114,8 +149,12 @@ try {
       { channel, args },
     );
   const workspace = await invoke("workspaces:createScratch");
-  if (!workspace?.id || typeof workspace.folderPath !== "string") throw new Error("The scratch workspace has no folder.");
-  const chat = await invoke("chats:create", { workspaceId: workspace.id, title: "DESIGN.md acceptance" });
+  if (!workspace?.id || typeof workspace.folderPath !== "string")
+    throw new Error("The scratch workspace has no folder.");
+  const chat = await invoke("chats:create", {
+    workspaceId: workspace.id,
+    title: "DESIGN.md acceptance",
+  });
   if (!chat?.id) throw new Error("The acceptance chat was not created.");
   await writeFile(path.join(workspace.folderPath, "DESIGN.md"), valid);
   const answer = await invoke("designCanvas:designSystem", { chatId: chat.id });

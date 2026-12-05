@@ -101,7 +101,10 @@ export async function verifyPinnedLume(appPath, { hash = sha256, execute = execu
     throw new Error(`The packaged Lume binary is not a regular, non-symlinked file: ${binary}`);
   }
   const actualHash = await hash(binary);
-  if (info.size !== LUME_ARTIFACT_PROVENANCE.binaryBytes || actualHash !== LUME_ARTIFACT_PROVENANCE.binarySha256) {
+  if (
+    info.size !== LUME_ARTIFACT_PROVENANCE.binaryBytes ||
+    actualHash !== LUME_ARTIFACT_PROVENANCE.binarySha256
+  ) {
     throw new Error(
       `Packaging changed the pinned Lume binary: expected ${LUME_ARTIFACT_PROVENANCE.binarySha256}, received ${actualHash}`,
     );
@@ -123,7 +126,9 @@ export async function verifyPinnedLinuxGuestDriver(appPath, { hash = sha256 } = 
   const { driver } = packagedLinuxGuestDriverPaths(appPath);
   const info = await lstat(driver);
   if (!info.isFile() || info.isSymbolicLink() || (await realpath(driver)) !== driver) {
-    throw new Error(`The packaged Linux guest cua-driver is not a regular, non-symlinked file: ${driver}`);
+    throw new Error(
+      `The packaged Linux guest cua-driver is not a regular, non-symlinked file: ${driver}`,
+    );
   }
   if (info.size !== CUA_DRIVER_LINUX_ARM64_ARTIFACT_PROVENANCE.binaryBytes) {
     throw new Error(
@@ -144,7 +149,9 @@ export async function verifyPinnedLinuxGuestDriver(appPath, { hash = sha256 } = 
       header[5] === 1 &&
       header.readUInt16LE(18) === 183;
     if (!validElfAarch64) {
-      throw new Error(`The packaged Linux guest cua-driver is not a valid ELF64 aarch64 binary: ${driver}`);
+      throw new Error(
+        `The packaged Linux guest cua-driver is not a valid ELF64 aarch64 binary: ${driver}`,
+      );
     }
   } finally {
     await handle.close();

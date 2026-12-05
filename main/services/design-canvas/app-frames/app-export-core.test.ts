@@ -36,14 +36,27 @@ test("the export window is hidden, sandboxed, dialog-free, preload-free, at zoom
   assert.equal(web.nodeIntegration, false);
   assert.equal(web.disableDialogs, true);
   assert.equal(web.zoomFactor, 1);
-  for (const key of ["preload", "session", "partition"]) assert.equal(key in web, false, `no ${key}: the default session, nothing injected`);
+  for (const key of ["preload", "session", "partition"])
+    assert.equal(key in web, false, `no ${key}: the default session, nothing injected`);
 });
 
 test("a PNG is the viewport's width by the page's height, at 1×, never shorter than the viewport", () => {
-  assert.deepEqual(appExportPixels({ width: 1280, height: 800 }, 2400.2, 16_000), { width: 1280, height: 2401 });
-  assert.deepEqual(appExportPixels({ width: 1280, height: 800 }, 300, 16_000), { width: 1280, height: 800 });
-  assert.deepEqual(appExportPixels({ width: 390, height: 844 }, 90_000, 16_000), { width: 390, height: 16_000 });
-  assert.deepEqual(appExportPixels({ width: 390, height: 844 }, Number.NaN, 16_000), { width: 390, height: 844 });
+  assert.deepEqual(appExportPixels({ width: 1280, height: 800 }, 2400.2, 16_000), {
+    width: 1280,
+    height: 2401,
+  });
+  assert.deepEqual(appExportPixels({ width: 1280, height: 800 }, 300, 16_000), {
+    width: 1280,
+    height: 800,
+  });
+  assert.deepEqual(appExportPixels({ width: 390, height: 844 }, 90_000, 16_000), {
+    width: 390,
+    height: 16_000,
+  });
+  assert.deepEqual(appExportPixels({ width: 390, height: 844 }, Number.NaN, 16_000), {
+    width: 390,
+    height: 844,
+  });
 });
 
 function fakeContents() {
@@ -73,15 +86,35 @@ test("the export window sets zoom 1 on each commit, opens nothing and goes nowhe
   f.contents.emit("did-navigate");
   assert.deepEqual(f.zooms, [1, 1]);
 
-  assert.equal(f.navigate("will-frame-navigate", `${ORIGIN}/pricing`), "allowed", "the first load of the app");
+  assert.equal(
+    f.navigate("will-frame-navigate", `${ORIGIN}/pricing`),
+    "allowed",
+    "the first load of the app",
+  );
   assert.equal(f.navigate("will-frame-navigate", "https://example.com/"), "prevented");
-  assert.equal(f.navigate("will-frame-navigate", `${ORIGIN}/embed`, false), "prevented", "frames inside the app draw empty");
-  assert.equal(f.navigate("will-redirect", `${ORIGIN}/pricing/`), "allowed", "a redirect within the app");
+  assert.equal(
+    f.navigate("will-frame-navigate", `${ORIGIN}/embed`, false),
+    "prevented",
+    "frames inside the app draw empty",
+  );
+  assert.equal(
+    f.navigate("will-redirect", `${ORIGIN}/pricing/`),
+    "allowed",
+    "a redirect within the app",
+  );
   assert.equal(f.navigate("will-redirect", "http://127.0.0.1:6006/"), "prevented");
   assert.equal(f.navigate("will-redirect", `${ORIGIN}/x`, false), "prevented");
-  assert.equal(f.navigate("will-navigate", `${ORIGIN}/other`), "prevented", "the page navigates nowhere itself");
+  assert.equal(
+    f.navigate("will-navigate", `${ORIGIN}/other`),
+    "prevented",
+    "the page navigates nowhere itself",
+  );
   guard.markLoaded();
-  assert.equal(f.navigate("will-frame-navigate", `${ORIGIN}/again`), "prevented", "after the load, nothing more");
+  assert.equal(
+    f.navigate("will-frame-navigate", `${ORIGIN}/again`),
+    "prevented",
+    "after the load, nothing more",
+  );
 });
 
 test("the export window answers a Bluetooth chooser with no device, so Electron never picks the first one", () => {
@@ -89,7 +122,12 @@ test("the export window answers a Bluetooth chooser with no device, so Electron 
   guardAppExportContents(f.contents as never, ORIGIN);
   let prevented = false;
   let chosen: string | undefined;
-  f.contents.emit("select-bluetooth-device", { preventDefault: () => (prevented = true) }, [{ deviceId: "d1", deviceName: "Keyboard" }], (id: string) => (chosen = id));
+  f.contents.emit(
+    "select-bluetooth-device",
+    { preventDefault: () => (prevented = true) },
+    [{ deviceId: "d1", deviceName: "Keyboard" }],
+    (id: string) => (chosen = id),
+  );
   assert.equal(prevented, true);
   assert.equal(chosen, "");
 });
@@ -123,19 +161,27 @@ test("the export window is registered for the render's life and unregistered on 
   assert.equal(registry.isExportContents(9), false);
   let fire: (() => void) | undefined;
   let cancelled = 0;
-  const pending = withAppExportRegistration(registry, 9, () => new Promise<never>(() => undefined), {
-    schedule: (callback) => {
-      fire = callback;
-      return { cancel: () => (cancelled += 1) };
+  const pending = withAppExportRegistration(
+    registry,
+    9,
+    () => new Promise<never>(() => undefined),
+    {
+      schedule: (callback) => {
+        fire = callback;
+        return { cancel: () => (cancelled += 1) };
+      },
     },
-  });
+  );
   seen.push(registry.isExportContents(9));
   fire!();
   await assert.rejects(pending, /too long/u);
   assert.equal(registry.isExportContents(9), false);
   assert.deepEqual(seen, [true, true, true]);
   assert.equal(cancelled, 1);
-  await assert.rejects(withAppExportRegistration(null, 9, async () => "drawn"), /network policy/u);
+  await assert.rejects(
+    withAppExportRegistration(null, 9, async () => "drawn"),
+    /network policy/u,
+  );
 });
 
 test("the app has settled after 500 ms with no request started, or at the 15 s cap", async () => {
@@ -144,7 +190,10 @@ test("the app has settled after 500 ms with no request started, or at the 15 s c
     clock += ms;
   };
   let last: number | undefined;
-  assert.equal(await waitForQuietNetwork({ lastRequestAt: () => last, now: () => clock, sleep }), "quiet");
+  assert.equal(
+    await waitForQuietNetwork({ lastRequestAt: () => last, now: () => clock, sleep }),
+    "quiet",
+  );
   assert.equal(clock, 500, "no request at all: quiet after 500 ms");
 
   clock = 0;
@@ -154,7 +203,15 @@ test("the app has settled after 500 ms with no request started, or at the 15 s c
     while (requests.length > 0 && requests[0]! <= clock) last = requests.shift();
   };
   last = undefined;
-  assert.equal(await waitForQuietNetwork({ lastRequestAt: () => last, now: () => clock, sleep: busy, startedAt: 0 }), "quiet");
+  assert.equal(
+    await waitForQuietNetwork({
+      lastRequestAt: () => last,
+      now: () => clock,
+      sleep: busy,
+      startedAt: 0,
+    }),
+    "quiet",
+  );
   assert.equal(clock, 1_400, "500 ms after the last request, at 900");
 
   clock = 0;
@@ -162,7 +219,15 @@ test("the app has settled after 500 ms with no request started, or at the 15 s c
     clock += ms;
     last = clock;
   };
-  assert.equal(await waitForQuietNetwork({ lastRequestAt: () => last, now: () => clock, sleep: chatty, startedAt: 0 }), "cap");
+  assert.equal(
+    await waitForQuietNetwork({
+      lastRequestAt: () => last,
+      now: () => clock,
+      sleep: chatty,
+      startedAt: 0,
+    }),
+    "cap",
+  );
   assert.ok(clock >= 15_000 && clock < 15_600);
 });
 
@@ -205,7 +270,10 @@ test("4a: withAppExportRegistration and waitForQuietNetwork stop on an aborted s
     },
     { signal: caller.signal },
   );
-  await assert.rejects(pending, (error: Error) => error.name === "AbortError" && !(error instanceof AppExportTimeout));
+  await assert.rejects(
+    pending,
+    (error: Error) => error.name === "AbortError" && !(error instanceof AppExportTimeout),
+  );
   assert.equal(inner?.aborted, true, "the work sees its signal aborted");
   assert.equal(slept, 3, "the quiet-network loop stopped at the abort");
   assert.equal(registry.isExportContents(9), false);
@@ -230,7 +298,10 @@ test("4a: after a timeout the work sees its signal aborted, rejects with AppExpo
       { schedule: (callback) => ((fire = callback), { cancel: () => undefined }) },
     );
     fire!();
-    await assert.rejects(pending, (error: Error) => error instanceof AppExportTimeout && /too long/u.test(error.message));
+    await assert.rejects(
+      pending,
+      (error: Error) => error instanceof AppExportTimeout && /too long/u.test(error.message),
+    );
     assert.equal(inner?.aborted, true);
     // The window is destroyed under a pending loadURL, which then rejects.
     failLate!(new Error("ERR_ABORTED"));
@@ -249,7 +320,9 @@ test("4a: an already-aborted signal refuses before registering", async () => {
   const caller = new AbortController();
   caller.abort();
   await assert.rejects(
-    withAppExportRegistration(registry, 9, async () => ((ran = true), "drawn"), { signal: caller.signal }),
+    withAppExportRegistration(registry, 9, async () => ((ran = true), "drawn"), {
+      signal: caller.signal,
+    }),
     (error: Error) => error.name === "AbortError",
   );
   assert.equal(registered, 0);
@@ -260,10 +333,23 @@ test("4a: ten calls sharing one signal leave no abort listeners on it, and a cal
   const registry = new AppFrameRegistry({ mainContents: () => ({}), liveIds: () => new Set() });
   const turn = new AbortController();
   for (let call = 0; call < 10; call += 1) {
-    assert.equal(await withAppExportRegistration(registry, 9, async (signal) => (signal.aborted ? "aborted" : "drawn"), { signal: turn.signal }), "drawn");
+    assert.equal(
+      await withAppExportRegistration(
+        registry,
+        9,
+        async (signal) => (signal.aborted ? "aborted" : "drawn"),
+        { signal: turn.signal },
+      ),
+      "drawn",
+    );
   }
   assert.equal(getEventListeners(turn.signal, "abort").length, 0);
-  assert.equal(await withAppExportRegistration(registry, 9, async (signal) => (signal.aborted ? "aborted" : "drawn")), "drawn");
+  assert.equal(
+    await withAppExportRegistration(registry, 9, async (signal) =>
+      signal.aborted ? "aborted" : "drawn",
+    ),
+    "drawn",
+  );
 });
 
 test("4a: an abort mid-sleep clears the sleep's timer at once", async (t) => {
@@ -287,7 +373,11 @@ function fakeSnapshotImage(
   width: number,
   height: number,
   bytesForSize: (w: number, h: number) => number,
-  options: { empty?: boolean; resizes?: Array<{ width: number; height: number }>; encodes?: number[] } = {},
+  options: {
+    empty?: boolean;
+    resizes?: Array<{ width: number; height: number }>;
+    encodes?: number[];
+  } = {},
 ): SnapshotNativeImage {
   const resizes = options.resizes ?? [];
   const encodes = options.encodes ?? [];
@@ -328,7 +418,10 @@ test("6c: encodeBoundedSnapshotPng downscales oversized captures preserving aspe
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.downscaled, true);
-  assert.ok(result.bytes <= COMPONENT_SNAPSHOT_MAX_BYTES, `expected <= ${COMPONENT_SNAPSHOT_MAX_BYTES}, got ${result.bytes}`);
+  assert.ok(
+    result.bytes <= COMPONENT_SNAPSHOT_MAX_BYTES,
+    `expected <= ${COMPONENT_SNAPSHOT_MAX_BYTES}, got ${result.bytes}`,
+  );
   assert.ok(resizes.length >= 1 && resizes.length <= 6);
   // 4:3 aspect ratio preserved within rounding tolerance
   assert.ok(Math.abs(result.width / result.height - 1600 / 1200) < 0.02);
@@ -356,8 +449,14 @@ test("6c: encodeBoundedSnapshotPng pre-scales 4000x4000 captures before encoding
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.downscaled, true);
-  assert.ok(result.bytes <= COMPONENT_SNAPSHOT_MAX_BYTES, `expected <= ${COMPONENT_SNAPSHOT_MAX_BYTES}, got ${result.bytes}`);
-  assert.ok(encodes.length <= 2, `expected at most 2 PNG encodes for 4000x4000 input, got ${encodes.length}`);
+  assert.ok(
+    result.bytes <= COMPONENT_SNAPSHOT_MAX_BYTES,
+    `expected <= ${COMPONENT_SNAPSHOT_MAX_BYTES}, got ${result.bytes}`,
+  );
+  assert.ok(
+    encodes.length <= 2,
+    `expected at most 2 PNG encodes for 4000x4000 input, got ${encodes.length}`,
+  );
   assert.equal(result.width, result.height, "square aspect ratio preserved");
 });
 
@@ -366,12 +465,25 @@ test("6c: COMPONENT_SNAPSHOT_READY_SCRIPT rejects blank root and error boundary 
     const win = new Window({ url: `${ORIGIN}/` });
     win.document.body.innerHTML = html;
     (win as unknown as { __aidenLastCardError?: unknown }).__aidenLastCardError = lastErr;
-    return Boolean(new Function("document", "window", `return (${COMPONENT_SNAPSHOT_READY_SCRIPT});`)(win.document, win));
+    return Boolean(
+      new Function("document", "window", `return (${COMPONENT_SNAPSHOT_READY_SCRIPT});`)(
+        win.document,
+        win,
+      ),
+    );
   };
   assert.equal(evalReady('<div id="aiden-card-root"></div>'), false, "empty root is rejected");
-  assert.equal(evalReady('<div id="aiden-card-root">   \n  </div>'), false, "whitespace-only root is rejected");
+  assert.equal(
+    evalReady('<div id="aiden-card-root">   \n  </div>'),
+    false,
+    "whitespace-only root is rejected",
+  );
   assert.equal(evalReady('<div id="aiden-card-root">Beta</div>'), true, "text-only card is ready");
-  assert.equal(evalReady('<div id="aiden-card-root"><button>OK</button></div>'), true, "mounted DOM is ready");
+  assert.equal(
+    evalReady('<div id="aiden-card-root"><button>OK</button></div>'),
+    true,
+    "mounted DOM is ready",
+  );
   assert.equal(
     evalReady('<div id="aiden-card-root"><button>OK</button></div>', { message: "boom" }),
     false,

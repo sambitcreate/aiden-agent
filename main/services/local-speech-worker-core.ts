@@ -2,10 +2,18 @@
 // utility process and the CLI worker thread both route protocol frames here.
 
 import { effectiveTask } from "../../renderer/shared/voice-language.js";
-import { speechEngine, type EngineTranscribeRequest, type EngineTranscribeResult } from "./local-speech-engine.js";
+import {
+  speechEngine,
+  type EngineTranscribeRequest,
+  type EngineTranscribeResult,
+} from "./local-speech-engine.js";
 import type { SpeechModelFamily, SpeechModelSpec } from "./local-speech-catalog.js";
 import { decodeOggOpusToPcm16k, OggOpusTooLongError } from "./local-speech-opus.js";
-import { EngineUnavailableError, type EngineStreamRequest, type EngineStreamSnapshot } from "./local-speech-transcribe-cpp.js";
+import {
+  EngineUnavailableError,
+  type EngineStreamRequest,
+  type EngineStreamSnapshot,
+} from "./local-speech-transcribe-cpp.js";
 import {
   isLocalSpeechParentMessage,
   LOCAL_SPEECH_PROTOCOL_VERSION,
@@ -21,7 +29,11 @@ type MaybePromise<T> = T | Promise<T>;
 export interface LocalSpeechWorkerEngine {
   /** Whether the engine that runs `family` (or the sherpa-onnx engine) can load. */
   status(family?: SpeechModelFamily): MaybePromise<{ ready: boolean; error: string | null }>;
-  load(spec: SpeechModelSpec, dir: string, language?: string | null): MaybePromise<{ loadMs: number }>;
+  load(
+    spec: SpeechModelSpec,
+    dir: string,
+    language?: string | null,
+  ): MaybePromise<{ loadMs: number }>;
   transcribe(request: EngineTranscribeRequest): MaybePromise<EngineTranscribeResult>;
   release(): void;
   /** Live streams, on engines with streaming models (transcribe.cpp). */
@@ -45,7 +57,8 @@ export function createRoutedSpeechEngine(
   sherpa: LocalSpeechWorkerEngine,
   gguf: LocalSpeechWorkerEngine | null,
 ): LocalSpeechWorkerEngine {
-  const missingGguf = (name: string) => `${name} needs the transcribe.cpp voice engine, which this build doesn't include.`;
+  const missingGguf = (name: string) =>
+    `${name} needs the transcribe.cpp voice engine, which this build doesn't include.`;
   const pick = (spec: SpeechModelSpec): LocalSpeechWorkerEngine => {
     if (spec.family !== "parakeet-gguf") {
       gguf?.release();
@@ -100,9 +113,13 @@ function pcm16ToFloat32(pcm: Int16Array): Float32Array {
   return samples;
 }
 
-async function decodeAudio(audio: LocalSpeechAudio, options: LocalSpeechWorkerOptions): Promise<Float32Array> {
+async function decodeAudio(
+  audio: LocalSpeechAudio,
+  options: LocalSpeechWorkerOptions,
+): Promise<Float32Array> {
   if (audio.kind === "pcm16") return pcm16ToFloat32(audio.pcm);
-  if (!options.decodeOggOpus) throw new UnsupportedAudioError("On-device voice can't decode Ogg/Opus audio yet.");
+  if (!options.decodeOggOpus)
+    throw new UnsupportedAudioError("On-device voice can't decode Ogg/Opus audio yet.");
   let samples: Float32Array;
   try {
     // The decoder stops at the cap while decoding, so an over-long note never
@@ -128,8 +145,10 @@ async function failureCode(
 ): Promise<LocalSpeechFailureCode | undefined> {
   if (error instanceof Error && error.name === "ModelMissingError") return "model-missing";
   if (error instanceof UnsupportedAudioError) return "unsupported-audio";
-  if (error instanceof Error && error.name === "EngineUnavailableError") return "engine-unavailable";
-  if (error instanceof Error && error.name === "StreamingUnsupportedError") return "invalid-request";
+  if (error instanceof Error && error.name === "EngineUnavailableError")
+    return "engine-unavailable";
+  if (error instanceof Error && error.name === "StreamingUnsupportedError")
+    return "invalid-request";
   if (!(await engine.status(family)).ready) return "engine-unavailable";
   return kind === "transcribe" || kind.startsWith("stream") ? "decode-failed" : undefined;
 }
@@ -148,7 +167,9 @@ export function createLocalSpeechMessageHandler(
           return {
             ...base,
             kind: "result",
-            loadMs: (await engine.load(message.spec, message.modelDirectory, message.language ?? null)).loadMs,
+            loadMs: (
+              await engine.load(message.spec, message.modelDirectory, message.language ?? null)
+            ).loadMs,
           };
         case "release":
           engine.release();
@@ -165,10 +186,17 @@ export function createLocalSpeechMessageHandler(
             vadModelPath: message.vadModelPath,
             ...(message.vocabulary ? { vocabulary: message.vocabulary } : {}),
           });
-          return { ...base, kind: "result", text: result.text, language: result.language, decodeMs: result.decodeMs };
+          return {
+            ...base,
+            kind: "result",
+            text: result.text,
+            language: result.language,
+            decodeMs: result.decodeMs,
+          };
         }
         case "streamStart":
-          if (!engine.streamStart) throw new StreamingUnsupportedError(`${message.spec.name} can't stream here.`);
+          if (!engine.streamStart)
+            throw new StreamingUnsupportedError(`${message.spec.name} can't stream here.`);
           await engine.streamStart({
             streamId: message.streamId,
             spec: message.spec,
@@ -180,12 +208,24 @@ export function createLocalSpeechMessageHandler(
         case "streamFeed": {
           if (!engine.streamFeed) throw new StreamingUnsupportedError("This engine can't stream.");
           const snapshot = await engine.streamFeed(message.streamId, pcm16ToFloat32(message.pcm));
-          return { ...base, kind: "result", committed: snapshot.committed, tentative: snapshot.tentative };
+          return {
+            ...base,
+            kind: "result",
+            committed: snapshot.committed,
+            tentative: snapshot.tentative,
+          };
         }
         case "streamFinalize": {
-          if (!engine.streamFinalize) throw new StreamingUnsupportedError("This engine can't stream.");
+          if (!engine.streamFinalize)
+            throw new StreamingUnsupportedError("This engine can't stream.");
           const result = await engine.streamFinalize(message.streamId);
-          return { ...base, kind: "result", text: result.text, language: result.language, decodeMs: result.decodeMs };
+          return {
+            ...base,
+            kind: "result",
+            text: result.text,
+            language: result.language,
+            decodeMs: result.decodeMs,
+          };
         }
         case "streamCancel":
           engine.streamCancel?.(message.streamId);
@@ -223,11 +263,15 @@ const INVALID_REQUEST_MESSAGE = "Invalid on-device transcription request.";
  */
 export async function replyToWorkerFrame(
   frame: unknown,
-  handle: (message: LocalSpeechParentMessage) => Promise<LocalSpeechWorkerMessage> = handleLocalSpeechMessage,
+  handle: (
+    message: LocalSpeechParentMessage,
+  ) => Promise<LocalSpeechWorkerMessage> = handleLocalSpeechMessage,
 ): Promise<LocalSpeechWorkerMessage | null> {
   if (isLocalSpeechParentMessage(frame)) return handle(frame);
   const requestId =
-    typeof frame === "object" && frame !== null ? (frame as { requestId?: unknown }).requestId : undefined;
+    typeof frame === "object" && frame !== null
+      ? (frame as { requestId?: unknown }).requestId
+      : undefined;
   if (typeof requestId !== "string" || requestId.length === 0) return null;
   return {
     version: LOCAL_SPEECH_PROTOCOL_VERSION,

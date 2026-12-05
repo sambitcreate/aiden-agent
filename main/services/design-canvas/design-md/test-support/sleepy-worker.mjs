@@ -7,7 +7,14 @@ parentPort.on("message", () => {
   setTimeout(() => {
     parentPort.postMessage({
       ok: true,
-      result: { summary: { errors: 0, warnings: 0, infos: 0 }, findings: [], sections: [], omitted: [], symbols: [], tailwindConfig: null },
+      result: {
+        summary: { errors: 0, warnings: 0, infos: 0 },
+        findings: [],
+        sections: [],
+        omitted: [],
+        symbols: [],
+        tailwindConfig: null,
+      },
     });
   }, 120);
 });

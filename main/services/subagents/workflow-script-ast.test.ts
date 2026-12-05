@@ -26,10 +26,13 @@ test("validateWorkflowScriptAst accepts clean top-level async workflow script an
 
 test("validateWorkflowScriptAst detects indirect, computed, destructured, and aliased runs.host access (#253-4)", () => {
   const indirectCases: readonly [string, string][] = [
-    ["computed string concat", 'const h = "ho" + "st"; return await runs[h]("k", { command: "id" });'],
+    [
+      "computed string concat",
+      'const h = "ho" + "st"; return await runs[h]("k", { command: "id" });',
+    ],
     ["computed identifier", 'const k = "host"; return await runs[k]("k", { command: "id" });'],
     ["destructured host", 'const { host } = runs; return await host("k", { command: "id" });'],
-    ["rest destructuring of runs", 'const { ...allRuns } = runs; return allRuns;'],
+    ["rest destructuring of runs", "const { ...allRuns } = runs; return allRuns;"],
     ["aliased runs variable", 'const r = runs; return await r.host("k", { command: "id" });'],
     ["aliased runs assignment", 'let r; r = runs; return await r["host"]("k", { command: "id" });'],
   ];

@@ -24,7 +24,8 @@ import {
 const files = {
   "main/services/x.ts": 'import { helper } from "./helper.js";\nexport const x = helper;\n',
   "main/services/helper.ts": "export const helper = 1;\n",
-  "main/services/x.test.ts": 'import { x } from "./x.js";\nimport test from "node:test";\ntest("x", () => x);\n',
+  "main/services/x.test.ts":
+    'import { x } from "./x.js";\nimport test from "node:test";\ntest("x", () => x);\n',
   "main/services/importer.test.ts": 'import { x } from "./x.js";\n',
   "main/services/unrelated.test.ts": 'import { helper } from "./helper.js";\n',
   "main/services/acp/test-support.ts": "export const FAKE_FLASH = 1;\n",
@@ -47,7 +48,9 @@ function readFile(file) {
 
 test("import specifiers include static, export-from, and require forms", () => {
   assert.deepEqual(
-    parseImportSpecifiers('import { a } from "./a.ts"; export { b } from "../b.js"; require("./c"); import("./d");'),
+    parseImportSpecifiers(
+      'import { a } from "./a.ts"; export { b } from "../b.js"; require("./c"); import("./d");',
+    ),
     ["./a.ts", "../b.js", "./c", "./d"],
   );
 });
@@ -152,7 +155,10 @@ test("a test that joins production path segments is selected when that file chan
 test("a handler change selects the registered IPC contract inventory test", () => {
   const contract = "main/handlers/ipc-contract.test.ts";
   const sources = {
-    [contract]: readFileSync(new URL("../main/handlers/ipc-contract.test.ts", import.meta.url), "utf8"),
+    [contract]: readFileSync(
+      new URL("../main/handlers/ipc-contract.test.ts", import.meta.url),
+      "utf8",
+    ),
     "main/handlers/chats.ts": "export const chats = 1;\n",
     "main/handlers/index.ts": "export const handlers = 1;\n",
     "main/handlers/attachments.ts": "export const attachments = 1;\n",
@@ -176,6 +182,8 @@ test("a handler change selects the registered IPC contract inventory test", () =
 test("package locks, CI scripts, and unknown paths keep the full unit suite", () => {
   for (const changedPaths of [
     ["package-lock.json"],
+    [".oxfmtrc.json"],
+    ["renderer/.oxfmtrc.json"],
     ["scripts/ci-related-tests.mjs"],
     ["scripts/patch-electron-builder-keychain.mjs"],
     ["renderer/styles.css"],
@@ -219,7 +227,8 @@ test("main pushes and merge groups keep every test", () => {
 test("pull requests run cli-package only when packages/cli or its import graph is reachable", () => {
   const cliSources = {
     ...files,
-    "packages/cli/src/server.ts": 'import { x } from "../../../main/services/x.js";\nexport const server = x;\n',
+    "packages/cli/src/server.ts":
+      'import { x } from "../../../main/services/x.js";\nexport const server = x;\n',
   };
   const readCliSource = (file) => {
     if (!(file in cliSources)) throw new Error(`missing ${file}`);
@@ -323,7 +332,10 @@ test("a companion unit test or prose doc beside a mapped change keeps related se
 
   // A changed Playwright spec still selects itself next to a unit test.
   const spec = selectRelatedE2ESpecs({
-    changedPaths: ["tests/e2e/settings-unification.spec.ts", "renderer/lib/chat-message-queue.test.ts"],
+    changedPaths: [
+      "tests/e2e/settings-unification.spec.ts",
+      "renderer/lib/chat-message-queue.test.ts",
+    ],
     specs,
   });
   assert.equal(spec.mode, "related");
@@ -348,9 +360,18 @@ test("prose docs beside code do not force the full unit suite or cli-package", (
       readFile,
     });
     assert.equal(unit.mode, "related", doc);
-    assert.deepEqual(unit.files, ["main/services/importer.test.ts", "main/services/x.test.ts"], doc);
     assert.deepEqual(
-      selectRelatedCli({ changedPaths: ["main/services/x.ts", doc], testFiles, sourceFiles, readFile }),
+      unit.files,
+      ["main/services/importer.test.ts", "main/services/x.test.ts"],
+      doc,
+    );
+    assert.deepEqual(
+      selectRelatedCli({
+        changedPaths: ["main/services/x.ts", doc],
+        testFiles,
+        sourceFiles,
+        readFile,
+      }),
       { run: false, reason: "unreachable" },
       doc,
     );
@@ -390,25 +411,42 @@ test("a chat-fork service change selects the fork spec rather than falling throu
 test("pull requests send only their selected macOS-only specs to a Mac; other events keep the full macOS suite", () => {
   const specs = discoverSpecs();
   const map = readE2ESpecMap();
-  const plan = (eventName, changedPaths, desktop = true) => planMacE2E({
-    eventName,
-    desktop,
-    e2e: selectRelatedE2ESpecs({ changedPaths, specs, map }),
-    map,
-    shardCount: 5,
-  });
+  const plan = (eventName, changedPaths, desktop = true) =>
+    planMacE2E({
+      eventName,
+      desktop,
+      e2e: selectRelatedE2ESpecs({ changedPaths, specs, map }),
+      map,
+      shardCount: 5,
+    });
 
   for (const eventName of ["push", "merge_group", "workflow_dispatch"]) {
-    assert.deepEqual(plan(eventName, ["main/services/chat-fork-service.ts"]), {
-      run: true, scope: "all", shards: [1, 2, 3, 4, 5], specs: [],
-    }, eventName);
+    assert.deepEqual(
+      plan(eventName, ["main/services/chat-fork-service.ts"]),
+      {
+        run: true,
+        scope: "all",
+        shards: [1, 2, 3, 4, 5],
+        specs: [],
+      },
+      eventName,
+    );
   }
   assert.equal(plan("push", ["main/services/chat-fork-service.ts"], false).run, false);
 
   // A chat change still has E2E specs to run, but none of them needs a Mac.
-  const chat = selectRelatedE2ESpecs({ changedPaths: ["main/services/chat-fork-service.ts"], specs, map });
+  const chat = selectRelatedE2ESpecs({
+    changedPaths: ["main/services/chat-fork-service.ts"],
+    specs,
+    map,
+  });
   assert.ok(chat.specs.length > 0);
-  assert.deepEqual(plan("pull_request", ["main/services/chat-fork-service.ts"]), { run: false, scope: "none", shards: [], specs: [] });
+  assert.deepEqual(plan("pull_request", ["main/services/chat-fork-service.ts"]), {
+    run: false,
+    scope: "none",
+    shards: [],
+    specs: [],
+  });
 
   // A devices change keeps the iOS Simulator specs, which skip off macOS, on one Mac.
   const devices = plan("pull_request", ["main/services/devices/device-hub.ts"]);
@@ -432,7 +470,12 @@ test("pull requests send only their selected macOS-only specs to a Mac; other ev
   assert.equal(harness.scope, "macos");
   assert.deepEqual(harness.shards, [1]);
   assert.deepEqual(harness.specs.toSorted(), map.macos.toSorted());
-  assert.deepEqual(plan("pull_request", ["tests/e2e/fixtures.ts"], false), { run: false, scope: "none", shards: [], specs: [] });
+  assert.deepEqual(plan("pull_request", ["tests/e2e/fixtures.ts"], false), {
+    run: false,
+    scope: "none",
+    shards: [],
+    specs: [],
+  });
 });
 
 test("the macOS-only and host-only spec lists name distinct runnable specs once", () => {
@@ -440,11 +483,26 @@ test("the macOS-only and host-only spec lists name distinct runnable specs once"
   const map = validateE2ESpecMap(specs, readE2ESpecMap());
   assert.equal(map.macos.length, 11);
   assert.deepEqual(map.hostOnly, ["keep-going-goals-computer-use.spec.ts"]);
-  assert.throws(() => validateE2ESpecMap(specs, { ...map, macos: [...map.macos, "not-a-spec.spec.ts"] }), /not-a-spec\.spec\.ts/u);
-  assert.throws(() => validateE2ESpecMap(specs, { ...map, macos: [map.macos[0], map.macos[0]] }), /macos list is malformed/u);
-  assert.throws(() => validateE2ESpecMap(specs, { ...map, hostOnly: ["not-a-spec.spec.ts"] }), /not-a-spec\.spec\.ts/u);
-  assert.throws(() => validateE2ESpecMap(specs, { ...map, hostOnly: [map.hostOnly[0], map.hostOnly[0]] }), /hostOnly list is malformed/u);
-  assert.throws(() => validateE2ESpecMap(specs, { ...map, hostOnly: null }), /hostOnly list is malformed/u);
+  assert.throws(
+    () => validateE2ESpecMap(specs, { ...map, macos: [...map.macos, "not-a-spec.spec.ts"] }),
+    /not-a-spec\.spec\.ts/u,
+  );
+  assert.throws(
+    () => validateE2ESpecMap(specs, { ...map, macos: [map.macos[0], map.macos[0]] }),
+    /macos list is malformed/u,
+  );
+  assert.throws(
+    () => validateE2ESpecMap(specs, { ...map, hostOnly: ["not-a-spec.spec.ts"] }),
+    /not-a-spec\.spec\.ts/u,
+  );
+  assert.throws(
+    () => validateE2ESpecMap(specs, { ...map, hostOnly: [map.hostOnly[0], map.hostOnly[0]] }),
+    /hostOnly list is malformed/u,
+  );
+  assert.throws(
+    () => validateE2ESpecMap(specs, { ...map, hostOnly: null }),
+    /hostOnly list is malformed/u,
+  );
   assert.throws(
     () => validateE2ESpecMap(specs, { ...map, macos: [...map.macos, map.hostOnly[0]] }),
     /both macos and hostOnly/u,
@@ -473,7 +531,8 @@ test("reverse-import fanout escalates at 8 direct importers or 25 matched specs"
   const makeImporterGraph = (importerCount) => {
     const sourceMap = { "renderer/shared/token.ts": "export const token = 1;\n" };
     for (let index = 0; index < importerCount; index += 1) {
-      sourceMap[`renderer/components/feature-${index}.tsx`] = 'import { token } from "../shared/token.js";\nexport const v = token;\n';
+      sourceMap[`renderer/components/feature-${index}.tsx`] =
+        'import { token } from "../shared/token.js";\nexport const v = token;\n';
     }
     return sourceMap;
   };
@@ -521,7 +580,8 @@ test("reverse-import fanout escalates at 8 direct importers or 25 matched specs"
     );
   const specGraph = {
     "renderer/lib/leaf-helper.ts": "export const leaf = 1;\n",
-    "renderer/components/target.tsx": 'import { leaf } from "../lib/leaf-helper.js";\nexport const view = leaf;\n',
+    "renderer/components/target.tsx":
+      'import { leaf } from "../lib/leaf-helper.js";\nexport const view = leaf;\n',
   };
   const twentyFour = selectRelatedE2ESpecs({
     changedPaths: ["renderer/lib/leaf-helper.ts"],
@@ -548,10 +608,14 @@ test("reverse-import walks expand through importers but stop at full-suite paths
   const deps = Array.from({ length: 40 }, (_, index) => `main/services/dep-${index}.ts`);
   const fixtureSources = {
     "main/services/leaf-logic.ts": "export const leaf = 1;\n",
-    "main/services/mapped-feature.ts": 'import { leaf } from "./leaf-logic.js";\nexport const feature = leaf;\n',
-    "main/handlers/index.ts": 'import { feature } from "../services/mapped-feature.js";\nexport const h = feature;\n',
-    "renderer/lib/ipc.ts": 'import { leaf } from "../../main/services/leaf-logic.js";\nexport const ipc = leaf;\n',
-    "renderer/main/app-shell.tsx": 'import { leaf } from "../../main/services/leaf-logic.js";\nexport const shell = leaf;\n',
+    "main/services/mapped-feature.ts":
+      'import { leaf } from "./leaf-logic.js";\nexport const feature = leaf;\n',
+    "main/handlers/index.ts":
+      'import { feature } from "../services/mapped-feature.js";\nexport const h = feature;\n',
+    "renderer/lib/ipc.ts":
+      'import { leaf } from "../../main/services/leaf-logic.js";\nexport const ipc = leaf;\n',
+    "renderer/main/app-shell.tsx":
+      'import { leaf } from "../../main/services/leaf-logic.js";\nexport const shell = leaf;\n',
     "main/services/mega-aggregator.ts": [
       'import { leaf } from "./leaf-logic.js";',
       ...deps.map((dep, index) => `import { d${index} } from "./dep-${index}.js";`),
@@ -597,7 +661,10 @@ test("reverse-import walks expand through importers but stop at full-suite paths
 
   // Real leaf edits remain scoped and exclude unrelated browser or studio specs.
   const realSpecs = discoverSpecs();
-  for (const leaf of ["renderer/components/settings/about-settings.tsx", "main/services/chat-fork-service.ts"]) {
+  for (const leaf of [
+    "renderer/components/settings/about-settings.tsx",
+    "main/services/chat-fork-service.ts",
+  ]) {
     const leafSelected = selectRelatedE2ESpecs({ changedPaths: [leaf], specs: realSpecs });
     assert.equal(leafSelected.mode, "related", leaf);
     assert.ok(!leafSelected.specs.includes("browser.spec.ts"), leaf);
@@ -683,7 +750,13 @@ test("planMacE2E covers Picture in Picture, Settings model picker, and Live surf
     ["renderer/shared/assistant.ts", "assistant-scheduled-profile.spec.ts"],
   ]) {
     const e2e = selectRelatedE2ESpecs({ changedPaths: [changed], specs, map });
-    const planned = planMacE2E({ eventName: "pull_request", desktop: true, e2e, map, shardCount: 5 });
+    const planned = planMacE2E({
+      eventName: "pull_request",
+      desktop: true,
+      e2e,
+      map,
+      shardCount: 5,
+    });
     assert.equal(planned.run, true, changed);
     assert.equal(planned.scope, "macos", changed);
     assert.deepEqual(planned.shards, [1], changed);
@@ -732,7 +805,12 @@ test("planMacE2E covers Picture in Picture, Settings model picker, and Live surf
 
   const capped = buildTestSelection({
     eventName: "pull_request",
-    detection: { desktop: true, changedPaths: ["tests/e2e/fixtures.ts"], changedCount: 1, reason: "pull-request-diff" },
+    detection: {
+      desktop: true,
+      changedPaths: ["tests/e2e/fixtures.ts"],
+      changedCount: 1,
+      reason: "pull-request-diff",
+    },
     registry: { lanes: [] },
     specs: twoSpecMap.macos,
     map: { ...twoSpecMap, full: ["tests/e2e/fixtures.ts"] },
@@ -775,7 +853,12 @@ test("buildTestSelection scales macOS PR shards from cached Darwin timings and c
     const cachedSelection = buildTestSelection({
       eventName: "pull_request",
       env: { AIDEN_E2E_TIMINGS: timingsPath, AIDEN_E2E_TIMINGS_PLATFORM: "linux" },
-      detection: { desktop: true, changedPaths: ["tests/e2e/fixtures.ts"], changedCount: 1, reason: "pull-request-diff" },
+      detection: {
+        desktop: true,
+        changedPaths: ["tests/e2e/fixtures.ts"],
+        changedCount: 1,
+        reason: "pull-request-diff",
+      },
       registry: { lanes: [] },
       specs: twoSpecMap.macos,
       map: twoSpecMap,
@@ -791,24 +874,31 @@ test("buildTestSelection scales macOS PR shards from cached Darwin timings and c
     writeFileSync(selectionPath, `${JSON.stringify(cachedSelection, null, 2)}\n`);
 
     const listShard = (shardSpec, extraEnv = {}) => {
-      const result = spawnSync(process.execPath, ["scripts/ci-e2e-shards.mjs", shardSpec, "--list"], {
-        cwd: root,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          AIDEN_CI_TEST_SELECTION: selectionPath,
-          AIDEN_E2E_RUNNER: "macos",
-          AIDEN_E2E_TIMINGS: timingsPath,
-          AIDEN_E2E_TIMINGS_PLATFORM: "darwin",
-          ...extraEnv,
+      const result = spawnSync(
+        process.execPath,
+        ["scripts/ci-e2e-shards.mjs", shardSpec, "--list"],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            AIDEN_CI_TEST_SELECTION: selectionPath,
+            AIDEN_E2E_RUNNER: "macos",
+            AIDEN_E2E_TIMINGS: timingsPath,
+            AIDEN_E2E_TIMINGS_PLATFORM: "darwin",
+            ...extraEnv,
+          },
         },
-      });
+      );
       assert.equal(result.status, 0, result.stderr || result.stdout);
       return JSON.parse(result.stdout);
     };
 
     const shardsWithCache = [listShard("1/2"), listShard("2/2")];
-    assert.deepEqual(shardsWithCache.flatMap((entry) => entry.files).toSorted(), twoSpecMap.macos.toSorted());
+    assert.deepEqual(
+      shardsWithCache.flatMap((entry) => entry.files).toSorted(),
+      twoSpecMap.macos.toSorted(),
+    );
     for (const shard of shardsWithCache) {
       assert.equal(shard.files.length, 1);
       assert.equal(shard.seconds, 500);
@@ -828,7 +918,12 @@ test("buildTestSelection scales macOS PR shards from cached Darwin timings and c
     const fallbackSelection = buildTestSelection({
       eventName: "pull_request",
       env: { AIDEN_E2E_TIMINGS: path.join(tempDir, "missing.json") },
-      detection: { desktop: true, changedPaths: ["tests/e2e/fixtures.ts"], changedCount: 1, reason: "pull-request-diff" },
+      detection: {
+        desktop: true,
+        changedPaths: ["tests/e2e/fixtures.ts"],
+        changedCount: 1,
+        reason: "pull-request-diff",
+      },
       registry: { lanes: [] },
       specs: twoSpecMap.macos,
       map: twoSpecMap,

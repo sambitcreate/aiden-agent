@@ -2,12 +2,26 @@
 // frame shows before it has a picture, the missing-file state, and keeping a
 // leaving iframe on screen until its snapshot is taken.
 
-import { NodeResizeControl, NodeResizer, ResizeControlVariant, type ControlLinePosition, type ControlPosition } from "@xyflow/react";
+import {
+  NodeResizeControl,
+  NodeResizer,
+  ResizeControlVariant,
+  type ControlLinePosition,
+  type ControlPosition,
+} from "@xyflow/react";
 import * as React from "react";
 import { Button } from "../../components/ui";
-import { appEdgeBounds, type AppResizeMode, type AppResizeSide } from "../../shared/design-canvas/app-frame";
+import {
+  appEdgeBounds,
+  type AppResizeMode,
+  type AppResizeSide,
+} from "../../shared/design-canvas/app-frame";
 import { DESIGN_CANVAS_LIMITS } from "../../shared/design-canvas/schema";
-import { captureFrameSnapshot, designFrameSnapshots, type FrameSnapshotKey } from "../frame-snapshots";
+import {
+  captureFrameSnapshot,
+  designFrameSnapshots,
+  type FrameSnapshotKey,
+} from "../frame-snapshots";
 
 /** How long a leaving iframe waits for its snapshot before it goes anyway. */
 const CAPTURE_FALLBACK_MS = 1000;
@@ -42,8 +56,18 @@ export function DesignNodeResizer({
   );
 }
 
-const APP_CORNERS: readonly ControlPosition[] = ["top-left", "top-right", "bottom-left", "bottom-right"];
-const APP_EDGES: readonly (AppResizeSide & ControlLinePosition)[] = ["top", "right", "bottom", "left"];
+const APP_CORNERS: readonly ControlPosition[] = [
+  "top-left",
+  "top-right",
+  "bottom-left",
+  "bottom-right",
+];
+const APP_EDGES: readonly (AppResizeSide & ControlLinePosition)[] = [
+  "top",
+  "right",
+  "bottom",
+  "left",
+];
 
 /**
  * A live app frame's resize controls with design live on (3c, S89): the four
@@ -72,7 +96,9 @@ export function AppFrameResizers({
   // Stable per control, so a render mid-drag doesn't rebind xyflow's resizer.
   const starts = React.useMemo(
     () =>
-      Object.fromEntries((["corner", ...APP_EDGES] as const).map((mode) => [mode, () => startRef.current(mode)])) as Record<AppResizeMode, () => void>,
+      Object.fromEntries(
+        (["corner", ...APP_EDGES] as const).map((mode) => [mode, () => startRef.current(mode)]),
+      ) as Record<AppResizeMode, () => void>,
     [],
   );
   if (!selected) return null;
@@ -156,7 +182,10 @@ export function rectOnCanvas(element: HTMLElement | null): DOMRect | null {
   return visibleWithin(rect, canvas) ? rect : null;
 }
 
-function visibleWithin(rect: DOMRect, bounds: { left: number; top: number; right: number; bottom: number }) {
+function visibleWithin(
+  rect: DOMRect,
+  bounds: { left: number; top: number; right: number; bottom: number },
+) {
   return (
     rect.width > 0 &&
     rect.height > 0 &&
@@ -169,7 +198,9 @@ function visibleWithin(rect: DOMRect, bounds: { left: number; top: number; right
 
 function isElementOrRegionHidden(element: HTMLElement): boolean {
   if (element.closest("[inert], [aria-hidden='true']")) return true;
-  return typeof getComputedStyle === "function" && getComputedStyle(element).visibility === "hidden";
+  return (
+    typeof getComputedStyle === "function" && getComputedStyle(element).visibility === "hidden"
+  );
 }
 
 /**
@@ -217,7 +248,13 @@ export function useRetiringFrame(input: {
       right: window.innerWidth,
       bottom: window.innerHeight,
     };
-    if (!canvasVisible || !element || isElementOrRegionHidden(element) || !rect || !visibleWithin(rect, canvas)) {
+    if (
+      !canvasVisible ||
+      !element ||
+      isElementOrRegionHidden(element) ||
+      !rect ||
+      !visibleWithin(rect, canvas)
+    ) {
       finish();
       return;
     }

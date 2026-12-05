@@ -21,7 +21,8 @@ export function parseProcNetTcp(table: string): Map<string, number> {
     if (fields.length < 10 || fields[3] !== LISTEN_STATE) continue;
     const port = Number.parseInt(fields[1]!.split(":")[1] ?? "", 16);
     const inode = fields[9]!;
-    if (Number.isInteger(port) && port > 0 && port < 65_536 && inode !== "0") listening.set(inode, port);
+    if (Number.isInteger(port) && port > 0 && port < 65_536 && inode !== "0")
+      listening.set(inode, port);
   }
   return listening;
 }
@@ -45,9 +46,15 @@ export function parseLsofListening(output: string): Map<number, number[]> {
 }
 
 /** The ports `pids` listen on, leaving out any port Aiden's own process (`self`) also listens on. */
-export function portsOfProcesses(byProcess: ReadonlyMap<number, readonly number[]>, pids: readonly number[], self: number): number[] {
+export function portsOfProcesses(
+  byProcess: ReadonlyMap<number, readonly number[]>,
+  pids: readonly number[],
+  self: number,
+): number[] {
   const own = new Set(byProcess.get(self) ?? []);
-  return pids.flatMap((pid) => (pid === self ? [] : (byProcess.get(pid) ?? []).filter((port) => !own.has(port))));
+  return pids.flatMap((pid) =>
+    pid === self ? [] : (byProcess.get(pid) ?? []).filter((port) => !own.has(port)),
+  );
 }
 
 /** The socket inodes a process holds open. */
@@ -73,7 +80,8 @@ async function linuxListeningPorts(pids: readonly number[]): Promise<Map<number,
     ["/proc/net/tcp", "/proc/net/tcp6"].map((file) => fsp.readFile(file, "utf8").catch(() => "")),
   );
   const listening = new Map<string, number>();
-  for (const table of tables) for (const [inode, port] of parseProcNetTcp(table)) listening.set(inode, port);
+  for (const table of tables)
+    for (const [inode, port] of parseProcNetTcp(table)) listening.set(inode, port);
   if (!listening.size) return byProcess;
   const own = new Set(await socketInodes(process.pid));
   for (const pid of pids) {
@@ -105,7 +113,9 @@ function macListeningPorts(pids: readonly number[]): Promise<Map<number, number[
 }
 
 /** The TCP ports each of these processes listens on, from one lookup for all of them. */
-export async function defaultListeningPortsByProcess(pids: readonly number[]): Promise<Map<number, number[]>> {
+export async function defaultListeningPortsByProcess(
+  pids: readonly number[],
+): Promise<Map<number, number[]>> {
   const valid = [...new Set(pids)].filter((pid) => Number.isSafeInteger(pid) && pid > 1);
   if (!valid.length) return new Map();
   return process.platform === "linux"
@@ -163,7 +173,11 @@ export interface SocketReaderDeps {
   platform: NodeJS.Platform;
   /** Aiden's own pid: its sockets are never a job's. */
   self: number;
-  exec(file: string, args: readonly string[], limits: { timeoutMs: number; maxBuffer: number }): Promise<ExecResult>;
+  exec(
+    file: string,
+    args: readonly string[],
+    limits: { timeoutMs: number; maxBuffer: number },
+  ): Promise<ExecResult>;
   readFile(file: string): Promise<string>;
   readdir(folder: string): Promise<string[]>;
   readlink(link: string): Promise<string>;
@@ -178,23 +192,46 @@ export type SocketsByProcess =
 
 export type JobSockets =
   /** `rows`: an attach root's subtree (2c), so the watch can check owners and re-bind. */
-  | { ok: true; sockets: Array<{ pid: number; address: string; port: number }>; rows?: ProcessRow[] }
+  | {
+      ok: true;
+      sockets: Array<{ pid: number; address: string; port: number }>;
+      rows?: ProcessRow[];
+    }
   /** `rows` (2c): an attach root's subtree even when its socket read failed, so another user's process in it still detaches (A-m1). */
   | { ok: false; reason: string; rows?: ProcessRow[] };
 
-function execBounded(file: string, args: readonly string[], limits: { timeoutMs: number; maxBuffer: number }): Promise<ExecResult> {
+function execBounded(
+  file: string,
+  args: readonly string[],
+  limits: { timeoutMs: number; maxBuffer: number },
+): Promise<ExecResult> {
   return new Promise((resolve) => {
     execFile(
       file,
       [...args],
-      { timeout: limits.timeoutMs, maxBuffer: limits.maxBuffer, env: { ...process.env, LC_ALL: "C" } },
+      {
+        timeout: limits.timeoutMs,
+        maxBuffer: limits.maxBuffer,
+        env: { ...process.env, LC_ALL: "C" },
+      },
       (error, stdout, stderr) => {
-        if (!error) return resolve({ ok: true, stdout: String(stdout), stderr: String(stderr), exitCode: 0 });
-        const failure = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null; code?: unknown };
-        if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve({ ok: false, reason: "max-buffer" });
+        if (!error)
+          return resolve({ ok: true, stdout: String(stdout), stderr: String(stderr), exitCode: 0 });
+        const failure = error as NodeJS.ErrnoException & {
+          killed?: boolean;
+          signal?: string | null;
+          code?: unknown;
+        };
+        if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+          return resolve({ ok: false, reason: "max-buffer" });
         if (failure.killed || failure.signal) return resolve({ ok: false, reason: "timeout" });
         if (typeof failure.code === "number") {
-          return resolve({ ok: true, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), exitCode: failure.code });
+          return resolve({
+            ok: true,
+            stdout: String(stdout ?? ""),
+            stderr: String(stderr ?? ""),
+            exitCode: failure.code,
+          });
         }
         resolve({ ok: false, reason: "error" });
       },
@@ -241,7 +278,7 @@ export function isLoopbackAddress(address: string): boolean {
   }
   if (normal === "::1") return true;
   const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u.exec(normal);
-  return mapped !== null && (Number.parseInt(mapped[1]!, 16) >> 8) === 127;
+  return mapped !== null && Number.parseInt(mapped[1]!, 16) >> 8 === 127;
 }
 
 /** `lsof -Fpn` output with addresses: `n127.0.0.1:5173`, `n*:3000`, `n[::1]:4321`. */
@@ -271,13 +308,15 @@ function hexIPv6(hex: string): string | null {
   const bytes: number[] = [];
   for (let word = 0; word < 4; word += 1) {
     const chunk = hex.slice(word * 8, word * 8 + 8);
-    for (let index = 3; index >= 0; index -= 1) bytes.push(Number.parseInt(chunk.slice(index * 2, index * 2 + 2), 16));
+    for (let index = 3; index >= 0; index -= 1)
+      bytes.push(Number.parseInt(chunk.slice(index * 2, index * 2 + 2), 16));
   }
   if (bytes.slice(0, 10).every((byte) => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff) {
     return `::ffff:${bytes.slice(12).join(".")}`;
   }
   const groups: string[] = [];
-  for (let index = 0; index < 16; index += 2) groups.push(((bytes[index]! << 8) | bytes[index + 1]!).toString(16));
+  for (let index = 0; index < 16; index += 2)
+    groups.push(((bytes[index]! << 8) | bytes[index + 1]!).toString(16));
   try {
     return bareAddress(new URL(`http://[${groups.join(":")}]/`).hostname);
   } catch {
@@ -287,7 +326,9 @@ function hexIPv6(hex: string): string | null {
 
 function hexIPv4(hex: string): string | null {
   if (!/^[0-9A-Fa-f]{8}$/u.test(hex)) return null;
-  const bytes = [0, 1, 2, 3].map((index) => Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16));
+  const bytes = [0, 1, 2, 3].map((index) =>
+    Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16),
+  );
   return bytes.reverse().join(".");
 }
 
@@ -301,7 +342,8 @@ export function parseProcNetTcpSockets(table: string, family: 4 | 6): Map<string
     const port = Number.parseInt(hexPort, 16);
     const address = family === 4 ? hexIPv4(hexAddress) : hexIPv6(hexAddress);
     const inode = fields[9]!;
-    if (address && Number.isInteger(port) && port > 0 && port < 65_536 && inode !== "0") listening.set(inode, { address, port });
+    if (address && Number.isInteger(port) && port > 0 && port < 65_536 && inode !== "0")
+      listening.set(inode, { address, port });
   }
   return listening;
 }
@@ -315,17 +357,28 @@ export async function processTable(
   deps: SocketReaderDeps = defaultSocketReaderDeps(),
   options: { identity?: boolean } = {},
 ): Promise<{ ok: true; rows: ProcessRow[] } | { ok: false; reason: string }> {
-  const columns = options.identity ? "pid=,ppid=,pgid=,uid=,lstart=,comm=" : "pid=,ppid=,pgid=,uid=";
-  const result = await deps.exec("ps", ["-A", "-o", columns], { timeoutMs: PS_TIMEOUT_MS, maxBuffer: READER_MAX_BUFFER });
+  const columns = options.identity
+    ? "pid=,ppid=,pgid=,uid=,lstart=,comm="
+    : "pid=,ppid=,pgid=,uid=";
+  const result = await deps.exec("ps", ["-A", "-o", columns], {
+    timeoutMs: PS_TIMEOUT_MS,
+    maxBuffer: READER_MAX_BUFFER,
+  });
   if (!result.ok) return { ok: false, reason: `ps: ${result.reason}` };
   if (result.exitCode !== 0) return { ok: false, reason: `ps exited ${result.exitCode}` };
   const rows: ProcessRow[] = [];
   for (const line of result.stdout.split("\n")) {
     const words = line.trim().split(/\s+/u);
     const fields = words.slice(0, 4).map(Number);
-    if (fields.length !== 4 || !fields.every((value) => Number.isSafeInteger(value) && value >= 0)) continue;
+    if (fields.length !== 4 || !fields.every((value) => Number.isSafeInteger(value) && value >= 0))
+      continue;
     if (!options.identity && words.length !== 4) continue;
-    const row: ProcessRow = { pid: fields[0]!, ppid: fields[1]!, pgid: fields[2]!, uid: fields[3]! };
+    const row: ProcessRow = {
+      pid: fields[0]!,
+      ppid: fields[1]!,
+      pgid: fields[2]!,
+      uid: fields[3]!,
+    };
     // The start time is five words in the C locale and may be more in another; the identity is the whole rest.
     if (options.identity && words.length > 4) row.ident = words.slice(4).join(" ");
     rows.push(row);
@@ -335,7 +388,10 @@ export async function processTable(
 }
 
 /** A job's processes: its process group, plus every descendant by parent pid (a child that called `setsid` included). */
-export function jobProcessTree(rows: ReadonlyArray<Pick<ProcessRow, "pid" | "ppid" | "pgid">>, pgid: number): number[] {
+export function jobProcessTree(
+  rows: ReadonlyArray<Pick<ProcessRow, "pid" | "ppid" | "pgid">>,
+  pgid: number,
+): number[] {
   const children = new Map<number, number[]>();
   for (const row of rows) {
     const list = children.get(row.ppid) ?? [];
@@ -373,9 +429,14 @@ export function processSubtree(rows: readonly ProcessRow[], pid: number): number
   return [...found].sort((left, right) => left - right);
 }
 
-const sameSocket = (left: SocketAddress, right: SocketAddress) => left.address === right.address && left.port === right.port;
+const sameSocket = (left: SocketAddress, right: SocketAddress) =>
+  left.address === right.address && left.port === right.port;
 
-async function macSockets(pids: readonly number[], deps: SocketReaderDeps, partial = false): Promise<SocketsByProcess> {
+async function macSockets(
+  pids: readonly number[],
+  deps: SocketReaderDeps,
+  partial = false,
+): Promise<SocketsByProcess> {
   const result = await deps.exec(
     "/usr/sbin/lsof",
     ["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", [...pids, deps.self].join(","), "-Fpn"],
@@ -387,13 +448,17 @@ async function macSockets(pids: readonly number[], deps: SocketReaderDeps, parti
   // Discovery alone (`partial`) keeps what was read and says it may be incomplete.
   const noisy = result.stderr.trim().length > 0;
   if (noisy && !partial) return { ok: false, reason: "lsof reported a problem" };
-  if (result.exitCode !== 0 && result.exitCode !== 1) return { ok: false, reason: `lsof exited ${result.exitCode}` };
+  if (result.exitCode !== 0 && result.exitCode !== 1)
+    return { ok: false, reason: `lsof exited ${result.exitCode}` };
   const found = parseLsofListeningSockets(result.stdout);
   const own = found.get(deps.self) ?? [];
   return {
     ok: true,
     byPid: new Map(
-      pids.map((pid) => [pid, (found.get(pid) ?? []).filter((socket) => !own.some((mine) => sameSocket(mine, socket)))]),
+      pids.map((pid) => [
+        pid,
+        (found.get(pid) ?? []).filter((socket) => !own.some((mine) => sameSocket(mine, socket))),
+      ]),
     ),
     ...(noisy ? { incomplete: true as const } : {}),
   };
@@ -402,7 +467,10 @@ async function macSockets(pids: readonly number[], deps: SocketReaderDeps, parti
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
 
 /** A process's socket inodes; `null` when a live process's fds could not all be read. */
-async function linuxSocketInodes(pid: number, deps: SocketReaderDeps): Promise<{ inodes: string[] } | { failed: string }> {
+async function linuxSocketInodes(
+  pid: number,
+  deps: SocketReaderDeps,
+): Promise<{ inodes: string[] } | { failed: string }> {
   let fds: string[];
   try {
     fds = await deps.readdir(`/proc/${pid}/fd`);
@@ -410,7 +478,8 @@ async function linuxSocketInodes(pid: number, deps: SocketReaderDeps): Promise<{
     if (errorCode(error) === "ENOENT" && !deps.processExists(pid)) return { inodes: [] };
     return { failed: `fd folder of ${pid} unreadable` };
   }
-  if (fds.length > MAX_DESIGN_JOB_FDS) return { failed: `${pid} has more than ${MAX_DESIGN_JOB_FDS} open files` };
+  if (fds.length > MAX_DESIGN_JOB_FDS)
+    return { failed: `${pid} has more than ${MAX_DESIGN_JOB_FDS} open files` };
   const inodes: string[] = [];
   for (const fd of fds) {
     let target: string;
@@ -428,9 +497,14 @@ async function linuxSocketInodes(pid: number, deps: SocketReaderDeps): Promise<{
 }
 
 /** Every listening socket in /proc/net/tcp and tcp6, by inode; null when a table that must exist couldn't be read. */
-async function linuxListeningTable(deps: SocketReaderDeps): Promise<Map<string, SocketAddress> | { failed: string }> {
+async function linuxListeningTable(
+  deps: SocketReaderDeps,
+): Promise<Map<string, SocketAddress> | { failed: string }> {
   const listening = new Map<string, SocketAddress>();
-  for (const [file, family] of [["/proc/net/tcp", 4], ["/proc/net/tcp6", 6]] as const) {
+  for (const [file, family] of [
+    ["/proc/net/tcp", 4],
+    ["/proc/net/tcp6", 6],
+  ] as const) {
     let table: string;
     try {
       table = await deps.readFile(file);
@@ -439,12 +513,17 @@ async function linuxListeningTable(deps: SocketReaderDeps): Promise<Map<string, 
       if (family === 6 && errorCode(error) === "ENOENT") continue;
       return { failed: `${file} unreadable` };
     }
-    for (const [inode, socket] of parseProcNetTcpSockets(table, family)) listening.set(inode, socket);
+    for (const [inode, socket] of parseProcNetTcpSockets(table, family))
+      listening.set(inode, socket);
   }
   return listening;
 }
 
-async function linuxSockets(pids: readonly number[], deps: SocketReaderDeps, partial = false): Promise<SocketsByProcess> {
+async function linuxSockets(
+  pids: readonly number[],
+  deps: SocketReaderDeps,
+  partial = false,
+): Promise<SocketsByProcess> {
   const listening = await linuxListeningTable(deps);
   if ("failed" in listening) return { ok: false, reason: listening.failed as string };
   const ownRead = await linuxSocketInodes(deps.self, deps);
@@ -484,7 +563,9 @@ export async function listeningSocketsByProcess(
   deps: SocketReaderDeps = defaultSocketReaderDeps(),
   options: { partial?: boolean } = {},
 ): Promise<SocketsByProcess> {
-  const valid = [...new Set(pids)].filter((pid) => Number.isSafeInteger(pid) && pid > 1 && pid !== deps.self);
+  const valid = [...new Set(pids)].filter(
+    (pid) => Number.isSafeInteger(pid) && pid > 1 && pid !== deps.self,
+  );
   if (!valid.length) return { ok: true, byPid: new Map() };
   if (deps.platform === "darwin") return macSockets(valid, deps, options.partial === true);
   if (deps.platform === "linux") return linuxSockets(valid, deps, options.partial === true);
@@ -503,7 +584,11 @@ async function answerTrees(
   const failedPids = new Set(read.ok ? [] : (read.pids ?? []));
   for (const [key, tree] of trees) {
     if (!read.ok && (!read.pids || tree.some((pid) => failedPids.has(pid)))) {
-      results.set(key, { ok: false, reason: read.reason, ...(rowsOf ? { rows: rowsOf(tree) } : {}) });
+      results.set(key, {
+        ok: false,
+        reason: read.reason,
+        ...(rowsOf ? { rows: rowsOf(tree) } : {}),
+      });
       continue;
     }
     const byPid = read.byPid ?? new Map<number, SocketAddress[]>();
@@ -536,10 +621,15 @@ export async function readJobSockets(
   if (!groups.size && !roots?.size) return results;
   const table = await processTable(deps, { identity: !!roots?.size });
   if (!table.ok) {
-    for (const key of [...groups.keys(), ...(roots?.keys() ?? [])]) results.set(key, { ok: false, reason: table.reason });
+    for (const key of [...groups.keys(), ...(roots?.keys() ?? [])])
+      results.set(key, { ok: false, reason: table.reason });
     return results;
   }
-  await answerTrees(new Map([...groups].map(([jobId, pgid]) => [jobId, jobProcessTree(table.rows, pgid)])), deps, results);
+  await answerTrees(
+    new Map([...groups].map(([jobId, pgid]) => [jobId, jobProcessTree(table.rows, pgid)])),
+    deps,
+    results,
+  );
   if (roots?.size) {
     const byPid = new Map(table.rows.map((row) => [row.pid, row]));
     await answerTrees(
@@ -567,12 +657,15 @@ export function parseLsofCwd(output: string): Map<number, string> {
       pid = Number.isSafeInteger(value) && value > 0 && line.length > 1 ? value : undefined;
       continue;
     }
-    if (line.startsWith("n") && pid !== undefined && line.length > 1 && !byPid.has(pid)) byPid.set(pid, line.slice(1));
+    if (line.startsWith("n") && pid !== undefined && line.length > 1 && !byPid.has(pid))
+      byPid.set(pid, line.slice(1));
   }
   return byPid;
 }
 
-export type ProcessFolders = { ok: true; byPid: Map<number, string>; incomplete: boolean } | { ok: false; reason: string };
+export type ProcessFolders =
+  | { ok: true; byPid: Map<number, string>; incomplete: boolean }
+  | { ok: false; reason: string };
 
 /** Pids `processFolders` names to lsof, at most; a longer list reads every process of the uid instead. */
 const MAX_NAMED_FOLDER_PIDS = 256;
@@ -599,12 +692,17 @@ export async function processFolders(
   if (!wanted.length) return { ok: true, byPid, incomplete: false };
   if (deps.platform === "darwin") {
     const named = wanted.length <= MAX_NAMED_FOLDER_PIDS ? ["-p", wanted.join(",")] : [];
-    const result = await deps.exec("/usr/sbin/lsof", ["-nP", "-a", "-d", "cwd", "-Fpn", "-u", String(options.uid), ...named], {
-      timeoutMs: LSOF_TIMEOUT_MS,
-      maxBuffer: READER_MAX_BUFFER,
-    });
+    const result = await deps.exec(
+      "/usr/sbin/lsof",
+      ["-nP", "-a", "-d", "cwd", "-Fpn", "-u", String(options.uid), ...named],
+      {
+        timeoutMs: LSOF_TIMEOUT_MS,
+        maxBuffer: READER_MAX_BUFFER,
+      },
+    );
     if (!result.ok) return { ok: false, reason: `lsof: ${result.reason}` };
-    if (result.exitCode !== 0 && result.exitCode !== 1) return { ok: false, reason: `lsof exited ${result.exitCode}` };
+    if (result.exitCode !== 0 && result.exitCode !== 1)
+      return { ok: false, reason: `lsof exited ${result.exitCode}` };
     const noisy = result.stderr.trim().length > 0;
     if (noisy && !partial) return { ok: false, reason: "lsof reported a problem" };
     const found = parseLsofCwd(result.stdout);
@@ -621,7 +719,8 @@ export async function processFolders(
         byPid.set(pid, await deps.readlink(`/proc/${pid}/cwd`));
       } catch (error) {
         const code = errorCode(error);
-        if (code !== "EACCES" && code !== "ENOENT" && code !== "EPERM") return { ok: false, reason: `cwd of ${pid} unreadable` };
+        if (code !== "EACCES" && code !== "ENOENT" && code !== "EPERM")
+          return { ok: false, reason: `cwd of ${pid} unreadable` };
         if (!partial) return { ok: false, reason: `cwd of ${pid} unreadable` };
         skipped = true;
       }
@@ -642,10 +741,14 @@ export async function processNames(
   const wanted = [...new Set(pids)].filter((pid) => Number.isSafeInteger(pid) && pid > 1);
   const byPid = new Map<number, string>();
   if (!wanted.length) return { ok: true, byPid };
-  const result = await deps.exec("ps", ["-o", "pid=,comm=", "-p", wanted.join(",")], { timeoutMs: PS_TIMEOUT_MS, maxBuffer: READER_MAX_BUFFER });
+  const result = await deps.exec("ps", ["-o", "pid=,comm=", "-p", wanted.join(",")], {
+    timeoutMs: PS_TIMEOUT_MS,
+    maxBuffer: READER_MAX_BUFFER,
+  });
   if (!result.ok) return { ok: false, reason: `ps: ${result.reason}` };
   // ps exits 1 when some pid has gone; what it printed is still right.
-  if (result.exitCode !== 0 && result.exitCode !== 1) return { ok: false, reason: `ps exited ${result.exitCode}` };
+  if (result.exitCode !== 0 && result.exitCode !== 1)
+    return { ok: false, reason: `ps exited ${result.exitCode}` };
   for (const line of result.stdout.split("\n")) {
     const match = /^\s*(\d+)\s+(.+?)\s*$/u.exec(line);
     if (!match) continue;
@@ -669,7 +772,8 @@ export async function portHolders(
   uid: number,
   deps: SocketReaderDeps,
 ): Promise<{ ok: true; pids: number[] } | { ok: false; reason: string }> {
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) return { ok: false, reason: "bad port" };
+  if (!Number.isInteger(port) || port < 1 || port > 65_535)
+    return { ok: false, reason: "bad port" };
   if (deps.platform === "darwin") {
     const result = await deps.exec(
       "/usr/sbin/lsof",
@@ -678,14 +782,22 @@ export async function portHolders(
     );
     if (!result.ok) return { ok: false, reason: `lsof: ${result.reason}` };
     if (result.stderr.trim().length > 0) return { ok: false, reason: "lsof reported a problem" };
-    if (result.exitCode !== 0 && result.exitCode !== 1) return { ok: false, reason: `lsof exited ${result.exitCode}` };
+    if (result.exitCode !== 0 && result.exitCode !== 1)
+      return { ok: false, reason: `lsof exited ${result.exitCode}` };
     const found = parseLsofListeningSockets(result.stdout);
-    return { ok: true, pids: [...found].filter(([, sockets]) => sockets.some((socket) => socket.port === port)).map(([pid]) => pid) };
+    return {
+      ok: true,
+      pids: [...found]
+        .filter(([, sockets]) => sockets.some((socket) => socket.port === port))
+        .map(([pid]) => pid),
+    };
   }
   if (deps.platform === "linux") {
     const listening = await linuxListeningTable(deps);
     if ("failed" in listening) return { ok: false, reason: listening.failed as string };
-    const inodes = new Set([...listening].filter(([, socket]) => socket.port === port).map(([inode]) => inode));
+    const inodes = new Set(
+      [...listening].filter(([, socket]) => socket.port === port).map(([inode]) => inode),
+    );
     if (!inodes.size) return { ok: true, pids: [] };
     const table = await processTable(deps);
     if (!table.ok) return { ok: false, reason: table.reason };
@@ -706,7 +818,8 @@ export async function portHolders(
       if (mineHere.length) pids.push(pid);
       for (const inode of mineHere) held.add(inode);
     }
-    if (unreadable.size && [...inodes].some((inode) => !held.has(inode))) return { ok: false, reason: `a holder of port ${port} couldn't be read` };
+    if (unreadable.size && [...inodes].some((inode) => !held.has(inode)))
+      return { ok: false, reason: `a holder of port ${port} couldn't be read` };
     // A skipped process right above the outermost holder of a chain may share its socket (a descriptor
     // handed down by fork), and so be the outermost holder itself (A-m2). One higher up could have handed it
     // down only through the readable process below it, which doesn't hold it; an unreadable session daemon
@@ -721,7 +834,8 @@ export async function portHolders(
           seen.add(outermost);
           outermost = parent.get(outermost)!;
         }
-        if (unreadable.has(parent.get(outermost) ?? -1)) return { ok: false, reason: `the process above port ${port}'s holder couldn't be read` };
+        if (unreadable.has(parent.get(outermost) ?? -1))
+          return { ok: false, reason: `the process above port ${port}'s holder couldn't be read` };
       }
     }
     return { ok: true, pids };
@@ -737,7 +851,13 @@ export async function portHolders(
  * `exec` in place mid-read), so the read says nothing about what runs now.
  */
 export type EnvironmentMarks =
-  | { ok: true; marked: Set<number>; unreadable: Set<number>; gone: Set<number>; changed: Set<number> }
+  | {
+      ok: true;
+      marked: Set<number>;
+      unreadable: Set<number>;
+      gone: Set<number>;
+      changed: Set<number>;
+    }
   | { ok: false; reason: string };
 
 /**
@@ -752,7 +872,11 @@ export type EnvironmentMarks =
  * longer shows it (Linux: when it no longer exists). One both reads show but
  * running different commands exec'd between them: unreadable, and `changed`.
  */
-export async function processEnvironmentMarks(pids: readonly number[], prefix: string, deps: SocketReaderDeps): Promise<EnvironmentMarks> {
+export async function processEnvironmentMarks(
+  pids: readonly number[],
+  prefix: string,
+  deps: SocketReaderDeps,
+): Promise<EnvironmentMarks> {
   const wanted = [...new Set(pids)].filter((pid) => Number.isSafeInteger(pid) && pid > 1);
   const marked = new Set<number>();
   const unreadable = new Set<number>();
@@ -775,12 +899,17 @@ export async function processEnvironmentMarks(pids: readonly number[], prefix: s
   if (deps.platform === "darwin") {
     const list = wanted.join(",");
     const limits = { timeoutMs: PS_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 };
-    const withEnvironment = await deps.exec("ps", ["-E", "-ww", "-o", "pid=,command=", "-p", list], limits);
+    const withEnvironment = await deps.exec(
+      "ps",
+      ["-E", "-ww", "-o", "pid=,command=", "-p", list],
+      limits,
+    );
     const plain = await deps.exec("ps", ["-ww", "-o", "pid=,command=", "-p", list], limits);
     for (const result of [withEnvironment, plain]) {
       if (!result.ok) return { ok: false, reason: `ps: ${result.reason}` };
       // ps exits 1 when some pid has gone; those are unreadable below.
-      if (result.exitCode !== 0 && result.exitCode !== 1) return { ok: false, reason: `ps exited ${result.exitCode}` };
+      if (result.exitCode !== 0 && result.exitCode !== 1)
+        return { ok: false, reason: `ps exited ${result.exitCode}` };
     }
     const lines = (stdout: string) => {
       const byPid = new Map<number, string>();
@@ -795,7 +924,12 @@ export async function processEnvironmentMarks(pids: readonly number[], prefix: s
     for (const pid of wanted) {
       const line = full.get(pid);
       const command = bare.get(pid);
-      if (line === undefined || command === undefined || !line.startsWith(command) || line.length === command.length) {
+      if (
+        line === undefined ||
+        command === undefined ||
+        !line.startsWith(command) ||
+        line.length === command.length
+      ) {
         unreadable.add(pid);
         if (command === undefined) gone.add(pid);
         // `ps -E` prints the command and then the environment, so a line that doesn't start with the command ran another one.
@@ -803,7 +937,13 @@ export async function processEnvironmentMarks(pids: readonly number[], prefix: s
         continue;
       }
       // Fail closed: an argument that only looks like the entry counts as one.
-      if (line.slice(command.length).split(/\s+/u).some((entry) => entry.startsWith(prefix))) marked.add(pid);
+      if (
+        line
+          .slice(command.length)
+          .split(/\s+/u)
+          .some((entry) => entry.startsWith(prefix))
+      )
+        marked.add(pid);
     }
     return { ok: true, marked, unreadable, gone, changed };
   }

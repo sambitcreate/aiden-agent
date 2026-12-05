@@ -849,7 +849,9 @@ test("models.dev cost and canonical id are display-only metadata on the matched 
     resolveRuntimeLimits(
       parseModelCatalog({
         openai: {
-          models: { "gpt-priced": { name: "GPT Priced", limit: { context: 200_000, output: 32_000 } } },
+          models: {
+            "gpt-priced": { name: "GPT Priced", limit: { context: 200_000, output: 32_000 } },
+          },
         },
       }),
       "openai",
@@ -870,7 +872,10 @@ test("models.dev list prices never reorder the catalog", () => {
   const plain = parseModelCatalog({
     openai: { models: { expensive: { name: "Expensive" }, cheap: { name: "Cheap" } } },
   });
-  assert.deepEqual(Object.keys(priced.openai?.models ?? {}), Object.keys(plain.openai?.models ?? {}));
+  assert.deepEqual(
+    Object.keys(priced.openai?.models ?? {}),
+    Object.keys(plain.openai?.models ?? {}),
+  );
 });
 
 test("runtime limits use provider-scoped bundled metadata with conservative partial fallbacks", () => {
@@ -1156,14 +1161,8 @@ test("catalog non-chat types survive a local provider's generic LLM classificati
     },
   };
 
-  assert.equal(
-    resolveModelInfo(catalog, provider, "opaque-embedding").modelType,
-    "embedding",
-  );
-  assert.equal(
-    resolveModelInfo(catalog, provider, "voyage/rerank-2.5-lite").modelType,
-    "reranker",
-  );
+  assert.equal(resolveModelInfo(catalog, provider, "opaque-embedding").modelType, "embedding");
+  assert.equal(resolveModelInfo(catalog, provider, "voyage/rerank-2.5-lite").modelType, "reranker");
 });
 
 test("runtime metadata stays offline and only models.dev data is packaged", async () => {

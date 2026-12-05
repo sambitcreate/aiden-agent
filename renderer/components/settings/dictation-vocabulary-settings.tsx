@@ -43,8 +43,8 @@ export function DictationVocabularyView({
       label="Custom words"
       hint={
         <InfoHint topic="custom words">
-          OpenAI, Gemini and the Parakeet v3 Metal, Parakeet Unified and Nemotron on-device models listen for
-          these words. Other on-device models ignore them, but replacements still apply.
+          OpenAI, Gemini and the Parakeet v3 Metal, Parakeet Unified and Nemotron on-device models
+          listen for these words. Other on-device models ignore them, but replacements still apply.
         </InfoHint>
       }
       description="Names and terms dictation should listen for. Replacement spellings are added automatically."

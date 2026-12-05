@@ -6,7 +6,10 @@ import { canvasView } from "../../../renderer/shared/design-canvas/canvas-summar
 import { landedPageId, withLazyClaim } from "../../../renderer/shared/design-canvas/chat-pages.js";
 import { claimWithRoom } from "./lazy-claim.js";
 import { placeFrame } from "../../../renderer/shared/design-canvas/placement.js";
-import { DESIGN_CANVAS_LIMITS, type DesignCanvas } from "../../../renderer/shared/design-canvas/schema.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  type DesignCanvas,
+} from "../../../renderer/shared/design-canvas/schema.js";
 import type { DesignChatView } from "../../../renderer/shared/design-canvas/view.js";
 import type { DesignCanvasUpdated, DesignChatCanvases } from "./store.js";
 import type { DesignTurnPages } from "./views.js";
@@ -40,7 +43,10 @@ export function placeArtifactFrames(
   // Frames this turn already filled, so a second visual never lands in the first one's frame.
   const filled = new Set<string>();
   for (const artifact of artifacts) {
-    if (next.frames.some((frame) => frame.kind === "artifact" && frame.mediaId === artifact.mediaId)) continue;
+    if (
+      next.frames.some((frame) => frame.kind === "artifact" && frame.mediaId === artifact.mediaId)
+    )
+      continue;
     const title = artifact.title.trim().slice(0, DESIGN_CANVAS_LIMITS.titleChars) || "Visual";
     let sameTitle = -1;
     next.frames.forEach((frame, index) => {
@@ -66,7 +72,15 @@ export function placeArtifactFrames(
     }
     const placed = placeFrame(
       next,
-      { kind: "artifact", title, mediaId: artifact.mediaId, chatId, pageId: view.pageId, createdBy: "aiden", ...ARTIFACT_FRAME_BOX },
+      {
+        kind: "artifact",
+        title,
+        mediaId: artifact.mediaId,
+        chatId,
+        pageId: view.pageId,
+        createdBy: "aiden",
+        ...ARTIFACT_FRAME_BOX,
+      },
       canvasView(next, view),
       newId,
     );
@@ -100,7 +114,9 @@ type CanvasPlacement = {
  * same one, and the turn's view resolver for it. Waits for a pending entry
  * first, so a placement's lazy claim never comes before entry's claim.
  */
-async function placementTurn(input: CanvasPlacement): Promise<{ workspaceId: string; viewOf: (doc: DesignCanvas) => DesignChatView }> {
+async function placementTurn(
+  input: CanvasPlacement,
+): Promise<{ workspaceId: string; viewOf: (doc: DesignCanvas) => DesignChatView }> {
   await input.pendingEntry?.();
   const workspaceId = await input.store.workspaceIdOf(input.chatId);
   if (workspaceId === null) throw new Error("This chat is no longer available.");
@@ -112,7 +128,9 @@ async function placementTurn(input: CanvasPlacement): Promise<{ workspaceId: str
  * canvases. Saves nothing (and announces nothing) when every artifact is
  * already there. A chat with no page of its own claims the turn's page.
  */
-export async function placeArtifactsOnCanvas(input: CanvasPlacement & { artifacts: readonly CanvasArtifact[] }): Promise<boolean> {
+export async function placeArtifactsOnCanvas(
+  input: CanvasPlacement & { artifacts: readonly CanvasArtifact[] },
+): Promise<boolean> {
   if (input.artifacts.length === 0) return false;
   try {
     const { workspaceId, viewOf } = await placementTurn(input);
@@ -121,7 +139,10 @@ export async function placeArtifactsOnCanvas(input: CanvasPlacement & { artifact
       input.chatId,
       (doc) => {
         const view = viewOf(doc);
-        const placed = placeArtifactFrames(doc, input.artifacts, input.newId, { chatId: input.chatId, view });
+        const placed = placeArtifactFrames(doc, input.artifacts, input.newId, {
+          chatId: input.chatId,
+          view,
+        });
         if (!placed.changed) throw UNCHANGED;
         landed = landedPageId(doc, placed.doc, view.pageId);
         return withLazyClaim(placed.doc, input.chatId, landed);
@@ -161,7 +182,8 @@ export function placeImageFrames(
   const frameIds: string[] = [];
   for (const image of images) {
     const shown = next.frames.find(
-      (frame) => frame.kind === "image" && frame.path === image.path && frame.pageId === view.pageId,
+      (frame) =>
+        frame.kind === "image" && frame.path === image.path && frame.pageId === view.pageId,
     );
     if (shown) {
       frameIds.push(shown.id);

@@ -22,7 +22,10 @@ import { fileURLToPath } from "node:url";
 import { createPackage, createPackageWithOptions } from "@electron/asar";
 import { build } from "esbuild";
 import { electronBuildOptions } from "./build-electron.mjs";
-import { compactModelCatalog, preparePackagedModelCatalog } from "./prepare-packaged-model-catalog.mjs";
+import {
+  compactModelCatalog,
+  preparePackagedModelCatalog,
+} from "./prepare-packaged-model-catalog.mjs";
 import {
   assertByteForByteMatch,
   assertComputerUseBundleExecutable,
@@ -172,10 +175,7 @@ test("package verifier requires byte-identical Computer Use provenance and notic
 
 test("package verifier validates split main-process chunks, relative imports, and absence of source maps", async () => {
   assert.doesNotThrow(() =>
-    assertPackagedMainBundleEntries([
-      "/build/main/index.js",
-      "/build/main/chunk-ABCD1234.js",
-    ]),
+    assertPackagedMainBundleEntries(["/build/main/index.js", "/build/main/chunk-ABCD1234.js"]),
   );
   assert.throws(
     () => assertPackagedMainBundleEntries(["/build/main/chunk-ABCD1234.js"]),
@@ -208,7 +208,7 @@ test("package verifier validates split main-process chunks, relative imports, an
       ),
       writeFile(
         path.join(validSource, "build", "main", "chunk-BOOT1234.js"),
-        'export const SOURCE_MAP_PATTERN = /\\/\\/[#@]\\s*sourceMappingURL=(\\S+)/gu;\nexport function boot() { return SOURCE_MAP_PATTERN; }\n',
+        "export const SOURCE_MAP_PATTERN = /\\/\\/[#@]\\s*sourceMappingURL=(\\S+)/gu;\nexport function boot() { return SOURCE_MAP_PATTERN; }\n",
         "utf8",
       ),
       writeFile(
@@ -344,10 +344,7 @@ test("packaging compacts the validated snapshot without changing its model data 
     assert.equal(sizes.packagedBytes, Buffer.byteLength(compact));
 
     await writeFile(source, "{}", "utf8");
-    await assert.rejects(
-      preparePackagedModelCatalog({ source, destination }),
-      /empty catalog/u,
-    );
+    await assert.rejects(preparePackagedModelCatalog({ source, destination }), /empty catalog/u);
     assert.equal(await readFile(destination, "utf8"), compact);
     assert.throws(() => compactModelCatalog("not JSON"), SyntaxError);
   } finally {
@@ -392,7 +389,11 @@ test("package verifier rejects source maps, declarations, esbuild, and lockfile 
       ["node_modules/yaml/dist/index.d.ts", "{}\n", /type declaration/u],
       ["node_modules/esbuild/package.json", manifest("esbuild", "0.28.2"), /esbuild toolchain/u],
       ["node_modules/@esbuild/darwin-arm64/bin/esbuild", "{}\n", /esbuild toolchain/u],
-      ["node_modules/react/package.json", manifest("react", "19.0.0"), /development-only package react@19\.0\.0/u],
+      [
+        "node_modules/react/package.json",
+        manifest("react", "19.0.0"),
+        /development-only package react@19\.0\.0/u,
+      ],
     ];
     for (const [index, [relative, contents, expected]] of rejections.entries()) {
       await write(relative, contents);
@@ -414,7 +415,11 @@ test("package verifier rejects source maps, declarations, esbuild, and lockfile 
   assert.throws(() => assertSlimPackagedEntries(many), /and 3 more/u);
 });
 
-function lockdownBootstrap({ importRuntimeFirst = false, sync = true, freezePromises = true } = {}) {
+function lockdownBootstrap({
+  importRuntimeFirst = false,
+  sync = true,
+  freezePromises = true,
+} = {}) {
   const runtime = 'await import("./subagent-inference-worker-runtime.js");\n';
   return [
     'import childProcess from "node:child_process";',
@@ -580,16 +585,34 @@ test("package verifier requires the design app template's files, its scripts-off
   const template = path.join(resources, "design-app-template");
   const source = fileURLToPath(new URL("../resources/design-app-template/", import.meta.url));
   try {
-    await assert.rejects(verifyPackagedDesignAppTemplate(resources), /template file must be a regular non-symlinked file: package\.json/u, "a missing template");
-    await cp(source, template, { recursive: true, filter: (from) => !from.includes(`${path.sep}node_modules`) });
-    await assert.doesNotReject(verifyPackagedDesignAppTemplate(resources), "the repo's own template passes");
+    await assert.rejects(
+      verifyPackagedDesignAppTemplate(resources),
+      /template file must be a regular non-symlinked file: package\.json/u,
+      "a missing template",
+    );
+    await cp(source, template, {
+      recursive: true,
+      filter: (from) => !from.includes(`${path.sep}node_modules`),
+    });
+    await assert.doesNotReject(
+      verifyPackagedDesignAppTemplate(resources),
+      "the repo's own template passes",
+    );
     for (const name of PACKAGED_DESIGN_APP_TEMPLATE_FILES) {
       const file = path.join(template, ...name.split("/"));
       const saved = await readFile(file);
       await rm(file);
-      await assert.rejects(verifyPackagedDesignAppTemplate(resources), new RegExp(`regular non-symlinked file: ${name.replaceAll(".", "\\.")}$`, "u"), `without ${name}`);
+      await assert.rejects(
+        verifyPackagedDesignAppTemplate(resources),
+        new RegExp(`regular non-symlinked file: ${name.replaceAll(".", "\\.")}$`, "u"),
+        `without ${name}`,
+      );
       await symlink(path.join(source, ...name.split("/")), file);
-      await assert.rejects(verifyPackagedDesignAppTemplate(resources), /template file must be a regular non-symlinked/u, `${name} as a link`);
+      await assert.rejects(
+        verifyPackagedDesignAppTemplate(resources),
+        /template file must be a regular non-symlinked/u,
+        `${name} as a link`,
+      );
       await rm(file);
       await writeFile(file, saved);
     }
@@ -597,7 +620,10 @@ test("package verifier requires the design app template's files, its scripts-off
     await assert.rejects(verifyPackagedDesignAppTemplate(resources), /ignore-scripts=true/u);
     await writeFile(path.join(template, ".npmrc"), "ignore-scripts=true\n");
     const pkg = JSON.parse(await readFile(path.join(template, "package.json"), "utf8"));
-    await writeFile(path.join(template, "package.json"), JSON.stringify({ ...pkg, aiden: { designApp: true } }));
+    await writeFile(
+      path.join(template, "package.json"),
+      JSON.stringify({ ...pkg, aiden: { designApp: true } }),
+    );
     await assert.rejects(verifyPackagedDesignAppTemplate(resources), /designApp/u);
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
@@ -615,8 +641,14 @@ test("package verifier requires the design board runner resources, scripts-off .
       /runner resource file must be a regular non-symlinked file: package\.json/u,
       "missing runner resources",
     );
-    await cp(source, runnerDir, { recursive: true, filter: (from) => !from.includes(`${path.sep}node_modules`) });
-    await assert.doesNotReject(verifyPackagedDesignBoardRunnerResources(resources), "the repo's own runner resources pass");
+    await cp(source, runnerDir, {
+      recursive: true,
+      filter: (from) => !from.includes(`${path.sep}node_modules`),
+    });
+    await assert.doesNotReject(
+      verifyPackagedDesignBoardRunnerResources(resources),
+      "the repo's own runner resources pass",
+    );
 
     for (const name of PACKAGED_DESIGN_BOARD_RUNNER_RESOURCE_FILES) {
       const file = path.join(runnerDir, ...name.split("/"));
@@ -638,7 +670,10 @@ test("package verifier requires the design board runner resources, scripts-off .
     }
 
     await writeFile(path.join(runnerDir, ".npmrc"), "# ignore-scripts=true\nfund=false\n");
-    await assert.rejects(verifyPackagedDesignBoardRunnerResources(resources), /ignore-scripts=true/u);
+    await assert.rejects(
+      verifyPackagedDesignBoardRunnerResources(resources),
+      /ignore-scripts=true/u,
+    );
     await writeFile(path.join(runnerDir, ".npmrc"), "ignore-scripts=true\n");
 
     const pkg = JSON.parse(await readFile(path.join(runnerDir, "package.json"), "utf8"));
@@ -646,19 +681,28 @@ test("package verifier requires the design board runner resources, scripts-off .
       path.join(runnerDir, "package.json"),
       JSON.stringify({ ...pkg, dependencies: { ...pkg.dependencies, react: "19.2.7" } }),
     );
-    await assert.rejects(verifyPackagedDesignBoardRunnerResources(resources), /must not pin react/u);
+    await assert.rejects(
+      verifyPackagedDesignBoardRunnerResources(resources),
+      /must not pin react/u,
+    );
 
     await writeFile(
       path.join(runnerDir, "package.json"),
       JSON.stringify({ ...pkg, dependencies: { ...pkg.dependencies, vite: "^8.3.5" } }),
     );
-    await assert.rejects(verifyPackagedDesignBoardRunnerResources(resources), /exact vite 8\.3\.5/u);
+    await assert.rejects(
+      verifyPackagedDesignBoardRunnerResources(resources),
+      /exact vite 8\.3\.5/u,
+    );
     await writeFile(path.join(runnerDir, "package.json"), JSON.stringify(pkg));
 
     const linkShim = path.join(runnerDir, "shims", "next", "link.mjs");
     const savedShim = await readFile(linkShim);
     await writeFile(linkShim, "export default function ( { broken syntax\n");
-    await assert.rejects(verifyPackagedDesignBoardRunnerResources(resources), /failed node --check/u);
+    await assert.rejects(
+      verifyPackagedDesignBoardRunnerResources(resources),
+      /failed node --check/u,
+    );
     await writeFile(linkShim, savedShim);
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
@@ -1130,7 +1174,11 @@ async function createPackagedLumeFixture(t) {
   return { root, app, paths, reviewedProvenance, reviewedLicense };
 }
 
-function lumeRunner({ entitlements = LUME_ENTITLEMENTS_XML, archs = "arm64\n", bundleIdentifier } = {}) {
+function lumeRunner({
+  entitlements = LUME_ENTITLEMENTS_XML,
+  archs = "arm64\n",
+  bundleIdentifier,
+} = {}) {
   const calls = [];
   const runCommand = async (command, args) => {
     calls.push({ command, args });
@@ -1141,7 +1189,8 @@ function lumeRunner({ entitlements = LUME_ENTITLEMENTS_XML, archs = "arm64\n", b
           : LUME_ARTIFACT_PROVENANCE.bundleVersion;
       return { stdout: `${value}\n`, stderr: "" };
     }
-    if (command === "/usr/bin/codesign" && args[0] === "--display") return { stdout: entitlements, stderr: "" };
+    if (command === "/usr/bin/codesign" && args[0] === "--display")
+      return { stdout: entitlements, stderr: "" };
     if (command === "/usr/bin/lipo") return { stdout: archs, stderr: "" };
     return { stdout: "", stderr: "" };
   };
@@ -1157,7 +1206,9 @@ test("package verifier accepts the pinned Lume bundle with its upstream signatur
     reviewedProvenance: fixture.reviewedProvenance,
     reviewedLicense: fixture.reviewedLicense,
   });
-  const deepVerify = calls.find((call) => call.command === "/usr/bin/codesign" && call.args[0] === "--verify");
+  const deepVerify = calls.find(
+    (call) => call.command === "/usr/bin/codesign" && call.args[0] === "--verify",
+  );
   assert.deepEqual(deepVerify.args, [
     "--verify",
     "--deep",
@@ -1166,7 +1217,11 @@ test("package verifier accepts the pinned Lume bundle with its upstream signatur
     `-R=${lumeRequirement()}`,
     fixture.paths.lumeApp,
   ]);
-  assert.equal(calls.some((call) => call.command === "/usr/bin/vtool"), false, "no universal check for Lume");
+  assert.equal(
+    calls.some((call) => call.command === "/usr/bin/vtool"),
+    false,
+    "no universal check for Lume",
+  );
 });
 
 test("package verifier refuses a changed Lume binary before any tool reads it", async (t) => {
@@ -1193,13 +1248,19 @@ test("package verifier refuses extra files, symlinks and substituted Lume proven
   });
   const extra = await createPackagedLumeFixture(t);
   await writeFile(path.join(extra.paths.lumeApp, "Contents", "MacOS", "extra-helper"), "x");
-  await assert.rejects(verifyPackagedLume(extra.app, options(extra, lumeRunner().runCommand)), /tree differs/);
+  await assert.rejects(
+    verifyPackagedLume(extra.app, options(extra, lumeRunner().runCommand)),
+    /tree differs/,
+  );
 
   const linked = await createPackagedLumeFixture(t);
   const real = path.join(linked.root, "real-lume");
   await rename(linked.paths.binary, real);
   await symlink(real, linked.paths.binary);
-  await assert.rejects(verifyPackagedLume(linked.app, options(linked, lumeRunner().runCommand)), /tree differs/);
+  await assert.rejects(
+    verifyPackagedLume(linked.app, options(linked, lumeRunner().runCommand)),
+    /tree differs/,
+  );
 
   const substituted = await createPackagedLumeFixture(t);
   await writeFile(substituted.paths.outerLicenseNotice, "Some other licence\n");
@@ -1210,7 +1271,10 @@ test("package verifier refuses extra files, symlinks and substituted Lume proven
 
   const otherBundle = await createPackagedLumeFixture(t);
   await assert.rejects(
-    verifyPackagedLume(otherBundle.app, options(otherBundle, lumeRunner({ bundleIdentifier: "com.example.vm" }).runCommand)),
+    verifyPackagedLume(
+      otherBundle.app,
+      options(otherBundle, lumeRunner({ bundleIdentifier: "com.example.vm" }).runCommand),
+    ),
     /Unexpected Lume bundle identifier/,
   );
 });
@@ -1218,17 +1282,29 @@ test("package verifier refuses extra files, symlinks and substituted Lume proven
 test("package verifier requires Lume's virtualization entitlements and an arm64-only binary", () => {
   assert.doesNotThrow(() => assertLumeEntitlements(LUME_ENTITLEMENTS_XML));
   assert.throws(
-    () => assertLumeEntitlements(LUME_ENTITLEMENTS_XML.replace(/<key>com\.apple\.security\.virtualization<\/key><true\/>/u, "")),
+    () =>
+      assertLumeEntitlements(
+        LUME_ENTITLEMENTS_XML.replace(
+          /<key>com\.apple\.security\.virtualization<\/key><true\/>/u,
+          "",
+        ),
+      ),
     /virtualization entitlements/,
   );
   assert.throws(
     () =>
       assertLumeEntitlements(
-        LUME_ENTITLEMENTS_XML.replace("</dict>", "<key>com.apple.security.cs.disable-library-validation</key><true/></dict>"),
+        LUME_ENTITLEMENTS_XML.replace(
+          "</dict>",
+          "<key>com.apple.security.cs.disable-library-validation</key><true/></dict>",
+        ),
       ),
     /virtualization entitlements/,
   );
-  assert.throws(() => assertLumeEntitlements("<plist><dict></dict></plist>"), /virtualization entitlements/);
+  assert.throws(
+    () => assertLumeEntitlements("<plist><dict></dict></plist>"),
+    /virtualization entitlements/,
+  );
   assert.doesNotThrow(() => assertLumeArchitecture("arm64\n"));
   assert.throws(() => assertLumeArchitecture("x86_64 arm64\n"), /arm64-only/);
   assert.throws(() => assertLumeArchitecture(""), /arm64-only/);
@@ -1249,7 +1325,8 @@ test("package verifier validates packaged Linux arm64 guest cua-driver and rejec
   elfAarch64.writeUInt16LE(183, 18);
   const expectedSha256 = createHash("sha256").update(elfAarch64).digest("hex");
   const reviewedProvenance = path.resolve(
-    new URL("../resources/computer-use/cua-driver-linux-arm64-artifact.json", import.meta.url).pathname,
+    new URL("../resources/computer-use/cua-driver-linux-arm64-artifact.json", import.meta.url)
+      .pathname,
   );
   const provenanceBytes = await readFile(reviewedProvenance, "utf8");
 
@@ -1323,7 +1400,10 @@ test("package verifier validates packaged Linux arm64 guest cua-driver and rejec
 });
 
 const DESIGN_MD_PACKAGE = "node_modules/@google/design.md";
-const installedDesignMdLinter = new URL("../node_modules/@google/design.md/dist/linter/", import.meta.url);
+const installedDesignMdLinter = new URL(
+  "../node_modules/@google/design.md/dist/linter/",
+  import.meta.url,
+);
 
 /**
  * A fake app.asar source holding the lint worker and the installed linter.
@@ -1332,7 +1412,10 @@ const installedDesignMdLinter = new URL("../node_modules/@google/design.md/dist/
 async function designMdAsarSource(source, { linter, extra = {}, omit = [] } = {}) {
   const files = {
     "build/main/design-md-lint-worker.js": "export {};\n",
-    [`${DESIGN_MD_PACKAGE}/package.json`]: JSON.stringify({ name: "@google/design.md", type: "module" }),
+    [`${DESIGN_MD_PACKAGE}/package.json`]: JSON.stringify({
+      name: "@google/design.md",
+      type: "module",
+    }),
     [`${DESIGN_MD_PACKAGE}/dist/linter/index.js`]:
       linter ?? (await readFile(new URL("index.js", installedDesignMdLinter), "utf8")),
     [`${DESIGN_MD_PACKAGE}/dist/linter/spec-config.yaml`]: await readFile(
@@ -1355,7 +1438,9 @@ async function withDesignMdAsar(name, options, check) {
     const source = path.join(root, "source");
     await designMdAsarSource(source, options);
     const asar = path.join(root, "app.asar");
-    await (options.unpack ? createPackageWithOptions(source, asar, { unpack: options.unpack }) : createPackage(source, asar));
+    await (options.unpack
+      ? createPackageWithOptions(source, asar, { unpack: options.unpack })
+      : createPackage(source, asar));
     await check(asar);
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
@@ -1363,17 +1448,24 @@ async function withDesignMdAsar(name, options, check) {
 }
 
 test("the packaged lint worker and linter must be packed", async () => {
-  await withDesignMdAsar("ok", {}, (asar) => assert.doesNotReject(verifyPackagedDesignMdLinter(asar)));
+  await withDesignMdAsar("ok", {}, (asar) =>
+    assert.doesNotReject(verifyPackagedDesignMdLinter(asar)),
+  );
   const required = [
     "build/main/design-md-lint-worker.js",
     `${DESIGN_MD_PACKAGE}/dist/linter/index.js`,
     `${DESIGN_MD_PACKAGE}/dist/linter/spec-config.yaml`,
   ];
-  for (const entry of required) assert.ok(PACKAGED_DESIGN_MD_ENTRIES.includes(entry), `${entry} is required`);
+  for (const entry of required)
+    assert.ok(PACKAGED_DESIGN_MD_ENTRIES.includes(entry), `${entry} is required`);
   for (const entry of required) {
     const named = new RegExp(entry.replaceAll(".", "\\."), "u");
-    await withDesignMdAsar("missing", { omit: [entry] }, (asar) => assert.rejects(verifyPackagedDesignMdLinter(asar), named));
-    await withDesignMdAsar("empty", { extra: { [entry]: "" } }, (asar) => assert.rejects(verifyPackagedDesignMdLinter(asar), named));
+    await withDesignMdAsar("missing", { omit: [entry] }, (asar) =>
+      assert.rejects(verifyPackagedDesignMdLinter(asar), named),
+    );
+    await withDesignMdAsar("empty", { extra: { [entry]: "" } }, (asar) =>
+      assert.rejects(verifyPackagedDesignMdLinter(asar), named),
+    );
     await withDesignMdAsar("unpacked", { unpack: `**/${path.basename(entry)}` }, (asar) =>
       assert.rejects(verifyPackagedDesignMdLinter(asar), named),
     );
@@ -1381,12 +1473,17 @@ test("the packaged lint worker and linter must be packed", async () => {
 });
 
 test("the packaged linter must lint a fixture", async () => {
-  await withDesignMdAsar("throws", { linter: 'export function lint() { throw new Error("broken"); }\n' }, (asar) =>
-    assert.rejects(verifyPackagedDesignMdLinter(asar), /could not lint/u),
+  await withDesignMdAsar(
+    "throws",
+    { linter: 'export function lint() { throw new Error("broken"); }\n' },
+    (asar) => assert.rejects(verifyPackagedDesignMdLinter(asar), /could not lint/u),
   );
   await withDesignMdAsar(
     "wrong",
-    { linter: "export function lint() { return { summary: { errors: 0, warnings: 0, infos: 0 }, findings: [], sections: [] }; }\n" },
+    {
+      linter:
+        "export function lint() { return { summary: { errors: 0, warnings: 0, infos: 0 }, findings: [], sections: [] }; }\n",
+    },
     (asar) => assert.rejects(verifyPackagedDesignMdLinter(asar), /could not lint/u),
   );
 });
@@ -1424,7 +1521,9 @@ function resolveLocked(packages, from, name) {
 }
 
 test("each package build.files leaves out is reached in production only through @google/design.md", async () => {
-  const lockfile = JSON.parse(await readFile(new URL("../package-lock.json", import.meta.url), "utf8"));
+  const lockfile = JSON.parse(
+    await readFile(new URL("../package-lock.json", import.meta.url), "utf8"),
+  );
   const packages = lockfile.packages;
   const designMd = "node_modules/@google/design.md";
   const reached = new Map();
@@ -1434,9 +1533,14 @@ test("each package build.files leaves out is reached in production only through 
     while (queue.length > 0) {
       const at = queue.shift();
       const entry = packages[at];
-      for (const name of Object.keys({ ...entry.dependencies, ...entry.optionalDependencies, ...entry.peerDependencies })) {
+      for (const name of Object.keys({
+        ...entry.dependencies,
+        ...entry.optionalDependencies,
+        ...entry.peerDependencies,
+      })) {
         const target = resolveLocked(packages, at, name);
-        if (!target || target === skip || seen.has(target) || packages[target].dev === true) continue;
+        if (!target || target === skip || seen.has(target) || packages[target].dev === true)
+          continue;
         seen.add(target);
         queue.push(target);
       }
@@ -1446,19 +1550,30 @@ test("each package build.files leaves out is reached in production only through 
   // Positive control: through @google/design.md, every excluded package is reached.
   const viaDesignMd = walk(designMd, null);
   for (const name of DESIGN_MD_ONLY_DEPENDENCIES) {
-    assert.ok(viaDesignMd.has(`node_modules/${name}`), `${name} is no longer a @google/design.md dependency; drop it from the exclusion`);
+    assert.ok(
+      viaDesignMd.has(`node_modules/${name}`),
+      `${name} is no longer a @google/design.md dependency; drop it from the exclusion`,
+    );
   }
   // Everything production reaches without going through @google/design.md.
   for (const target of walk("", designMd)) reached.set(target, true);
   const leaked = DESIGN_MD_ONLY_DEPENDENCIES.filter((name) =>
-    [...reached.keys()].some((target) => target === `node_modules/${name}` || target.endsWith(`/node_modules/${name}`)),
+    [...reached.keys()].some(
+      (target) => target === `node_modules/${name}` || target.endsWith(`/node_modules/${name}`),
+    ),
   );
-  assert.deepEqual(leaked, [], "another production dependency needs these, so build.files must ship them");
+  assert.deepEqual(
+    leaked,
+    [],
+    "another production dependency needs these, so build.files must ship them",
+  );
 });
 
 test("6a (S395, m-F): packaged design board runner must ship ASAR-unpacked, syntax-valid, and bare-import-free", async () => {
   const withRunnerAsar = async (name, { content, unpack = true, omit = false }, check) => {
-    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), `aiden-board-runner-asar-${name}-`)));
+    const dir = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), `aiden-board-runner-asar-${name}-`)),
+    );
     try {
       const stage = path.join(dir, "stage");
       await mkdir(path.join(stage, "build", "main"), { recursive: true });
@@ -1467,7 +1582,11 @@ test("6a (S395, m-F): packaged design board runner must ship ASAR-unpacked, synt
         await writeFile(path.join(stage, "build", "main", "design-board-runner.mjs"), content);
       }
       const asar = path.join(dir, "app.asar");
-      await createPackageWithOptions(stage, asar, unpack ? { unpack: "**/design-board-runner.mjs" } : {});
+      await createPackageWithOptions(
+        stage,
+        asar,
+        unpack ? { unpack: "**/design-board-runner.mjs" } : {},
+      );
       await check(asar);
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -1475,8 +1594,10 @@ test("6a (S395, m-F): packaged design board runner must ship ASAR-unpacked, synt
   };
 
   assert.equal(PACKAGED_DESIGN_BOARD_RUNNER_ENTRY, "build/main/design-board-runner.mjs");
-  await withRunnerAsar("ok", { content: 'import fs from "node:fs";\nexport const ok = Boolean(fs);\n' }, (asar) =>
-    assert.doesNotReject(verifyPackagedDesignBoardRunner(asar)),
+  await withRunnerAsar(
+    "ok",
+    { content: 'import fs from "node:fs";\nexport const ok = Boolean(fs);\n' },
+    (asar) => assert.doesNotReject(verifyPackagedDesignBoardRunner(asar)),
   );
   await withRunnerAsar(
     "regex-and-nested-template",
@@ -1497,8 +1618,11 @@ test("6a (S395, m-F): packaged design board runner must ship ASAR-unpacked, synt
   await withRunnerAsar("packed", { content: "export const x = 1;\n", unpack: false }, (asar) =>
     assert.rejects(verifyPackagedDesignBoardRunner(asar), /ASAR-unpacked regular file/u),
   );
-  await withRunnerAsar("bare-import", { content: 'import foo from "vite";\nexport default foo;\n' }, (asar) =>
-    assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: vite/u),
+  await withRunnerAsar(
+    "bare-import",
+    { content: 'import foo from "vite";\nexport default foo;\n' },
+    (asar) =>
+      assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: vite/u),
   );
   await withRunnerAsar(
     "bare-import-after-template-regex",
@@ -1510,7 +1634,8 @@ test("6a (S395, m-F): packaged design board runner must ship ASAR-unpacked, synt
         "",
       ].join("\n"),
     },
-    (asar) => assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: bare1/u),
+    (asar) =>
+      assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: bare1/u),
   );
   await withRunnerAsar(
     "bare-import-after-if-paren-regex",
@@ -1522,7 +1647,8 @@ test("6a (S395, m-F): packaged design board runner must ship ASAR-unpacked, synt
         "",
       ].join("\n"),
     },
-    (asar) => assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: bare3/u),
+    (asar) =>
+      assert.rejects(verifyPackagedDesignBoardRunner(asar), /bare external packages: bare3/u),
   );
   await withRunnerAsar("syntax-error", { content: "export const = ;;\n" }, (asar) =>
     assert.rejects(verifyPackagedDesignBoardRunner(asar), /failed node --check/u),

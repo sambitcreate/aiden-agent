@@ -26,5 +26,6 @@ export function mockProxy(path: string, data: Record<string, unknown> = mockData
 
 const globals = typeof __AIDEN_MOCK_GLOBALS__ === "undefined" ? [] : __AIDEN_MOCK_GLOBALS__;
 for (const name of globals) {
-  if (!(name in window)) Object.defineProperty(window, name, { value: mockProxy(name), configurable: true });
+  if (!(name in window))
+    Object.defineProperty(window, name, { value: mockProxy(name), configurable: true });
 }

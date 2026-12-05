@@ -17,7 +17,10 @@ async function transport(url) {
   if (typeof WebTransport === "undefined") return "undefined";
   try {
     const session = new WebTransport(url);
-    await Promise.race([session.ready, new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000))]);
+    await Promise.race([
+      session.ready,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000)),
+    ]);
     return "ready";
   } catch (error) {
     return `failed:${error && error.name}`;

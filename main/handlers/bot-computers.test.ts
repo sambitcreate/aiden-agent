@@ -17,8 +17,14 @@ import {
   type BotComputerVmStatus,
 } from "../../renderer/shared/bot-computers.js";
 import { createBotComputerControl } from "../services/bot-computers/control.js";
-import { BotComputerTakenOverError, type BotComputerPointer } from "../services/bot-computers/types.js";
-import { registerBotComputerHandlers, type BotComputerHandlerDependencies } from "./bot-computers.js";
+import {
+  BotComputerTakenOverError,
+  type BotComputerPointer,
+} from "../services/bot-computers/types.js";
+import {
+  registerBotComputerHandlers,
+  type BotComputerHandlerDependencies,
+} from "./bot-computers.js";
 import { BOT_COMPUTER_CHANNELS as LAZY_BOT_COMPUTER_CHANNELS } from "./bot-lazy-groups.js";
 
 const BOT = "bot:ada";
@@ -58,7 +64,12 @@ function fakeHost(control: ReturnType<typeof createBotComputerControl>) {
           emit();
         }
         finishSetup = () => {
-          setup = { kind: "ready", baseVersion: "26.6.2", baseBuild: "25G83", updateAvailable: false };
+          setup = {
+            kind: "ready",
+            baseVersion: "26.6.2",
+            baseBuild: "25G83",
+            updateAvailable: false,
+          };
           emit();
           resolve();
         };
@@ -102,13 +113,21 @@ function fakeHost(control: ReturnType<typeof createBotComputerControl>) {
     },
     stop: async (botId, options) => void reached.push(`stop:${botId}:${options?.reason ?? ""}`),
     assignComputer: async (botId, target) => {
-      reached.push(`assign:${botId}:${target.kind}${target.kind === "existing" ? `:${target.computerId}` : target.kind === "new" && target.name ? `:${target.name}` : ""}`);
-      const computerId = target.kind === "shared" ? BOT_COMPUTER_SHARED_ID : target.kind === "existing" ? target.computerId : "vm-new123";
+      reached.push(
+        `assign:${botId}:${target.kind}${target.kind === "existing" ? `:${target.computerId}` : target.kind === "new" && target.name ? `:${target.name}` : ""}`,
+      );
+      const computerId =
+        target.kind === "shared"
+          ? BOT_COMPUTER_SHARED_ID
+          : target.kind === "existing"
+            ? target.computerId
+            : "vm-new123";
       const computer: BotComputerStatus = {
         botId,
         vmName: target.kind === "shared" ? "aiden-vm-shared" : "aiden-vm-0123456789abcdef",
         computerId,
-        computerName: target.kind === "new" && target.name ? target.name : BOT_COMPUTER_SHARED_DEFAULT_NAME,
+        computerName:
+          target.kind === "new" && target.name ? target.name : BOT_COMPUTER_SHARED_DEFAULT_NAME,
         shared: target.kind === "shared",
         state: "stopped",
         baseBuild: "25G83",
@@ -195,7 +214,11 @@ function fakeViewer() {
             resolve({
               hostId: "bot-computers",
               deviceId: "aiden-bot-0123456789abcdef",
-              grant: { origin: "http://127.0.0.1:4100", token: "t".repeat(43), expiresAt: Date.now() + 60_000 },
+              grant: {
+                origin: "http://127.0.0.1:4100",
+                token: "t".repeat(43),
+                expiresAt: Date.now() + 60_000,
+              },
             }),
         });
       }),
@@ -257,10 +280,17 @@ test("Set up returns at once and its progress arrives as coalesced status broadc
   await settle();
   assert.equal(broadcasts.length, 1, "eleven progress changes became one broadcast");
   assert.equal(broadcasts[0]?.channel, BOT_COMPUTERS_CHANGED_CHANNEL);
-  assert.deepEqual(parseBotComputersStatus(broadcasts[0]?.payload)?.setup, { kind: "downloading", receivedBytes: 10, totalBytes: 10 });
+  assert.deepEqual(parseBotComputersStatus(broadcasts[0]?.payload)?.setup, {
+    kind: "downloading",
+    receivedBytes: 10,
+    totalBytes: 10,
+  });
   finish();
   await settle();
-  assert.equal(parseBotComputersStatus(broadcasts[broadcasts.length - 1]?.payload)?.setup.kind, "ready");
+  assert.equal(
+    parseBotComputersStatus(broadcasts[broadcasts.length - 1]?.payload)?.setup.kind,
+    "ready",
+  );
 });
 
 test("a computer is given only to a Bot that exists, with a well-formed id", async () => {
@@ -279,25 +309,41 @@ test("a computer is given only to a Bot that exists, with a well-formed id", asy
 
 test("settings outside the offered choices are refused before they reach the host", async () => {
   const { invoke, reached } = setup();
-  for (const patch of [{ maxRunning: 3 }, { idleStopMinutes: 7 }, { idleStopMinutes: "10" }, { other: true }, null, []]) {
+  for (const patch of [
+    { maxRunning: 3 },
+    { idleStopMinutes: 7 },
+    { idleStopMinutes: "10" },
+    { other: true },
+    null,
+    [],
+  ]) {
     await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.updateSettings, patch));
   }
   assert.deepEqual(reached, []);
-  assert.deepEqual(await invoke(BOT_COMPUTER_CHANNELS.updateSettings, { maxRunning: 1, idleStopMinutes: 30 }), {
-    maxRunning: 1,
-    idleStopMinutes: 30,
-    defaultComputerMode: "shared",
-  });
-  assert.deepEqual(await invoke(BOT_COMPUTER_CHANNELS.updateSettings, { defaultComputerMode: "dedicated" }), {
-    maxRunning: 1,
-    idleStopMinutes: 30,
-    defaultComputerMode: "dedicated",
-  });
+  assert.deepEqual(
+    await invoke(BOT_COMPUTER_CHANNELS.updateSettings, { maxRunning: 1, idleStopMinutes: 30 }),
+    {
+      maxRunning: 1,
+      idleStopMinutes: 30,
+      defaultComputerMode: "shared",
+    },
+  );
+  assert.deepEqual(
+    await invoke(BOT_COMPUTER_CHANNELS.updateSettings, { defaultComputerMode: "dedicated" }),
+    {
+      maxRunning: 1,
+      idleStopMinutes: 30,
+      defaultComputerMode: "dedicated",
+    },
+  );
 });
 
 test("first-class computer management IPC channels validate inputs and forward to host", async () => {
   const { invoke, reached } = setup();
-  await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.assignComputer, "bot:ghost", { kind: "shared" }), /no longer exists/u);
+  await assert.rejects(
+    invoke(BOT_COMPUTER_CHANNELS.assignComputer, "bot:ghost", { kind: "shared" }),
+    /no longer exists/u,
+  );
   await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.assignComputer, BOT, { kind: "bogus" }));
   await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.createComputer, "   "));
   await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.renameComputer, "../bad", "Lab"));
@@ -306,11 +352,21 @@ test("first-class computer management IPC channels validate inputs and forward t
   await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.resetComputer, "BAD ID"));
   assert.deepEqual(reached, []);
 
-  const assigned = (await invoke(BOT_COMPUTER_CHANNELS.assignComputer, BOT, { kind: "new", name: "Research" })) as BotComputerStatus;
+  const assigned = (await invoke(BOT_COMPUTER_CHANNELS.assignComputer, BOT, {
+    kind: "new",
+    name: "Research",
+  })) as BotComputerStatus;
   assert.equal(assigned.computerName, "Research");
-  const created = (await invoke(BOT_COMPUTER_CHANNELS.createComputer, "Sandbox")) as BotComputerVmStatus;
+  const created = (await invoke(
+    BOT_COMPUTER_CHANNELS.createComputer,
+    "Sandbox",
+  )) as BotComputerVmStatus;
   assert.equal(created.name, "Sandbox");
-  const renamed = (await invoke(BOT_COMPUTER_CHANNELS.renameComputer, "shared", "Team Linux")) as BotComputerVmStatus;
+  const renamed = (await invoke(
+    BOT_COMPUTER_CHANNELS.renameComputer,
+    "shared",
+    "Team Linux",
+  )) as BotComputerVmStatus;
   assert.equal(renamed.name, "Team Linux");
   await invoke(BOT_COMPUTER_CHANNELS.deleteComputer, "vm-created", { force: true });
   await invoke(BOT_COMPUTER_CHANNELS.resetComputer, "shared");
@@ -346,9 +402,18 @@ test("the Computer tab's grant starts the computer only when asked, and only for
   for (const grant of grants) grant.settle();
   assert.equal(((await started) as BotComputerViewerGrant).deviceId, "aiden-bot-0123456789abcdef");
   await restored;
-  await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.viewerGrant, "bot:ghost", { start: true }), /no longer exists/u);
-  await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.viewerGrant, BOT, { start: "yes" }), /start: boolean/u);
-  await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.viewerGrant, BOT, { start: true, vm: "other" }), /start: boolean/u);
+  await assert.rejects(
+    invoke(BOT_COMPUTER_CHANNELS.viewerGrant, "bot:ghost", { start: true }),
+    /no longer exists/u,
+  );
+  await assert.rejects(
+    invoke(BOT_COMPUTER_CHANNELS.viewerGrant, BOT, { start: "yes" }),
+    /start: boolean/u,
+  );
+  await assert.rejects(
+    invoke(BOT_COMPUTER_CHANNELS.viewerGrant, BOT, { start: true, vm: "other" }),
+    /start: boolean/u,
+  );
   assert.equal(grants.length, 2);
 });
 
@@ -378,7 +443,14 @@ test("Take over interrupts the Bot's action and Give back returns the computer, 
   await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.takeOver, BOT), /isn't running/u);
   assert.equal(control.controller(BOT), "bot");
   computers.set(BOT, { ...computers.get(BOT)!, state: "running" });
-  const action = control.run(BOT, undefined, (signal) => new Promise<never>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
+  const action = control.run(
+    BOT,
+    undefined,
+    (signal) =>
+      new Promise<never>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
   const taken = (await invoke(BOT_COMPUTER_CHANNELS.takeOver, BOT)) as BotComputerStatus;
   assert.equal(taken.controller, "person");
   assert.equal(control.takenOverBy(BOT), "viewer");
@@ -398,7 +470,12 @@ test("the pointer is the Bot's last action point, or null before it acted", asyn
   const { invoke, pointers } = setup();
   assert.equal(await invoke(BOT_COMPUTER_CHANNELS.pointer, BOT), null);
   pointers.set(BOT, { x: 512, y: 300, width: 1024, height: 768 });
-  assert.deepEqual(await invoke(BOT_COMPUTER_CHANNELS.pointer, BOT), { x: 512, y: 300, width: 1024, height: 768 });
+  assert.deepEqual(await invoke(BOT_COMPUTER_CHANNELS.pointer, BOT), {
+    x: 512,
+    y: 300,
+    width: 1024,
+    height: 768,
+  });
   await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.pointer, "../escape"), /Invalid bot id/u);
 });
 
@@ -428,7 +505,8 @@ test("Linux host maxRunningLimit up to 4 is honored by updateSettings while valu
     broadcast: () => undefined,
     botExists: async () => true,
   });
-  const invoke = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!.call(null, {}, ...args));
+  const invoke = (channel: string, ...args: unknown[]) =>
+    Promise.resolve(handlers.get(channel)!.call(null, {}, ...args));
   await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.updateSettings, { maxRunning: 5 }));
   assert.deepEqual(fake.reached, []);
   assert.deepEqual(await invoke(BOT_COMPUTER_CHANNELS.updateSettings, { maxRunning: 4 }), {

@@ -86,11 +86,7 @@ export function registerSubagentAgentHandlers<Event>(
     async (_event, rawRequest: unknown): Promise<SubagentAgentsListResponse> => {
       if (
         !isRecord(rawRequest) ||
-        !hasExactKeys(
-          rawRequest,
-          ["source", "relativePath", "expectedDigest"],
-          ["workspaceId"],
-        )
+        !hasExactKeys(rawRequest, ["source", "relativePath", "expectedDigest"], ["workspaceId"])
       ) {
         invalidRequest();
       }
@@ -113,11 +109,7 @@ export function registerSubagentAgentHandlers<Event>(
     async (_event, rawRequest: unknown): Promise<SubagentAgentsListResponse> => {
       if (
         !isRecord(rawRequest) ||
-        !hasExactKeys(
-          rawRequest,
-          ["source", "relativePath"],
-          ["digest", "workspaceId"],
-        )
+        !hasExactKeys(rawRequest, ["source", "relativePath"], ["digest", "workspaceId"])
       ) {
         invalidRequest();
       }
@@ -125,8 +117,7 @@ export function registerSubagentAgentHandlers<Event>(
       const workspaceId = parseOptionalWorkspaceId(rawRequest.workspaceId);
       if (source === "project" && !workspaceId) invalidRequest();
       if (source === "user" && workspaceId !== undefined) invalidRequest();
-      const digest =
-        rawRequest.digest === undefined ? undefined : parseDigest(rawRequest.digest);
+      const digest = rawRequest.digest === undefined ? undefined : parseDigest(rawRequest.digest);
       const request: SubagentAgentRevokeRequest = {
         source,
         relativePath: parseRelativePath(rawRequest.relativePath),

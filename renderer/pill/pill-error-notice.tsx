@@ -12,7 +12,13 @@ export interface PillErrorNoticeProps {
   onDismiss: () => void;
 }
 
-export function PillErrorNotice({ message, savedToHistory, retryable, onRetry, onDismiss }: PillErrorNoticeProps) {
+export function PillErrorNotice({
+  message,
+  savedToHistory,
+  retryable,
+  onRetry,
+  onDismiss,
+}: PillErrorNoticeProps) {
   return (
     <>
       {/* The pill window is 56px tall: a saved failure keeps one line of reason

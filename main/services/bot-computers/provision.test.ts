@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -21,8 +30,15 @@ import { BOT_COMPUTER_LINUX_APT_SNAPSHOT } from "./release.js";
 import { BotComputerError } from "./types.js";
 import type { BotComputerGuestCommandResult } from "./types.js";
 
-const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKfakeHostKeyForAidenBotComputerTests0123456789 root@guest";
-const ok: BotComputerGuestCommandResult = { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
+const HOST_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKfakeHostKeyForAidenBotComputerTests0123456789 root@guest";
+const ok: BotComputerGuestCommandResult = {
+  exitCode: 0,
+  stdout: "",
+  stderr: "",
+  truncated: false,
+  timedOut: false,
+};
 
 test("guest passwords are 32 unambiguous characters", () => {
   const password = generateGuestPassword();
@@ -37,9 +53,13 @@ interface LinuxEvent {
   value?: string;
 }
 
-function linuxContext(events: LinuxEvent[], overrides: Partial<LinuxProvisionContext> = {}): LinuxProvisionContext {
+function linuxContext(
+  events: LinuxEvent[],
+  overrides: Partial<LinuxProvisionContext> = {},
+): LinuxProvisionContext {
   return {
-    publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAidenKeyForBotComputerProvisioningTests012345678",
+    publicKey:
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAidenKeyForBotComputerProvisioningTests012345678",
     password: "LinuxRotatedSecretPassword012345",
     scanHostKey: async () => {
       events.push({ channel: "scan_host_key" });
@@ -74,7 +94,10 @@ test("Linux provisioning pins the host key, configures desktop/aiden-bot/virtiof
   );
 
   assert.equal(steps.includes("permissions"), false, "Linux has no macOS permissions step");
-  assert.deepEqual(steps, LINUX_BASE_PROVISION_STEPS.map((step) => step.id));
+  assert.deepEqual(
+    steps,
+    LINUX_BASE_PROVISION_STEPS.map((step) => step.id),
+  );
   assert.deepEqual(steps, [
     "capture_host_key",
     "wait_cloud_init",
@@ -94,7 +117,11 @@ test("Linux provisioning pins the host key, configures desktop/aiden-bot/virtiof
 
   const sshCommands = events.filter((event) => event.channel === "guest_ssh");
   for (const event of sshCommands) {
-    assert.equal(event.command?.includes(secret) ?? false, false, "sudo password never appears in command argv");
+    assert.equal(
+      event.command?.includes(secret) ?? false,
+      false,
+      "sudo password never appears in command argv",
+    );
     if (event.command?.includes("sudo")) {
       assert.equal(event.stdin, `${secret}\n`);
     }
@@ -112,7 +139,9 @@ test("Linux provisioning pins the host key, configures desktop/aiden-bot/virtiof
   assert.ok(
     sshCommands.some(
       (event) =>
-        event.command?.includes("rm -f /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list.d/*.sources") &&
+        event.command?.includes(
+          "rm -f /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list.d/*.sources",
+        ) &&
         event.command?.includes(BOT_COMPUTER_LINUX_APT_SNAPSHOT.archiveUrl) &&
         event.command?.includes("xfce4") &&
         event.command?.includes("tigervnc-scraping-server") &&
@@ -135,11 +164,17 @@ test("Linux provisioning pins the host key, configures desktop/aiden-bot/virtiof
         event.command?.includes(".Xauthority"),
     ),
   );
-  const configureCmd = sshCommands.find((event) => event.command?.includes("autologin-user=lume"))?.command ?? "";
-  const localSharePos = configureCmd.indexOf("install -d -m 755 -o lume -g lume /home/lume/.local /home/lume/.local/share");
+  const configureCmd =
+    sshCommands.find((event) => event.command?.includes("autologin-user=lume"))?.command ?? "";
+  const localSharePos = configureCmd.indexOf(
+    "install -d -m 755 -o lume -g lume /home/lume/.local /home/lume/.local/share",
+  );
   const aidenDirPos = configureCmd.indexOf("install -d -m 700 -o lume -g lume");
   assert.ok(localSharePos >= 0, "creates /home/lume/.local and .local/share owned by lume");
-  assert.ok(aidenDirPos > localSharePos, "creates lume-owned .local/.local/share before .local/share/aiden");
+  assert.ok(
+    aidenDirPos > localSharePos,
+    "creates lume-owned .local/.local/share before .local/share/aiden",
+  );
   assert.ok(configureCmd.indexOf("/home/lume/.local/share/aiden", aidenDirPos) > aidenDirPos);
   assert.ok(
     sshCommands.some(
@@ -163,7 +198,10 @@ test("Linux provisioning pins the host key, configures desktop/aiden-bot/virtiof
   const stopIndex = events.findIndex((event) => event.channel === "lume");
   assert.ok(stopIndex > 0, "stopBase runs at shutdown");
   assert.equal(events[stopIndex - 1]?.channel, "guest_ssh");
-  assert.ok(events[stopIndex - 1]?.command?.includes("sync && sync"), "ext4 dirty pages are flushed right before lume stop");
+  assert.ok(
+    events[stopIndex - 1]?.command?.includes("sync && sync"),
+    "ext4 dirty pages are flushed right before lume stop",
+  );
 });
 
 test("a failing Linux provisioning step stops immediately; buildLinuxBaseVm cleans the seed ISO and keeps the image on failure", async () => {
@@ -179,7 +217,11 @@ test("a failing Linux provisioning step stops immediately; buildLinuxBaseVm clea
     ),
     /bot_shell_user/u,
   );
-  assert.equal(events.some((event) => event.channel === "lume"), false, "no later step or shutdown ran");
+  assert.equal(
+    events.some((event) => event.channel === "lume"),
+    false,
+    "no later step or shutdown ran",
+  );
 
   const calls: string[] = [];
   const make = (provisionOk: boolean) => ({
@@ -189,7 +231,8 @@ test("a failing Linux provisioning step stops immediately; buildLinuxBaseVm clea
       calls.push("start");
       return { ip: "192.168.64.20" };
     },
-    provisionContext: () => linuxContext([], provisionOk ? {} : { guestSsh: async () => ({ ...ok, exitCode: 1 }) }),
+    provisionContext: () =>
+      linuxContext([], provisionOk ? {} : { guestSsh: async () => ({ ...ok, exitCode: 1 }) }),
     stop: async () => void calls.push("stop"),
     removeSeedIso: async () => void calls.push("remove-seed"),
     removeImage: async () => void calls.push("remove-image"),
@@ -201,22 +244,47 @@ test("a failing Linux provisioning step stops immediately; buildLinuxBaseVm clea
   calls.length = 0;
   await assert.rejects(buildLinuxBaseVm(make(false)));
   assert.equal(calls.includes("remove-image"), false, "verified Debian image stays for retry");
-  assert.deepEqual(calls.slice(-3), ["stop", "delete", "remove-seed"], "half-made VM and temporary seed ISO are cleaned up");
+  assert.deepEqual(
+    calls.slice(-3),
+    ["stop", "delete", "remove-seed"],
+    "half-made VM and temporary seed ISO are cleaned up",
+  );
 });
 
 test("Linux guest VNC unit disables TCP (-rfbport -1), binds a mode-0600 Unix socket with VncAuth, and refreshes its password on stdin", () => {
   const unit = linuxGuestVncUnit();
   assert.match(unit, /^Environment="DISPLAY=:0"$/mu);
   assert.match(unit, /^Environment="XAUTHORITY=\/home\/lume\/\.Xauthority"$/mu);
-  assert.match(unit, new RegExp(`-rfbport -1 -rfbunixpath ${BOT_COMPUTER_LINUX_VNC_SOCKET.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} -rfbunixmode 0600`, "u"));
-  assert.match(unit, new RegExp(`-SecurityTypes VncAuth -PasswordFile ${BOT_COMPUTER_LINUX_VNC_PASSWD.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u"));
+  assert.match(
+    unit,
+    new RegExp(
+      `-rfbport -1 -rfbunixpath ${BOT_COMPUTER_LINUX_VNC_SOCKET.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} -rfbunixmode 0600`,
+      "u",
+    ),
+  );
+  assert.match(
+    unit,
+    new RegExp(
+      `-SecurityTypes VncAuth -PasswordFile ${BOT_COMPUTER_LINUX_VNC_PASSWD.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`,
+      "u",
+    ),
+  );
   assert.equal(unit.includes("SecurityTypes None"), false);
 
   const startScript = linuxGuestVncStartScript();
   assert.match(startScript, /^IFS= read -r pw/mu);
   assert.match(startScript, /\/usr\/bin\/tigervncpasswd -f/u);
-  assert.match(startScript, new RegExp(`systemctl --user restart '${BOT_COMPUTER_LINUX_VNC_SERVICE}'`, "u"));
-  assert.match(startScript, new RegExp(`\\[ -S '${BOT_COMPUTER_LINUX_VNC_SOCKET.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}' \\]`, "u"));
+  assert.match(
+    startScript,
+    new RegExp(`systemctl --user restart '${BOT_COMPUTER_LINUX_VNC_SERVICE}'`, "u"),
+  );
+  assert.match(
+    startScript,
+    new RegExp(
+      `\\[ -S '${BOT_COMPUTER_LINUX_VNC_SOCKET.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}' \\]`,
+      "u",
+    ),
+  );
 });
 
 test("Linux shared_folder verifies VirtioFS host-to-guest and guest-to-host file round trips for both users and fails on 0700 or failed mount", async (t) => {
@@ -233,26 +301,54 @@ test("Linux shared_folder verifies VirtioFS host-to-guest and guest-to-host file
   assert.ok(sharedStep);
 
   // Model VZSharedDirectory without UID translation: guest users (lume/aiden-bot) rely on world rwx on Computer/.
-  const simulateGuestRoundTrip = async (command: string, mountFails = false): Promise<BotComputerGuestCommandResult> => {
+  const simulateGuestRoundTrip = async (
+    command: string,
+    mountFails = false,
+  ): Promise<BotComputerGuestCommandResult> => {
     assert.equal(command.includes("|| true"), false, "mount failures must not be ignored");
     assert.match(command, /mountpoint -q/u);
     assert.match(command, /\/mnt\/aiden-shared\/Computer/u);
     if (mountFails) {
-      return { exitCode: 32, stdout: "", stderr: "mount: /mnt/aiden-shared: special device not found\n", truncated: false, timedOut: false };
+      return {
+        exitCode: 32,
+        stdout: "",
+        stderr: "mount: /mnt/aiden-shared: special device not found\n",
+        truncated: false,
+        timedOut: false,
+      };
     }
     const dirMode = statSync(computerDir).mode & 0o777;
     if ((dirMode & 0o007) !== 0o007) {
-      return { exitCode: 1, stdout: "", stderr: "sh: cannot access /home/lume/Shared: Permission denied\n", truncated: false, timedOut: false };
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: "sh: cannot access /home/lume/Shared: Permission denied\n",
+        truncated: false,
+        timedOut: false,
+      };
     }
     const hostMatch = /\.aiden-shared-host-([0-9a-f]+)/u.exec(command);
     if (!hostMatch?.[1]) {
-      return { exitCode: 1, stdout: "", stderr: "missing host probe name\n", truncated: false, timedOut: false };
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: "missing host probe name\n",
+        truncated: false,
+        timedOut: false,
+      };
     }
     const nonce = hostMatch[1];
-    const hostContent = readFileSync(path.join(computerDir, `.aiden-shared-host-${nonce}`), "utf8").trim();
+    const hostContent = readFileSync(
+      path.join(computerDir, `.aiden-shared-host-${nonce}`),
+      "utf8",
+    ).trim();
     assert.equal(hostContent, `aiden-host-${nonce}`);
     for (const user of ["lume", "aiden-bot"]) {
-      writeFileSync(path.join(computerDir, `.aiden-shared-guest-${user}-${nonce}`), `aiden-guest-${user}-${nonce}\n`, { mode: 0o644 });
+      writeFileSync(
+        path.join(computerDir, `.aiden-shared-guest-${user}-${nonce}`),
+        `aiden-guest-${user}-${nonce}\n`,
+        { mode: 0o644 },
+      );
     }
     return ok;
   };

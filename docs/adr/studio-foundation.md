@@ -24,7 +24,12 @@ Electron-free module (bundled by both desktop and CLI):
 ```ts
 export type ChatOwnerV1 = { kind: "design-project"; projectId: string };
 export type ChatSurface = "regular" | "assistant" | "bot" | "feature" | "ephemeral";
-export function chatSurface(chat: { workspaceId?: string; botId?: string; owner?: ChatOwnerV1; ephemeral?: boolean }): ChatSurface;
+export function chatSurface(chat: {
+  workspaceId?: string;
+  botId?: string;
+  owner?: ChatOwnerV1;
+  ephemeral?: boolean;
+}): ChatSurface;
 export function isUserVisibleChat(chat): boolean; // chatSurface(chat) === "regular"
 ```
 
@@ -36,6 +41,7 @@ export function isUserVisibleChat(chat): boolean; // chatSurface(chat) === "regu
 ## 3. Studio asset store, `aiden-asset:` protocol, and grants
 
 ### Storage layout (`main/services/studio-assets/`)
+
 Created lazily under `<userData>/studio-assets/` only when `studioAssetsEnabled()`:
 
 ```
@@ -52,6 +58,7 @@ thumbs/<id>-<edge>.png         regenerable cache, writeFileAtomic({ fsync: false
 - **Thumbnails:** `nativeImage` via `StudioAssetThumbnailer` (`256 | 512`). WebP or decode failures fall back to original bytes; decode failures are cached in memory (up to 512).
 
 ### Document-bound grants & protocol
+
 - `StudioAssetGrants.issue(owner: RendererDocumentOwner, assetId, rendition)` returns `aiden-asset://grant/<43-char base64url token>`.
 - Tokens are unguessable 256-bit capabilities bound to the issuing renderer document, deduped per `(document, assetId, rendition)`, revoked automatically on `owner.onInvalidated` (no TTL), capped at 8,192 with oldest-first eviction.
 - `createStudioAssetRequestHandler`: `GET`/`HEAD` only (405 otherwise), exact `aiden-asset://grant/<token>` with no query/fragment (404 otherwise), unknown/revoked → 404, store error → 503, headers `cache-control: no-store`, `x-content-type-options: nosniff`, `content-disposition: inline`.

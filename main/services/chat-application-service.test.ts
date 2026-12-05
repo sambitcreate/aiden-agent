@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ASSISTANT_WORKSPACE_ID } from "../../renderer/shared/assistant.js";
-import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../../renderer/shared/design-canvas/schema.js";
+import {
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignFrame,
+} from "../../renderer/shared/design-canvas/schema.js";
 import { DesignGrantRegistry } from "./design-canvas/grants.js";
 import { DesignModeConsent } from "./design-canvas/design-mode-tool.js";
 import type { ChatGenerationOwner } from "./chat-generation-owner.js";
@@ -82,11 +86,10 @@ function fixture(overrides: Partial<ChatApplicationDependencies> = {}) {
       rename: async () => chat(),
       setChatModelSelection: async () => chat(),
       setDesignMode: async () => chat(),
-      moveEmptyChatToWorkspace: async (id: string, workspaceId: string) =>
-        chat(id, workspaceId),
+      moveEmptyChatToWorkspace: async (id: string, workspaceId: string) => chat(id, workspaceId),
       remove: async () => undefined,
     },
-    configStore: { getWorkspace: async (id: string) => id === workspace.id ? workspace : null },
+    configStore: { getWorkspace: async (id: string) => (id === workspace.id ? workspace : null) },
     llmClient: {
       isChatOwnedByInactiveRenderer: () => false,
       isChatBusy: () => false,
@@ -95,7 +98,9 @@ function fixture(overrides: Partial<ChatApplicationDependencies> = {}) {
       markAppendReconciliationRequired: () => undefined,
       clearAppendReconciliationRequired: () => undefined,
       beginChatWorkspaceChange: () => () => undefined,
-      beginChatDeletion: () => () => { finishDeletionCalls += 1; },
+      beginChatDeletion: () => () => {
+        finishDeletionCalls += 1;
+      },
       cancelChat: async () => undefined,
     },
     displayImageArtifactStore: {
@@ -141,10 +146,7 @@ test("shared chat creation preserves workspace and renderer-owner commit gates",
   assert.throws(application.assertCreateCurrent, /renderer document is no longer active/u);
 
   await assert.rejects(
-    application.service.create(
-      { workspaceId: "missing", title: "Chat" },
-      owner(),
-    ),
+    application.service.create({ workspaceId: "missing", title: "Chat" }, owner()),
     /selected workspace is no longer available/u,
   );
 });
@@ -170,15 +172,23 @@ test("public chat creation in flight across a workspace mutation is refused and 
   const mutationGate = new WorkspaceMutationGate();
   const operations = new WorkspaceOperationRegistry();
   let storeEntered = () => {};
-  const entered = new Promise<void>((resolve) => { storeEntered = resolve; });
+  const entered = new Promise<void>((resolve) => {
+    storeEntered = resolve;
+  });
   let resumeStore = () => {};
-  const resumed = new Promise<void>((resolve) => { resumeStore = resolve; });
+  const resumed = new Promise<void>((resolve) => {
+    resumeStore = resolve;
+  });
   const committed: string[] = [];
   const application = fixture({
     workspaceMutationGate: mutationGate,
     workspaceOperationRegistry: operations,
     chatStore: {
-      create: async (input: { assertCurrent?: () => void; workspaceId: string; title?: string }) => {
+      create: async (input: {
+        assertCurrent?: () => void;
+        workspaceId: string;
+        title?: string;
+      }) => {
         storeEntered();
         await resumed;
         input.assertCurrent?.();
@@ -188,11 +198,16 @@ test("public chat creation in flight across a workspace mutation is refused and 
     },
   } as unknown as Partial<ChatApplicationDependencies>);
 
-  const inFlight = application.service.create({ workspaceId: "workspace-1", title: "Before" }, owner());
+  const inFlight = application.service.create(
+    { workspaceId: "workspace-1", title: "Before" },
+    owner(),
+  );
   await entered;
   const finishMutation = mutationGate.begin("workspace-1");
   let drained = false;
-  const draining = operations.cancelAndSettle("workspace-1").then(() => { drained = true; });
+  const draining = operations.cancelAndSettle("workspace-1").then(() => {
+    drained = true;
+  });
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(drained, false, "the mutation waits for the in-flight create to settle");
 
@@ -206,7 +221,10 @@ test("public chat creation in flight across a workspace mutation is refused and 
   );
 
   finishMutation();
-  const after = await application.service.create({ workspaceId: "workspace-1", title: "After" }, owner());
+  const after = await application.service.create(
+    { workspaceId: "workspace-1", title: "After" },
+    owner(),
+  );
   assert.equal(after?.id, "created");
   assert.deepEqual(committed, ["After"]);
 });
@@ -266,7 +284,11 @@ test("shared chat reads expose stable staged-image recovery gates", async () => 
 test("shared chat deletion removes staged artifacts after the durable tombstone", async () => {
   const events: string[] = [];
   const application = fixture({
-    toolOutputStore: { deleteByChat: async () => { events.push("spills"); } },
+    toolOutputStore: {
+      deleteByChat: async () => {
+        events.push("spills");
+      },
+    },
     // Agent scratch state is removed only after the chat is durably gone, and a
     // cleanup that never finishes does not hold up the delete.
     forgetDeletedChat: (chatId) => {
@@ -274,24 +296,44 @@ test("shared chat deletion removes staged artifacts after the durable tombstone"
       return new Promise<void>(() => undefined);
     },
     // Queued snapshots of the chat's visuals stop before anything is removed.
-    visualSnapshots: { cancelChat: (chatId) => { events.push(`snapshots:${chatId}`); } },
+    visualSnapshots: {
+      cancelChat: (chatId) => {
+        events.push(`snapshots:${chatId}`);
+      },
+    },
     subagentRunStore: {
-      deleteChat: async () => { events.push("tombstone"); },
-      completeChatDeletion: async () => { events.push("complete"); },
+      deleteChat: async () => {
+        events.push("tombstone");
+      },
+      completeChatDeletion: async () => {
+        events.push("complete");
+      },
       pendingChatDeletions: async () => [],
     },
     displayImageArtifactStore: {
       availability: () => ({ available: true }),
       hasPending: async () => false,
-      deleteChat: async () => { events.push("artifacts"); },
+      deleteChat: async () => {
+        events.push("artifacts");
+      },
     },
     generativeUiArtifactStore: {
       availability: () => ({ available: true }),
       hasPending: async () => false,
-      deleteChat: async () => { events.push("html-artifacts"); },
+      deleteChat: async () => {
+        events.push("html-artifacts");
+      },
     },
-    piRuntimeEffectStore: { deleteChat: async () => { events.push("effects"); } },
-    piCompactionSessionStore: { deleteChat: async () => { events.push("compaction"); } },
+    piRuntimeEffectStore: {
+      deleteChat: async () => {
+        events.push("effects");
+      },
+    },
+    piCompactionSessionStore: {
+      deleteChat: async () => {
+        events.push("compaction");
+      },
+    },
     chatStore: {
       listRegular: async () => [],
       list: async () => [],
@@ -301,16 +343,32 @@ test("shared chat deletion removes staged artifacts after the durable tombstone"
       setChatModelSelection: async () => chat(),
       setDesignMode: async () => chat(),
       moveEmptyChatToWorkspace: async () => chat(),
-      remove: async () => { events.push("chat"); },
+      remove: async () => {
+        events.push("chat");
+      },
     },
   });
   await application.service.remove("chat-1");
-  assert.deepEqual(events, ["snapshots:chat-1", "tombstone", "spills", "artifacts", "html-artifacts", "effects", "compaction", "chat", "complete", "scratch:chat-1"]);
+  assert.deepEqual(events, [
+    "snapshots:chat-1",
+    "tombstone",
+    "spills",
+    "artifacts",
+    "html-artifacts",
+    "effects",
+    "compaction",
+    "chat",
+    "complete",
+    "scratch:chat-1",
+  ]);
 });
 
 test("deleting a chat from any surface stops its idle cache warmer, and a failed delete leaves it running", async () => {
   // A warmer with no reply to replay; it only needs to be adoptable and disposable.
-  const idleWarmer = () => new PiCacheWarmer({ signal: new AbortController().signal } as ConstructorParameters<typeof PiCacheWarmer>[0]);
+  const idleWarmer = () =>
+    new PiCacheWarmer({ signal: new AbortController().signal } as ConstructorParameters<
+      typeof PiCacheWarmer
+    >[0]);
   const kept = idleWarmer();
   adoptChatCacheWarmer("chat-1", kept);
   const failing = fixture({
@@ -323,7 +381,9 @@ test("deleting a chat from any surface stops its idle cache warmer, and a failed
       setChatModelSelection: async () => chat(),
       setDesignMode: async () => chat(),
       moveEmptyChatToWorkspace: async () => chat(),
-      remove: async () => { throw new Error("disk failed"); },
+      remove: async () => {
+        throw new Error("disk failed");
+      },
     } as ChatApplicationDependencies["chatStore"],
   });
   await assert.rejects(failing.service.remove("chat-1"), /disk failed/u);
@@ -351,16 +411,32 @@ test("shared chat deletion keeps admission closed while a durable delete is pend
       setChatModelSelection: async () => chat(),
       setDesignMode: async () => chat(),
       moveEmptyChatToWorkspace: async () => chat(),
-      remove: async () => { throw new Error("disk failed"); },
+      remove: async () => {
+        throw new Error("disk failed");
+      },
     } as ChatApplicationDependencies["chatStore"],
     subagentRunStore: {
-      deleteChat: async () => { events.push("private-delete"); },
-      completeChatDeletion: async () => { events.push("complete"); },
+      deleteChat: async () => {
+        events.push("private-delete");
+      },
+      completeChatDeletion: async () => {
+        events.push("complete");
+      },
       pendingChatDeletions: async () => ["chat-1"],
     } as ChatApplicationDependencies["subagentRunStore"],
-    piRuntimeEffectStore: { deleteChat: async () => { events.push("effects-delete"); } },
-    piCompactionSessionStore: { deleteChat: async () => { events.push("compaction-delete"); } },
-    forgetDeletedChat: async () => { events.push("scratch"); },
+    piRuntimeEffectStore: {
+      deleteChat: async () => {
+        events.push("effects-delete");
+      },
+    },
+    piCompactionSessionStore: {
+      deleteChat: async () => {
+        events.push("compaction-delete");
+      },
+    },
+    forgetDeletedChat: async () => {
+      events.push("scratch");
+    },
   });
 
   await assert.rejects(application.service.remove("chat-1"), /disk failed/u);
@@ -373,7 +449,9 @@ test("a chat deletion keeps its fences closed until the deletion is durably comp
   const closedDuringCompletion: [number, number][] = [];
   const application = fixture({
     attachments: {
-      beginChatDeletion: () => () => { attachmentFenceOpened += 1; },
+      beginChatDeletion: () => () => {
+        attachmentFenceOpened += 1;
+      },
       revokeChat: () => undefined,
     } as unknown as ChatApplicationDependencies["attachments"],
     subagentRunStore: {
@@ -397,19 +475,27 @@ test("a chat deletion whose tombstone status cannot be read stays fenced for sta
   const events: string[] = [];
   const application = fixture({
     subagentRunStore: {
-      deleteChat: async () => { throw new Error("V2 tombstone failed"); },
+      deleteChat: async () => {
+        throw new Error("V2 tombstone failed");
+      },
       completeChatDeletion: async () => undefined,
-      pendingChatDeletions: async () => { throw new Error("status unreadable"); },
+      pendingChatDeletions: async () => {
+        throw new Error("status unreadable");
+      },
     } as ChatApplicationDependencies["subagentRunStore"],
     followThrough: {
       deleteChat: async () => undefined,
-      restoreChat: (chatId: string) => { restored.push(chatId); },
+      restoreChat: (chatId: string) => {
+        restored.push(chatId);
+      },
     } as ChatApplicationDependencies["followThrough"],
   });
 
   await assert.rejects(
     application.service.remove("chat-1", {
-      onDeletionRollForward: () => { events.push("roll-forward"); },
+      onDeletionRollForward: () => {
+        events.push("roll-forward");
+      },
     }),
     /subagent history/u,
   );
@@ -422,8 +508,12 @@ test("shared chat deletion publishes its roll-forward boundary before later clea
   const events: string[] = [];
   const application = fixture({
     subagentRunStore: {
-      deleteChat: async () => { events.push("tombstone"); },
-      completeChatDeletion: async () => { events.push("complete"); },
+      deleteChat: async () => {
+        events.push("tombstone");
+      },
+      completeChatDeletion: async () => {
+        events.push("complete");
+      },
       pendingChatDeletions: async () => ["chat-1"],
     } as ChatApplicationDependencies["subagentRunStore"],
     piRuntimeEffectStore: {
@@ -436,7 +526,9 @@ test("shared chat deletion publishes its roll-forward boundary before later clea
 
   await assert.rejects(
     application.service.remove("chat-1", {
-      onDeletionRollForward: () => { events.push("roll-forward"); },
+      onDeletionRollForward: () => {
+        events.push("roll-forward");
+      },
     }),
     /tool-effect history/u,
   );
@@ -459,7 +551,9 @@ test("a partial subagent tombstone failure still publishes the roll-forward boun
 
   await assert.rejects(
     application.service.remove("chat-1", {
-      onDeletionRollForward: () => { events.push("roll-forward"); },
+      onDeletionRollForward: () => {
+        events.push("roll-forward");
+      },
     }),
     /subagent history/u,
   );
@@ -470,28 +564,44 @@ test("a partial subagent tombstone failure still publishes the roll-forward boun
 test("a chat deletion that fails before its durable tombstone hands the chat back to follow-through", async () => {
   const events: string[] = [];
   const followThrough = {
-    deleteChat: async (chatId: string) => { events.push(`suppress:${chatId}`); },
-    restoreChat: (chatId: string) => { events.push(`restore:${chatId}`); },
+    deleteChat: async (chatId: string) => {
+      events.push(`suppress:${chatId}`);
+    },
+    restoreChat: (chatId: string) => {
+      events.push(`restore:${chatId}`);
+    },
   };
   const failed = fixture({
     followThrough,
-    releaseChatContext: (chatId: string) => { events.push(`release:${chatId}`); },
+    releaseChatContext: (chatId: string) => {
+      events.push(`release:${chatId}`);
+    },
     subagentRunStore: {
-      deleteChat: async () => { throw new Error("disk failed"); },
+      deleteChat: async () => {
+        throw new Error("disk failed");
+      },
       completeChatDeletion: async () => undefined,
       pendingChatDeletions: async () => [],
     } as ChatApplicationDependencies["subagentRunStore"],
   });
   await assert.rejects(failed.service.remove("chat-1"), /subagent history/u);
-  assert.deepEqual(events, ["suppress:chat-1", "restore:chat-1"], "the retained chat keeps its context");
+  assert.deepEqual(
+    events,
+    ["suppress:chat-1", "restore:chat-1"],
+    "the retained chat keeps its context",
+  );
   assert.equal(failed.finishDeletionCalls(), 1, "admission reopens for the retained chat");
 
   events.length = 0;
   const pending = fixture({
     followThrough,
-    releaseChatContext: (chatId: string) => { events.push(`release:${chatId}`); },
+    releaseChatContext: (chatId: string) => {
+      events.push(`release:${chatId}`);
+    },
     subagentRunStore: {
-      deleteChat: async () => { throw new Error("V2 tombstone failed"); },
+      deleteChat: async () => {
+        throw new Error("V2 tombstone failed");
+      },
       completeChatDeletion: async () => undefined,
       pendingChatDeletions: async () => ["chat-1"],
     } as ChatApplicationDependencies["subagentRunStore"],
@@ -506,9 +616,15 @@ test("a chat deletion that fails before its durable tombstone hands the chat bac
   events.length = 0;
   await fixture({
     followThrough,
-    releaseChatContext: (chatId: string) => { events.push(`release:${chatId}`); },
+    releaseChatContext: (chatId: string) => {
+      events.push(`release:${chatId}`);
+    },
   }).service.remove("chat-1");
-  assert.deepEqual(events, ["suppress:chat-1", "release:chat-1"], "a completed delete keeps the chat's runs ignored");
+  assert.deepEqual(
+    events,
+    ["suppress:chat-1", "release:chat-1"],
+    "a completed delete keeps the chat's runs ignored",
+  );
 });
 
 test("chat deletion checks a remote revision before cancellation or private-history changes", async () => {
@@ -523,17 +639,23 @@ test("chat deletion checks a remote revision before cancellation or private-hist
       clearAppendReconciliationRequired: () => undefined,
       beginChatWorkspaceChange: () => () => undefined,
       beginChatDeletion: () => () => undefined,
-      cancelChat: async () => { effects.push("cancel"); },
+      cancelChat: async () => {
+        effects.push("cancel");
+      },
     } as ChatApplicationDependencies["llmClient"],
     subagentRunStore: {
-      deleteChat: async () => { effects.push("subagents"); },
+      deleteChat: async () => {
+        effects.push("subagents");
+      },
       completeChatDeletion: async () => undefined,
       pendingChatDeletions: async () => [],
     },
   });
   await assert.rejects(
     application.service.remove("chat-1", {
-      assertCurrent: () => { throw new Error("stale revision"); },
+      assertCurrent: () => {
+        throw new Error("stale revision");
+      },
     }),
     /stale revision/u,
   );
@@ -551,16 +673,25 @@ test("all chat deletion paths fence uploads and clear them only at durable roll-
     const app = fixture({
       attachments,
       subagentRunStore: {
-        deleteChat: async () => { tombstoned = true; },
-        completeChatDeletion: async () => { tombstoned = false; },
-        pendingChatDeletions: async () => tombstoned ? ["chat-1"] : [],
-      },
-      ...(failure === "after-tombstone" ? {
-        displayImageArtifactStore: {
-          availability: () => ({ available: true }), hasPending: async () => false,
-          deleteChat: async () => { throw new Error("disk failed"); },
+        deleteChat: async () => {
+          tombstoned = true;
         },
-      } : {}),
+        completeChatDeletion: async () => {
+          tombstoned = false;
+        },
+        pendingChatDeletions: async () => (tombstoned ? ["chat-1"] : []),
+      },
+      ...(failure === "after-tombstone"
+        ? {
+            displayImageArtifactStore: {
+              availability: () => ({ available: true }),
+              hasPending: async () => false,
+              deleteChat: async () => {
+                throw new Error("disk failed");
+              },
+            },
+          }
+        : {}),
     });
     const removal = app.service.remove("chat-1", {
       assertCurrent: () => {
@@ -651,7 +782,9 @@ test("a committed deletion offers the chat's workspace for release, and a failed
   assert.equal(application.finishDeletionCalls(), 1);
 
   const uncommitted = fixture({
-    afterChatRemoved: async (workspaceId: string) => { released.push(`late:${workspaceId}`); },
+    afterChatRemoved: async (workspaceId: string) => {
+      released.push(`late:${workspaceId}`);
+    },
     chatStore: {
       listRegular: async () => [],
       list: async () => [],
@@ -661,11 +794,17 @@ test("a committed deletion offers the chat's workspace for release, and a failed
       setChatModelSelection: async () => chat(),
       setDesignMode: async () => chat(),
       moveEmptyChatToWorkspace: async () => chat(),
-      remove: async () => { throw new Error("disk failed"); },
+      remove: async () => {
+        throw new Error("disk failed");
+      },
     } as ChatApplicationDependencies["chatStore"],
   });
   await assert.rejects(uncommitted.service.remove("chat-1"), /disk failed/u);
-  assert.deepEqual(released, ["workspace-1"], "nothing is released for a deletion that did not commit");
+  assert.deepEqual(
+    released,
+    ["workspace-1"],
+    "nothing is released for a deletion that did not commit",
+  );
 });
 
 /** A workspace canvas with one comment from each of two chats. */
@@ -693,18 +832,36 @@ test("deleting a chat keeps its workspace's canvas, dropping only the chat's com
     const store = new DesignCanvasStore({ root: () => path.join(root, "canvases") });
     const views = new DesignCanvasViews({ root: () => path.join(root, "views") });
     await store.save("workspace-1", sharedCanvasWithComments(), 0);
-    await views.report("chat-1", "workspace-1", { pageId: "page-1", viewport: { x: 0, y: 0, zoom: 1 } }, 0);
-    await views.report("chat-2", "workspace-1", { pageId: "page-1", viewport: { x: 0, y: 0, zoom: 1 } }, 0);
+    await views.report(
+      "chat-1",
+      "workspace-1",
+      { pageId: "page-1", viewport: { x: 0, y: 0, zoom: 1 } },
+      0,
+    );
+    await views.report(
+      "chat-2",
+      "workspace-1",
+      { pageId: "page-1", viewport: { x: 0, y: 0, zoom: 1 } },
+      0,
+    );
     const designCanvasCleanup = createDesignChatCleanup({ store, views });
     await fixture({ designCanvasCleanup }).service.remove("chat-1");
     const after = await store.get("workspace-1");
-    assert.deepEqual(after.comments.map((comment) => comment.id), ["from-chat-2"], "the other chat's comment stays");
+    assert.deepEqual(
+      after.comments.map((comment) => comment.id),
+      ["from-chat-2"],
+      "the other chat's comment stays",
+    );
     assert.equal(await views.get("chat-1", "workspace-1"), undefined);
     assert.notEqual(await views.get("chat-2", "workspace-1"), undefined);
 
     let removed = false;
     const failing = fixture({
-      designCanvasCleanup: { forgetChat: async () => { throw new Error("disk failed"); } },
+      designCanvasCleanup: {
+        forgetChat: async () => {
+          throw new Error("disk failed");
+        },
+      },
       chatStore: {
         listRegular: async () => [],
         list: async () => [],
@@ -714,7 +871,9 @@ test("deleting a chat keeps its workspace's canvas, dropping only the chat's com
         setChatModelSelection: async () => chat(),
         setDesignMode: async () => chat(),
         moveEmptyChatToWorkspace: async () => chat(),
-        remove: async () => { removed = true; },
+        remove: async () => {
+          removed = true;
+        },
       } as ChatApplicationDependencies["chatStore"],
     });
     await assert.rejects(failing.service.remove("chat-2"), /design canvas/u);
@@ -747,7 +906,9 @@ test("a chat's design grant ends when design mode turns off, the chat moves or t
 
 test("turning design mode off clears the chat's style watches", async () => {
   const cleared: string[] = [];
-  const { service } = fixture({ designStylesWatch: { clearChat: (chatId: string) => void cleared.push(chatId) } });
+  const { service } = fixture({
+    designStylesWatch: { clearChat: (chatId: string) => void cleared.push(chatId) },
+  });
   await service.setDesignMode("chat-1", true);
   assert.deepEqual(cleared, [], "turning it on keeps them");
   await service.setDesignMode("chat-1", false);
@@ -756,7 +917,9 @@ test("turning design mode off clears the chat's style watches", async () => {
 
 test("deleting a chat and moving it to another workspace clear its style watches, and no other chat's", async () => {
   const cleared: string[] = [];
-  const { service } = fixture({ designStylesWatch: { clearChat: (chatId: string) => void cleared.push(chatId) } });
+  const { service } = fixture({
+    designStylesWatch: { clearChat: (chatId: string) => void cleared.push(chatId) },
+  });
   await service.moveEmptyToWorkspace("chat-2", "workspace-1");
   assert.deepEqual([...new Set(cleared)], ["chat-2"]);
   cleared.length = 0;
@@ -767,13 +930,23 @@ test("deleting a chat and moving it to another workspace clear its style watches
 test("moving an empty chat clears its view and comments on the old workspace's canvas, and a failure there does not stop the move", async () => {
   const forgotten: Array<[string, string]> = [];
   const { service } = fixture({
-    designCanvasCleanup: { forgetChat: async (chatId: string, workspaceId: string) => { forgotten.push([chatId, workspaceId]); } },
+    designCanvasCleanup: {
+      forgetChat: async (chatId: string, workspaceId: string) => {
+        forgotten.push([chatId, workspaceId]);
+      },
+    },
   });
   await service.moveEmptyToWorkspace("chat-2", "workspace-1");
   // The fixture's chats start in workspace-1; what is cleared is the workspace the chat was in.
   assert.deepEqual(forgotten, [["chat-2", "workspace-1"]]);
 
-  const failing = fixture({ designCanvasCleanup: { forgetChat: async () => { throw new Error("disk failed"); } } });
+  const failing = fixture({
+    designCanvasCleanup: {
+      forgetChat: async () => {
+        throw new Error("disk failed");
+      },
+    },
+  });
   const moved = await failing.service.moveEmptyToWorkspace("chat-2", "workspace-1");
   assert.equal(moved?.id, "chat-2");
 });
@@ -787,7 +960,8 @@ test("after a Not now, Aiden may ask about design mode again only once the perso
     documentId: "doc-a",
     isDestroyed: () => false,
     send: (channel, payload) => {
-      if (channel === "designCanvas:consent") cards.push((payload as { requestId: string }).requestId);
+      if (channel === "designCanvas:consent")
+        cards.push((payload as { requestId: string }).requestId);
     },
     onInvalidated: () => () => undefined,
   };
@@ -795,11 +969,20 @@ test("after a Not now, Aiden may ask about design mode again only once the perso
   await designModeConsent.answer(cards[0], "decline", owner, async () => undefined);
   assert.equal(await asked, "declined");
   await service.setDesignMode("chat-1", false);
-  assert.equal(await designModeConsent.request({ chatId: "chat-1", reason: "Again.", owner }), "declined", "turning it off is not opening it");
+  assert.equal(
+    await designModeConsent.request({ chatId: "chat-1", reason: "Again.", owner }),
+    "declined",
+    "turning it off is not opening it",
+  );
 
   await service.setDesignMode("chat-1", true);
   const stop = new AbortController();
-  const again = designModeConsent.request({ chatId: "chat-1", reason: "Again.", owner, signal: stop.signal });
+  const again = designModeConsent.request({
+    chatId: "chat-1",
+    reason: "Again.",
+    owner,
+    signal: stop.signal,
+  });
   assert.equal(cards.length, 2, "a new card once the person opened design mode");
   stop.abort();
   assert.equal(await again, "unavailable");
@@ -823,8 +1006,15 @@ test("turning design mode on hands the chat and its folder to the canvas once, a
       create: async () => chat(),
       rename: async () => chat(),
       setChatModelSelection: async () => chat(),
-      setDesignMode: async (id: string, enabled: boolean, assertCurrent?: (current: Chat) => void | Promise<void>) => {
-        const current: Chat = { ...chat(id, "workspace-1"), ...(designMode ? { designMode: true as const } : {}) };
+      setDesignMode: async (
+        id: string,
+        enabled: boolean,
+        assertCurrent?: (current: Chat) => void | Promise<void>,
+      ) => {
+        const current: Chat = {
+          ...chat(id, "workspace-1"),
+          ...(designMode ? { designMode: true as const } : {}),
+        };
         await assertCurrent?.(current);
         designMode = enabled;
         return { ...current, ...(enabled ? { designMode: true as const } : {}) };
@@ -833,7 +1023,9 @@ test("turning design mode on hands the chat and its folder to the canvas once, a
       remove: async () => undefined,
     } as unknown as ChatApplicationDependencies["chatStore"];
   };
-  const configStore = { getWorkspace: async (id: string) => (id === folderWorkspace.id ? folderWorkspace : undefined) };
+  const configStore = {
+    getWorkspace: async (id: string) => (id === folderWorkspace.id ? folderWorkspace : undefined),
+  };
   const entries: { chatId: string; workspaceRoot: string }[] = [];
   const { service } = fixture({
     configStore,
@@ -849,7 +1041,9 @@ test("turning design mode on hands the chat and its folder to the canvas once, a
 
   const logged: string[] = [];
   let finishPlacing!: () => void;
-  const placed = new Promise<void>((resolve) => { finishPlacing = resolve; });
+  const placed = new Promise<void>((resolve) => {
+    finishPlacing = resolve;
+  });
   const failing = fixture({
     configStore,
     chatStore: togglingStore(),
@@ -881,9 +1075,15 @@ test("entering design mode from Aiden's card answers only once entry has claimed
   const finished: string[] = [];
   let failEntry = false;
   const { service } = fixture({
-    configStore: { getWorkspace: async (id: string) => (id === folderWorkspace.id ? folderWorkspace : undefined) },
+    configStore: {
+      getWorkspace: async (id: string) => (id === folderWorkspace.id ? folderWorkspace : undefined),
+    },
     chatStore: {
-      setDesignMode: async (id: string, enabled: boolean, assertCurrent?: (current: Chat) => void | Promise<void>) => {
+      setDesignMode: async (
+        id: string,
+        enabled: boolean,
+        assertCurrent?: (current: Chat) => void | Promise<void>,
+      ) => {
         await assertCurrent?.(chat(id, "workspace-1"));
         return { ...chat(id, "workspace-1"), ...(enabled ? { designMode: true as const } : {}) };
       },
@@ -909,7 +1109,10 @@ test("entering design mode from Aiden's card answers only once entry has claimed
 
   // A failed entry is logged; the switch still answers.
   failEntry = true;
-  assert.equal((await service.setDesignMode("chat-3", true, { awaitEntry: true }))?.designMode, true);
+  assert.equal(
+    (await service.setDesignMode("chat-3", true, { awaitEntry: true }))?.designMode,
+    true,
+  );
   assert.equal(logged.length, 1);
 });
 
@@ -940,7 +1143,10 @@ test("a canvas save or grant that lands while the chat is being deleted does not
       } as ChatApplicationDependencies["chatStore"],
     });
     await service.remove("chat-1");
-    assert.deepEqual((await store.get("workspace-1")).comments.map((comment) => comment.id), ["from-chat-2"]);
+    assert.deepEqual(
+      (await store.get("workspace-1")).comments.map((comment) => comment.id),
+      ["from-chat-2"],
+    );
     assert.equal(designGrants.resolve(lateGrant), null);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -951,14 +1157,23 @@ test("deleting a chat whose workspace has no canvas writes no canvas file", asyn
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-delete-nocanvas-"));
   try {
     const store = new DesignCanvasStore({ root: () => root });
-    await fixture({ designCanvasCleanup: createDesignChatCleanup({ store, views: new DesignCanvasViews() }) }).service.remove("chat-1");
-    assert.deepEqual((await fs.readdir(root).catch(() => [])).filter((name) => name.endsWith(".json")), []);
+    await fixture({
+      designCanvasCleanup: createDesignChatCleanup({ store, views: new DesignCanvasViews() }),
+    }).service.remove("chat-1");
+    assert.deepEqual(
+      (await fs.readdir(root).catch(() => [])).filter((name) => name.endsWith(".json")),
+      [],
+    );
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
 
-function canvasFrame(id: string, pageId: string, extra: Partial<DesignFrame> & Pick<DesignFrame, "kind">): DesignFrame {
+function canvasFrame(
+  id: string,
+  pageId: string,
+  extra: Partial<DesignFrame> & Pick<DesignFrame, "kind">,
+): DesignFrame {
   return { id, title: id, x: 0, y: 0, w: 200, h: 120, pageId, createdBy: "aiden", ...extra };
 }
 
@@ -968,23 +1183,39 @@ function canvasFrame(id: string, pageId: string, extra: Partial<DesignFrame> & P
  * `update` (a save never adds claims or `namedFor`).
  */
 async function seedChatOnCanvas(store: DesignCanvasStore): Promise<void> {
-  await store.update("workspace-1", (current): DesignCanvas => ({
-    ...current,
-    pages: [{ id: "page-1", name: "Page 1" }, { id: "page-2", name: "Chat", namedFor: "chat-1" }],
-    chatPages: { "chat-1": "page-2", "chat-2": "page-1" },
-    frames: [
-      canvasFrame("art-1", "page-2", { kind: "artifact", mediaId: "m-1", chatId: "chat-1" }),
-      canvasFrame("art-2", "page-1", { kind: "artifact", mediaId: "m-2", chatId: "chat-2" }),
-      canvasFrame("note-1", "page-2", { kind: "note", text: "warmer", chatId: "chat-1" }),
-    ],
-  }));
+  await store.update(
+    "workspace-1",
+    (current): DesignCanvas => ({
+      ...current,
+      pages: [
+        { id: "page-1", name: "Page 1" },
+        { id: "page-2", name: "Chat", namedFor: "chat-1" },
+      ],
+      chatPages: { "chat-1": "page-2", "chat-2": "page-1" },
+      frames: [
+        canvasFrame("art-1", "page-2", { kind: "artifact", mediaId: "m-1", chatId: "chat-1" }),
+        canvasFrame("art-2", "page-1", { kind: "artifact", mediaId: "m-2", chatId: "chat-2" }),
+        canvasFrame("note-1", "page-2", { kind: "note", text: "warmer", chatId: "chat-1" }),
+      ],
+    }),
+  );
 }
 
 /** What a chat delete must leave: the page, chat-1's note, chat-2's frame and claim. */
 function assertChatOneForgotten(after: DesignCanvas): void {
   assert.deepEqual(after.chatPages, { "chat-2": "page-1" });
-  assert.deepEqual(after.pages, [{ id: "page-1", name: "Page 1" }, { id: "page-2", name: "Chat" }], "the page stays, no longer following the chat");
-  assert.deepEqual(after.frames.map((entry) => entry.id), ["art-2", "note-1"]);
+  assert.deepEqual(
+    after.pages,
+    [
+      { id: "page-1", name: "Page 1" },
+      { id: "page-2", name: "Chat" },
+    ],
+    "the page stays, no longer following the chat",
+  );
+  assert.deepEqual(
+    after.frames.map((entry) => entry.id),
+    ["art-2", "note-1"],
+  );
 }
 
 test("deleting a chat drops its claim, its named-for mark and its artifact frames, and keeps the page, its notes and other chats' frames and claims", async (t) => {
@@ -992,7 +1223,9 @@ test("deleting a chat drops its claim, its named-for mark and its artifact frame
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const store = new DesignCanvasStore({ root: () => root });
   await seedChatOnCanvas(store);
-  await fixture({ designCanvasCleanup: createDesignChatCleanup({ store, views: new DesignCanvasViews() }) }).service.remove("chat-1");
+  await fixture({
+    designCanvasCleanup: createDesignChatCleanup({ store, views: new DesignCanvasViews() }),
+  }).service.remove("chat-1");
   assertChatOneForgotten(await store.get("workspace-1"));
 });
 
@@ -1012,7 +1245,9 @@ test("a delete that fails after the first cleanup keeps the chat's claim and art
       setChatModelSelection: async () => chat(),
       setDesignMode: async () => chat(),
       moveEmptyChatToWorkspace: async () => chat(),
-      remove: async () => { throw new Error("disk failed"); },
+      remove: async () => {
+        throw new Error("disk failed");
+      },
     } as ChatApplicationDependencies["chatStore"],
   });
   await assert.rejects(failing.service.remove("chat-1"), /disk failed/u);
@@ -1043,9 +1278,12 @@ test("a chat delete recovered at startup prunes the claim and artifact frames af
     },
     "chat-1",
   );
-  assert.equal(atRemove?.chatPages["chat-1"], "page-2", "only comments go before the remove commits");
+  assert.equal(
+    atRemove?.chatPages["chat-1"],
+    "page-2",
+    "only comments go before the remove commits",
+  );
   assertChatOneForgotten(await store.get("workspace-1"));
-
 });
 
 test("a chat delete cut short after the remove committed is pruned at startup from every canvas that holds it", async (t) => {
@@ -1053,13 +1291,18 @@ test("a chat delete cut short after the remove committed is pruned at startup fr
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const store = new DesignCanvasStore({ root: () => root });
   await seedChatOnCanvas(store);
-  const untouched = await store.update("workspace-2", (current): DesignCanvas => ({ ...current, chatPages: { "chat-2": "page-1" } }));
+  const untouched = await store.update(
+    "workspace-2",
+    (current): DesignCanvas => ({ ...current, chatPages: { "chat-2": "page-1" } }),
+  );
   let removed = false;
   // The remove committed before the crash, so the chat's metadata and workspace are gone.
   await recoverDeletedChatCanvas(
     {
       getMeta: async () => null,
-      remove: async () => { removed = true; },
+      remove: async () => {
+        removed = true;
+      },
       cleanup: createDesignChatCleanup({ store, views: new DesignCanvasViews() }),
       workspaceIds: () => store.workspaceIds(),
       onError: (error) => assert.fail(String(error)),
@@ -1068,32 +1311,53 @@ test("a chat delete cut short after the remove committed is pruned at startup fr
   );
   assert.equal(removed, true);
   assertChatOneForgotten(await store.get("workspace-1"));
-  assert.equal((await store.get("workspace-2")).revision, untouched.revision, "a canvas without the chat is not written");
+  assert.equal(
+    (await store.get("workspace-2")).revision,
+    untouched.revision,
+    "a canvas without the chat is not written",
+  );
 });
 
 test("moving an empty chat drops its claim and deletes the empty page made for it; a page with frames stays, no longer following", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-move-claim-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const store = new DesignCanvasStore({ root: () => root });
-  await store.update("workspace-1", (current): DesignCanvas => ({
-    ...current,
-    pages: [
-      { id: "page-1", name: "Page 1" },
-      { id: "empty", name: "Chat", namedFor: "chat-2" },
-      { id: "worked", name: "Chat 2", namedFor: "chat-2" },
-    ],
-    chatPages: { "chat-2": "empty", "chat-3": "page-1" },
-    frames: [canvasFrame("kept", "worked", { kind: "note", text: "keep" })],
-  }));
+  await store.update(
+    "workspace-1",
+    (current): DesignCanvas => ({
+      ...current,
+      pages: [
+        { id: "page-1", name: "Page 1" },
+        { id: "empty", name: "Chat", namedFor: "chat-2" },
+        { id: "worked", name: "Chat 2", namedFor: "chat-2" },
+      ],
+      chatPages: { "chat-2": "empty", "chat-3": "page-1" },
+      frames: [canvasFrame("kept", "worked", { kind: "note", text: "keep" })],
+    }),
+  );
   const { service } = fixture({
     designCanvasCleanup: createDesignChatCleanup({ store, views: new DesignCanvasViews() }),
-    configStore: { getWorkspace: async (id: string) => ({ id, name: id, permission: "ask", createdAt: 1, updatedAt: 1 }) },
+    configStore: {
+      getWorkspace: async (id: string) => ({
+        id,
+        name: id,
+        permission: "ask",
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+    },
   } as Partial<ChatApplicationDependencies>);
   await service.moveEmptyToWorkspace("chat-2", "workspace-2");
   const after = await store.get("workspace-1");
   assert.deepEqual(after.chatPages, { "chat-3": "page-1" });
-  assert.deepEqual(after.pages, [{ id: "page-1", name: "Page 1" }, { id: "worked", name: "Chat 2" }]);
-  assert.deepEqual(after.frames.map((entry) => entry.id), ["kept"]);
+  assert.deepEqual(after.pages, [
+    { id: "page-1", name: "Page 1" },
+    { id: "worked", name: "Chat 2" },
+  ]);
+  assert.deepEqual(
+    after.frames.map((entry) => entry.id),
+    ["kept"],
+  );
 });
 
 test("a delete rolled forward at startup clears the chat's Inbox state, even when one store fails", async (t) => {
@@ -1143,15 +1407,21 @@ test("a created chat counts once with its workspace kind, and a refused create c
   assert.deepEqual(sent, [{ event: "chat_created", props: { workspace_kind: "folder" } }]);
 
   // A chat an outside MCP app made is created, but not counted.
-  const uncounted = await application.service.create({ workspaceId: "workspace-1", title: "Chat" }, owner(), {
-    reportAnalytics: false,
-  });
+  const uncounted = await application.service.create(
+    { workspaceId: "workspace-1", title: "Chat" },
+    owner(),
+    {
+      reportAnalytics: false,
+    },
+  );
   assert.ok(uncounted?.id);
   assert.equal(sent.length, 1);
 
   const stale = owner();
   stale.invalidate();
-  await assert.rejects(application.service.create({ workspaceId: "workspace-1", title: "Chat" }, stale));
+  await assert.rejects(
+    application.service.create({ workspaceId: "workspace-1", title: "Chat" }, stale),
+  );
   assert.equal(sent.length, 1);
 });
 
@@ -1160,7 +1430,10 @@ test("promoteEphemeral reports floating_chat_promoted only when the chat was act
   let ephemeralFlag = true;
   const application = fixture({
     chatStore: {
-      promoteEphemeralChat: async (chatId: string, assertAllowed?: (chat: Chat) => Promise<void>) => {
+      promoteEphemeralChat: async (
+        chatId: string,
+        assertAllowed?: (chat: Chat) => Promise<void>,
+      ) => {
         const current: Chat = {
           id: chatId,
           workspaceId: "nows-1",
@@ -1292,7 +1565,11 @@ test("application metadata, model selection and workspace lifecycle methods read
   assert.equal(attached.chat.messages[0]?.attachments?.[0]?.data, undefined);
 
   await application.service.remove(imageChat.id);
-  assert.equal(imageReads, 0, "no application metadata or workspace lifecycle call reads stored image bytes");
+  assert.equal(
+    imageReads,
+    0,
+    "no application metadata or workspace lifecycle call reads stored image bytes",
+  );
 });
 
 test("workspaceFolderChanged revokes design grants and clears styles watches for every chat in the workspace", async () => {
@@ -1332,8 +1609,22 @@ test("moving a chat between two project workspaces forgets the old canvas claim 
   await fs.mkdir(dirB, { recursive: true });
   const forgotten: Array<[string, string, string]> = [];
   let carried = 0;
-  const wsA: Workspace = { id: "workspace-a", name: "A", folderPath: dirA, permission: "ask", createdAt: 1, updatedAt: 1 };
-  const wsB: Workspace = { id: "workspace-b", name: "B", folderPath: dirB, permission: "ask", createdAt: 1, updatedAt: 1 };
+  const wsA: Workspace = {
+    id: "workspace-a",
+    name: "A",
+    folderPath: dirA,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const wsB: Workspace = {
+    id: "workspace-b",
+    name: "B",
+    folderPath: dirB,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
   const chat: Chat = {
     id: "chat-move-ws",
     workspaceId: wsA.id,
@@ -1347,9 +1638,22 @@ test("moving a chat between two project workspaces forgets the old canvas claim 
   const application = fixture({
     chatStore: {
       get: async (id: string) => (id === chat.id ? chat : null),
-      getMeta: async (id: string) => (id === chat.id ? { id: chat.id, workspaceId: chat.workspaceId, title: chat.title, createdAt: 1, updatedAt: 1 } : null),
+      getMeta: async (id: string) =>
+        id === chat.id
+          ? {
+              id: chat.id,
+              workspaceId: chat.workspaceId,
+              title: chat.title,
+              createdAt: 1,
+              updatedAt: 1,
+            }
+          : null,
       list: async () => [],
-      attachChatToWorkspace: async (_id: string, targetWorkspaceId: string, assertAllowed?: (current: Chat) => Promise<void>) => {
+      attachChatToWorkspace: async (
+        _id: string,
+        targetWorkspaceId: string,
+        assertAllowed?: (current: Chat) => Promise<void>,
+      ) => {
         await assertAllowed?.(chat);
         return { ...chat, workspaceId: targetWorkspaceId };
       },
@@ -1442,7 +1746,11 @@ test("cross-window authority: Quick Chat cannot attach a No-workspace chat while
     refusedWorkspaces,
     workspaceRoot: async () => dirNoWs,
     windowFor: () => null,
-    watcher: { set: async () => undefined, clear: () => undefined, ownWrite: () => () => undefined },
+    watcher: {
+      set: async () => undefined,
+      clear: () => undefined,
+      ownWrite: () => () => undefined,
+    },
     pickFile: async () => null,
     saveFile: async () => null,
     renderFrame: async () => new Uint8Array(),
@@ -1467,17 +1775,36 @@ test("cross-window authority: Quick Chat cannot attach a No-workspace chat while
       get: async (id: string) => (id === liveChat.id ? liveChat : null),
       getMeta: async (id: string) =>
         id === liveChat.id
-          ? { id: liveChat.id, workspaceId: liveChat.workspaceId, title: liveChat.title, createdAt: 1, updatedAt: 1 }
+          ? {
+              id: liveChat.id,
+              workspaceId: liveChat.workspaceId,
+              title: liveChat.title,
+              createdAt: 1,
+              updatedAt: 1,
+            }
           : null,
-      list: async () => [{ id: liveChat.id, workspaceId: liveChat.workspaceId, title: liveChat.title, createdAt: 1, updatedAt: 1 }],
-      attachChatToWorkspace: async (_id: string, targetWorkspaceId: string, assertAllowed?: (current: Chat) => Promise<void>) => {
+      list: async () => [
+        {
+          id: liveChat.id,
+          workspaceId: liveChat.workspaceId,
+          title: liveChat.title,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      attachChatToWorkspace: async (
+        _id: string,
+        targetWorkspaceId: string,
+        assertAllowed?: (current: Chat) => Promise<void>,
+      ) => {
         await assertAllowed?.(liveChat);
         liveChat = { ...liveChat, workspaceId: targetWorkspaceId };
         return liveChat;
       },
     } as unknown as ChatApplicationDependencies["chatStore"],
     configStore: {
-      getWorkspace: async (id: string) => (id === wsNoWs.id ? wsNoWs : id === wsProject.id ? wsProject : null),
+      getWorkspace: async (id: string) =>
+        id === wsNoWs.id ? wsNoWs : id === wsProject.id ? wsProject : null,
     } as ChatApplicationDependencies["configStore"],
     designCanvasCarry: {
       carry: async () => {
@@ -1506,7 +1833,11 @@ test("cross-window authority: Quick Chat cannot attach a No-workspace chat while
   );
   assert.equal(liveChat.workspaceId, wsNoWs.id, "chat remains in its No workspace");
   assert.equal(carried, 0);
-  assert.equal(removedOldWorkspace, 0, "hidden No workspace is not torn down while refused edits exist");
+  assert.equal(
+    removedOldWorkspace,
+    0,
+    "hidden No workspace is not torn down while refused edits exist",
+  );
 
   // Quick Chat cannot clear the main window's refusal lock.
   await invoke(quickChatWindow, "designCanvas:clearRefused", wsNoWs.id);
@@ -1521,17 +1852,33 @@ test("cross-window authority: Quick Chat cannot attach a No-workspace chat while
   assert.equal(refusedWorkspaces.has(wsNoWs.id), false);
 
   // Refuse again, then verify a succeeding save clears it; refuse a third time, then clear via designCanvas:clearRefused.
-  await invoke(mainWindow, "designCanvas:save", liveChat.id, { version: 999 }, 0, { workspaceId: wsNoWs.id });
-  assert.equal(refusedWorkspaces.has(wsNoWs.id), true);
-  const validSave = (await invoke(mainWindow, "designCanvas:save", liveChat.id, emptyDesignCanvas(), 0, {
+  await invoke(mainWindow, "designCanvas:save", liveChat.id, { version: 999 }, 0, {
     workspaceId: wsNoWs.id,
-  })) as { ok: boolean; revision?: number };
+  });
+  assert.equal(refusedWorkspaces.has(wsNoWs.id), true);
+  const validSave = (await invoke(
+    mainWindow,
+    "designCanvas:save",
+    liveChat.id,
+    emptyDesignCanvas(),
+    0,
+    {
+      workspaceId: wsNoWs.id,
+    },
+  )) as { ok: boolean; revision?: number };
   assert.equal(validSave.ok, true);
   assert.equal(refusedWorkspaces.has(wsNoWs.id), false);
 
-  await invoke(mainWindow, "designCanvas:save", liveChat.id, { version: 999 }, validSave.revision ?? 1, {
-    workspaceId: wsNoWs.id,
-  });
+  await invoke(
+    mainWindow,
+    "designCanvas:save",
+    liveChat.id,
+    { version: 999 },
+    validSave.revision ?? 1,
+    {
+      workspaceId: wsNoWs.id,
+    },
+  );
   assert.equal(refusedWorkspaces.has(wsNoWs.id), true);
   await invoke(mainWindow, "designCanvas:clearRefused", wsNoWs.id);
   assert.equal(refusedWorkspaces.has(wsNoWs.id), false);
@@ -1618,7 +1965,11 @@ test("deferred invalid save interleaving with attach commit barrier returns move
     refusedWorkspaces,
     workspaceRoot: async () => dirNoWs,
     windowFor: () => null,
-    watcher: { set: async () => undefined, clear: () => undefined, ownWrite: () => () => undefined },
+    watcher: {
+      set: async () => undefined,
+      clear: () => undefined,
+      ownWrite: () => () => undefined,
+    },
     pickFile: async () => null,
     saveFile: async () => null,
     renderFrame: async () => new Uint8Array(),
@@ -1642,10 +1993,28 @@ test("deferred invalid save interleaving with attach commit barrier returns move
       get: async (id: string) => (id === liveChat.id ? liveChat : null),
       getMeta: async (id: string) =>
         id === liveChat.id
-          ? { id: liveChat.id, workspaceId: liveChat.workspaceId, title: liveChat.title, createdAt: 1, updatedAt: 1 }
+          ? {
+              id: liveChat.id,
+              workspaceId: liveChat.workspaceId,
+              title: liveChat.title,
+              createdAt: 1,
+              updatedAt: 1,
+            }
           : null,
-      list: async () => [{ id: liveChat.id, workspaceId: liveChat.workspaceId, title: liveChat.title, createdAt: 1, updatedAt: 1 }],
-      attachChatToWorkspace: async (_id: string, targetWorkspaceId: string, assertAllowed?: (current: Chat) => Promise<void>) => {
+      list: async () => [
+        {
+          id: liveChat.id,
+          workspaceId: liveChat.workspaceId,
+          title: liveChat.title,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      attachChatToWorkspace: async (
+        _id: string,
+        targetWorkspaceId: string,
+        assertAllowed?: (current: Chat) => Promise<void>,
+      ) => {
         await assertAllowed?.(liveChat);
         // Pause right after the final check returned and BEFORE the durable workspace write commits.
         enteredPostCheckWrite();
@@ -1655,7 +2024,8 @@ test("deferred invalid save interleaving with attach commit barrier returns move
       },
     } as unknown as ChatApplicationDependencies["chatStore"],
     configStore: {
-      getWorkspace: async (id: string) => (id === wsNoWs.id ? wsNoWs : id === wsProject.id ? wsProject : null),
+      getWorkspace: async (id: string) =>
+        id === wsNoWs.id ? wsNoWs : id === wsProject.id ? wsProject : null,
     } as ChatApplicationDependencies["configStore"],
     designRefusedWorkspaces: refusedWorkspaces,
   });
@@ -1663,7 +2033,9 @@ test("deferred invalid save interleaving with attach commit barrier returns move
   const mainWindow = { id: "main" };
   const saveHandler = handlers.get("designCanvas:save")!;
   const savePromise = Promise.resolve(
-    saveHandler({ sender: mainWindow }, liveChat.id, { version: 999 }, 0, { workspaceId: wsNoWs.id }),
+    saveHandler({ sender: mainWindow }, liveChat.id, { version: 999 }, 0, {
+      workspaceId: wsNoWs.id,
+    }),
   );
   await saveEnteredPromise;
 
@@ -1674,7 +2046,11 @@ test("deferred invalid save interleaving with attach commit barrier returns move
   // Release the invalid save while attach is paused between assertAllowed and the durable write.
   releaseDeferredSave!();
   await new Promise((res) => setTimeout(res, 10));
-  assert.equal(refusedWorkspaces.has(wsNoWs.id), false, "invalid save waits on the commit barrier instead of marking mid-commit");
+  assert.equal(
+    refusedWorkspaces.has(wsNoWs.id),
+    false,
+    "invalid save waits on the commit barrier instead of marking mid-commit",
+  );
 
   // Allow the durable write to commit: attach succeeds, save resolves `moved`, and no stale refusal remains.
   releaseStoreWrite();
@@ -1744,7 +2120,11 @@ test("deferred invalid save whose sender resets or is destroyed in flight never 
     refusedWorkspaces,
     workspaceRoot: async () => root,
     windowFor: () => null,
-    watcher: { set: async () => undefined, clear: () => undefined, ownWrite: () => () => undefined },
+    watcher: {
+      set: async () => undefined,
+      clear: () => undefined,
+      ownWrite: () => () => undefined,
+    },
     pickFile: async () => null,
     saveFile: async () => null,
     renderFrame: async () => new Uint8Array(),
@@ -1762,7 +2142,9 @@ test("deferred invalid save whose sender resets or is destroyed in flight never 
     saveStarted = res;
   });
   const save1 = Promise.resolve(
-    saveHandler({ sender: reloadedSender }, liveChat.id, { version: 999 }, 0, { workspaceId: "nows-dead" }),
+    saveHandler({ sender: reloadedSender }, liveChat.id, { version: 999 }, 0, {
+      workspaceId: "nows-dead",
+    }),
   );
   await started1;
   // Reset fires BEFORE `store.save` resolves invalid.
@@ -1771,7 +2153,11 @@ test("deferred invalid save whose sender resets or is destroyed in flight never 
   const res1 = (await save1) as { ok: boolean; reason?: string };
   assert.equal(res1.ok, false);
   assert.equal(res1.reason, "invalid");
-  assert.equal(refusedWorkspaces.has("nows-dead"), false, "reset during await prevents marking refusal");
+  assert.equal(
+    refusedWorkspaces.has("nows-dead"),
+    false,
+    "reset during await prevents marking refusal",
+  );
 
   // Case 2: Sender is destroyed while `store.save` is awaiting (even without an extra reset event).
   let destroyed = false;
@@ -1780,7 +2166,9 @@ test("deferred invalid save whose sender resets or is destroyed in flight never 
     saveStarted = res;
   });
   const save2 = Promise.resolve(
-    saveHandler({ sender: dyingSender }, liveChat.id, { version: 999 }, 0, { workspaceId: "nows-dead" }),
+    saveHandler({ sender: dyingSender }, liveChat.id, { version: 999 }, 0, {
+      workspaceId: "nows-dead",
+    }),
   );
   await started2;
   destroyed = true;
@@ -1788,5 +2176,9 @@ test("deferred invalid save whose sender resets or is destroyed in flight never 
   const res2 = (await save2) as { ok: boolean; reason?: string };
   assert.equal(res2.ok, false);
   assert.equal(res2.reason, "invalid");
-  assert.equal(refusedWorkspaces.has("nows-dead"), false, "destroyed sender never leaves a stale refusal lock");
+  assert.equal(
+    refusedWorkspaces.has("nows-dead"),
+    false,
+    "destroyed sender never leaves a stale refusal lock",
+  );
 });

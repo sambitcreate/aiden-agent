@@ -7,7 +7,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { transferManagedWorktreeFile, type ManagedWorktreeRootIdentity } from "./managed-worktree-file-io.js";
+import {
+  transferManagedWorktreeFile,
+  type ManagedWorktreeRootIdentity,
+} from "./managed-worktree-file-io.js";
 import { syncDirectory } from "./durable-fs.js";
 
 const SNAPSHOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
@@ -281,7 +284,9 @@ export async function captureProvisionedFile(
   const blobTarget = path.join(snapshotDirPath, blobPath);
   try {
     if (await pathExists(blobTarget)) {
-      const existing = createHash("sha256").update(await fs.readFile(blobTarget)).digest("hex");
+      const existing = createHash("sha256")
+        .update(await fs.readFile(blobTarget))
+        .digest("hex");
       if (existing !== copied.digest) {
         throw new ManagedWorktreeSnapshotError(
           "blob_corrupt",

@@ -17,7 +17,8 @@ async function remote() {
 
 export const childChatCompletions = new ChildChatCompletions({
   links: chatLinks,
-  post: async (post) => (await import("../follow-through/notice-delivery-main.js")).noticeDelivery.post(post),
+  post: async (post) =>
+    (await import("../follow-through/notice-delivery-main.js")).noticeDelivery.post(post),
   lastReply: async (chatId) => {
     const { chats } = await (await remote()).aidenChatOrchestrationServices();
     const window = await chats.messagesWindow(chatId, { limit: 5 });
@@ -28,7 +29,9 @@ export const childChatCompletions = new ChildChatCompletions({
     if (!(await botStore.get(botId))) return { kind: "dropped", reason: "bot-gone", gone: true };
     const { botSessionRuntime } = await import("../bot-runtime/bot-session-main.js");
     try {
-      const { submissionId } = await (await botSessionRuntime()).send(botId, { text, requestId, label, ifNotInterrupted: true });
+      const { submissionId } = await (
+        await botSessionRuntime()
+      ).send(botId, { text, requestId, label, ifNotInterrupted: true });
       return { kind: "queued", messageId: submissionId };
     } catch (error) {
       // Paused, interrupted, out of budget or without a model: it stays owed and goes with the next ending or start.
@@ -42,7 +45,12 @@ export const childChatCompletions = new ChildChatCompletions({
   },
   clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
   now: () => Date.now(),
-  onError: (error) => logger.warn("chat-orchestration", "Could not tell a lead chat that a started chat ended.", error),
+  onError: (error) =>
+    logger.warn(
+      "chat-orchestration",
+      "Could not tell a lead chat that a started chat ended.",
+      error,
+    ),
 });
 
 export const childChats = new ChildChats({
@@ -72,16 +80,25 @@ export const childChats = new ChildChats({
         workspacePolicy: (id) => currentWorkspaceApproval(configStore, id),
         // The person's list for this Bot, in its Profile (docs/bots-start-chats.md).
         allowed: async (botId, workspace) =>
-          (await import("../bot-workspace-chats/tool-main.js")).botMayStartChatsIn(botId, workspace),
+          (await import("../bot-workspace-chats/tool-main.js")).botMayStartChatsIn(
+            botId,
+            workspace,
+          ),
       },
       lead,
       workspaceId,
     ),
   answerIn: async () => `Aiden on ${await (await remote()).aidenHostDisplayName()}`,
   discardWorktree: async (workspaceId) => {
-    const { workspaceWorktreeApplicationService } = await import("../workspace-worktree-application-service-main.js");
+    const { workspaceWorktreeApplicationService } =
+      await import("../workspace-worktree-application-service-main.js");
     // Main itself removes it: no window or device owns this operation, so nothing invalidates it.
-    await workspaceWorktreeApplicationService.remove({ isDestroyed: () => false, onInvalidated: () => () => undefined }, workspaceId, undefined, { force: false });
+    await workspaceWorktreeApplicationService.remove(
+      { isDestroyed: () => false, onInvalidated: () => () => undefined },
+      workspaceId,
+      undefined,
+      { force: false },
+    );
   },
   onRunEnded: (event) => void childChatCompletions.runEnded(event),
   onChanged: (leadChatId) => childChatsChanged(leadChatId),
@@ -119,7 +136,14 @@ export function leadChatResumed(chatId: string): void {
 /** The Bot's own conversations that lead chats it started. */
 async function botLeadChats(botId: string): Promise<string[]> {
   await chatLinks.restore();
-  return [...new Set(chatLinks.all().filter((link) => link.leadBotId === botId).map((link) => link.leadChatId))];
+  return [
+    ...new Set(
+      chatLinks
+        .all()
+        .filter((link) => link.leadBotId === botId)
+        .map((link) => link.leadChatId),
+    ),
+  ];
 }
 
 /**
@@ -132,7 +156,9 @@ export async function botStopped(botId: string): Promise<void> {
 
 /** Every chat this Bot started, newest first, for its Profile. */
 export async function botStartedChats(botId: string) {
-  const views = (await Promise.all((await botLeadChats(botId)).map((leadChatId) => childChats.list(leadChatId)))).flat();
+  const views = (
+    await Promise.all((await botLeadChats(botId)).map((leadChatId) => childChats.list(leadChatId)))
+  ).flat();
   const created = new Map(chatLinks.all().map((link) => [link.childChatId, link.createdAt]));
   return views.sort((a, b) => (created.get(b.chatId) ?? 0) - (created.get(a.chatId) ?? 0));
 }

@@ -26,18 +26,26 @@ function assertCapabilities(
 ): void {
   const capabilities = studioCapabilities(environment);
   for (const [name, value] of Object.entries(expected)) {
-    assert.equal(capabilities[name as keyof typeof capabilities], value, `${name}${message ? ` (${message})` : ""}`);
+    assert.equal(
+      capabilities[name as keyof typeof capabilities],
+      value,
+      `${name}${message ? ` (${message})` : ""}`,
+    );
   }
 }
 
 test("Create Images stays off unless its own experimental flag is set", () => {
   assertCapabilities(DESIGN_OFF, { createImages: false, designMode: false });
-  assertCapabilities({ ...DESIGN_OFF, [CREATE_IMAGES_FEATURE_FLAG]: " TRUE " }, {
-    createImages: true,
-    designMode: false,
-  });
+  assertCapabilities(
+    { ...DESIGN_OFF, [CREATE_IMAGES_FEATURE_FLAG]: " TRUE " },
+    {
+      createImages: true,
+      designMode: false,
+    },
+  );
   for (const value of ["0", "", "yes", "on", "false"]) {
-    assertCapabilities({ ...DESIGN_OFF, [CREATE_IMAGES_FEATURE_FLAG]: value },
+    assertCapabilities(
+      { ...DESIGN_OFF, [CREATE_IMAGES_FEATURE_FLAG]: value },
       { createImages: false, designMode: false },
       value,
     );
@@ -45,12 +53,17 @@ test("Create Images stays off unless its own experimental flag is set", () => {
 });
 
 test("the retired Design Studio flag turns nothing on", () => {
-  assertCapabilities({ ...DESIGN_OFF, [RETIRED_DESIGN_STUDIO_FLAG]: "1" }, {
-    createImages: false,
-    designMode: false,
-  });
+  assertCapabilities(
+    { ...DESIGN_OFF, [RETIRED_DESIGN_STUDIO_FLAG]: "1" },
+    {
+      createImages: false,
+      designMode: false,
+    },
+  );
   assert.deepEqual(
-    Object.entries(studioCapabilities({ ...DESIGN_OFF, [RETIRED_DESIGN_STUDIO_FLAG]: "1" })).filter(([, on]) => on),
+    Object.entries(studioCapabilities({ ...DESIGN_OFF, [RETIRED_DESIGN_STUDIO_FLAG]: "1" })).filter(
+      ([, on]) => on,
+    ),
     [],
     "no capability is on",
   );
@@ -80,11 +93,17 @@ test("design mode is on unless AIDEN_DESIGN_MODE turns it off", () => {
 
 test("design mode and Create Images are independent capabilities", () => {
   assertCapabilities({}, { createImages: false, designMode: true });
-  assertCapabilities({ [CREATE_IMAGES_FEATURE_FLAG]: "1" }, { createImages: true, designMode: true });
-  assertCapabilities({ ...DESIGN_OFF, [CREATE_IMAGES_FEATURE_FLAG]: "1" }, {
-    createImages: true,
-    designMode: false,
-  });
+  assertCapabilities(
+    { [CREATE_IMAGES_FEATURE_FLAG]: "1" },
+    { createImages: true, designMode: true },
+  );
+  assertCapabilities(
+    { ...DESIGN_OFF, [CREATE_IMAGES_FEATURE_FLAG]: "1" },
+    {
+      createImages: true,
+      designMode: false,
+    },
+  );
 });
 
 test("design mode does not open the shared asset store", () => {

@@ -7,7 +7,11 @@
 import { useMemo } from "react";
 import { useBot } from "../lib/queries";
 import { useBotLive } from "../lib/use-bot-live";
-import { botRecentReplyTimes, botTranscriptPreview, type BotLiveSnapshot } from "../shared/bot-live";
+import {
+  botRecentReplyTimes,
+  botTranscriptPreview,
+  type BotLiveSnapshot,
+} from "../shared/bot-live";
 import type { BotDefinition } from "../shared/bots";
 import { botRowLine, useBotLiveSummary } from "../main/bots/bot-sidebar-rows";
 import { useBotSidebarPreferences } from "../main/bots/use-bot-sidebar-preferences";
@@ -43,10 +47,10 @@ export function botUnreadReplyCount(replyTimes: readonly number[], seenAt: numbe
 function snapshotNeedsYou(snapshot: BotLiveSnapshot, openIssue: boolean): boolean {
   return Boolean(
     snapshot.question ||
-      snapshot.handoff ||
-      snapshot.accessRequest ||
-      snapshot.plan?.status === "pending" ||
-      openIssue,
+    snapshot.handoff ||
+    snapshot.accessRequest ||
+    snapshot.plan?.status === "pending" ||
+    openIssue,
   );
 }
 
@@ -72,7 +76,10 @@ function entryFacts(entries: BotLiveSnapshot["entries"]): EntryFacts {
  * count comes from the summary's recent reply times.
  * `viewing` is set while this Bot's mini chat is open: it has nothing unread.
  */
-export function useBotHeadStatus(botId: string, { live, viewing }: { live: boolean; viewing: boolean }): BotHeadStatus {
+export function useBotHeadStatus(
+  botId: string,
+  { live, viewing }: { live: boolean; viewing: boolean },
+): BotHeadStatus {
   const bot = useBot(botId);
   const summary = useBotLiveSummary(botId);
   const feed = useBotLive(live ? botId : undefined);
@@ -81,7 +88,9 @@ export function useBotHeadStatus(botId: string, { live, viewing }: { live: boole
   const entries = snapshot?.entries;
   const facts = useMemo(() => (entries ? entryFacts(entries) : null), [entries]);
   const state = snapshot?.state ?? summary.data?.state;
-  const needsYou = (summary.data?.needsYou ?? false) || (snapshot && facts ? snapshotNeedsYou(snapshot, facts.openIssue) : false);
+  const needsYou =
+    (summary.data?.needsYou ?? false) ||
+    (snapshot && facts ? snapshotNeedsYou(snapshot, facts.openIssue) : false);
   const seenAt = preferences.seenReplyAt[botId] ?? preferences.since;
   let unreadCount: number | null = 0;
   if (!viewing) {
@@ -90,20 +99,25 @@ export function useBotHeadStatus(botId: string, { live, viewing }: { live: boole
       // No feed (heads in the Aiden window): count from the summary's reply times.
       const lastReplyAt = summary.data?.lastReplyAt ?? null;
       const recent = summary.data?.recentReplyAt;
-      unreadCount = lastReplyAt === null || lastReplyAt <= seenAt ? 0 : recent ? botUnreadReplyCount(recent, seenAt) : null;
+      unreadCount =
+        lastReplyAt === null || lastReplyAt <= seenAt
+          ? 0
+          : recent
+            ? botUnreadReplyCount(recent, seenAt)
+            : null;
     }
   }
   const preview = facts ? facts.preview : (summary.data?.preview ?? null);
   const definition = bot.data ?? null;
   const line = definition
-    ? botRowLine({
+    ? (botRowLine({
         bot: definition,
         ...(state ? { state } : {}),
         ...(preview ? { preview } : {}),
         activityAt: 0,
         needsYou,
         lastReplyAt: null,
-      })?.text ?? null
+      })?.text ?? null)
     : null;
   return {
     bot: definition,
@@ -118,9 +132,14 @@ export function useBotHeadStatus(botId: string, { live, viewing }: { live: boole
 }
 
 /** The head's accessible name, e.g. "Penny, 2 unread, needs you. Enter opens, Delete closes." */
-export function botHeadLabel(status: Pick<BotHeadStatus, "name" | "unread" | "unreadCount" | "needsYou" | "working">): string {
+export function botHeadLabel(
+  status: Pick<BotHeadStatus, "name" | "unread" | "unreadCount" | "needsYou" | "working">,
+): string {
   const parts = [status.name];
-  if (status.unread) parts.push(status.unreadCount === null ? "unread" : `${botUnreadBadge(status.unreadCount)} unread`);
+  if (status.unread)
+    parts.push(
+      status.unreadCount === null ? "unread" : `${botUnreadBadge(status.unreadCount)} unread`,
+    );
   if (status.needsYou) parts.push("needs you");
   if (status.working) parts.push("working");
   return `${parts.join(", ")}. Enter opens, Delete closes.`;
