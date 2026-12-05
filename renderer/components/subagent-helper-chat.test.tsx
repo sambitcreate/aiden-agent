@@ -739,3 +739,172 @@ test("when reading a helper's saved conversation fails, the side panel says so a
   assert.deepEqual(retried, ["run-1"]);
   }
 });
+
+test("Slice A3 live controls: active background Stop, Steer input, foreground Detach, terminal Run again, and confirmed Discard worktree", async () => {
+  const steered: Array<{ runId: string; instruction: string }> = [];
+  const detached: string[] = [];
+  const retried: string[] = [];
+  const stopped: string[] = [];
+  const discarded: string[] = [];
+  let diffReads = 0;
+
+  // 1. Active foreground run offers Detach to background + compact Steer input + Stop.
+  const { rerender } = render(
+    <SubagentHelperChat
+      run={helper({ execution: "foreground", state: "running", depth: 1, context: "fresh" })}
+      transcript={conversation(2, [{ text: "Working on task." }])}
+      onStop={(run) => {
+        stopped.push(run.runId);
+      }}
+      onSteer={async (run, instruction) => {
+        steered.push({ runId: run.runId, instruction });
+      }}
+      onDetach={async (run) => {
+        detached.push(run.runId);
+      }}
+      now={4_000}
+    />,
+  );
+  const steerInput = screen.getByLabelText("Steer Code scout") as HTMLInputElement;
+  fireEvent.change(steerInput, { target: { value: "Prioritize auth tests" } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Send guidance to Code scout" }));
+  });
+  assert.deepEqual(steered, [{ runId: "run-1", instruction: "Prioritize auth tests" }]);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Detach Code scout to background" }));
+  });
+  assert.deepEqual(detached, ["run-1"]);
+
+  // 2. Active background run allows Stop + Steer, and does not show Detach.
+  rerender(
+    <SubagentHelperChat
+      run={helper({ execution: "background", state: "running", depth: 1, context: "fresh" })}
+      transcript={conversation(2, [{ text: "Running in background." }])}
+      onStop={(run) => {
+        stopped.push(run.runId);
+      }}
+      onSteer={async (run, instruction) => {
+        steered.push({ runId: run.runId, instruction });
+      }}
+      onDetach={async (run) => {
+        detached.push(run.runId);
+      }}
+      now={4_000}
+    />,
+  );
+  assert.equal(screen.queryByRole("button", { name: "Detach Code scout to background" }), null);
+  fireEvent.click(screen.getByRole("button", { name: "Stop Code scout" }));
+  assert.deepEqual(stopped, ["run-1"]);
+
+  // 3. Terminal background run with retained dirty worktree offers Run again, View diff, and two-step Discard worktree.
+  const wtSummary = {
+    branch: "aiden/subagent-refactor",
+    disposition: "retained_dirty" as const,
+    changedFileCount: 1,
+    aheadCommitCount: 0,
+    changedFiles: ["src/auth.ts"],
+    statLine: "1 file changed, 5 insertions(+)",
+  };
+  rerender(
+    <SubagentHelperChat
+      run={helper({
+        execution: "background",
+        state: "completed",
+        activity: undefined,
+        finishedAt: 3_500,
+        revision: 3,
+        worktreeSummary: wtSummary,
+      })}
+      transcript={conversation(3, [{ text: "Finished refactor." }])}
+      onRetry={async (run) => {
+        retried.push(run.runId);
+      }}
+      onDiscardWorktree={async (run) => {
+        discarded.push(run.runId);
+      }}
+      onReadWorktreeDiff={async () => {
+        diffReads += 1;
+        return { summary: wtSummary, diff: "+export const ok = true;\n", truncated: false };
+      }}
+      now={4_000}
+    />,
+  );
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Run Code scout again" }));
+  });
+  assert.deepEqual(retried, ["run-1"]);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "View diff" }));
+  });
+  assert.equal(diffReads, 1);
+  assert.match(document.body.textContent ?? "", /\+export const ok = true;/u);
+
+  // Clicking Discard worktree opens confirmation without discarding yet.
+  fireEvent.click(screen.getByRole("button", { name: "Discard worktree" }));
+  assert.deepEqual(discarded, []);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Confirm discard" }));
+  });
+  assert.deepEqual(discarded, ["run-1"]);
+});
+
+test("Slice A4 inline SubagentEscalationCard renders helper question options & custom reply cleanly separate from approvals", async () => {
+  const answers: Array<{ escalationId: string; reply: string }> = [];
+  const pendingEscalation = {
+    escalationId: "esc-ui-1",
+    runId: "run-1",
+    chatId: "chat-1",
+    workspaceId: "workspace-1",
+    role: "implementer" as const,
+    label: "Migration helper",
+    execution: "background" as const,
+    kind: "interview_request" as const,
+    summary: "Should I target staging or production?",
+    activity: "Waiting: Should I target staging or production?",
+    options: ["Target staging", "Pause for review"],
+    createdAt: 2_000,
+    expiresAt: 1_802_000,
+  };
+
+  render(
+    <SubagentHelperChat
+      run={helper({
+        execution: "background",
+        state: "needs_attention",
+        activity: "Waiting for your answer",
+      })}
+      transcript={conversation(2, [{ text: "Checking database targets." }])}
+      pendingEscalation={pendingEscalation}
+      onAnswerEscalation={async (esc, reply) => {
+        answers.push({ escalationId: esc.escalationId, reply });
+      }}
+      now={4_000}
+    />,
+  );
+
+  const card = document.querySelector("[data-testid='subagent-escalation-card']");
+  assert.ok(card, "renders inline escalation card");
+  assert.equal(document.querySelector("[data-subagent-helper-approval]"), null, "never mixes with tool approval card");
+  assert.match(card.textContent ?? "", /Should I target staging or production\?/u);
+
+  // Clicking a quick-choice option pill submits that option directly.
+  await act(async () => {
+    fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Target staging" }));
+  });
+  assert.deepEqual(answers, [{ escalationId: "esc-ui-1", reply: "Target staging" }]);
+
+  // Submitting a custom free-form reply also works.
+  const input = within(card as HTMLElement).getByLabelText("Reply to Migration helper") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "Run dry-run first" } });
+  await act(async () => {
+    fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Reply" }));
+  });
+  assert.deepEqual(answers, [
+    { escalationId: "esc-ui-1", reply: "Target staging" },
+    { escalationId: "esc-ui-1", reply: "Run dry-run first" },
+  ]);
+});

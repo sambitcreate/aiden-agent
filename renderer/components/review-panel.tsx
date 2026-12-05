@@ -19,6 +19,7 @@ import {
   Text,
 } from "./ui";
 import { gitApi } from "../lib/ipc";
+import { errorMessage } from "../lib/ipc-error";
 import { useGitBranches, useGitComparison, useGitReview } from "../lib/queries";
 import { cn } from "../lib/ui-utils";
 import type { GitComparison, GitFileDiff, GitReviewFile, Workspace } from "../lib/types";
@@ -44,10 +45,6 @@ const STATUS_LABEL: Record<GitReviewFile["status"], string> = {
   renamed: "R",
   untracked: "?",
 };
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
 
 function fileName(value: string): string {
   return value.split("/").pop() || value;
@@ -199,8 +196,8 @@ function ReviewSkeleton() {
     <div className="space-y-2 p-3" aria-label="Loading workspace changes">
       {[72, 86, 64, 78].map((width, index) => (
         <div key={index} className="flex h-10 items-center gap-3 rounded-control bg-well px-3">
-          <span className="size-5 animate-pulse rounded-md bg-control" />
-          <span className="h-2.5 animate-pulse rounded-pill bg-control" style={{ width: `${width}%` }} />
+          <span className="size-5 rounded-sm bg-control motion-safe:animate-pulse" />
+          <span className="h-2.5 rounded-pill bg-control motion-safe:animate-pulse" style={{ width: `${width}%` }} />
         </div>
       ))}
     </div>
@@ -230,7 +227,7 @@ function DiffViewer({ diff }: { diff: GitFileDiff }) {
   return (
     <div className="code-font-sized h-full overflow-auto bg-background font-mono leading-[18px] select-text">
       {diff.truncated ? (
-        <div className="sticky top-0 z-10 bg-popover px-3 py-2 font-sans text-small text-support-warning">
+        <div className="sticky top-0 z-10 bg-status-warning-surface px-3 py-2 font-sans text-small text-status-warning">
           This large diff is truncated.
         </div>
       ) : null}
@@ -241,8 +238,8 @@ function DiffViewer({ diff }: { diff: GitFileDiff }) {
             data-diff-line-kind={line.kind}
             className={cn(
               "grid min-h-[18px] grid-cols-[42px_42px_minmax(320px,1fr)]",
-              line.kind === "addition" && "bg-support-green/[0.09]",
-              line.kind === "deletion" && "bg-support-red/[0.09]",
+              line.kind === "addition" && "bg-status-green-surface",
+              line.kind === "deletion" && "bg-status-red-surface",
               line.kind === "hunk" && "my-1 bg-status-accent-surface text-status-accent",
               line.kind === "meta" && "text-tertiary",
             )}
@@ -338,7 +335,7 @@ function ReviewFileContent({
                   : ""
               }`}
               className={cn(
-                "group flex min-h-10 w-full items-center gap-2 rounded-control px-2 text-left outline-none transition-colors duration-150 focus-visible:bg-list-selection focus-visible:outline-none",
+                "group flex min-h-10 w-full items-center gap-2 rounded-control px-2 text-left outline-none transition-colors duration-(--motion-duration) ease-standard focus-visible:bg-list-selection focus-visible:outline-none",
                 selected ? "bg-list-selection" : "hover:bg-list-hover active:bg-list-selection",
               )}
             >
@@ -388,7 +385,7 @@ function ReviewFileContent({
           {diff.loading && !diff.data ? (
             <div className="space-y-2 p-4" aria-label="Loading diff">
               {[88, 70, 92, 56, 76, 82].map((width, index) => (
-                <div key={index} className="h-2 animate-pulse rounded-pill bg-control" style={{ width: `${width}%` }} />
+                <div key={index} className="h-2 rounded-pill bg-control motion-safe:animate-pulse" style={{ width: `${width}%` }} />
               ))}
             </div>
           ) : diff.error && !diff.data ? (
@@ -477,7 +474,7 @@ function WorkingChangesPanel({
           aria-label="Refresh changes"
           title="Refresh changes"
         >
-          <RefreshCw className={cn(review.isFetching && "animate-spin")} />
+          <RefreshCw />
         </Button>
       </div>
 
@@ -485,7 +482,7 @@ function WorkingChangesPanel({
         <ReviewSkeleton />
       ) : reviewError && !review.data ? (
         <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <AlertCircle className="size-5 text-red" />
+          <AlertCircle className="size-5 text-status-red" />
           <div>
             <Text variant="strong" as="p">Review unavailable</Text>
             <Text variant="small" color="secondary" as="p" className="mt-1 max-w-sm">
@@ -502,7 +499,7 @@ function WorkingChangesPanel({
         />
       ) : review.data && files.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-          <span className="grid size-9 place-items-center rounded-full bg-status-green-surface text-status-green">
+          <span className="grid size-9 place-items-center rounded-pill bg-status-green-surface text-status-green">
             <Check className="size-4.5" />
           </span>
           <Text variant="strong" as="p">Working tree is clean</Text>
@@ -632,7 +629,7 @@ function CompareBranchPanel({
           aria-label="Refresh branch comparison"
           title="Refresh local branch references"
         >
-          <RefreshCw className={cn((branches.isFetching || comparison.isFetching) && "animate-spin")} />
+          <RefreshCw />
         </Button>
       </div>
 
@@ -655,7 +652,7 @@ function CompareBranchPanel({
         <ReviewSkeleton />
       ) : branchesError && (!branches.data || targets.length === 0) ? (
         <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <AlertCircle className="size-5 text-support-red" aria-hidden="true" />
+          <AlertCircle className="size-5 text-status-red" aria-hidden="true" />
           <div>
             <Text variant="strong" as="p">Branch list unavailable</Text>
             <Text variant="small" color="secondary" as="p" className="mt-1 max-w-sm">{branchesError}</Text>
@@ -670,7 +667,7 @@ function CompareBranchPanel({
         <ReviewSkeleton />
       ) : comparisonError && !comparison.data ? (
         <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <AlertCircle className="size-5 text-support-red" aria-hidden="true" />
+          <AlertCircle className="size-5 text-status-red" aria-hidden="true" />
           <div>
             <Text variant="strong" as="p">Comparison unavailable</Text>
             <Text variant="small" color="secondary" as="p" className="mt-1 max-w-sm">{comparisonError}</Text>
@@ -679,7 +676,7 @@ function CompareBranchPanel({
         </div>
       ) : comparison.data && comparison.data.files.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-          <span className="grid size-9 place-items-center rounded-full bg-status-green-surface text-status-green">
+          <span className="grid size-9 place-items-center rounded-pill bg-status-green-surface text-status-green">
             <Check className="size-4.5" aria-hidden="true" />
           </span>
           <Text variant="strong" as="p">

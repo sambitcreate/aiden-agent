@@ -1,8 +1,9 @@
-import { emitBotTestNotification, installBotTestIpc } from "./test-dom";
+import { botPanel, emitBotTestNotification, installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BrowserPanel } from "../../components/browser-panel";
+import { TooltipProvider } from "../../components/ui";
 import {
   BUILT_IN_BROWSER_PROFILES,
   DEFAULT_BROWSER_SETTINGS,
@@ -70,11 +71,8 @@ async function mountBotChat(state: () => BrowserState, handlers: Record<string, 
   return { calls, ...mounted };
 }
 
-const botPanel = (): HTMLElement => {
-  const panel = document.getElementById("bot-panel");
-  assert.ok(panel, "the Bot panel is mounted");
-  return panel;
-};
+const renderPanel = (ui: React.ReactElement) => render(<TooltipProvider>{ui}</TooltipProvider>);
+
 const panelTabs = () => within(botPanel()).queryAllByRole("tab").filter((tab) => tab.closest(".browser-panel") === null);
 const tabNames = () => panelTabs().map((tab) => tab.textContent);
 const selectedView = () => {
@@ -136,7 +134,7 @@ test("a Bot's browser has no profile choice, annotations, DevTools, capture, rec
     return items.flatMap(item => item?.enabled ? [item.label] : []);
   };
 
-  const workspace = render(<BrowserPanel workspaceId={WORKSPACE} active />);
+  const workspace = renderPanel(<BrowserPanel workspaceId={WORKSPACE} active />);
   await screen.findByRole("tab", { name: "Sign in to GitHub" });
   assert.ok(screen.getByRole("button", { name: "Choose browser profile" }));
   assert.ok(screen.getByRole("button", { name: "Grab element" }));
@@ -147,7 +145,7 @@ test("a Bot's browser has no profile choice, annotations, DevTools, capture, rec
   }
   workspace.unmount();
 
-  render(<BrowserPanel workspaceId={WORKSPACE} active variant="bot" agentName="Planner" />);
+  renderPanel(<BrowserPanel workspaceId={WORKSPACE} active variant="bot" agentName="Planner" />);
   await screen.findByRole("tab", { name: "Sign in to GitHub" });
   assert.equal(screen.queryByRole("button", { name: "Choose browser profile" }), null);
   assert.equal(screen.queryByRole("button", { name: "Grab element" }), null);
@@ -171,7 +169,7 @@ test("switching tabs dismisses the open menu and discards a delayed selection", 
       chooseReload = () => resolve({ index, shiftKey: false });
     }),
   });
-  render(<BrowserPanel workspaceId={WORKSPACE} active />);
+  renderPanel(<BrowserPanel workspaceId={WORKSPACE} active />);
   await screen.findByRole("tab", { name: "Sign in to GitHub" });
   const trigger = screen.getByRole("button", { name: "Browser menu" });
   fireEvent.click(trigger);
@@ -188,16 +186,16 @@ test("switching tabs dismisses the open menu and discards a delayed selection", 
 test("a tab the person holds says so and names the Bot, and an empty Bot browser never lists the person's history", async () => {
   let state = browserState([browserTab({ heldForPerson: { reason: "sign_in" } })]);
   installBotTestIpc(browserIpc(() => state));
-  const view = render(<BrowserPanel workspaceId={WORKSPACE} active variant="bot" agentName="Planner" />);
+  const view = renderPanel(<BrowserPanel workspaceId={WORKSPACE} active variant="bot" agentName="Planner" />);
   const notice = await screen.findByText(/This tab is yours: sign in, then choose I’m done on Planner’s card/u);
   assert.equal(notice.getAttribute("role"), "status");
   view.unmount();
 
   state = browserState([]);
-  const workspace = render(<BrowserPanel workspaceId={WORKSPACE} active />);
+  const workspace = renderPanel(<BrowserPanel workspaceId={WORKSPACE} active />);
   assert.ok(await screen.findByText("My bank"), "a workspace browser starts from recent pages");
   workspace.unmount();
-  render(<BrowserPanel workspaceId={WORKSPACE} active variant="bot" agentName="Planner" />);
+  renderPanel(<BrowserPanel workspaceId={WORKSPACE} active variant="bot" agentName="Planner" />);
   assert.ok(await screen.findByText(/Planner opens pages here, with its own sign-ins/u));
   assert.equal(screen.queryByText("My bank"), null);
 });

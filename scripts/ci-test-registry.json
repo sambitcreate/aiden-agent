@@ -531,6 +531,7 @@
         "main/services/design-canvas/app-frames/app-inspect-core.test.ts",
         "main/services/design-canvas/app-frames/app-inspect.test.ts",
         "renderer/shared/design-canvas/element-chips.test.ts",
+        "renderer/shared/design-canvas/ready-for-dev.test.ts",
         "renderer/shared/design-canvas/styles-frame.test.ts",
         "main/services/design-canvas/design-md/prose.test.ts",
         "main/services/design-canvas/design-md/component-refs.test.ts",
@@ -571,6 +572,7 @@
         "subagent-file-mutator-test-build",
         "subagent-shell-runner-build",
         "subagent-shell-runner-test-build",
+        "workflow-script-host-build",
         "worktree-file-io-build"
       ],
       "files": [
@@ -665,6 +667,7 @@
         "main/services/aiden-remote-lan-hostname.test.ts",
         "main/services/aiden-remote-workspace-browser.test.ts",
         "main/services/aiden-remote-workspace-http.test.ts",
+        "main/services/aiden-remote-workspace-git-cache.test.ts",
         "main/services/aiden-remote-workspaces.test.ts",
         "main/services/assistant/automation-runtime-contract.test.ts",
         "main/services/assistant/mcp-tool.test.ts",
@@ -915,9 +918,36 @@
         "main/services/subagents/authority-v2.test.ts",
         "main/services/subagents/background-lifecycle-v2.test.ts",
         "main/services/subagents/background-subagent-coordinator-v2.test.ts",
+        "main/services/subagents/background-subagent-runtime.test.ts",
+        "main/services/subagents/subagent-worktree-and-hybrid-approvals.test.ts",
+        "main/services/subagents/background-subagent-notices-and-actions.test.ts",
+        "main/services/subagents/subagent-notifications.test.ts",
+        "main/services/subagents/subagent-escalation-v2.test.ts",
+        "main/services/subagents/subagent-structured-output.test.ts",
+        "main/services/subagents/subagent-acceptance.test.ts",
+        "main/services/subagents/watchdog/lsp-prepass-core.test.ts",
+        "main/services/subagents/watchdog/lsp-prepass-io.test.ts",
+        "main/services/subagents/subagent-custom-agents.test.ts",
+        "renderer/components/settings/subagent-agents-settings.test.tsx",
+        "main/services/subagents/subagent-memory-refinements.test.ts",
+        "renderer/components/settings/subagent-agent-detail-sheet.test.tsx",
+        "main/services/subagents/subagent-model-verification.test.ts",
+        "renderer/components/settings/subagent-models-settings.test.tsx",
+        "main/services/subagents/watchdog/subagent-watchdog.test.ts",
+        "renderer/components/settings/subagent-watchdog-settings.test.tsx",
         "main/services/subagents/capability-profile.test.ts",
         "main/services/subagents/forked-context-supervisor.test.ts",
         "main/services/subagents/forked-context.test.ts",
+        "main/services/subagents/forked-context-pruned.test.ts",
+        "main/services/subagents/forked-context-cached.test.ts",
+        "main/services/subagents/workflow-lanes-core.test.ts",
+        "main/services/subagents/workflow-lanes-executor.test.ts",
+        "main/services/subagents/workflow-script-ast.test.ts",
+        "main/services/subagents/workflow-script-sandbox.test.ts",
+        "main/services/subagents/workflow-resources.test.ts",
+        "main/services/subagents/workflow-script-orchestrator.test.ts",
+        "main/services/subagents/workflow-reuse-core.test.ts",
+        "main/services/subagents/workflow-resume-service.test.ts",
         "main/services/subagents/management-v2.test.ts",
         "main/services/subagents/network-budget-v2.test.ts",
         "main/services/subagents/outbound-approval-v2.test.ts",
@@ -1738,6 +1768,7 @@
         "renderer/design/app-adopt.test.tsx",
         "renderer/design/element-chip-store.test.ts",
         "renderer/design/direction-chips.test.ts",
+        "renderer/design/handoff-chips.test.ts",
         "renderer/design/design-element-chips.test.tsx",
         "renderer/design/frame-probe.test.ts",
         "renderer/design/design-inspect.test.tsx",
@@ -1950,6 +1981,18 @@
         "--test"
       ],
       "reason": "pretest:subagents test helper build."
+    },
+    {
+      "id": "workflow-script-host-build",
+      "for": [
+        "runtime-subagents"
+      ],
+      "command": [
+        "npm",
+        "run",
+        "build:workflow-script-host"
+      ],
+      "reason": "pretest:subagents workflow script sandbox host bundle build."
     },
     {
       "id": "vcc-build",
@@ -2629,6 +2672,14 @@
     },
     {
       "test": "AidenShellUITests/testUnpairedShellFirstRunWalksDesktopCheckDownloadLinksAndAddComputer",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testWorkspaceSettingsKeepTheirEditsWhenTheWindowChangesWidth",
+      "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
+    },
+    {
+      "test": "AidenShellUITests/testWorkspaceSettingsOpensWithItsFormEveryTime",
       "reason": "Extended shell UI scenario deferred from jobs.ios to stay within the 50-minute simulator budget."
     },
     {

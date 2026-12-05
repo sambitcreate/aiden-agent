@@ -213,6 +213,7 @@ function database(snapshots: SubagentRunSnapshotV2[] = [], manifests: NativeSuba
     approvals: [],
     effects: [],
     backgroundRuns: [],
+    acceptanceRecords: [],
     pendingChatDeletions: [],
     deletionTransactions: [],
   };

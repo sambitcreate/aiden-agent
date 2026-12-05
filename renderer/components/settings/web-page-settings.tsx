@@ -9,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { Badge, Button, Field, FieldSet, Input, Switch, Text } from "../ui";
 import { webFetchApi } from "../../lib/ipc";
+import { errorMessage } from "../../lib/ipc-error";
 import { queryKeys, useWebFetch } from "../../lib/queries";
 import {
   WEB_EXTRACT_MODELS,
@@ -19,10 +20,6 @@ import { WebSearchKeyPoolEditor } from "./web-search-key-pool";
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
-
 /** What the extract row says about its setup; exported for rendering tests. */
 export function webExtractStatus(snapshot: WebFetchRendererSnapshot): {
   label: string;
@@ -159,7 +156,7 @@ export function WebPageSettingsView({
                 orientation="vertical"
               >
                 <form
-                  className="grid gap-2 min-[540px]:grid-flow-col min-[540px]:grid-cols-[minmax(0,1fr)]"
+                  className="grid gap-2 @[540px]:grid-flow-col @[540px]:grid-cols-[minmax(0,1fr)]"
                   onSubmit={(event) => {
                     event.preventDefault();
                     if (!draftValid || !draftChanged) return;
@@ -177,13 +174,12 @@ export function WebPageSettingsView({
                     aria-label={model.accountIdLabel}
                     aria-invalid={!draftValid || undefined}
                     disabled={busy}
-                    className="h-10 w-full font-mono"
+                    className="w-full font-mono"
                   />
                   <Button
                     type="submit"
                     variant="accent"
                     size="small"
-                    className="h-10"
                     disabled={busy || !draftValid || !draftChanged}
                   >
                     {accountDraft.trim() || !savedAccountId ? "Save" : "Remove"}
@@ -192,7 +188,6 @@ export function WebPageSettingsView({
                     <Button
                       variant="muted"
                       size="small"
-                      className="h-10"
                       disabled={busy}
                       onClick={() => toggleSetup(false)}
                     >

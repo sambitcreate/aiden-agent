@@ -441,6 +441,148 @@ final class AidenNewWorkTargetTests: XCTestCase {
         XCTAssertEqual(draft, "Summarise yesterday's PRs")
     }
 
+    func testStartDraftChatCreatesNoWorkspaceChatAndPrefillsWithoutAutoSending() async throws {
+        await connectAll()
+        replyToNewChat(on: "laptop", workspaceId: "default")
+        let drafts = temporaryDraftStore()
+        var launched: [(AidenHostObjectID, String?)] = []
+        let flow = flow(draftStore: drafts, onLaunch: { launched.append(($0, $1)) })
+
+        let outcome = await flow.startDraftChat(
+            AidenScheduledTaskSuggestion.defaultAskAidenPrompt,
+            on: AidenNewWorkTarget(instanceId: "laptop")
+        )
+
+        let id = AidenHostObjectID(
+            instanceId: "laptop",
+            deviceId: try connection("laptop").installation.deviceId,
+            objectId: "chat_new_laptop"
+        )
+        XCTAssertEqual(outcome, .started(id))
+        XCTAssertEqual(posts("/chats", on: "laptop"), 1)
+        XCTAssertTrue(launched.isEmpty, "Ask Aiden must prefill the composer without auto-sending")
+        XCTAssertNotNil(flow.receipt(for: id), "The receipt is cached for instant open")
+
+        let session = await drafts.beginSession(instanceId: "laptop", chatId: "chat_new_laptop")
+        let savedDraft = await drafts.load(session: session)
+        XCTAssertEqual(savedDraft, "Let’s start a scheduled task")
+
+        // One-shot composer focus consumes once.
+        let screen = AidenChatScreen(isOpen: { true })
+        XCTAssertFalse(screen.wantsComposerFocus)
+        XCTAssertFalse(screen.takeComposerFocus())
+        screen.queueComposerFocus()
+        XCTAssertTrue(screen.wantsComposerFocus)
+        XCTAssertTrue(screen.takeComposerFocus())
+        XCTAssertFalse(screen.wantsComposerFocus)
+        XCTAssertFalse(screen.takeComposerFocus())
+    }
+
+    func testStartDraftChatRefusesMissingChatWriteInsteadOfNeedsChoice() async throws {
+        var laptop = AidenDemoHosts.installation(instanceId: "laptop", name: "Laptop")
+        laptop.deviceCapabilities.removeAll { $0 == .chatWrite }
+        coordinator = makeCoordinator([AidenDemoHosts.installation(instanceId: "studio", name: "Studio"), laptop])
+        await connectAll()
+        let flow = flow(draftStore: temporaryDraftStore())
+
+        let outcome = await flow.startDraftChat(
+            AidenScheduledTaskSuggestion.defaultAskAidenPrompt,
+            on: AidenNewWorkTarget(instanceId: "laptop")
+        )
+
+        XCTAssertEqual(outcome, .failed("Laptop can’t start chats from this phone. Pick another computer."))
+        XCTAssertEqual(posts("/chats", on: "laptop"), 0)
+    }
+
+    func testStartDraftChatDoesNotReturnStartedWhenDraftPersistenceFailsOrTaskIsCancelled() async throws {
+        await connectAll()
+        replyToNewChat(on: "laptop", workspaceId: "default")
+
+        // 1. Persisting the prefill fails (regular file at draft store root blocks directory creation).
+        let blockingFile = FileManager.default.temporaryDirectory
+            .appending(path: "draft-root-file-\(UUID().uuidString)")
+        try Data("block".utf8).write(to: blockingFile)
+        roots.append(blockingFile)
+        let failingFlow = flow(draftStore: AidenChatDraftStore(root: blockingFile))
+
+        let failedOutcome = await failingFlow.startDraftChat(
+            AidenScheduledTaskSuggestion.defaultAskAidenPrompt,
+            on: AidenNewWorkTarget(instanceId: "laptop")
+        )
+        let id = AidenHostObjectID(
+            instanceId: "laptop",
+            deviceId: try connection("laptop").installation.deviceId,
+            objectId: "chat_new_laptop"
+        )
+        XCTAssertEqual(failedOutcome, .failed("Couldn’t prepare the starter prompt for that chat."))
+        XCTAssertNil(failingFlow.receipt(for: id), "Failed draft persistence must not publish a receipt for handoff")
+
+        // 2. Cancelling the initiating task while chat creation is in flight returns .failed(nil).
+        let release = responder.hold(instanceId: "laptop", path: "/chats")
+        let cancellableFlow = flow(draftStore: temporaryDraftStore())
+        let task = Task {
+            await cancellableFlow.startDraftChat(
+                AidenScheduledTaskSuggestion.defaultAskAidenPrompt,
+                on: AidenNewWorkTarget(instanceId: "laptop")
+            )
+        }
+        await assertSettles { self.posts("/chats", on: "laptop") == 2 }
+        task.cancel()
+        release()
+        let cancelledOutcome = await task.value
+        XCTAssertEqual(cancelledOutcome, .failed(nil))
+        XCTAssertNil(cancellableFlow.receipt(for: id), "Cancelled handoff must not publish a receipt")
+    }
+
+    func testHomeWorktreeOptionsIncludesManuallyRegisteredNonManagedWorktrees() throws {
+        let primaryWorkspace = try AidenRemoteJSONDecoder.decode(
+            AidenWorkspace.self,
+            from: Data("""
+            {"id":"ws_main","name":"aiden-agent","permission":"ask","memoryEnabled":true,"hasFolder":true,
+            "isManagedWorktree":false,"branchName":"main","createdAt":"2026-08-19T19:00:00.000Z",
+            "updatedAt":"2026-08-19T19:00:00.000Z","revision":"rev_1"}
+            """.utf8)
+        )
+        let manualWorktreeWorkspace = try AidenRemoteJSONDecoder.decode(
+            AidenWorkspace.self,
+            from: Data("""
+            {"id":"ws_manual_wt","name":"aiden-agent-manual","permission":"ask","memoryEnabled":true,"hasFolder":true,
+            "isManagedWorktree":false,"branchName":"feat/manual","createdAt":"2026-08-19T19:00:00.000Z",
+            "updatedAt":"2026-08-19T19:00:00.000Z","revision":"rev_2"}
+            """.utf8)
+        )
+        let managedWorktreeWorkspace = try AidenRemoteJSONDecoder.decode(
+            AidenWorkspace.self,
+            from: Data("""
+            {"id":"ws_managed_wt","name":"aiden-agent-managed","permission":"ask","memoryEnabled":true,"hasFolder":true,
+            "isManagedWorktree":true,"branchName":"aiden/managed","createdAt":"2026-08-19T19:00:00.000Z",
+            "updatedAt":"2026-08-19T19:00:00.000Z","revision":"rev_3"}
+            """.utf8)
+        )
+        let remoteWorktrees = [
+            AidenGitWorktree(id: "ws_main", name: "aiden-agent", branch: "main", managed: false),
+            AidenGitWorktree(id: "ws_manual_wt", name: "aiden-agent-manual", branch: "feat/manual", managed: false),
+            AidenGitWorktree(id: "ws_managed_wt", name: "aiden-agent-managed", branch: "aiden/managed", managed: true),
+        ]
+
+        let resolved = try XCTUnwrap(
+            AidenHomeWorktreeOptions.resolve(
+                selected: primaryWorkspace,
+                folders: [primaryWorkspace, manualWorktreeWorkspace, managedWorktreeWorkspace],
+                remoteWorktrees: remoteWorktrees,
+                offersNewWorktree: { _ in true },
+                startsInNewWorktree: false
+            )
+        )
+
+        XCTAssertEqual(resolved.primary?.id, "ws_main")
+        XCTAssertEqual(
+            resolved.existingWorktrees.map(\.id),
+            ["ws_manual_wt", "ws_managed_wt"],
+            "Both manually registered (managed == false) and Aiden-managed worktrees must remain selectable"
+        )
+    }
+
     func testTwoHomeSendsEachReachTheirOwnChatAndNeverHoldTheNewChatButton() async throws {
         await connectAll()
         replyToNewChat(on: "laptop", workspaceId: "default")

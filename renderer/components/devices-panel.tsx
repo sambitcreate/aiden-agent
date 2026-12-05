@@ -7,6 +7,7 @@ import { deviceTabKey } from "../lib/device-tabs";
 import { DeviceHostDiagnostics } from "./device-host-diagnostics";
 import { LiveGuard } from "./live-guard";
 import { devicesApi } from "../lib/ipc";
+import { useDocumentVisible } from "../lib/use-document-visible";
 import {
   DEVICE_PLATFORM_LABELS,
   DEVICE_SETUP_NOTICE,
@@ -353,6 +354,7 @@ function DeviceList({
         <Button
           variant="transparent"
           size="small"
+          iconOnly
           aria-label="Refresh simulators"
           title="Refresh simulators and emulators on this Mac and paired Macs"
           disabled={pending !== null}
@@ -411,7 +413,7 @@ export function DevicesPanelView({
   if (!state && error) {
     return (
       <Empty icon={<TriangleAlert aria-hidden />} title="Couldn’t check simulator setup">
-        <Text variant="small" className="text-red" role="alert">
+        <Text variant="small" color="status-red" role="alert">
           {error}
         </Text>
         {onRetryLoad ? (
@@ -437,7 +439,7 @@ export function DevicesPanelView({
     state.hosts.some((host) => (host.kind === "peer" && host.status === "ready") || host.kind === "ssh");
   const status = peerReady ? "ready" : state.hostStatus;
   const errorLine = error ? (
-    <Text variant="small" className="text-red" role="alert">
+    <Text variant="small" color="status-red" role="alert">
       {error}
     </Text>
   ) : null;
@@ -562,18 +564,6 @@ export function DevicesPanelView({
       );
     }
   }
-}
-
-function useDocumentVisible(): boolean {
-  const [visible, setVisible] = React.useState(
-    () => typeof document === "undefined" || document.visibilityState !== "hidden",
-  );
-  React.useEffect(() => {
-    const update = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
-  return visible;
 }
 
 export function DevicesPanel({

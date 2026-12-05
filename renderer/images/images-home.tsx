@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import * as React from "react";
-import { AlertDialog, Button, Dialog, EmptyState, Input, Text } from "../components/ui";
+import { AlertDialog, Button, Callout, Dialog, EmptyState, Input, Text } from "../components/ui";
 import { Tabs, tabIds } from "../components/ui-primitives";
 import { StudioSurface } from "../canvas";
 import { createImagesIpc } from "../lib/create-images-ipc";
@@ -108,8 +108,12 @@ export function ImagesHome({ view = "workflows" }: { view?: ImagesHomeView }) {
       }
     >
       <div className="flex h-full min-h-0 flex-col">
-        <Tabs<ImagesHomeView> value={view} onValueChange={changeView} items={VIEWS} idBase={tabsId} aria-label="Images views" className="shrink-0 px-6 pb-3 pt-1" />
-        {error ? <Text as="p" role="alert" color="status-red" className="shrink-0 px-6 pb-3">{error}</Text> : null}
+        <Tabs<ImagesHomeView> value={view} onValueChange={changeView} items={VIEWS} idBase={tabsId} aria-label="Images views" className="shrink-0 px-4 pb-3 pt-1" />
+        {error ? (
+          <Callout role="alert" color="red" className="mx-4 mb-3 shrink-0">
+            <Text variant="small" color="status-red">{error}</Text>
+          </Callout>
+        ) : null}
         <div role="tabpanel" id={viewIds.panel} aria-labelledby={viewIds.tab} className="flex min-h-0 flex-1 flex-col">
           {view === "images" ? (
             <ImageLibrary gallery={gallery} models={models} actions={imageActions} liveWorkflowIds={liveWorkflowIds} onOpenWorkflow={open} />
@@ -120,7 +124,7 @@ export function ImagesHome({ view = "workflows" }: { view?: ImagesHomeView }) {
               action={<Button variant="accent" onClick={() => void create("starter")}>New from Starter</Button>}
             />
           ) : (
-            <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-1">
               <WorkflowGrid workflows={workflows ?? []} summaries={summaries} galleryReady={gallery.status === "ready"} actions={cardActions} />
             </div>
           )}

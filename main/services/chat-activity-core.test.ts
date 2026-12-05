@@ -110,3 +110,57 @@ test("touch publishes a new revision with the same chats, so listeners reread", 
   assert.equal(snapshots[1]!.revision, snapshots[0]!.revision + 1);
   assert.deepEqual(snapshots[1]!.activeChatIds, ["chat-a"]);
 });
+
+test("background subagents report backgroundSubagentChatIds separately from activeChatIds and clear on settle or chat delete", () => {
+  const snapshots: ReturnType<ChatActivityRegistry["snapshot"]>[] = [];
+  const registry = new ChatActivityRegistry((snapshot) => snapshots.push(snapshot));
+
+  registry.beginBackgroundSubagent("run-1", "chat-bg");
+  registry.beginBackgroundSubagent("run-2", "chat-bg");
+  // Second background run in same chat does not emit a redundant snapshot.
+  assert.equal(snapshots.length, 1);
+  assert.deepEqual(registry.snapshot().activeChatIds, []);
+  assert.deepEqual(registry.snapshot().backgroundSubagentChatIds, ["chat-bg"]);
+
+  registry.settleBackgroundSubagent("run-1");
+  assert.equal(snapshots.length, 1);
+  assert.deepEqual(registry.snapshot().backgroundSubagentChatIds, ["chat-bg"]);
+
+  registry.settleBackgroundSubagent("run-2");
+  assert.equal(snapshots.length, 2);
+  assert.equal(registry.snapshot().backgroundSubagentChatIds, undefined);
+
+  registry.beginBackgroundSubagent("run-3", "chat-bg");
+  registry.settleBackgroundSubagentsForChat("chat-bg");
+  assert.equal(registry.snapshot().backgroundSubagentChatIds, undefined);
+});
+
+test("background subagent attention projects into approvalChatIds and inputChatIds and auto-cleans on settle", () => {
+  const snapshots: ReturnType<ChatActivityRegistry["snapshot"]>[] = [];
+  const registry = new ChatActivityRegistry((snapshot) => snapshots.push(snapshot));
+
+  registry.beginBackgroundSubagent("run-q1", "chat-bg");
+  registry.requestBackgroundAttention("esc-1", "run-q1", "chat-bg", "input");
+  assert.deepEqual(registry.snapshot().inputChatIds, ["chat-bg"]);
+  assert.equal(registry.snapshot().approvalChatIds, undefined);
+
+  registry.requestBackgroundAttention("app-1", "run-q1", "chat-bg", "approval");
+  assert.deepEqual(registry.snapshot().approvalChatIds, ["chat-bg"]);
+  assert.deepEqual(registry.snapshot().inputChatIds, ["chat-bg"]);
+
+  registry.resolveBackgroundAttention("esc-1");
+  assert.equal(registry.snapshot().inputChatIds, undefined);
+  assert.deepEqual(registry.snapshot().approvalChatIds, ["chat-bg"]);
+
+  // Settling the run clears any remaining background attention entries for that run.
+  registry.settleBackgroundSubagent("run-q1");
+  assert.equal(registry.snapshot().approvalChatIds, undefined);
+  assert.equal(registry.snapshot().backgroundSubagentChatIds, undefined);
+
+  // Settling a chat clears all background attention for every run in that chat.
+  registry.beginBackgroundSubagent("run-q2", "chat-bg-2");
+  registry.requestBackgroundAttention("esc-2", "run-q2", "chat-bg-2", "input");
+  assert.deepEqual(registry.snapshot().inputChatIds, ["chat-bg-2"]);
+  registry.settleBackgroundSubagentsForChat("chat-bg-2");
+  assert.equal(registry.snapshot().inputChatIds, undefined);
+});

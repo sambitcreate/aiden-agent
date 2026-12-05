@@ -27,7 +27,7 @@ export function readGenerativeUiTheme(): GenerativeUiThemeSnapshot {
     colorScheme: root.classList.contains("dark") ? "dark" : "light",
     canvas: hex("--surface-popover", "#f6f7f9"),
     foreground: hex("--text-primary", "#3d3f41"),
-    secondary: hex("--text-secondary", "#6b6b68"),
+    secondary: hex("--text-secondary", "#535862"),
     accent: hex("--accent", "#006ad6"),
     vars,
   };

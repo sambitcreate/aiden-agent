@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Dialog, Field, FieldSet, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Text } from "../../components/ui";
+import { Button, Callout, Dialog, Field, FieldSet, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Text } from "../../components/ui";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { BOT_THINKING_LEVEL_LABELS as thinkingLabel, type BotRoutineModelCatalog, type BotRoutineModelChoice, type BotRoutineModelSelection, type BotRoutineModelSettings, type BotRoutineThinkingLevel } from "../../shared/bot-routine-models";
@@ -38,7 +38,7 @@ function Choice({ label, choice, catalog, disabled, onChange }: { label: string;
       }} />
       {choice && (!option?.provider.available || !option.model.available) && <Text variant="small" color="tertiary">The saved {label.toLowerCase()} is unavailable. Choose an available model or inherit the Bot model.</Text>}
     </Field>
-    {choice && <Field orientation="vertical" label={<label htmlFor={labelId}>{label} thinking</label>}>
+    {choice && <Field orientation="vertical" label={<Label htmlFor={labelId}>{label} thinking</Label>}>
       <Select value={choice.thinkingLevel} disabled={disabled || !option?.model.thinkingLevels.length} onValueChange={(thinkingLevel) => onChange({ ...choice, thinkingLevel: thinkingLevel as BotRoutineThinkingLevel })}>
         <SelectTrigger id={labelId}><SelectValue /></SelectTrigger><SelectContent>{Array.from(new Set([...(option?.model.thinkingLevels ?? []), choice.thinkingLevel])).map((level) => <SelectItem key={level} value={level} disabled={!option?.model.thinkingLevels.includes(level)}>{thinkingLabel[level]}</SelectItem>)}</SelectContent>
       </Select>
@@ -98,22 +98,39 @@ export function BotRoutineModelDialog({ botId, routineId, routineName, onClose, 
     finally { setBusy(false); refreshPending(); }
   };
   return <><Dialog open confirmHidden title={`Model for ${routineName}`} onOpenChange={(open) => { if (!open) guard.requestLeave(); }}>
-    {message && <Text variant="small" role="status">{message}</Text>}
-    {(error || pending.error) && <Text variant="small" color="red" role="alert">{error ?? pending.error}</Text>}
-    {pending.rows.map((row) => <Field key={row.request.mutationId} orientation="vertical" label="Saved change awaiting confirmation" description="The exact request is retained on this device. A matching receipt from the computer is needed to confirm it."><Button size="small" variant="filled" disabled={busy} onClick={() => void perform(row.request, true)}>Retry saved request</Button></Field>)}
-    {view.isError && !view.data ? <Field label="Routine model unavailable"><Button size="small" onClick={() => void view.refetch()}>Try again</Button></Field> : view.isPending || !draft ? <Text role="status">Loading routine model…</Text> : <FieldSet title="Routine model">
-      <Field orientation="vertical" label="Model choice"><Select value={draft.mode} disabled={disabled} onValueChange={(mode) => setDraft({ ...draft, mode: mode as Draft["mode"] })}><SelectTrigger aria-label="Model choice"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="inherit">Inherit Bot model</SelectItem><SelectItem value="selected">Choose a routine model</SelectItem></SelectContent></Select></Field>
-      {draft.mode === "inherit" ? <Field orientation="vertical"><Text variant="small" color="tertiary">Each new run keeps the Bot model and thinking chosen when that run is accepted.</Text></Field> : catalog.isPending ? <Field orientation="vertical"><Text role="status">Loading available models…</Text></Field> : catalog.isError || !catalog.data ? <Field label="Models unavailable"><Button size="small" onClick={() => void catalog.refetch()}>Try again</Button></Field> : <>
-        <Choice label="Primary model" choice={draft.primary} catalog={catalog.data} disabled={disabled} onChange={(primary) => setDraft({ ...draft, primary })} />
-        <Field label="Allow a fallback I choose" description="If the primary model is unavailable before work starts, the routine may use this exact fallback. Access changes and spending limits still stop the run."><Switch aria-label="Allow a fallback I choose" checked={draft.fallbackEnabled} disabled={disabled} onCheckedChange={(fallbackEnabled) => setDraft({ ...draft, fallbackEnabled })} /></Field>
-        {draft.fallbackEnabled && <Choice label="Fallback model" choice={draft.fallback} catalog={catalog.data} disabled={disabled} onChange={(fallback) => setDraft({ ...draft, fallback })} />}
-      </>}
-      {conflict && <Field orientation="vertical" label="Changed on another device" description={`The saved choice is ${conflict.selection.mode === "inherit" ? "Inherit Bot model" : "a selected routine model"}. Review it before replacing it.`}><Button size="small" variant="filled" disabled={disabled} onClick={() => { setBaseline(conflict); setConflict(null); setError(null); }}>Use latest revision for my choices</Button></Field>}
-      <Field orientation="vertical" description={draft.mode === "selected" ? "Saving grants this routine access to the chosen models under the Bot’s rules and spending limits." : undefined}>
-        <Button disabled={disabled || !dirty || !valid || !catalog.data || Boolean(conflict)} onClick={() => { if (baseline && selection && catalog.data) void perform({ botId, routineId, mutationId: crypto.randomUUID(), expectedRevision: baseline.revision, catalogRevision: catalog.data.revision, selection }); }}>Save model</Button>
-      </Field>
-    </FieldSet>}
-    <FieldSet title="Recent runs">{runs.isPending ? <Text role="status">Loading runs…</Text> : runs.isError ? <Field label="Run details unavailable"><Button size="small" onClick={() => void runs.refetch()}>Try again</Button></Field> : runs.data?.length ? runs.data.map((run) => <Field key={run.runId} orientation="vertical" label={`${run.startedAt === undefined ? "Selected" : "Used"} ${run.model.modelLabel}`} description={<><span>{run.model.providerLabel} · {thinkingLabel[run.model.actual.thinkingLevel]} thinking</span><span className="mt-1 block">Chosen {run.model.chosenModelLabel} · {run.model.chosenProviderLabel} · {thinkingLabel[run.model.chosen.thinkingLevel]} thinking</span><span className="mt-1 block">Accepted {runTime(run.admittedAt, run.timezone)}{run.startedAt === undefined ? " · Not started" : " · Started " + runTime(run.startedAt, run.timezone)}</span>{run.scheduledFor !== undefined && <span className="mt-1 block">Scheduled {runTime(run.scheduledFor, run.timezone)}{run.timezone ? " · " + run.timezone : ""}{run.startedAt !== undefined && run.startedAt - run.scheduledFor >= 60_000 ? ` · ${Math.floor((run.startedAt - run.scheduledFor) / 60_000)} min late` : ""}</span>}{run.model.fallbackReason && <span className="mt-1 block">Configured fallback used because the primary {run.model.fallbackReason === "model_unavailable" ? "model was" : "credentials were"} unavailable.</span>}</>} />) : <Field orientation="vertical"><Text variant="small" color="tertiary">No runs with model details yet.</Text></Field>}</FieldSet>
+    <div className="settings-responsive settings-page space-y-4">
+      {message && <Callout role="status"><Text variant="small">{message}</Text></Callout>}
+      {(error || pending.error) && <Callout color="red" role="alert"><Text variant="small" color="status-red">{error ?? pending.error}</Text></Callout>}
+      {pending.rows.map((row) => <Field key={row.request.mutationId} orientation="vertical" label="Saved change awaiting confirmation" description="The exact request is retained on this device. A matching receipt from the computer is needed to confirm it."><Button size="small" variant="filled" disabled={busy} onClick={() => void perform(row.request, true)}>Retry saved request</Button></Field>)}
+      {view.isError && !view.data ? <Field label="Routine model unavailable"><Button size="small" onClick={() => void view.refetch()}>Try again</Button></Field> : view.isPending || !draft ? (
+        <div role="status" aria-label="Loading routine model" className="grid gap-3 py-2">
+          <span className="h-3 w-32 rounded-pill bg-control motion-safe:animate-pulse" />
+          <span className="h-14 w-full rounded-card bg-control motion-safe:animate-pulse" />
+        </div>
+      ) : <FieldSet title="Routine model">
+        <Field orientation="vertical" label="Model choice"><Select value={draft.mode} disabled={disabled} onValueChange={(mode) => setDraft({ ...draft, mode: mode as Draft["mode"] })}><SelectTrigger aria-label="Model choice"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="inherit">Inherit Bot model</SelectItem><SelectItem value="selected">Choose a routine model</SelectItem></SelectContent></Select></Field>
+        {draft.mode === "inherit" ? <Field orientation="vertical"><Text variant="small" color="tertiary">Each new run keeps the Bot model and thinking chosen when that run is accepted.</Text></Field> : catalog.isPending ? (
+          <div role="status" aria-label="Loading available models" className="grid gap-2 px-4 py-3">
+            <span className="h-3 w-36 rounded-pill bg-control motion-safe:animate-pulse" />
+            <span className="h-8 w-full rounded-control bg-control motion-safe:animate-pulse" />
+          </div>
+        ) : catalog.isError || !catalog.data ? <Field label="Models unavailable"><Button size="small" onClick={() => void catalog.refetch()}>Try again</Button></Field> : <>
+          <Choice label="Primary model" choice={draft.primary} catalog={catalog.data} disabled={disabled} onChange={(primary) => setDraft({ ...draft, primary })} />
+          <Field label="Allow a fallback I choose" description="If the primary model is unavailable before work starts, the routine may use this exact fallback. Access changes and spending limits still stop the run."><Switch aria-label="Allow a fallback I choose" checked={draft.fallbackEnabled} disabled={disabled} onCheckedChange={(fallbackEnabled) => setDraft({ ...draft, fallbackEnabled })} /></Field>
+          {draft.fallbackEnabled && <Choice label="Fallback model" choice={draft.fallback} catalog={catalog.data} disabled={disabled} onChange={(fallback) => setDraft({ ...draft, fallback })} />}
+        </>}
+        {conflict && <Field orientation="vertical" label="Changed on another device" description={`The saved choice is ${conflict.selection.mode === "inherit" ? "Inherit Bot model" : "a selected routine model"}. Review it before replacing it.`}><Button size="small" variant="filled" disabled={disabled} onClick={() => { setBaseline(conflict); setConflict(null); setError(null); }}>Use latest revision for my choices</Button></Field>}
+        <Field orientation="vertical" description={draft.mode === "selected" ? "Saving grants this routine access to the chosen models under the Bot’s rules and spending limits." : undefined}>
+          <Button variant="accent" disabled={disabled || !dirty || !valid || !catalog.data || Boolean(conflict)} onClick={() => { if (baseline && selection && catalog.data) void perform({ botId, routineId, mutationId: crypto.randomUUID(), expectedRevision: baseline.revision, catalogRevision: catalog.data.revision, selection }); }}>Save model</Button>
+        </Field>
+      </FieldSet>}
+      <FieldSet title="Recent runs">{runs.isPending ? (
+        <div role="status" aria-label="Loading runs" className="grid gap-2 px-4 py-3">
+          <span className="h-3 w-36 rounded-pill bg-control motion-safe:animate-pulse" />
+          <span className="h-2.5 w-48 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
+        </div>
+      ) : runs.isError ? <Field label="Run details unavailable"><Button size="small" onClick={() => void runs.refetch()}>Try again</Button></Field> : runs.data?.length ? runs.data.map((run) => <Field key={run.runId} orientation="vertical" label={`${run.startedAt === undefined ? "Selected" : "Used"} ${run.model.modelLabel}`} description={<><span>{run.model.providerLabel} · {thinkingLabel[run.model.actual.thinkingLevel]} thinking</span><span className="mt-1 block">Chosen {run.model.chosenModelLabel} · {run.model.chosenProviderLabel} · {thinkingLabel[run.model.chosen.thinkingLevel]} thinking</span><span className="mt-1 block">Accepted {runTime(run.admittedAt, run.timezone)}{run.startedAt === undefined ? " · Not started" : " · Started " + runTime(run.startedAt, run.timezone)}</span>{run.scheduledFor !== undefined && <span className="mt-1 block">Scheduled {runTime(run.scheduledFor, run.timezone)}{run.timezone ? " · " + run.timezone : ""}{run.startedAt !== undefined && run.startedAt - run.scheduledFor >= 60_000 ? ` · ${Math.floor((run.startedAt - run.scheduledFor) / 60_000)} min late` : ""}</span>}{run.model.fallbackReason && <span className="mt-1 block">Configured fallback used because the primary {run.model.fallbackReason === "model_unavailable" ? "model was" : "credentials were"} unavailable.</span>}</>} />) : <Field orientation="vertical"><Text variant="small" color="tertiary">No runs with model details yet.</Text></Field>}</FieldSet>
+    </div>
   </Dialog>{guard.dialog}</>;
 }
 export function BotRoutineModelButton({ botId, routineId, routineName, disabled = false }: { botId: string; routineId: string; routineName: string; disabled?: boolean }) {

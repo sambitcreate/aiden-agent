@@ -4,6 +4,7 @@ import { ArrowLeft, GripHorizontal, House, PanelRight, RotateCw, Square, X } fro
 import { Button, Text } from "./ui";
 import { useLiveGuardAttributes } from "./live-guard";
 import { useDeviceStream } from "../lib/use-device-stream";
+import { useDocumentVisible } from "../lib/use-document-visible";
 import {
   DEVICE_SCREEN_CONTAINER_STYLE,
   deviceDisplayRotation,
@@ -47,21 +48,11 @@ const EDGES: ReadonlyArray<{ edge: DeviceMiniPlayerEdge; className: string }> = 
   { edge: "southeast", className: "-bottom-1.5 -right-1.5 size-4 cursor-nwse-resize" },
 ];
 
+/** Bot computer views import the visibility hook from here. */
+export { useDocumentVisible };
+
 /** A touch that travels less than this is a click on the handle, not a drag. */
 const DRAG_SLOP_PX = 4;
-
-/** Whether the window is on screen; floating players stream only then. */
-export function useDocumentVisible(): boolean {
-  const [visible, setVisible] = React.useState(
-    () => typeof document === "undefined" || document.visibilityState !== "hidden",
-  );
-  React.useEffect(() => {
-    const update = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
-  return visible;
-}
 
 export interface FloatingPlayerFrameProps {
   /** Names the player and shows in its header. */
@@ -159,7 +150,7 @@ export function FloatingPlayerFrame({
   return (
     <section
       className={cn(
-        "device-mini-player fixed z-[48] flex min-h-0 min-w-0 flex-col rounded-sheet bg-popover text-primary shadow-dialog",
+        "device-mini-player fixed z-(--z-overlay) flex min-h-0 min-w-0 flex-col rounded-sheet bg-popover text-primary shadow-dialog",
         live ? "transition-none" : "device-mini-player-settle",
       )}
       {...data}
@@ -187,7 +178,7 @@ export function FloatingPlayerFrame({
         Drag the header or use the arrow keys on it to move the player, plus or minus to resize, and Escape to put it back in its tab.
       </span>
       <div
-        className="flex h-9 shrink-0 cursor-grab touch-none select-none items-center gap-1 rounded-t-sheet pl-2 pr-1 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring active:cursor-grabbing"
+        className="flex h-9 shrink-0 cursor-grab touch-none select-none items-center gap-1 rounded-t-sheet pl-2 pr-1 outline-none [--keyboard-focus-offset:-2px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring active:cursor-grabbing"
         role="group"
         aria-label={`Move ${title}`}
         tabIndex={0}

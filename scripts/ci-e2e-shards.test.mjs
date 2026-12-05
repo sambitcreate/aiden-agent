@@ -41,11 +41,11 @@ test("every runnable spec on disk has a fallback weight in FILE_SECONDS and cold
     `cold ${E2E_SHARD_COUNT}-shard fallback windows ${macLoads}`,
   );
   const linuxJobSeconds = 30 * 60;
-  const linuxShards = planShards(specs, 3);
+  const linuxShards = planShards(specs, 4);
   const linuxLoads = linuxShards.map((shard) => shard.seconds);
   assert.ok(
     Math.max(...linuxLoads) + setupAndCleanupReserveSeconds <= linuxJobSeconds - minimumHeadroomSeconds,
-    `cold 3-shard Linux fallback windows ${linuxLoads}`,
+    `cold 4-shard Linux fallback windows ${linuxLoads}`,
   );
 });
 

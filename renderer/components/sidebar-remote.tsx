@@ -46,7 +46,7 @@ export function RemoteHostChip({ host }: { host: SidebarHost }) {
       data-remote-host-availability={host.availability}
       title={`Runs on ${host.label} · ${status}`}
       className={cn(
-        "no-drag inline-flex h-7 min-w-0 max-w-56 shrink items-center gap-1 rounded-button px-2 text-small [corner-shape:squircle]",
+        "no-drag squircle-control inline-flex min-h-7 min-w-0 max-w-56 shrink items-center gap-1 px-2 py-0.5 text-small",
         blocked
           ? "bg-status-red-surface text-primary"
           : offline
@@ -198,7 +198,7 @@ export function RemoteHostStatusRow({
           disabled={reconnecting}
           onClick={() => void reconnect()}
         >
-          {reconnecting ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
+          {reconnecting ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden="true" /> : null}
           Reconnect
         </Button>
       )}

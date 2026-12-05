@@ -195,11 +195,11 @@ export function OpenInEditorPicker({ workspaceId, folderPath }: OpenInEditorPick
             className="h-7 border-0 px-2 text-small"
           >
             {preferredEditor ? (
-              <EditorIcon editor={preferredEditor} className="size-4 shrink-0 rounded-[4px]" />
+              <EditorIcon editor={preferredEditor} className="size-4 shrink-0 rounded-xs" />
             ) : (
               <span
                 aria-hidden="true"
-                className="size-4 shrink-0 animate-pulse rounded-[4px] bg-control"
+                className="size-4 shrink-0 rounded-xs bg-control motion-safe:animate-pulse"
               />
             )}
             <span className="open-in-editor-label">Open</span>

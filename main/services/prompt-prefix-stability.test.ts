@@ -17,7 +17,6 @@ import path from "node:path";
 import { after, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import type { BotOpenWorkItem, BotOpenWorkSnapshot } from "../../renderer/shared/bot-open-work.js";
@@ -26,10 +25,11 @@ import { createBotMemoryService } from "./bot-memory/service.js";
 import { createBotMemoryStore } from "./bot-memory/store.js";
 import { botMemoryToolEntry, withBotMemoryIngress } from "./bot-memory/tool.js";
 import { botOpenWorkPromptTail } from "./bot-open-work/prompt.js";
-import { createBotRegistry, type BotExtensionDeps } from "./bot-runtime/bot-extension.js";
+import { type BotExtensionDeps } from "./bot-runtime/bot-extension.js";
 import { botIngressAllowsTool } from "./bot-runtime/bot-tool-policy.js";
-import { createFauxModels, FAUX_MODEL_REF } from "./bot-runtime/test-support/faux.js";
+import { createFauxModels } from "./bot-runtime/test-support/faux.js";
 import { recordingDeps } from "./bot-runtime/test-support/fixtures.js";
+import { openBotHarness } from "./bot-runtime/test-support/harness.js";
 import { composeBotSystemSections } from "./bot-system-prompt.js";
 import { assembleChatPrompt, buildWorkspaceChatBasePrompt, type ChatPromptAssembly } from "./chat-prompt-assembly.js";
 import { buildSystemPrompt, type ChatSystemPromptPermission } from "./chat-system-prompt.js";
@@ -53,7 +53,7 @@ import { DesignMdReader } from "./design-canvas/design-md/reader.js";
 import { createDesignMdTurn } from "./design-canvas/design-md/turn.js";
 import { DESIGN_LIVE_KILL_SWITCH, designLiveEnabled } from "./studio/feature-flags.js";
 import type { AppControlContext, AppControlsService } from "./app-controls-core.js";
-import { chatToolOffers, chatTurnAudienceFor, chatTurnToolRefusal, declaresAppTools, declaresWindowTools, windowlessChatTurn, type ChatToolSurface, type ChatTurnAudience, type ChatTurnOwnerScope } from "./chat-turn-tool-policy.js";
+import { chatToolOffers, chatTurnArgsToolRefusal, chatTurnAudienceFor, chatTurnToolRefusal, declaresAppTools, declaresWindowTools, firstTurnToolRefusal, windowlessChatTurn, type ChatToolSurface, type ChatTurnAudience, type ChatTurnOwnerScope } from "./chat-turn-tool-policy.js";
 import { remoteGenerationSurface, scheduledGenerationSurface } from "./conversation-surface-generation.js";
 import { UNATTENDED_FOLLOW_UP_GENERATION } from "./follow-through/notice-delivery.js";
 import { owedTurnStartRequest } from "./chat-owed-turn-start.js";
@@ -327,12 +327,8 @@ async function botChat(options: { userMemory: string; openWork?: BotOpenWorkItem
   };
   const fauxModels = createFauxModels();
   const recorder = createPromptRequestRecorder({ model: fauxModels.faux.getModel(), midConversationSystem: options.midConversationSystem ?? false });
-  const registry = createBotRegistry(bot.id, deps);
-  await registry.refresh();
   const ctx = BACKGROUND_CONTEXT;
-  const harness = await Harness.open(new MemoryStorage(), { models: fauxModels.models, registry }, ctx);
-  registry.attachHarness(harness);
-  const root = await harness.root(ctx, { agent: { model: FAUX_MODEL_REF } });
+  const { harness, root, registry } = await openBotHarness({ botId: bot.id, deps, fauxModels, ctx });
   let turnNumber = 0;
   return {
     memory,
@@ -772,13 +768,21 @@ describe("prompt prefix stability: tool list identical across turns", () => {
     assert.deepEqual(comparePromptRequests(previous, current), {});
     assert.ok(current.carries("List, propose and test this chat's hooks."), "hooks stays declared");
     assert.ok(current.carries("Start a focused subagent"), "the subagent tool stays declared");
-    const refuse = chatTurnToolRefusal(followUpSurface, followUpAudience);
-    for (const name of ["hooks", "computer_use", "subagent"]) {
-      assert.match(refuse(name) ?? "", /not available in this turn.*follow-up/su, name);
+    const refuse = firstTurnToolRefusal([
+      chatTurnToolRefusal(followUpSurface, followUpAudience),
+      chatTurnArgsToolRefusal(followUpAudience),
+    ]);
+    for (const name of ["hooks", "computer_use"]) {
+      assert.match(refuse(name, {}) ?? "", /not available in this turn.*follow-up/su, name);
     }
-    assert.equal(refuse("read_file"), undefined);
-    const refuseAttended = chatTurnToolRefusal(workspaceSurface, attended);
-    for (const name of ["hooks", "computer_use", "subagent"]) assert.equal(refuseAttended(name), undefined, name);
+    assert.match(refuse("subagent", {}) ?? "", /cannot launch.*follow-up/su, "subagent launch refused");
+    assert.equal(refuse("subagent", { action: "status" }), undefined, "subagent status stays allowed");
+    assert.equal(refuse("read_file", {}), undefined);
+    const refuseAttended = firstTurnToolRefusal([
+      chatTurnToolRefusal(workspaceSurface, attended),
+      chatTurnArgsToolRefusal(attended),
+    ]);
+    for (const name of ["hooks", "computer_use", "subagent"]) assert.equal(refuseAttended(name, {}), undefined, name);
   });
 
   test("an unattended follow-up in a chat with connectors keeps the chat's connector section", async () => {

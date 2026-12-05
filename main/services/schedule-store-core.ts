@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { Cron } from "croner";
 import { migrateLegacyPiProviderId } from "../../renderer/shared/google-provider.js";
+import {
+  normalizeScheduledScriptBinding,
+  scheduledTaskScriptName,
+  SCRIPT_REVIEW_REQUIRED,
+} from "./schedule-script-policy.js";
 import {
   ASSISTANT_SCHEDULE_EXECUTION_PROFILE,
   assertAssistantScheduleExecutionBoundary,
@@ -157,9 +163,13 @@ export function assertChatTaskCadence(cron: string, timezone: string, from = new
 }
 
 export function validateScriptName(value: string): string {
-  const script = value.trim();
+  const script = value;
   if (
     !script ||
+    script !== script.trim() ||
+    [...script].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) ||
+    script.startsWith(".") ||
+    /\.(?:pem|key|p12|pfx|jks|keystore)$/iu.test(script) ||
     script.length > 255 ||
     script === "." ||
     script === ".." ||
@@ -170,6 +180,16 @@ export function validateScriptName(value: string): string {
     throw new Error("Script must be a single file name from an allowed .aiden/scripts folder.");
   }
   return script;
+}
+
+function assertScriptBindingPresent(task: ScheduledTask): void {
+  const scriptName = scheduledTaskScriptName(task);
+  if (
+    scriptName !== undefined &&
+    (!task.scriptBinding || path.basename(task.scriptBinding.selection) !== scriptName)
+  ) {
+    throw new Error(SCRIPT_REVIEW_REQUIRED);
+  }
 }
 
 function cleanOptional(value: string | undefined, limit = 512): string | undefined {
@@ -348,6 +368,19 @@ function normalizeInput(
   }
   const permissionForTrigger = input.mode === "script" ? "full" : permission;
   if (trigger) assertTriggerShape(trigger, { botId, mode: input.mode, permission: permissionForTrigger });
+  const triggerScript =
+    trigger?.kind === "watch" && trigger.source.type === "script"
+      ? validateScriptName(trigger.source.script)
+      : undefined;
+  const boundScriptName = script ?? triggerScript;
+  const scriptBinding =
+    boundScriptName !== undefined ? normalizeScheduledScriptBinding(input.scriptBinding) : undefined;
+  if (
+    boundScriptName !== undefined &&
+    (!scriptBinding || path.basename(scriptBinding.selection) !== boundScriptName)
+  ) {
+    throw new Error(SCRIPT_REVIEW_REQUIRED);
+  }
   // A trigger task has no cron: it runs when its trigger sees a change.
   const nextRunAt = enabled && !trigger ? nextScheduledRun(cron, timezone, new Date(now)) : undefined;
   if (
@@ -388,6 +421,7 @@ function normalizeInput(
     providerFingerprint,
     prompt,
     script,
+    ...(scriptBinding ? { scriptBinding } : {}),
     permission,
     mcpServerIds,
     mcpServerBindings,
@@ -411,7 +445,11 @@ function normalizeInput(
     notify: input.notify ?? existing?.notify ?? true,
     lastResult: existing?.lastResult,
     // "Needs its source" belongs to a connected-app task; saving it as anything else clears it.
-    lastError: existing?.lastError === TASK_CONNECTOR_NEEDS_SOURCE && trigger?.kind !== "connector" ? undefined : existing?.lastError,
+    lastError:
+      (existing?.lastError === TASK_CONNECTOR_NEEDS_SOURCE && trigger?.kind !== "connector") ||
+      (boundScriptName !== undefined && scriptBinding)
+        ? undefined
+        : existing?.lastError,
     // Turning a chat task back on starts a new count of failed runs.
     ...(botId === undefined && (existing && !existing.enabled && enabled ? now : existing?.failurePausedAt) !== undefined
       ? { failurePausedAt: existing && !existing.enabled && enabled ? now : existing!.failurePausedAt }
@@ -522,11 +560,17 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
   const botId = typeof task.botId === "string" ? task.botId : undefined;
   let routineSchedule: BotRoutineSchedule | undefined;
   let trigger: ScheduledTaskTrigger | undefined;
+  let scriptBinding: ScheduledTask["scriptBinding"];
   try {
     if (task.trigger !== undefined) {
       trigger = storedTrigger(parseScheduledTaskTrigger(task.trigger));
       assertTriggerShape(trigger, { botId, mode: task.mode, permission: task.permission });
     }
+    const triggerScript =
+      trigger?.kind === "watch" && trigger.source.type === "script" ? trigger.source.script : undefined;
+    const boundScriptName = task.mode === "script" ? script : triggerScript;
+    scriptBinding =
+      boundScriptName !== undefined ? normalizeScheduledScriptBinding(task.scriptBinding) : undefined;
     if (botId !== undefined) {
       routineSchedule = parseBotRoutineSchedule(task.routineSchedule);
       assertBotRoutineShape({
@@ -558,8 +602,17 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
       if ((mcpServerIds?.length ?? 0) > 0 && task.permission !== "full") {
         throw new Error("MCP-enabled scheduled tasks require Full permission.");
       }
+      if (triggerScript !== undefined) {
+        validateScriptName(triggerScript);
+        if (!scriptBinding || path.basename(scriptBinding.selection) !== triggerScript) {
+          throw new Error(SCRIPT_REVIEW_REQUIRED);
+        }
+      }
     } else {
-      validateScriptName(script ?? "");
+      const validatedScript = validateScriptName(script ?? "");
+      if (!scriptBinding || path.basename(scriptBinding.selection) !== validatedScript) {
+        throw new Error(SCRIPT_REVIEW_REQUIRED);
+      }
       if (task.permission !== "full") {
         throw new Error("Script tasks require Full permission.");
       }
@@ -602,6 +655,7 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     providerFingerprint,
     prompt,
     script,
+    ...(scriptBinding ? { scriptBinding } : {}),
     permission: task.permission,
     mcpServerIds,
     mcpServerBindings,
@@ -773,7 +827,10 @@ export function createScheduleStore(
       const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
       const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
       if (!existing) throw new Error(`Scheduled task ${id} not found.`);
-      if (patch.enabled === true) assertAssistantScheduleExecutionBoundary(existing);
+      if (patch.enabled === true) {
+        assertAssistantScheduleExecutionBoundary(existing);
+        assertScriptBindingPresent(existing);
+      }
       const task = {
         ...existing,
         ...patch,
@@ -832,7 +889,10 @@ export function createScheduleStore(
       const index = draft.map(normalizeStoredTask).findIndex((task) => task?.id === id);
       const existing = index >= 0 ? normalizeStoredTask(draft[index]) : null;
       if (!existing) throw new Error(`Scheduled task ${id} not found.`);
-      if (enabled) assertAssistantScheduleExecutionBoundary(existing);
+      if (enabled) {
+        assertAssistantScheduleExecutionBoundary(existing);
+        assertScriptBindingPresent(existing);
+      }
       const timestamp = now();
       const task: ScheduledTask = {
         ...existing,

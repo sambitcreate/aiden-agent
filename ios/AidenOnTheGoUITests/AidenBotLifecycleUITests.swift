@@ -62,10 +62,10 @@ final class AidenBotLifecycleUITests: XCTestCase {
         let memory = app.buttons["Memory"].firstMatch
         XCTAssertTrue(memory.waitForExistence(timeout: 5), "No Memory in the Bot's menu")
         memory.tap()
-        XCTAssertTrue(app.buttons["Erase memory"].firstMatch.waitForExistence(timeout: 15), "Memory did not load")
+        XCTAssertTrue(app.buttons["Forget all"].firstMatch.waitForExistence(timeout: 15), "Memory did not load")
         shoot("25-bot-memory")
-        app.buttons["Erase memory"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForExistence(timeout: 5), "Erase does not ask first")
+        app.buttons["Forget all"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Cancel"].firstMatch.waitForExistence(timeout: 5), "Forget all does not ask first")
         shoot("25-bot-memory-erase")
         let cancel = app.buttons["Cancel"].firstMatch
         cancel.tap()

@@ -1,5 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
+import { assertScheduledScriptBinding, bindScheduledScript } from "./schedule-script.js";
+import {
+  scheduledTaskScriptName,
+  SCRIPT_REVIEW_REQUIRED,
+  scriptLocationLabel,
+  type ScheduledScriptBinding,
+} from "./schedule-script-policy.js";
 import type {
   AppSettings,
   McpServer,
@@ -99,8 +106,47 @@ export function createScheduledTaskApplicationService(
   dependencies: ScheduledTaskApplicationDependencies,
 ) {
   let settingsTail: Promise<void> = Promise.resolve();
+  const scriptSelections = new Map<
+    string,
+    { script: string; workspaceId?: string; binding?: ScheduledScriptBinding; expiresAt: number }
+  >();
+  const rememberScript = (
+    script: string,
+    workspaceId: string | undefined,
+    binding?: ScheduledScriptBinding,
+  ): { selection: string; label: string } => {
+    const now = Date.now();
+    for (const [token, item] of scriptSelections) {
+      if (item.expiresAt <= now) scriptSelections.delete(token);
+    }
+    if (scriptSelections.size >= 1024) {
+      scriptSelections.delete(scriptSelections.keys().next().value!);
+    }
+    const selection = randomUUID();
+    scriptSelections.set(selection, {
+      script,
+      workspaceId,
+      binding: binding && structuredClone(binding),
+      expiresAt: now + 10 * 60_000,
+    });
+    return {
+      selection,
+      label: binding ? `${script} · ${scriptLocationLabel(binding)}` : `${script} · Review required`,
+    };
+  };
+  const prepareScript = async (script: string, workspaceId?: string) => {
+    const workspace = workspaceId ? await dependencies.getWorkspace(workspaceId) : undefined;
+    if (workspaceId && (!workspace || workspace.permission === "none")) {
+      throw new Error("Choose an available workspace.");
+    }
+    return rememberScript(
+      script,
+      workspaceId,
+      await bindScheduledScript({ script, workspaceRoot: workspace?.folderPath }),
+    );
+  };
 
-  const validateInput = async (input: ScheduledTaskInput): Promise<void> => {
+  const validateInput = async (input: ScheduledTaskInput, scriptName: string | undefined): Promise<void> => {
     if (input.workspaceId) {
       const workspace = await dependencies.getWorkspace(input.workspaceId);
       if (!workspace) throw new Error(`Workspace ${input.workspaceId} not found.`);
@@ -114,14 +160,14 @@ export function createScheduledTaskApplicationService(
         input.mcpServerIds!,
       );
     }
-    if (input.mode === "script") {
+    if (scriptName !== undefined) {
       const workspace = input.workspaceId
         ? await dependencies.getWorkspace(input.workspaceId)
         : undefined;
       const scripts = await dependencies.listScripts({
         workspaceRoot: workspace?.folderPath,
       });
-      if (!input.script || !scripts.includes(input.script)) {
+      if (!scriptName || !scripts.includes(scriptName)) {
         throw new Error("Select a script from Aiden's current script inventory.");
       }
     }
@@ -140,8 +186,33 @@ export function createScheduledTaskApplicationService(
     input: ScheduledTaskInput,
     options: { expectedRevision?: string; signal?: AbortSignal } = {},
   ): Promise<ScheduledTask> => {
-    await validateInput(input);
+    input = structuredClone(input);
     const existing = input.id ? await get(input.id) : undefined;
+    const effectiveTrigger = input.trigger === null ? undefined : input.trigger ?? existing?.trigger;
+    const scriptName = scheduledTaskScriptName({
+      mode: input.mode,
+      script: input.script,
+      trigger: effectiveTrigger,
+    });
+    await validateInput(input, scriptName);
+    if (scriptName !== undefined) {
+      const selected = input.scriptSelection ? scriptSelections.get(input.scriptSelection) : undefined;
+      if (
+        !selected?.binding ||
+        selected.expiresAt <= Date.now() ||
+        selected.script !== scriptName ||
+        selected.workspaceId !== input.workspaceId
+      ) {
+        throw new Error(SCRIPT_REVIEW_REQUIRED);
+      }
+      const workspace = input.workspaceId ? await dependencies.getWorkspace(input.workspaceId) : undefined;
+      await assertScheduledScriptBinding(selected.binding, workspace ? workspace.folderPath : null, scriptName);
+      input.scriptBinding = structuredClone(selected.binding);
+      delete input.scriptSelection;
+    } else {
+      delete input.scriptBinding;
+      delete input.scriptSelection;
+    }
     const task = await dependencies.service.save(input, {
       ...(existing
         ? { expectedUpdatedAt: expectedTaskRevision(existing, options.expectedRevision) }
@@ -210,6 +281,9 @@ export function createScheduledTaskApplicationService(
   };
 
   return {
+    prepareScript,
+    existingScriptSelection: (task: ScheduledTask) =>
+      rememberScript(scheduledTaskScriptName(task) ?? "", task.workspaceId, task.scriptBinding),
     list: async () => (await dependencies.store.list()).filter((task) => task.botId === undefined),
     get,
     save,

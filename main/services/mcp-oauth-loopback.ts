@@ -65,10 +65,12 @@ export function mcpOAuthCallbackPageHtml(page: McpOAuthCallbackPage): string {
   const detail = page.ok
     ? "You can return to Aiden Agent and close this tab."
     : `${page.message} You can close this tab and try again from Aiden Agent.`;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Aiden Agent</title>
-<style>body{font-family:-apple-system,system-ui,sans-serif;background:#1c1c1e;color:#fff;display:flex;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>Aiden Agent</title>
+<style>:root{color-scheme:light dark;--surface-background:#f6f7f9;--text-primary:#3d3f41;--text-secondary:#535862}
+@media (prefers-color-scheme:dark){:root{--surface-background:#181b21;--text-primary:#d1d4da;--text-secondary:#9aa3ae}}
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;background:var(--surface-background);color:var(--text-primary);display:flex;
 align-items:center;justify-content:center;height:100vh;margin:0}div{text-align:center;max-width:32rem;padding:0 1.5rem}
-h1{font-size:17px;font-weight:600;margin:0 0 6px}p{font-size:13px;color:#98989d;margin:0}</style></head>
+h1{font-size:17px;font-weight:600;margin:0 0 6px}p{font-size:13px;color:var(--text-secondary);margin:0}</style></head>
 <body><div><h1>${title}</h1><p>${escapeHtml(detail)}</p></div></body></html>`;
 }
 

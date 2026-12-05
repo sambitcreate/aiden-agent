@@ -177,7 +177,7 @@ export function SimulatorSettingsView({
             >
               <div className="flex items-center justify-end gap-2">
                 {pending === row.kind ? (
-                  <LoaderCircle className="size-4 animate-spin text-secondary motion-reduce:animate-none" aria-hidden />
+                  <LoaderCircle className="size-4 text-secondary motion-safe:animate-spin" aria-hidden />
                 ) : null}
                 <Switch
                   checked={granted}
@@ -210,7 +210,6 @@ export function SimulatorSettingsView({
           <Badge color="green">Up to date</Badge>
         ) : null}
         defaultOpen={updateAvailable}
-        className="mb-3"
       >
         {(toolchain?.tools ?? []).map((tool) => {
           const others = tool.installed.filter((version) => version !== tool.pinned);

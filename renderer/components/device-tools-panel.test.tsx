@@ -39,7 +39,7 @@ test("the drawer shows every section with labelled, stateful controls", () => {
     assert.match(html, new RegExp(`aria-label="${name}"`, "u"), name);
   }
   assert.match(html, /com\.example\.app/u);
-  assert.match(html, /aria-pressed="true"[^>]*>Dark</u);
+  assert.match(html, /aria-checked="true"[^>]*>Dark</u);
   assert.match(html, /aria-labelledby="device-tools-title" aria-busy="false"/u);
   assert.doesNotMatch(html, /role="alert"/u);
 });
@@ -149,7 +149,7 @@ test("an Android drawer offers only what an emulator can do", () => {
   assert.doesNotMatch(html, />Push notification</u);
   assert.doesNotMatch(html, /Liquid Glass|Color filter|VoiceOver|Increase Contrast/u);
   assert.match(html, /aria-label="Network \(Wi-Fi and data\)"[^>]*aria-checked="true"|role="switch" aria-checked="true"[^>]*aria-label="Network \(Wi-Fi and data\)"/u);
-  assert.match(html, /role="group" aria-label="Orientation"/u);
+  assert.match(html, /role="radiogroup"[^>]*aria-label="Orientation"/u);
   assert.match(html, />Landscape</u);
   assert.match(html, /aria-label="Package name to launch"/u);
   assert.match(html, /aria-label="Package name for permissions"/u);

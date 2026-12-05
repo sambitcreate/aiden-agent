@@ -28,6 +28,7 @@ import {
   Text,
   toast,
 } from "./ui";
+import { returnFocus } from "../lib/focus-return";
 import { devicesApi } from "../lib/ipc";
 import {
   createCanvasFrameSink,
@@ -459,7 +460,7 @@ export function DeviceViewer({ chatId, session, device, active, compact, onClose
   }, [toolsOpen]);
   const closeTools = () => {
     setToolsOpen(false);
-    toolsTriggerRef.current?.focus();
+    returnFocus([toolsTriggerRef.current]);
   };
   const chooseFrame = (next: DeviceFramePreference) => {
     if (next === "3d" && blocker !== null) return;

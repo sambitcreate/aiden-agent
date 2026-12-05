@@ -144,18 +144,14 @@ internal fun aidenShouldRequestBotImages(server: AidenServer, installation: Aide
 internal suspend fun aidenRequestBotAllowed(
     client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ALLOWED, server, installation)) listOf(AidenRemoteCapability.BOT_ALLOWED) else emptyList(),
-    client, stillCurrent
-)
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_ALLOWED, client, server, installation, stillCurrent)
 
 internal suspend fun aidenRequestBotPlans(
     client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_PLANS, server, installation)) listOf(AidenRemoteCapability.BOT_PLANS) else emptyList(),
-    client, stillCurrent
-)
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_PLANS, client, server, installation, stillCurrent)
 
 /**
  * Revision 61 (provisional): `approval:cards`, `approvals:settings`, `bot:settings-changes`,
@@ -172,10 +168,7 @@ internal suspend fun aidenRequestBotUxCapability(
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? {
     require(capability in AidenRemoteCapability.BOT_UX)
-    return aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestSoloCapability(capability, server, installation)) listOf(capability) else emptyList(),
-        client, stillCurrent
-    )
+    return aidenRequestSoloCapability(capability, client, server, installation, stillCurrent)
 }
 
 /**
@@ -186,12 +179,8 @@ internal suspend fun aidenRequestBotUxCapability(
 internal suspend fun aidenRequestApprovalPlainWords(
     client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.APPROVAL_PLAIN_WORDS, server, installation)) {
-        listOf(AidenRemoteCapability.APPROVAL_PLAIN_WORDS)
-    } else emptyList(),
-    client, stillCurrent
-)
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.APPROVAL_PLAIN_WORDS, client, server, installation, stillCurrent)
 
 /**
  * Revision 71: `bot:last-active` or `bot:memory-text`, asked for alone after `approval:plain-words`
@@ -209,16 +198,140 @@ internal suspend fun aidenRequestRevision71Capability(
     client, stillCurrent
 )
 
+/**
+ * Revision 73: `agents:worktrees`, asked for alone when the host offers it so delegated agent
+ * roster entries carry sanitized, host-path-free worktree summaries beside `agents:read`.
+ */
+internal suspend fun aidenRequestAgentsWorktrees(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_WORKTREES, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_WORKTREES)
+    } else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 73: `agents:background-v1`, asked for alone when the host offers it so delegated agent
+ * roster entries carry live background agents and optional `execution` beside `agents:read`.
+ */
+internal suspend fun aidenRequestAgentsBackgroundV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_BACKGROUND_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_BACKGROUND_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 73: `agents:control-v1`, asked for alone when the host offers it so paired phones can
+ * steer, retry, detach, and discard retained worktrees of delegated agents.
+ */
+internal suspend fun aidenRequestAgentsControlV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_CONTROL_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_CONTROL_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 73: `agents:questions-v1`, asked for alone when the host offers it so paired phones can
+ * observe `pendingQuestion` on blocked delegated agents and reply via `/questions/{questionId}/answer`.
+ */
+internal suspend fun aidenRequestAgentsQuestionsV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_QUESTIONS_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_QUESTIONS_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 73: `agents:acceptance-v1`, asked for alone when the host offers it so paired phones can
+ * observe the `verifying` milestone and closed-enum `acceptanceStatus` on delegated agents.
+ */
+internal suspend fun aidenRequestAgentsAcceptanceV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_ACCEPTANCE_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_ACCEPTANCE_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 73: `agents:custom-v1`, asked for alone when the host offers it so paired phones can
+ * display sanitized custom agent slugs (`agentName`) on delegated agents.
+ */
+internal suspend fun aidenRequestAgentsCustomV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_CUSTOM_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_CUSTOM_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 73: `agents:usage-v1`, asked for alone when the host offers it so paired phones can
+ * display sanitized model label, effort, and cumulative numeric usage on delegated agents.
+ */
+internal suspend fun aidenRequestAgentsUsageV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_USAGE_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_USAGE_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 73: `agents:watchdog-v1`, asked for alone when the host offers it so paired phones can
+ * display the closed `watchdogStatus` enum on delegated agents.
+ */
+internal suspend fun aidenRequestAgentsWatchdogV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_WATCHDOG_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_WATCHDOG_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
+/**
+ * Revision 73: `agents:workflows-v1`, asked for alone when the host offers it so paired phones can
+ * display declarative workflow lane/stage progress and workflow milestones on delegated agents.
+ */
+internal suspend fun aidenRequestAgentsWorkflowsV1(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
+    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_WORKFLOWS_V1, server, installation)) {
+        listOf(AidenRemoteCapability.AGENTS_WORKFLOWS_V1)
+    } else emptyList(),
+    client, stillCurrent
+)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
 internal suspend fun aidenRequestBotAccessRequests(
     client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestBotAccessRequests(server, installation)) listOf(AidenRemoteCapability.BOT_ACCESS_REQUESTS) else emptyList(),
-    client, stillCurrent
-)
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, client, server, installation, stillCurrent)
 
 internal fun aidenShouldRequestBotIssues(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ISSUES, server, installation)
@@ -303,11 +416,7 @@ internal suspend fun aidenRequestScheduleCards(
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestScheduleCards(server, installation)) listOf(AidenRemoteCapability.SCHEDULE_CARDS) else emptyList(),
-        client,
-        stillCurrent
-    )
+    aidenRequestSoloCapability(AidenRemoteCapability.SCHEDULE_CARDS, client, server, installation, stillCurrent)
 
 /**
  * Revision 45: asks [server] for `bot:images` alone, exactly as [aidenRequestScheduleCards] asks
@@ -320,28 +429,27 @@ internal suspend fun aidenRequestBotImages(
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestBotImages(server, installation)) listOf(AidenRemoteCapability.BOT_IMAGES) else emptyList(),
-        client,
-        stillCurrent
-    )
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_IMAGES, client, server, installation, stillCurrent)
 
-internal suspend fun aidenRequestBotPeers(client: AidenRemoteClient, server: AidenServer,
-    installation: AidenInstallation, stillCurrent: () -> Boolean = { true }): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(if (aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_PEERS, server, installation))
-        listOf(AidenRemoteCapability.BOT_PEERS) else emptyList(), client, stillCurrent)
+internal suspend fun aidenRequestBotPeers(
+    client: AidenRemoteClient, server: AidenServer,
+    installation: AidenInstallation, stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_PEERS, client, server, installation, stillCurrent)
 
 /** Revision 59: routine-only model choices negotiate separately; no feature token. */
-internal suspend fun aidenRequestBotRoutineModels(client: AidenRemoteClient, server: AidenServer,
-    installation: AidenInstallation, stillCurrent: () -> Boolean = { true }): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(if (aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ROUTINE_MODELS, server, installation))
-        listOf(AidenRemoteCapability.BOT_ROUTINE_MODELS) else emptyList(), client, stillCurrent)
+internal suspend fun aidenRequestBotRoutineModels(
+    client: AidenRemoteClient, server: AidenServer,
+    installation: AidenInstallation, stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_ROUTINE_MODELS, client, server, installation, stillCurrent)
 
 /** Revision 59: task text is exposed only after this isolated capability negotiation. */
-internal suspend fun aidenRequestBotOpenWork(client: AidenRemoteClient, server: AidenServer,
-    installation: AidenInstallation, stillCurrent: () -> Boolean = { true }): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(if (aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_OPEN_WORK, server, installation))
-        listOf(AidenRemoteCapability.BOT_OPEN_WORK) else emptyList(), client, stillCurrent)
+internal suspend fun aidenRequestBotOpenWork(
+    client: AidenRemoteClient, server: AidenServer,
+    installation: AidenInstallation, stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_OPEN_WORK, client, server, installation, stillCurrent)
 
 /** Revision 59: watches are negotiated alone only when the host offers them. */
 internal suspend fun aidenRequestBotWatches(
@@ -349,10 +457,8 @@ internal suspend fun aidenRequestBotWatches(
     server: AidenServer,
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_WATCHES, server, installation))
-        listOf(AidenRemoteCapability.BOT_WATCHES) else emptyList(), client, stillCurrent
-)
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_WATCHES, client, server, installation, stillCurrent)
 
 /**
  * Revision 42: asks [server] for `bot:issues` alone, exactly as
@@ -365,11 +471,7 @@ internal suspend fun aidenRequestBotIssues(
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestBotIssues(server, installation)) listOf(AidenRemoteCapability.BOT_ISSUES) else emptyList(),
-        client,
-        stillCurrent
-    )
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_ISSUES, client, server, installation, stillCurrent)
 
 /**
  * Revision 49: asks [server] for `chat:jobs` alone, exactly as [aidenRequestScheduleCards] asks
@@ -382,11 +484,7 @@ internal suspend fun aidenRequestChatJobs(
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestChatJobs(server, installation)) listOf(AidenRemoteCapability.CHAT_JOBS) else emptyList(),
-        client,
-        stillCurrent
-    )
+    aidenRequestSoloCapability(AidenRemoteCapability.CHAT_JOBS, client, server, installation, stillCurrent)
 
 /**
  * Revision 50: asks [server] for `attachments:raw` alone. A Mac that refuses it (400 or 404)
@@ -398,11 +496,7 @@ internal suspend fun aidenRequestRawUploads(
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestRawUploads(server, installation)) listOf(AidenRemoteCapability.ATTACHMENTS_RAW) else emptyList(),
-        client,
-        stillCurrent
-    )
+    aidenRequestSoloCapability(AidenRemoteCapability.ATTACHMENTS_RAW, client, server, installation, stillCurrent)
 
 /**
  * Revision 53: asks [server] for `chat:new-worktree` alone, exactly as [aidenRequestScheduleCards]
@@ -415,11 +509,7 @@ internal suspend fun aidenRequestChatNewWorktree(
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestChatNewWorktree(server, installation)) listOf(AidenRemoteCapability.CHAT_NEW_WORKTREE) else emptyList(),
-        client,
-        stillCurrent
-    )
+    aidenRequestSoloCapability(AidenRemoteCapability.CHAT_NEW_WORKTREE, client, server, installation, stillCurrent)
 
 /**
  * Revision 64: asks [server] for `chat:continue-in-new-chat` alone. A Mac that refuses it (400 or
@@ -431,13 +521,7 @@ internal suspend fun aidenRequestChatContinueInNewChat(
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestChatContinueInNewChat(server, installation)) {
-            listOf(AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT)
-        } else emptyList(),
-        client,
-        stillCurrent
-    )
+    aidenRequestSoloCapability(AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT, client, server, installation, stillCurrent)
 
 /**
  * Revision 65: asks [server] for `stream:snapshot-reasons` alone. A Mac that refuses it (400 or
@@ -449,13 +533,7 @@ internal suspend fun aidenRequestStreamSnapshotReasons(
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestStreamSnapshotReasons(server, installation)) {
-            listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS)
-        } else emptyList(),
-        client,
-        stillCurrent
-    )
+    aidenRequestSoloCapability(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS, client, server, installation, stillCurrent)
 
 /**
  * Revision 68: asks [server] for `bot:needs-you` alone. A Mac that refuses it (400 or 404) leaves
@@ -467,22 +545,26 @@ internal suspend fun aidenRequestBotNeedsYou(
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
 ): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(
-        if (aidenShouldRequestBotNeedsYou(server, installation)) {
-            listOf(AidenRemoteCapability.BOT_NEEDS_YOU)
-        } else emptyList(),
-        client,
-        stillCurrent
-    )
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_NEEDS_YOU, client, server, installation, stillCurrent)
 
 internal suspend fun aidenRequestBotMessaging(
     client: AidenRemoteClient,
     server: AidenServer,
     installation: AidenInstallation,
     stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.BOT_MESSAGING, client, server, installation, stillCurrent)
+
+private suspend fun aidenRequestSoloCapability(
+    capability: AidenRemoteCapability,
+    client: AidenRemoteClient,
+    server: AidenServer,
+    installation: AidenInstallation,
+    stillCurrent: () -> Boolean
 ): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_MESSAGING, server, installation))
-        listOf(AidenRemoteCapability.BOT_MESSAGING) else emptyList(), client, stillCurrent
+    if (aidenShouldRequestSoloCapability(capability, server, installation)) listOf(capability) else emptyList(),
+    client,
+    stillCurrent
 )
 
 private suspend fun aidenRequestCapabilitiesAlone(
@@ -940,6 +1022,16 @@ class AidenRemoteCoordinator(
                         aidenRequestRevision71Capability(capability, c, s, i, current)
                     }
                 }
+                // Revision 73: subagent parity opt-in capabilities, each alone.
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWorktrees)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsBackgroundV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsControlV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsQuestionsV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsAcceptanceV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsCustomV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsUsageV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWatchdogV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWorkflowsV1)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

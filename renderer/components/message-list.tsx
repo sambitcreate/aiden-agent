@@ -126,6 +126,8 @@ interface MessageListProps {
   onStreamHandoffComplete?: () => void;
   timeline: GenerationTimeline | null;
   liveSubagents: readonly SubagentRunSnapshot[];
+  /** Live/retained background snapshots overlaid onto persisted message subagent cards. */
+  backgroundSubagents?: readonly SubagentRunSnapshot[];
   subagentsEnabled: boolean;
   onOpenSubagent: (runId: string, trigger: HTMLButtonElement) => void;
   /** Current active generation phase, derived from real stream/tool state. */
@@ -365,6 +367,14 @@ function AssistantResponse({
   ) : (
     proselessActions(footer, fork)
   );
+  const trailing = (
+    <>
+      {media}
+      {visualNodes(slots.trailing)}
+      {uiNodes(uiSlots.trailing, false)}
+      {actions}
+    </>
+  );
   const showReasoning = Boolean(reasoning);
   if (!rows || !timeline) {
     const activityTimeline = timeline
@@ -416,10 +426,7 @@ function AssistantResponse({
             />
           ) : null,
         ]}
-        {media}
-        {visualNodes(slots.trailing)}
-        {uiNodes(uiSlots.trailing, false)}
-        {actions}
+        {trailing}
       </>
     );
   }
@@ -458,6 +465,7 @@ function AssistantResponse({
           return <BrowserRecordingCard key={row.key} recording={row.step.recording} />;
         }
         if (row.kind === "activity") {
+          const rowImages = imageSlots.byRowKey.get(row.key);
           return (
             <React.Fragment key={row.key}>
               <ActivityFeed
@@ -472,9 +480,7 @@ function AssistantResponse({
               />
               {visualNodes(slots.byRowKey.get(row.key))}
               {draftNodes(slots.draftsByRowKey.get(row.key))}
-              {imageSlots.byRowKey.has(row.key)
-                ? mediaNodes(imageSlots.byRowKey.get(row.key)?.slots, imageSlots.byRowKey.get(row.key)?.attachments)
-                : null}
+              {rowImages ? mediaNodes(rowImages.slots, rowImages.attachments) : null}
               {uiNodes(uiSlots.byRowKey.get(row.key), false)}
               {uiNodes(uiSlots.draftsByRowKey.get(row.key), true)}
               {subagentActivityKey === row.key ? subagentChips : null}
@@ -500,10 +506,7 @@ function AssistantResponse({
           />
         );
       })}
-      {media}
-      {visualNodes(slots.trailing)}
-      {uiNodes(uiSlots.trailing, false)}
-      {actions}
+      {trailing}
     </>
   );
 }
@@ -538,6 +541,7 @@ interface SettledMessageRowProps {
   /** Present only on the latest failed reply. */
   failureActions?: ProviderFailureActions;
   subagentsEnabled: boolean;
+  subagentRuns?: readonly SubagentRunSnapshot[];
   onOpenSubagent: (runId: string, trigger: HTMLButtonElement) => void;
   /** Stable across renders so settled rows stay memoized. */
   onFork?: (messageId: string, position: ChatForkPosition) => void;
@@ -577,6 +581,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
   readAloud,
   failureActions,
   subagentsEnabled,
+  subagentRuns,
   onOpenSubagent,
   onFork,
   onForkWithSummary,
@@ -588,14 +593,15 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
   keepForkWrapper = false,
 }: SettledMessageRowProps) {
   const placements = message?.htmlArtifactPlacements;
-  const visualPlacements = React.useMemo(
-    () => new Map((placements ?? []).map((p) => [p.mediaId, p.toolCallId])),
-    [placements],
-  );
-  const wideVisuals = React.useMemo(
-    () => new Set((placements ?? []).flatMap((p) => (p.layout === "wide" ? [p.mediaId] : []))),
-    [placements],
-  );
+  const { visualPlacements, wideVisuals } = React.useMemo(() => {
+    const byMediaId = new Map<string, string>();
+    const wide = new Set<string>();
+    for (const placement of placements ?? []) {
+      byMediaId.set(placement.mediaId, placement.toolCallId);
+      if (placement.layout === "wide") wide.add(placement.mediaId);
+    }
+    return { visualPlacements: byMediaId, wideVisuals: wide };
+  }, [placements]);
   const renderUiVisual = React.useCallback<RenderUiVisual>(
     (visual) => (message ? renderSettledUiVisual?.(visual, message) : null),
     [message, renderSettledUiVisual],
@@ -663,7 +669,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
             imagePlacements={imagePlacements}
             subagentChips={
               subagentsEnabled && message.subagents ? (
-                <SubagentChips reference={message.subagents} chatId={chatId} onOpen={onOpenSubagent} />
+                <SubagentChips reference={message.subagents} runs={subagentRuns} chatId={chatId} onOpen={onOpenSubagent} />
               ) : undefined
             }
             visuals={visuals}
@@ -883,6 +889,7 @@ export function MessageList({
   onStreamHandoffComplete,
   timeline,
   liveSubagents,
+  backgroundSubagents,
   subagentsEnabled,
   onOpenSubagent,
   agentActivity,
@@ -1288,6 +1295,11 @@ export function MessageList({
         readAloud={readAloudMessageId === message.id ? readAloud : undefined}
         failureActions={failureActions?.messageId === message.id ? failureActions : undefined}
         subagentsEnabled={subagentsEnabled}
+        subagentRuns={
+          message.subagents && backgroundSubagents?.length
+            ? backgroundSubagents
+            : undefined
+        }
         onOpenSubagent={onOpenSubagent}
         onFork={forkEnabled && message.id !== unforkablePromptId ? stableOnFork : undefined}
         onForkWithSummary={summaryRows?.has(message.id) ? stableOnForkWithSummary : undefined}
@@ -1304,6 +1316,32 @@ export function MessageList({
   }
 
   if (streamingRowVisible && settlingIndex < 0) transcriptRows.push(liveRow);
+  if (subagentsEnabled && backgroundSubagents && backgroundSubagents.length > 0) {
+    const referencedRunIds = new Set<string>();
+    for (const message of messages) {
+      for (const runId of message.subagents?.runIds ?? []) referencedRunIds.add(runId);
+    }
+    if (streamingRowVisible) {
+      for (const run of liveSubagents) referencedRunIds.add(run.runId);
+    }
+    const byGeneration = new Map<string, SubagentRunSnapshot[]>();
+    for (const snapshot of backgroundSubagents) {
+      if (referencedRunIds.has(snapshot.runId)) continue;
+      const list = byGeneration.get(snapshot.generationId) ?? [];
+      list.push(snapshot);
+      byGeneration.set(snapshot.generationId, list);
+    }
+    for (const [generationId, runs] of byGeneration) {
+      transcriptRows.push(
+        <SubagentChips
+          key={`bg-subagents:${generationId}`}
+          runs={runs}
+          postTurn={!streamingRowVisible}
+          onOpen={onOpenSubagent}
+        />,
+      );
+    }
+  }
   if (interruptedReply && !streamingRowVisible) {
     transcriptRows.push(<InterruptedReplyCallout key="interrupted-reply" actions={interruptedReply} />);
   }

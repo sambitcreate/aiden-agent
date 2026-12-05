@@ -1202,7 +1202,7 @@ jobs:
   # changes select them too: on pull requests they carry the E2E specs that
   # macOS no longer runs there.
   linux-e2e:
-    name: Linux E2E (${{ matrix.shard }}/3)
+    name: Linux E2E (${{ matrix.shard }}/4)
     needs: [changes, linux-build]
     if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
@@ -1212,7 +1212,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -1247,7 +1247,7 @@ jobs:
           AIDEN_E2E_TIMINGS_PLATFORM: linux
           AIDEN_CI_TEST_SELECTION: ${{ runner.temp }}/ci-test-selection/ci-test-selection.json
         run: |
-          node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/3 --list > "$RUNNER_TEMP/e2e-shard.json"
+          node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4 --list > "$RUNNER_TEMP/e2e-shard.json"
           node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); fs.appendFileSync(process.env.GITHUB_OUTPUT, `empty=${s.files.length===0}\n`);' "$RUNNER_TEMP/e2e-shard.json"
 
       - name: Install Linux test dependencies
@@ -1298,7 +1298,7 @@ jobs:
           echo "previous core_pattern: $(cat /proc/sys/kernel/core_pattern)"
           sudo sysctl -w kernel.core_pattern=core
           ulimit -c 0
-          xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/3
+          xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4
 
       - name: Build sanitized E2E failure receipt
         if: ${{ failure() }}

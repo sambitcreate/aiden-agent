@@ -161,11 +161,49 @@ export function isSubagentRunViewStateActive(state: SubagentRunViewState): boole
   );
 }
 
-/** Stop applies to foreground runs that are still working, the same rule as the subagent detail. */
+/** Stop applies to active V2 foreground and background runs. */
 export function subagentStoppableSnapshot(run: SubagentRunView): SubagentRunSnapshot | undefined {
   const snapshot = run.snapshot;
   if (!snapshot || !isSubagentRunViewStateActive(run.state)) return undefined;
-  return snapshot.version === 2 && snapshot.execution === "foreground" ? snapshot : undefined;
+  return snapshot.version === 2 ? snapshot : undefined;
+}
+
+/** Active V2 runs (foreground or background) can receive live steering guidance. */
+export function subagentSteerableSnapshot(
+  snapshot: SubagentRunSnapshot | undefined,
+): snapshot is Extract<SubagentRunSnapshot, { version: 2 }> {
+  return Boolean(snapshot && snapshot.version === 2 && isSubagentRunViewStateActive(snapshot.state));
+}
+
+/** Active depth-1 fresh foreground V2 runs can be detached into the background. */
+export function subagentDetachableSnapshot(
+  snapshot: SubagentRunSnapshot | undefined,
+): snapshot is Extract<SubagentRunSnapshot, { version: 2 }> {
+  return Boolean(
+    snapshot &&
+      snapshot.version === 2 &&
+      snapshot.execution === "foreground" &&
+      snapshot.depth === 1 &&
+      snapshot.parentRunId === undefined &&
+      snapshot.context === "fresh" &&
+      isSubagentRunViewStateActive(snapshot.state),
+  );
+}
+
+/** Terminal V2 runs can be run again with freshly resolved authority. */
+export function subagentRetryableSnapshot(
+  snapshot: SubagentRunSnapshot | undefined,
+): snapshot is Extract<SubagentRunSnapshot, { version: 2 }> {
+  return Boolean(snapshot && snapshot.version === 2 && isSubagentRunSnapshotTerminal(snapshot));
+}
+
+/** Terminal V2 runs with retained dirty or committed managed worktrees can be discarded after confirmation. */
+export function subagentDiscardableWorktreeSnapshot(
+  snapshot: SubagentRunSnapshot | undefined,
+): snapshot is Extract<SubagentRunSnapshot, { version: 2 }> {
+  if (!snapshot || snapshot.version !== 2 || !isSubagentRunSnapshotTerminal(snapshot)) return false;
+  const disposition = snapshot.worktreeSummary?.disposition;
+  return disposition === "retained_dirty" || disposition === "retained_commits";
 }
 
 /** "Scout", "Reviewer"…, or null when the role is not known. */

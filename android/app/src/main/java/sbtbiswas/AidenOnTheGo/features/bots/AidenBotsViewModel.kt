@@ -172,23 +172,12 @@ class AidenBotsViewModel(
         }
     }
 
-    suspend fun loadBotDetail(botId: String): AidenBotDetail? {
-        val client = coordinator.client.value ?: return botCache?.getBotDetail(botId)
-        return try {
-            val detail = client.bot(botId)
-            botCache?.putBotDetail(detail)
-            detail
-        } catch (_: Exception) {
-            botCache?.getBotDetail(botId)
-        }
-    }
-
     /**
      * Deletes a Bot through [deleter] and drops it from the list and saved snapshot.
      * Returns null on success, or a plain message the screen can show.
      */
     suspend fun deleteBot(botId: String, deleter: AidenBotDeleter): String? {
-        val client = coordinator.client.value ?: return "Reconnect to your Mac to delete this Bot."
+        val client = coordinator.client.value ?: return "Reconnect to your computer to delete this Bot."
         return try {
             coordinator.deleteBot(client,botId,deleter)
             forgetBot(botId)
@@ -214,7 +203,7 @@ class AidenBotsViewModel(
     }
 
     private val _presets = MutableStateFlow<List<AidenBotPreset>>(emptyList())
-    /** Starter Bots for the empty home ("Meet Your First Bot"), when the Mac serves them. */
+    /** Starter Bots for the empty home ("Meet your first Bot"), when the Mac serves them. */
     val presets: StateFlow<List<AidenBotPreset>> = _presets.asStateFlow()
     private var presetsClient: AidenRemoteClient? = null
     private val _presetNotice = MutableStateFlow<String?>(null)
@@ -275,16 +264,6 @@ class AidenBotsViewModel(
         val next = list.copy(bots = list.bots.filterNot { it.id == bot.id } + bot)
         _botList.value = next
         botCache?.putBotList(next)
-    }
-
-    fun acceptConversation(conversation: AidenBotConversationItem) {
-        val accepted = aidenCanonicalBotConversations(
-            _conversations.value.filterNot { it.chatId == conversation.chatId } + conversation
-        )
-        _conversations.value = accepted
-        botCache?.botConversations?.value?.let { page ->
-            botCache.putBotConversations(page.copy(conversations = accepted))
-        }
     }
 
     companion object {

@@ -66,6 +66,53 @@ test("management V2 accepts only exact action-specific envelopes", () => {
         runId: "run-1",
         instruction: "\0",
       }),
+    /instruction/u,
+  );
+  assert.deepEqual(
+    parseSubagentManagementRequestV2({
+      version: 2,
+      action: "resume",
+      runId: "run-1",
+      instruction: "Continue from the migration step.",
+    }),
+    {
+      version: 2,
+      action: "resume",
+      runId: "run-1",
+      instruction: "Continue from the migration step.",
+    },
+  );
+  assert.deepEqual(
+    parseSubagentManagementRequestV2({ version: 2, action: "detach", runId: "run-1" }),
+    { version: 2, action: "detach", runId: "run-1" },
+  );
+  assert.deepEqual(
+    parseSubagentManagementRequestV2({
+      version: 2,
+      action: "discard_worktree",
+      runId: "run-1",
+      confirmed: true,
+    }),
+    { version: 2, action: "discard_worktree", runId: "run-1", confirmed: true },
+  );
+  assert.throws(
+    () =>
+      parseSubagentManagementRequestV2({
+        version: 2,
+        action: "discard_worktree",
+        runId: "run-1",
+        confirmed: false,
+      }),
+    /fields/u,
+  );
+  assert.throws(
+    () =>
+      parseSubagentManagementRequestV2({
+        version: 2,
+        action: "detach",
+        runId: "run-1",
+        extra: true,
+      }),
     /fields/u,
   );
 });
