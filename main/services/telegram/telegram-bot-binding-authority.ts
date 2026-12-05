@@ -22,7 +22,3 @@ export function createTelegramBotBindingAuthorityNarrower(store: TelegramBotBind
     },
   });
 }
-
-export type TelegramBotBindingAuthorityNarrower = ReturnType<
-  typeof createTelegramBotBindingAuthorityNarrower
->;

@@ -632,6 +632,3 @@ export function createEventWatches<R extends EventRoutine>(
     },
   };
 }
-
-export type EventWatches<R extends EventRoutine> = ReturnType<typeof createEventWatches<R>>;
-export type BotWatches = EventWatches<BotEventRoutine>;

@@ -2380,10 +2380,6 @@ export function DropdownMenuRadioItem({
   );
 }
 
-export const CustomDropdownMenu = DropdownMenu;
-export const CustomDropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
-export const CustomDropdownMenuContent = DropdownMenuContent;
-
 export function Popover(props: React.ComponentProps<typeof PopoverPrimitive.Root>) {
   return <PopoverPrimitive.Root {...props} {...useRootLayer(props, "popover")} />;
 }

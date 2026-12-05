@@ -17,13 +17,6 @@ export const BOT_PLAN_LIMITS = {
   maxCeiling: 25,
 } as const;
 
-export type BotPlanCoverInput =
-  | { connector: string; action: string; tools: string[]; max?: number }
-  | { site: string; action: "browse"; max?: number }
-  | { files: string; action: "read" | "write" }
-  | { shell: "bot_home" }
-  | { rule: string; max?: number };
-
 export type BotPlanItem =
   | {
       id: string;

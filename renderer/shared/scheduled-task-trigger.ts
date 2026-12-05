@@ -88,8 +88,6 @@ export type ScheduledTaskTrigger =
   | ScheduledTaskLinkTrigger
   | ScheduledTaskConnectorTrigger;
 
-export type ScheduledTaskTriggerKind = ScheduledTaskTrigger["kind"];
-
 /** Per-task limits for trigger runs, and the overall cap on trigger runs at once. */
 export const SCHEDULED_TASK_TRIGGER_LIMITS = {
   /** At most one run every 5 minutes per task. */

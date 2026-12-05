@@ -171,7 +171,6 @@ export function pngDimensions(png: Uint8Array): { width: number; height: number 
     : { width: 0, height: 0 };
 }
 
-/** Picks the explicit device, else a booted one, else the first listed. */
 /**
  * Picks the explicit device, else a booted one, else the first listed.
  * Without an id, a host with both platforms needs `platform`.

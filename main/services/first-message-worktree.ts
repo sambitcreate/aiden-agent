@@ -76,9 +76,7 @@ function isRecord(value: unknown): value is FirstMessageWorktreeRecord {
     typeof record.ownershipToken === "string" &&
     typeof record.baseCommit === "string" &&
     typeof record.startPoint === "string" &&
-    (record.baseSource === "local" ||
-      record.baseSource === "fetched" ||
-      record.baseSource === "no-upstream") &&
+    (record.baseSource === "local" || record.baseSource === "fetched" || record.baseSource === "no-upstream") &&
     typeof record.updatedAt === "number"
   );
 }
@@ -112,10 +110,7 @@ export function createFileFirstMessageWorktreeLedger(options: {
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          options.logError?.(
-            "The first-message worktree ledger was unreadable; starting empty.",
-            error,
-          );
+          options.logError?.("The first-message worktree ledger was unreadable; starting empty.", error);
         }
       }
       return records;
@@ -218,10 +213,7 @@ function info(record: FirstMessageWorktreeRecord, reused: boolean): FirstMessage
   };
 }
 
-function settingsDiffer(
-  record: FirstMessageWorktreeRecord,
-  request: FirstMessageWorktreeRequest,
-): boolean {
+function settingsDiffer(record: FirstMessageWorktreeRecord, request: FirstMessageWorktreeRequest): boolean {
   return (
     record.baseRef !== request.baseRef ||
     record.fromOrigin !== request.fromOrigin ||
@@ -229,9 +221,7 @@ function settingsDiffer(
   );
 }
 
-export function createFirstMessageWorktreeCoordinator(
-  dependencies: FirstMessageWorktreeDependencies,
-) {
+export function createFirstMessageWorktreeCoordinator(dependencies: FirstMessageWorktreeDependencies) {
   const now = dependencies.now ?? Date.now;
   const attempts = new Map<string, Promise<unknown>>();
 
@@ -239,9 +229,7 @@ export function createFirstMessageWorktreeCoordinator(
   const savedWorkspace = async (record: FirstMessageWorktreeRecord) => {
     const workspace = await dependencies.getWorkspace(record.workspaceId);
     const managed = workspace?.managedWorktree;
-    return managed &&
-      managed.branch === record.branch &&
-      managed.ownershipToken === record.ownershipToken
+    return managed && managed.branch === record.branch && managed.ownershipToken === record.ownershipToken
       ? workspace
       : undefined;
   };
@@ -260,12 +248,7 @@ export function createFirstMessageWorktreeCoordinator(
     if (settingsDiffer(record, request)) {
       throw new FirstMessageWorktreeSettingsChangedError(record);
     }
-    onProgress({
-      draftId: record.key,
-      phase: "ready",
-      branch: record.branch,
-      startPoint: record.startPoint,
-    });
+    onProgress({ draftId: record.key, phase: "ready", branch: record.branch, startPoint: record.startPoint });
     return info(record, true);
   };
 
@@ -300,16 +283,9 @@ export function createFirstMessageWorktreeCoordinator(
         } else {
           let outcome: unknown;
           try {
-            outcome = await dependencies.discardInterruptedWorktree(
-              owner,
-              existing.sourceWorkspaceId,
-              existing,
-            );
+            outcome = await dependencies.discardInterruptedWorktree(owner, existing.sourceWorkspaceId, existing);
           } catch (error) {
-            dependencies.logError?.(
-              "Could not roll back an interrupted first-message worktree.",
-              error,
-            );
+            dependencies.logError?.("Could not roll back an interrupted first-message worktree.", error);
             // The record is the only handle on that registration's token. Keep
             // it so the next send retries the rollback instead of orphaning it.
             throw new FirstMessageWorktreeError(
@@ -350,9 +326,7 @@ export function createFirstMessageWorktreeCoordinator(
             state: "pending",
             baseRef: request.baseRef,
             fromOrigin: request.fromOrigin,
-            ...(request.branchName === undefined
-              ? {}
-              : { requestedBranchName: request.branchName }),
+            ...(request.branchName === undefined ? {} : { requestedBranchName: request.branchName }),
             ...resolved,
             updatedAt: now(),
           };
@@ -365,11 +339,7 @@ export function createFirstMessageWorktreeCoordinator(
       });
     } catch (error) {
       if (pending) {
-        const failed: FirstMessageWorktreeRecord = {
-          ...pending,
-          state: "failed",
-          updatedAt: now(),
-        };
+        const failed: FirstMessageWorktreeRecord = { ...pending, state: "failed", updatedAt: now() };
         await dependencies.ledger.put(failed).catch((ledgerError: unknown) => {
           dependencies.logError?.("Could not record a failed first-message worktree.", ledgerError);
         });
@@ -397,12 +367,7 @@ export function createFirstMessageWorktreeCoordinator(
       // retry adopts the saved workspace instead of creating another.
       dependencies.logError?.("Could not record a created first-message worktree.", error);
     }
-    onProgress({
-      draftId: key,
-      phase: "ready",
-      branch: ready.branch,
-      startPoint: ready.startPoint,
-    });
+    onProgress({ draftId: key, phase: "ready", branch: ready.branch, startPoint: ready.startPoint });
     return info(ready, false);
   };
 
@@ -418,9 +383,7 @@ export function createFirstMessageWorktreeCoordinator(
   ): Promise<FirstMessageWorktreeInfo> => {
     const key = request.idempotencyKey;
     const previous = attempts.get(key) ?? Promise.resolve();
-    const current = previous
-      .catch(() => undefined)
-      .then(() => attempt(request, seed, owner, onProgress));
+    const current = previous.catch(() => undefined).then(() => attempt(request, seed, owner, onProgress));
     attempts.set(key, current);
     try {
       return await current;
@@ -430,12 +393,7 @@ export function createFirstMessageWorktreeCoordinator(
   };
 
   /** The ledger's record for a key: which worktree an earlier attempt made, if any. */
-  const record = (key: string): Promise<FirstMessageWorktreeRecord | undefined> =>
-    dependencies.ledger.get(key);
+  const record = (key: string): Promise<FirstMessageWorktreeRecord | undefined> => dependencies.ledger.get(key);
 
   return { ensure, record };
 }
-
-export type FirstMessageWorktreeCoordinator = ReturnType<
-  typeof createFirstMessageWorktreeCoordinator
->;

@@ -397,8 +397,6 @@ export function buildDiffArgs({ eventName, baseSha, headSha }) {
   return ["diff", "--name-only", "--no-renames", "-z", `${baseSha}${separator}${headSha}`];
 }
 
-export const buildDiffArguments = buildDiffArgs;
-
 function envValue(environment, optionValue, ...names) {
   if (optionValue !== undefined) {
     return optionValue;
@@ -570,8 +568,6 @@ export function detectChangedAreas(options = {}) {
     changedPaths: paths,
   };
 }
-
-export const runChangedAreaDetection = detectChangedAreas;
 
 function outputLines(result) {
   const summary =

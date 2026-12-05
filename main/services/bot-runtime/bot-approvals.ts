@@ -12,7 +12,6 @@ import type {
 } from "./bot-extension.js";
 
 export type BotApprovalDecisionSource = BotApprovalDecision["source"];
-export type BotApprovalRequestOutcome = BotApprovalDecision;
 export interface BotApprovalPrompt {
   owner?: BotApprovalOwner;
   decisionSource?: BotApprovalDecisionSource;
