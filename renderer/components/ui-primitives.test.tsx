@@ -313,7 +313,11 @@ test("RadioChoiceCard selects its RadioGroup option when the card label is click
             value="ask"
             title="Ask first"
             description="Confirm before running commands."
-            badge={<Badge size="compact" color="blue">Default</Badge>}
+            badge={
+              <Badge size="compact" color="blue">
+                Default
+              </Badge>
+            }
           />
           <RadioChoiceCard
             value="auto"
@@ -341,7 +345,11 @@ test("FieldRowButton renders a flush clickable row inside FieldSet and fires onC
       <FieldRowButton
         title="Morning digest"
         description="Every weekday at 9:00 AM"
-        trailing={<Badge size="compact" color="green">Active</Badge>}
+        trailing={
+          <Badge size="compact" color="green">
+            Active
+          </Badge>
+        }
         onClick={() => {
           clicks += 1;
         }}
@@ -389,10 +397,18 @@ test("Badge compact size, Status error, Text scale variants, and Tooltip content
   render(
     <TooltipProvider delayDuration={0}>
       <div>
-        <Text as="h2" variant="heading2">Section</Text>
-        <Text as="h3" variant="large-strong">Subsection</Text>
-        <Text variant="mini" color="red">Alert</Text>
-        <Badge size="compact" color="warning">Needs you</Badge>
+        <Text as="h2" variant="heading2">
+          Section
+        </Text>
+        <Text as="h3" variant="large-strong">
+          Subsection
+        </Text>
+        <Text variant="mini" color="red">
+          Alert
+        </Text>
+        <Badge size="compact" color="warning">
+          Needs you
+        </Badge>
         <Status variant="error">Offline</Status>
         <Tooltip content="Shortcut hint">
           <Button size="small">Run</Button>
@@ -407,5 +423,8 @@ test("Badge compact size, Status error, Text scale variants, and Tooltip content
   act(() => screen.getByRole("button", { name: "Run" }).focus());
   const tooltip = await screen.findByRole("tooltip");
   assert.equal(tooltip.textContent, "Shortcut hint");
-  assert.equal(tooltip.closest("[data-slot='tooltip-content']")?.getAttribute("data-slot"), "tooltip-content");
+  assert.equal(
+    tooltip.closest("[data-slot='tooltip-content']")?.getAttribute("data-slot"),
+    "tooltip-content",
+  );
 });

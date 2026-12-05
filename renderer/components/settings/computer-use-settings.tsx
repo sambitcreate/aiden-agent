@@ -11,10 +11,20 @@ import type { AppSettings, ComputerUseStatus, FormFillSettingsView } from "../..
 
 function statusPresentation(status: ComputerUseStatus | undefined, failed: boolean) {
   if (failed) {
-    return { label: "Check failed", color: "red", icon: TriangleAlert, iconClass: "text-status-red" };
+    return {
+      label: "Check failed",
+      color: "red",
+      icon: TriangleAlert,
+      iconClass: "text-status-red",
+    };
   }
   if (!status) {
-    return { label: "Checking…", color: undefined, icon: Loader2, iconClass: "motion-safe:animate-spin" };
+    return {
+      label: "Checking…",
+      color: undefined,
+      icon: Loader2,
+      iconClass: "motion-safe:animate-spin",
+    };
   }
   if (status.state === "ready") {
     return { label: "Ready", color: "green", icon: CheckCircle2, iconClass: "text-status-green" };
@@ -291,7 +301,9 @@ export function ComputerUseSettings() {
                   title="Check again"
                 >
                   <RefreshCw
-                    className={refreshing || statusQuery.isFetching ? "motion-safe:animate-spin" : undefined}
+                    className={
+                      refreshing || statusQuery.isFetching ? "motion-safe:animate-spin" : undefined
+                    }
                   />
                 </Button>
               ) : null}

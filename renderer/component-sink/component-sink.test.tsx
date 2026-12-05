@@ -208,7 +208,12 @@ test("the toolbar controls reduce motion, contrast, font size, and the dev-only 
   await waitFor(() => assert.equal(contrast.getAttribute("aria-pressed"), "true"));
 
   fireEvent.click(screen.getByRole("radio", { name: "Worst case" }));
-  await waitFor(() => assert.equal(document.querySelector("[data-sink-mode]")?.getAttribute("data-sink-mode"), "worst"));
+  await waitFor(() =>
+    assert.equal(
+      document.querySelector("[data-sink-mode]")?.getAttribute("data-sink-mode"),
+      "worst",
+    ),
+  );
   assert.ok(screen.getByText("Narrow 360px Settings container"));
   assert.equal(localStorage.getItem(APPEARANCE_STORAGE_KEY), savedAppearance);
 });

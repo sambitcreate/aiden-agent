@@ -458,7 +458,7 @@ test("renderer/lib/types.ts must not redeclare unified main/services symbols or 
 test("decorative status border utilities are reported in renderer; semantic neutral borders are allowed", () => {
   const problems = check({
     "renderer/components/cards.tsx": [
-      'export const C = () => (<>',
+      "export const C = () => (<>",
       '  <div className="rounded-card border border-status-red bg-status-red-surface" />',
       '  <div className="rounded-card border border-support-warning" />',
       '  <div className="rounded-card border-l-2 border-red-500" />',
@@ -492,7 +492,7 @@ test("stacked focus-visible:ring-* utilities are reported in renderer; neutral o
   const problems = check({
     "renderer/components/focus.tsx": [
       'const SHARED = "focus-visible:ring-[3px] focus-visible:ring-focus-ring";',
-      'export const F = () => (<>',
+      "export const F = () => (<>",
       '  <button className="rounded-button focus-visible:ring-2 focus-visible:ring-focus-ring" />',
       '  <button className="dark:focus-visible:ring" />',
       '  <label className="rounded-card has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent" />',
@@ -516,7 +516,7 @@ test("stacked focus-visible:ring-* utilities are reported in renderer; neutral o
 test("raw Tailwind color utilities are reported in renderer; Aiden semantic and CSS var utilities are allowed", () => {
   const problems = check({
     "renderer/components/palette.tsx": [
-      'export const P = () => (<>',
+      "export const P = () => (<>",
       '  <div className="bg-white text-primary" />',
       '  <div className="bg-black/10" />',
       '  <div className="bg-zinc-900 text-gray-400" />',

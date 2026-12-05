@@ -335,7 +335,13 @@ function ProviderListRow({
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Text as="span" variant="small-strong" truncate title={provider.label} className="min-w-0">
+          <Text
+            as="span"
+            variant="small-strong"
+            truncate
+            title={provider.label}
+            className="min-w-0"
+          >
             {provider.label}
           </Text>
           {isFixed ? <Badge color="blue">Active</Badge> : inRoute ? <Badge>In route</Badge> : null}
@@ -1773,7 +1779,13 @@ export function WebSearchSettings() {
         </Callout>
       ) : null}
       {notice ? (
-        <Text role="status" aria-live="polite" variant="small" color="secondary" className="mb-4 block px-1">
+        <Text
+          role="status"
+          aria-live="polite"
+          variant="small"
+          color="secondary"
+          className="mb-4 block px-1"
+        >
           {notice}
         </Text>
       ) : null}
@@ -1977,7 +1989,12 @@ export function WebSearchSettings() {
                     className="size-4"
                   />
                 </span>
-                <Text variant="small-strong" className="min-w-0 flex-1" truncate title={provider.label}>
+                <Text
+                  variant="small-strong"
+                  className="min-w-0 flex-1"
+                  truncate
+                  title={provider.label}
+                >
                   {provider.label}
                 </Text>
                 <Text variant="small" color="secondary">

@@ -416,7 +416,11 @@ export function BotComputersSettings() {
               disabled={acting === "settings"}
               onValueChange={(value) => changeSettings({ maxRunning: Number(value) === 1 ? 1 : 2 })}
             >
-              <SelectTrigger size="small" aria-label="Computers running at once" className="max-w-40">
+              <SelectTrigger
+                size="small"
+                aria-label="Computers running at once"
+                className="max-w-40"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

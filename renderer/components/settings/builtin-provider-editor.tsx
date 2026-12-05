@@ -2,7 +2,16 @@ import * as React from "react";
 
 import { ExternalLink } from "lucide-react";
 
-import { Button, Dialog, Field, Input, SettingsDisclosure, Text, toast, type DialogLayer } from "../ui";
+import {
+  Button,
+  Dialog,
+  Field,
+  Input,
+  SettingsDisclosure,
+  Text,
+  toast,
+  type DialogLayer,
+} from "../ui";
 import { providersApi } from "../../lib/ipc";
 import {
   createProviderAuthSession,
@@ -332,7 +341,11 @@ export function BuiltinProviderEditor({
           </Button>
         ) : null}
         {requireChatModel && (
-          <SettingsDisclosure title="Advanced" summary="Key sharing and model visibility" className="mb-0">
+          <SettingsDisclosure
+            title="Advanced"
+            summary="Key sharing and model visibility"
+            className="mb-0"
+          >
             <div className="px-4 py-3">
               <ProviderConnectorKeySharing provider={provider} />
               <ProviderModelVisibility provider={provider} />

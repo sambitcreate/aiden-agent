@@ -6,7 +6,19 @@
 // app can reach it.
 
 import * as React from "react";
-import { Bell, ChevronDown, ChevronRight, Contrast, Copy, FlaskConical, LoaderCircle, Palette, Plus, Sparkles, Trash2 } from "lucide-react";
+import {
+  Bell,
+  ChevronDown,
+  ChevronRight,
+  Contrast,
+  Copy,
+  FlaskConical,
+  LoaderCircle,
+  Palette,
+  Plus,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import {
   AidenIcon,
   AlertDialog,
@@ -136,12 +148,21 @@ const BUTTON_VARIANTS = [
 ] as const;
 const BADGE_COLORS: readonly BadgeColor[] = ["gray", "green", "red", "blue", "warning"];
 const UI_FONT_SIZES = [12, 14, 16, 18] as const;
-const ACTIVITY_MARKS = ["tri-step", "quad-shuffle", "compose", "scan-grid", "glance", "bounce", "helix-duplex"] as const;
+const ACTIVITY_MARKS = [
+  "tri-step",
+  "quad-shuffle",
+  "compose",
+  "scan-grid",
+  "glance",
+  "bounce",
+  "helix-duplex",
+] as const;
 
 const WORST = {
   longName: "plugin:northwind-enterprise-monorepo-compliance-reviewer-v2-extended",
   longModel: "openrouter/anthropic/claude-opus-4-1-20250805:extended-thinking",
-  longPath: "/Users/aleksandra-wisniewska/Documents/client-work/northwind-enterprise-monorepo/packages/billing-reconciliation-v2",
+  longPath:
+    "/Users/aleksandra-wisniewska/Documents/client-work/northwind-enterprise-monorepo/packages/billing-reconciliation-v2",
   multilingual: "👩🏽‍💻 Priya — Daily Ops & Escalation Triage · 東京/العربية · José Muñoz III",
   hugeCount: "1,284,910",
   hugeCost: "$4,829.50",
@@ -222,7 +243,11 @@ function SinkSection({ title, children }: React.PropsWithChildren<{ title: strin
  * `data-sink`; the sink test checks it against the core modules' real exports.
  * Supplemental cases outside those four modules omit `covers`.
  */
-function SinkCase({ covers, title, children }: React.PropsWithChildren<{ covers?: string; title: string }>) {
+function SinkCase({
+  covers,
+  title,
+  children,
+}: React.PropsWithChildren<{ covers?: string; title: string }>) {
   return (
     <div data-sink={covers} className="flex min-w-0 flex-col gap-3 rounded-card bg-well p-4">
       <Text variant="small-strong" color="secondary">
@@ -244,7 +269,8 @@ function Toolbar({
   onAppearance: (patch: Partial<SinkAppearanceState>) => void;
   onDataMode: (mode: SinkDataMode) => void;
 }) {
-  const label = THEME_PRESETS.find((entry) => entry.id === appearance.preset)?.label ?? appearance.preset;
+  const label =
+    THEME_PRESETS.find((entry) => entry.id === appearance.preset)?.label ?? appearance.preset;
   return (
     <header className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-separator bg-background px-6 py-3">
       <AidenIcon />
@@ -341,7 +367,10 @@ function ButtonCases() {
                 Save
               </Button>
               <Button variant={variant} disabled aria-busy="true">
-                <LoaderCircle className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <LoaderCircle
+                  className="motion-safe:animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
                 Saving…
               </Button>
             </React.Fragment>
@@ -387,20 +416,30 @@ function InputCases({ worst }: { worst: boolean }) {
           <Label htmlFor="sink-input-empty">Empty</Label>
           <Input id="sink-input-empty" placeholder={worst ? WORST.longPath : "Search chats"} />
           <Input aria-label="Filled" defaultValue="Weekly report" />
-          <Input aria-label="Disabled" defaultValue={worst ? WORST.longPath : "Read only"} disabled />
+          <Input
+            aria-label="Disabled"
+            defaultValue={worst ? WORST.longPath : "Read only"}
+            disabled
+          />
           <Input aria-label="Invalid" defaultValue="not a url" aria-invalid="true" />
         </div>
       </SinkCase>
       <SinkCase covers="Textarea" title="Textarea: empty, filled, compact, disabled, invalid">
         <div className="grid w-full grid-cols-1 gap-2">
           <Textarea aria-label="Empty textarea" placeholder="Add instructions" />
-          <Textarea aria-label="Filled textarea" defaultValue={worst ? `${WORST.multilingual}\n${WORST.longPath}` : "Line one\nLine two"} />
+          <Textarea
+            aria-label="Filled textarea"
+            defaultValue={worst ? `${WORST.multilingual}\n${WORST.longPath}` : "Line one\nLine two"}
+          />
           <Textarea aria-label="Compact textarea" density="compact" placeholder="Compact" />
           <Textarea aria-label="Disabled textarea" defaultValue="Read only" disabled />
           <Textarea aria-label="Invalid textarea" defaultValue="Too long" aria-invalid="true" />
         </div>
       </SinkCase>
-      <SinkCase covers="Select SelectTrigger SelectValue SelectContent SelectItem" title="Select: default, small, disabled">
+      <SinkCase
+        covers="Select SelectTrigger SelectValue SelectContent SelectItem"
+        title="Select: default, small, disabled"
+      >
         <div className="grid w-full grid-cols-1 gap-2">
           <Select value={select} onValueChange={setSelect}>
             <SelectTrigger aria-label="Thinking">
@@ -467,7 +506,11 @@ function ChoiceCases({ worst }: { worst: boolean }) {
       </SinkCase>
       <SinkCase covers="Checkbox" title="Checkbox: off, on, disabled">
         <Checkbox label="Unchecked" checked={false} onCheckedChange={() => undefined} />
-        <Checkbox label={worst ? WORST.multilingual : "Toggle me"} checked={checked} onCheckedChange={setChecked} />
+        <Checkbox
+          label={worst ? WORST.multilingual : "Toggle me"}
+          checked={checked}
+          onCheckedChange={setChecked}
+        />
         <Checkbox label="Disabled" checked disabled onCheckedChange={() => undefined} />
       </SinkCase>
       <SinkCase covers="RadioGroup RadioGroupItem" title="Radio: vertical, disabled item">
@@ -495,14 +538,24 @@ function ChoiceCases({ worst }: { worst: boolean }) {
           <RadioChoiceCard
             value="ask"
             title={worst ? WORST.longName : "Ask before running"}
-            description={worst ? WORST.longPath : "Review commands and edits before Aiden applies them."}
-            badge={<Badge size="compact" color="blue">Recommended</Badge>}
+            description={
+              worst ? WORST.longPath : "Review commands and edits before Aiden applies them."
+            }
+            badge={
+              <Badge size="compact" color="blue">
+                Recommended
+              </Badge>
+            }
           />
           <RadioChoiceCard
             value="full"
             title="Full access"
             description="Run workspace commands without pausing for approval."
-            badge={<Badge size="compact" color="warning">Elevated</Badge>}
+            badge={
+              <Badge size="compact" color="warning">
+                Elevated
+              </Badge>
+            }
           />
           <RadioChoiceCard
             value="locked"
@@ -523,7 +576,13 @@ function ChoiceCases({ worst }: { worst: boolean }) {
             { value: "paused", label: "Paused" },
           ]}
         />
-        <Segmented aria-label="Disabled filter" disabled value="all" onValueChange={() => undefined} options={[{ value: "all", label: "Disabled" }]} />
+        <Segmented
+          aria-label="Disabled filter"
+          disabled
+          value="all"
+          onValueChange={() => undefined}
+          options={[{ value: "all", label: "Disabled" }]}
+        />
         <Tabs
           aria-label="Sections"
           value={tab}
@@ -536,7 +595,12 @@ function ChoiceCases({ worst }: { worst: boolean }) {
       </SinkCase>
       <SinkCase covers="Slider Progress" title="Slider, Progress">
         <div className="grid w-full grid-cols-1 gap-3">
-          <Slider label="Volume" value={slider} onValueChange={setSlider} valueLabel={`${slider}%`} />
+          <Slider
+            label="Volume"
+            value={slider}
+            onValueChange={setSlider}
+            valueLabel={`${slider}%`}
+          />
           <Slider label="Disabled" value={60} disabled onValueChange={() => undefined} />
           <Progress label="Download" value={65} />
           <Progress label="Preparing" indeterminate />
@@ -596,29 +660,62 @@ function StatusCases({ worst }: { worst: boolean }) {
           description="Start one from the message box."
           action={<Button variant="accent">New chat</Button>}
         />
-        <Stat label="Tokens" value={worst ? WORST.hugeCount : "12.4k"} trend={0.12} caption="this week" />
+        <Stat
+          label="Tokens"
+          value={worst ? WORST.hugeCount : "12.4k"}
+          trend={0.12}
+          caption="this week"
+        />
         <Stat label="Cost" value={worst ? WORST.hugeCost : "$3.10"} trend={-0.4} />
       </SinkCase>
       <SinkCase title="AidenActivityMark, ProviderIcon, MemoryCardIcon & broken-image fallback">
         <div className="flex w-full flex-col gap-3">
           <div className="flex flex-wrap items-center gap-3">
             {ACTIVITY_MARKS.map((mark) => (
-              <span key={mark} className="inline-flex items-center gap-1.5 text-small text-secondary">
+              <span
+                key={mark}
+                className="inline-flex items-center gap-1.5 text-small text-secondary"
+              >
                 <AidenActivityMark mark={mark} size={18} className="text-primary" />
                 <span>{mark}</span>
               </span>
             ))}
             <span className="inline-flex items-center gap-1.5 text-small text-secondary">
-              <AidenActivityMark mark="tri-step" size={18} active={false} className="text-tertiary" />
+              <AidenActivityMark
+                mark="tri-step"
+                size={18}
+                active={false}
+                className="text-tertiary"
+              />
               <span>frozen</span>
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <ProviderIcon providerId="anthropic" providerLabel="Anthropic" className="size-4 text-primary" />
-            <ProviderIcon providerId="openai" providerLabel="OpenAI" className="size-4 text-primary" />
-            <ProviderIcon providerId="google" providerLabel="Google" className="size-4 text-primary" />
-            <ProviderIcon providerId="openrouter" providerLabel="OpenRouter" className="size-4 text-primary" />
-            <ProviderIcon providerId="custom-gateway" providerLabel="Northwind" className="size-4 text-secondary" />
+            <ProviderIcon
+              providerId="anthropic"
+              providerLabel="Anthropic"
+              className="size-4 text-primary"
+            />
+            <ProviderIcon
+              providerId="openai"
+              providerLabel="OpenAI"
+              className="size-4 text-primary"
+            />
+            <ProviderIcon
+              providerId="google"
+              providerLabel="Google"
+              className="size-4 text-primary"
+            />
+            <ProviderIcon
+              providerId="openrouter"
+              providerLabel="OpenRouter"
+              className="size-4 text-primary"
+            />
+            <ProviderIcon
+              providerId="custom-gateway"
+              providerLabel="Northwind"
+              className="size-4 text-secondary"
+            />
             <Separator orientation="vertical" className="h-4" />
             <span className="inline-flex items-center gap-1.5 text-small text-primary">
               <MemoryCardIcon className="size-4 text-secondary" />
@@ -626,13 +723,19 @@ function StatusCases({ worst }: { worst: boolean }) {
             </span>
             {worst ? (
               <div className="size-10 overflow-hidden rounded-control">
-                <ResilientImage src="broken://missing-thumbnail.png" alt="Broken thumbnail stress sample" />
+                <ResilientImage
+                  src="broken://missing-thumbnail.png"
+                  alt="Broken thumbnail stress sample"
+                />
               </div>
             ) : null}
           </div>
         </div>
       </SinkCase>
-      <SinkCase covers="ErrorBoundaryView" title="ErrorBoundaryView (full-window crash screen, clipped)">
+      <SinkCase
+        covers="ErrorBoundaryView"
+        title="ErrorBoundaryView (full-window crash screen, clipped)"
+      >
         <div className="h-56 w-full overflow-hidden rounded-card bg-background [&>div]:h-full">
           <ErrorBoundaryView error={new Error("Example failure")} reset={() => undefined} />
         </div>
@@ -643,19 +746,35 @@ function StatusCases({ worst }: { worst: boolean }) {
 
 function TypeCases({ worst }: { worst: boolean }) {
   return (
-    <SinkCase covers="Text InlineMetadata Kbd Separator AidenIcon" title="Text ladder, colors, metadata, keys, separator, icon">
+    <SinkCase
+      covers="Text InlineMetadata Kbd Separator AidenIcon"
+      title="Text ladder, colors, metadata, keys, separator, icon"
+    >
       <div className="flex w-full min-w-0 flex-col gap-1">
-        {(["heading1", "heading2", "large-strong", "strong", "regular", "small", "small-strong", "mini"] as const).map((variant) => (
+        {(
+          [
+            "heading1",
+            "heading2",
+            "large-strong",
+            "strong",
+            "regular",
+            "small",
+            "small-strong",
+            "mini",
+          ] as const
+        ).map((variant) => (
           <Text key={variant} variant={variant} truncate>
             {worst && variant === "strong" ? WORST.multilingual : variant}
           </Text>
         ))}
         <div className="flex flex-wrap gap-3">
-          {(["primary", "secondary", "tertiary", "quaternary", "red", "status-red"] as const).map((color) => (
-            <Text key={color} color={color}>
-              {color}
-            </Text>
-          ))}
+          {(["primary", "secondary", "tertiary", "quaternary", "red", "status-red"] as const).map(
+            (color) => (
+              <Text key={color} color={color}>
+                {color}
+              </Text>
+            ),
+          )}
           <span className="text-regular text-accent-text">accent-text</span>
           <mark className="bg-transparent text-regular text-match">match</mark>
         </div>
@@ -705,7 +824,10 @@ function OverlayCases() {
   const [sort, setSort] = React.useState("recent");
   return (
     <>
-      <SinkCase covers="Tooltip InfoHint HoverCard HoverCardTrigger HoverCardContent" title="Tooltip, InfoHint, HoverCard">
+      <SinkCase
+        covers="Tooltip InfoHint HoverCard HoverCardTrigger HoverCardContent"
+        title="Tooltip, InfoHint, HoverCard"
+      >
         <Tooltip content="Copy link">
           <Button iconOnly aria-label="Copy link">
             <Copy aria-hidden="true" />
@@ -748,7 +870,11 @@ function OverlayCases() {
             <DropdownMenuLabel>Chat</DropdownMenuLabel>
             <DropdownMenuItem>Rename</DropdownMenuItem>
             <DropdownMenuItem disabled>Share (unavailable)</DropdownMenuItem>
-            <DropdownMenuCheckboxItem checked={pinned} onCheckedChange={setPinned} sublabel="Keeps it at the top">
+            <DropdownMenuCheckboxItem
+              checked={pinned}
+              onCheckedChange={setPinned}
+              sublabel="Keeps it at the top"
+            >
               Pinned
             </DropdownMenuCheckboxItem>
             <DropdownMenuSeparator />
@@ -795,7 +921,10 @@ function OverlayCases() {
           </ContextMenuContent>
         </ContextMenu>
       </SinkCase>
-      <SinkCase covers="Dialog AlertDialog" title="Dialog: plain, busy, confirm off; destructive alert">
+      <SinkCase
+        covers="Dialog AlertDialog"
+        title="Dialog: plain, busy, confirm off; destructive alert"
+      >
         <Button onClick={() => setDialog("plain")}>Open dialog</Button>
         <Button onClick={() => setDialog("busy")}>Busy dialog</Button>
         <Button onClick={() => setDialog("blocked")}>Confirm off</Button>
@@ -830,7 +959,11 @@ function OverlayCases() {
         <Button onClick={() => toast("Copied to clipboard")}>Toast</Button>
         <Button onClick={() => toast.success("Saved")}>Success</Button>
         <Button onClick={() => toast.error("Couldn't save")}>Error</Button>
-        <Button onClick={() => toast("Marked done", { action: { label: "Undo", onClick: () => undefined } })}>
+        <Button
+          onClick={() =>
+            toast("Marked done", { action: { label: "Undo", onClick: () => undefined } })
+          }
+        >
           With action
         </Button>
       </SinkCase>
@@ -841,11 +974,17 @@ function OverlayCases() {
 function ListCases({ worst }: { worst: boolean }) {
   return (
     <>
-      <SinkCase covers="SidebarList SidebarListGroup SidebarListItem" title="Sidebar rows: rest, selected, trailing">
+      <SinkCase
+        covers="SidebarList SidebarListGroup SidebarListItem"
+        title="Sidebar rows: rest, selected, trailing"
+      >
         <SidebarList className="w-full px-0 pb-0">
           <SidebarListGroup title="Today">
             <SidebarListItem title={worst ? WORST.longName : "Selected chat"} selected />
-            <SidebarListItem icon={<Bell />} title={worst ? WORST.multilingual : "Chat with an icon"} />
+            <SidebarListItem
+              icon={<Bell />}
+              title={worst ? WORST.multilingual : "Chat with an icon"}
+            />
             <SidebarListItem
               title="Chat with trailing"
               trailing={<Badge color="blue">{worst ? WORST.hugeCount : "2"}</Badge>}
@@ -931,16 +1070,26 @@ function SettingsCases({ worst }: { worst: boolean }) {
             </Button>
           }
         >
-          <Field label="Trailing switch" description="A row with a direct switch keeps it on the right.">
+          <Field
+            label="Trailing switch"
+            description="A row with a direct switch keeps it on the right."
+          >
             <Switch aria-label="Trailing switch" defaultChecked />
           </Field>
-          <Field label="Text field" hint={<InfoHint topic="text field">Hints sit beside the label.</InfoHint>}>
+          <Field
+            label="Text field"
+            hint={<InfoHint topic="text field">Hints sit beside the label.</InfoHint>}
+          >
             <Input aria-label="Text field" placeholder={worst ? WORST.longModel : "Value"} />
           </Field>
           <Field label="Disabled row" description="Controls show their disabled state.">
             <Switch aria-label="Disabled row" disabled />
           </Field>
-          <Field label="Vertical row" description="Editors and lists stack under the label." orientation="vertical">
+          <Field
+            label="Vertical row"
+            description="Editors and lists stack under the label."
+            orientation="vertical"
+          >
             <Textarea aria-label="Vertical row" placeholder="Notes" />
           </Field>
         </FieldSet>
@@ -948,10 +1097,14 @@ function SettingsCases({ worst }: { worst: boolean }) {
           <FieldRowButton
             leading={<MemoryCardIcon className="size-4" />}
             title={worst ? WORST.longName : "Workspace memory"}
-            description={worst ? WORST.longPath : "Inset focus ring and flush row hover inside a grouped card."}
+            description={
+              worst ? WORST.longPath : "Inset focus ring and flush row hover inside a grouped card."
+            }
             trailing={
               <span className="inline-flex items-center gap-2">
-                <Badge size="compact" color="green">Active</Badge>
+                <Badge size="compact" color="green">
+                  Active
+                </Badge>
                 <ChevronRight aria-hidden="true" className="size-4 text-tertiary" />
               </span>
             }
@@ -968,7 +1121,12 @@ function SettingsCases({ worst }: { worst: boolean }) {
             <Button size="small">Action</Button>
           </Field>
         </SettingsDisclosure>
-        <SettingsDisclosure title="Fold with a badge" summary="Opens by default" badge={<Badge color="warning">Needs attention</Badge>} defaultOpen>
+        <SettingsDisclosure
+          title="Fold with a badge"
+          summary="Opens by default"
+          badge={<Badge color="warning">Needs attention</Badge>}
+          defaultOpen
+        >
           <Field label="Visible row">
             <Switch aria-label="Visible row" />
           </Field>

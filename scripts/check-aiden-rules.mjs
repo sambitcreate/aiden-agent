@@ -973,7 +973,8 @@ function sharedIpcContracts(file, text, filesByPath) {
 // owners, outside the desktop UI unification ledger (docs/design/ui-unification-plan.md). Only the
 // three unification rules below skip it; every older rule still checks it.
 const DESIGN_MODE_SOURCE = /^renderer\/design\//u;
-const isUnificationRendererSource = (file) => isRendererSource(file) && !DESIGN_MODE_SOURCE.test(file);
+const isUnificationRendererSource = (file) =>
+  isRendererSource(file) && !DESIGN_MODE_SOURCE.test(file);
 
 // Helper: walk string/template literal chunks in renderer source outside design mode, skipping imports/exports.
 function forEachRendererStringChunk(file, text, visit) {
@@ -1051,7 +1052,11 @@ const RAW_COLOR_UTILITY =
 
 function noRawColorLiteral(file, text) {
   if (!isUnificationRendererSource(file)) return [];
-  if (!/(?:white|black|slate-|gray-|zinc-|neutral-|stone-|red-|orange-|amber-|yellow-|lime-|green-|emerald-|teal-|cyan-|sky-|blue-|indigo-|violet-|purple-|fuchsia-|pink-|rose-|-\[#|-\[(?:rgba?|hsla?|oklch)\()/u.test(text)) {
+  if (
+    !/(?:white|black|slate-|gray-|zinc-|neutral-|stone-|red-|orange-|amber-|yellow-|lime-|green-|emerald-|teal-|cyan-|sky-|blue-|indigo-|violet-|purple-|fuchsia-|pink-|rose-|-\[#|-\[(?:rgba?|hsla?|oklch)\()/u.test(
+      text,
+    )
+  ) {
     return [];
   }
   const hits = [];

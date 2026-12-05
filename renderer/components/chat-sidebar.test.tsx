@@ -226,7 +226,10 @@ test("terminal drawer keeps its exit surface until the shared motion completes",
   assert.match(terminal, /const TERMINAL_DRAWER_EXIT_MS = 120;/u);
   assert.match(terminal, /data-state=\{open \? "open" : "closed"\}/u);
   assert.match(terminal, /reduceMotion \? 0 : TERMINAL_DRAWER_EXIT_MS/u);
-  assert.match(styles, /\.terminal-drawer\[data-state="closed"\][\s\S]*opacity: 0;[\s\S]*transform: translateY\(16px\);/u);
+  assert.match(
+    styles,
+    /\.terminal-drawer\[data-state="closed"\][\s\S]*opacity: 0;[\s\S]*transform: translateY\(16px\);/u,
+  );
   assert.match(styles, /:root\[data-reduce-motion="true"\] \.terminal-drawer/u);
 });
 

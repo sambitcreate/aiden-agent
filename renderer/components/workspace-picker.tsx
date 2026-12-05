@@ -250,7 +250,9 @@ export function WorkspacePicker({
 }
 
 function PendingMark({ active }: { active: boolean }) {
-  return active ? <Loader2 className="size-4 shrink-0 text-secondary motion-safe:animate-spin" /> : null;
+  return active ? (
+    <Loader2 className="size-4 shrink-0 text-secondary motion-safe:animate-spin" />
+  ) : null;
 }
 
 const ROW_CLASS = "min-h-9 gap-2.5 px-2.5 py-1.5";
@@ -764,7 +766,9 @@ function CloneView({
           >
             <div
               className="h-full w-full origin-left rounded-pill bg-accent transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none"
-              style={{ transform: `scaleX(${Math.min(Math.max(Math.round(progress?.percent ?? 0), 0), 100) / 100})` }}
+              style={{
+                transform: `scaleX(${Math.min(Math.max(Math.round(progress?.percent ?? 0), 0), 100) / 100})`,
+              }}
             />
           </div>
         </div>

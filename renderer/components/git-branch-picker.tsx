@@ -312,7 +312,12 @@ export function GitBranchPicker({
             <GitBranch className="size-4.5 text-secondary" aria-hidden="true" />
             <span className="min-w-0 truncate text-regular text-primary">{current}</span>
             <span className="flex min-w-0 items-center gap-1.5 text-small text-tertiary">
-              {busy ? <Loader2 className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
+              {busy ? (
+                <Loader2
+                  className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              ) : null}
               {currentSummary ? <span className="max-w-52 truncate">{currentSummary}</span> : null}
               <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
             </span>
@@ -428,7 +433,9 @@ export function GitBranchPicker({
                 disabled={busy || !newName.trim() || unborn}
                 aria-busy={busy}
               >
-                {busy ? <Loader2 className="size-4 motion-safe:animate-spin motion-reduce:animate-none" /> : null}
+                {busy ? (
+                  <Loader2 className="size-4 motion-safe:animate-spin motion-reduce:animate-none" />
+                ) : null}
                 {busy ? creatingLabel : createMode === "worktree" ? "Create workspace" : "Create"}
               </Button>
             </div>

@@ -163,10 +163,7 @@ function RichLinkPreview({
         <a
           href={href}
           {...anchorProps}
-          className={cn(
-            "rounded-xs",
-            className,
-          )}
+          className={cn("rounded-xs", className)}
           aria-describedby={open ? descriptionId : undefined}
           data-rich-link-provider={descriptor.provider}
           data-rich-link-resource={descriptor.resourceKind}

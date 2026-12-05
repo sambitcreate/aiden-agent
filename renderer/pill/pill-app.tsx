@@ -143,7 +143,10 @@ interface RetryAttempt {
  * cloud model, and the recording itself when History keeps it (PCM as WAV,
  * cloud audio as recorded).
  */
-async function captureReport(held: HeldAudio, outcome: "result" | "error"): Promise<DictationCaptureReport> {
+async function captureReport(
+  held: HeldAudio,
+  outcome: "result" | "error",
+): Promise<DictationCaptureReport> {
   const report: DictationCaptureReport = { durationSeconds: held.audioSeconds };
   if (held.voice.provider !== "local") {
     report.modelId = resolveCloudVoiceModel(held.voice.provider, held.voiceModel);
@@ -376,9 +379,7 @@ export function PillApp() {
         };
         liveTranscriptRef.current = { committed: "", tentative: "" };
         setLiveTranscript(liveTranscriptRef.current);
-        if (
-          shouldUseGeminiLiveTranscription(voice.provider, settings.voiceModel)
-        ) {
+        if (shouldUseGeminiLiveTranscription(voice.provider, settings.voiceModel)) {
           active.liveStart = GeminiLiveCapture.start(stream, publishLiveTranscript).catch(
             () => undefined,
           );
@@ -521,7 +522,11 @@ export function PillApp() {
               setErrorMessage(message);
               setPhase("error");
               await dictationApi
-                .reportError(operationId, message, held ? await captureReport(held, "error") : undefined)
+                .reportError(
+                  operationId,
+                  message,
+                  held ? await captureReport(held, "error") : undefined,
+                )
                 .catch(() => {});
             } finally {
               endSlowLoad(active);
@@ -657,14 +662,18 @@ export function PillApp() {
             });
       if (retryRef.current !== attempt) return;
       const report =
-        held.historyCapture !== undefined && text.trim() ? await captureReport(held, "result") : undefined;
+        held.historyCapture !== undefined && text.trim()
+          ? await captureReport(held, "result")
+          : undefined;
       await dictationApi.reportResult(operationId, text, report);
     } catch (error) {
       if (retryRef.current !== attempt) return;
       const message = voiceErrorMessage(error);
       setErrorMessage(message);
       setPhase("error");
-      await dictationApi.reportError(operationId, message, await captureReport(held, "error")).catch(() => {});
+      await dictationApi
+        .reportError(operationId, message, await captureReport(held, "error"))
+        .catch(() => {});
     } finally {
       if (retryRef.current === attempt) retryRef.current = null;
     }
@@ -704,7 +713,14 @@ export function PillApp() {
     operationIdRef.current = null;
     stopWaveform();
     setPhase("idle");
-  }, [abortRetry, clearStopTimer, endSlowLoad, recordedRetryConsent, releaseRecording, stopWaveform]);
+  }, [
+    abortRetry,
+    clearStopTimer,
+    endSlowLoad,
+    recordedRetryConsent,
+    releaseRecording,
+    stopWaveform,
+  ]);
 
   React.useEffect(() => {
     let active = true;
@@ -753,7 +769,9 @@ export function PillApp() {
           if (inflight) {
             inflight.transcriptionController.abort();
             if (inflight.batchOperationId && inflight.batchProvider) {
-              void cancelTranscription(inflight.batchProvider, inflight.batchOperationId).catch(() => {});
+              void cancelTranscription(inflight.batchProvider, inflight.batchOperationId).catch(
+                () => {},
+              );
             }
           }
           stopWaveform();
@@ -786,7 +804,14 @@ export function PillApp() {
       active = false;
       unsubscribe();
     };
-  }, [abortRetry, discardRecording, recordedRetryConsent, startRecording, stopRecording, stopWaveform]);
+  }, [
+    abortRetry,
+    discardRecording,
+    recordedRetryConsent,
+    startRecording,
+    stopRecording,
+    stopWaveform,
+  ]);
 
   // Keyboard: Enter retries and Escape dismisses a retryable failure.
   React.useEffect(() => {
@@ -917,10 +942,10 @@ export function PillApp() {
                 {loadingModel && phase !== "delivering"
                   ? "Loading model…"
                   : phase === "finalizing"
-                  ? "Finishing transcript…"
-                  : phase === "fallback"
-                    ? "Retrying with recorded audio…"
-                    : "Pasting…"}
+                    ? "Finishing transcript…"
+                    : phase === "fallback"
+                      ? "Retrying with recorded audio…"
+                      : "Pasting…"}
               </span>
               <Button
                 variant="transparent"

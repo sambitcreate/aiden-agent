@@ -1316,11 +1316,7 @@ export function FloatingChatApp() {
                   ? "1 follow-up queued"
                   : `${queuedMessages.length} follow-ups queued`}
               </span>
-              <Button
-                variant="transparent"
-                size="small"
-                onClick={() => setQueuedMessages([])}
-              >
+              <Button variant="transparent" size="small" onClick={() => setQueuedMessages([])}>
                 Clear
               </Button>
             </div>

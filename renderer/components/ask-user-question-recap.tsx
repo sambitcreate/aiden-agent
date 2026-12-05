@@ -36,10 +36,7 @@ export function AskUserQuestionRecap({ recap }: { recap: AskUserQuestionRecapV1 
         className="flex w-full max-w-[min(80%,35rem)] flex-col items-end gap-2"
       >
         {recap.items.map((item, index) => (
-          <li
-            key={index}
-            className="max-w-full select-text rounded-card bg-well px-3.5 py-2.5"
-          >
+          <li key={index} className="max-w-full select-text rounded-card bg-well px-3.5 py-2.5">
             <p className="break-words text-small text-secondary">{item.question}</p>
             <RecapAnswer item={item} outcome={recap.outcome} />
           </li>

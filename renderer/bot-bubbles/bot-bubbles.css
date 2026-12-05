@@ -244,7 +244,8 @@
 /* Tucked away: the same chat fades back toward its head, then leaves the page. */
 .bot-bubble-chat[data-closing] {
   pointer-events: none;
-  animation: bot-bubble-chat-out var(--motion-exit-duration, 120ms) var(--motion-decelerate-easing) both;
+  animation: bot-bubble-chat-out var(--motion-exit-duration, 120ms) var(--motion-decelerate-easing)
+    both;
 }
 
 @keyframes bot-bubble-chat-out {

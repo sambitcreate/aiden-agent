@@ -334,7 +334,9 @@ test("the grid is one Tab stop that the arrow keys, Home and End move across sec
 });
 
 test("ArrowDown and ArrowUp fall back to clientWidth columns when gridTemplateColumns is none", () => {
-  const sameDay = Array.from({ length: 6 }, (_, index) => item(`c${index}-`, { createdAt: NOW - index * 1000 }));
+  const sameDay = Array.from({ length: 6 }, (_, index) =>
+    item(`c${index}-`, { createdAt: NOW - index * 1000 }),
+  );
   render(<Library items={sameDay} />);
   const list = document.querySelector<HTMLUListElement>("ul.image-library-grid")!;
   assert.ok(list);
@@ -372,7 +374,9 @@ test("broken thumbnails fall back to a semantic placeholder, and large libraries
   assert.ok(tiles()[0]!.querySelector("[data-image-broken]"));
   unmount();
 
-  const many = Array.from({ length: 105 }, (_, index) => item(`i${index}-`, { createdAt: NOW - index * 1000 }));
+  const many = Array.from({ length: 105 }, (_, index) =>
+    item(`i${index}-`, { createdAt: NOW - index * 1000 }),
+  );
   render(<Library items={many} />);
   assert.equal(tiles().length, 80);
   const todayHeading = screen.getByRole("heading", { level: 3, name: "Today" });
@@ -386,7 +390,9 @@ test("broken thumbnails fall back to a semantic placeholder, and large libraries
 });
 
 test("ResilientImage recovers when src changes and sets accessible fallback roles from alt", () => {
-  const { container, rerender } = render(<ResilientImage src="broken://one.png" alt="Sunset poster" />);
+  const { container, rerender } = render(
+    <ResilientImage src="broken://one.png" alt="Sunset poster" />,
+  );
   fireEvent.error(screen.getByRole("img", { name: "Sunset poster" }));
   const namedFallback = container.querySelector<HTMLElement>("[data-image-broken]")!;
   assert.ok(namedFallback);

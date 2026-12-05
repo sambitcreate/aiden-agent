@@ -308,7 +308,11 @@ export function PeerHostsSettings({ hostLabel }: { hostLabel: string }) {
           </div>
         </Field>
         {list.isLoading ? (
-          <div className="flex flex-col gap-2.5 p-4" role="status" aria-label="Loading paired computers">
+          <div
+            className="flex flex-col gap-2.5 p-4"
+            role="status"
+            aria-label="Loading paired computers"
+          >
             <div className="h-4 w-44 rounded-xs bg-control motion-safe:animate-pulse" />
             <div className="h-3 w-64 rounded-xs bg-control/70 motion-safe:animate-pulse" />
           </div>

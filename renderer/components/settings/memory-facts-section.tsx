@@ -91,7 +91,11 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
       <FieldSet title="What Aiden remembers">
         <Field label="Workspace" description="Facts Aiden can recall in this workspace's chats.">
           <Select value={workspaceId} onValueChange={setSelectedId}>
-            <SelectTrigger size="small" aria-label="Workspace to show memories for" className="max-w-56">
+            <SelectTrigger
+              size="small"
+              aria-label="Workspace to show memories for"
+              className="max-w-56"
+            >
               <span className="min-w-0 truncate text-left">
                 <SelectValue />
               </span>

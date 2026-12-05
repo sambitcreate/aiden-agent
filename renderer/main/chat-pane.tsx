@@ -5321,7 +5321,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
         }
       >
         {chat.isLoading || providers.isLoading ? (
-          <div role="status" aria-label="Loading conversation" className="aiden-dock-inset chat-content-column flex min-h-full flex-col justify-center gap-4 py-8">
+          <div
+            role="status"
+            aria-label="Loading conversation"
+            className="aiden-dock-inset chat-content-column flex min-h-full flex-col justify-center gap-4 py-8"
+          >
             <div className="ml-auto h-9 w-48 rounded-card bg-well motion-safe:animate-pulse" />
             <div className="h-16 w-72 max-w-full rounded-card bg-well motion-safe:animate-pulse" />
             <div className="ml-auto h-9 w-36 rounded-card bg-well motion-safe:animate-pulse" />

@@ -67,13 +67,15 @@ export function LinkOpenDialog({
       {rememberable ? (
         <>
           <div className="mt-3">
-            <Checkbox
-              checked={remember}
-              onCheckedChange={setRemember}
-              label="Remember my choice"
-            />
+            <Checkbox checked={remember} onCheckedChange={setRemember} label="Remember my choice" />
           </div>
-          <Text as="p" id="link-open-remember-hint" variant="small" color="tertiary" className="m-0 mt-1 ml-6">
+          <Text
+            as="p"
+            id="link-open-remember-hint"
+            variant="small"
+            color="tertiary"
+            className="m-0 mt-1 ml-6"
+          >
             You can change this in Settings → Appearance.
           </Text>
         </>

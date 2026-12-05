@@ -2,7 +2,11 @@ import * as React from "react";
 import { flushSync } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import { subagentModelDisplay, subagentRunProgressLabel } from "../lib/subagent-panel-state";
-import { subagentModelLine, subagentModelName, useSubagentModelCatalog } from "../lib/subagent-model-name";
+import {
+  subagentModelLine,
+  subagentModelName,
+  useSubagentModelCatalog,
+} from "../lib/subagent-model-name";
 import {
   formatSubagentElapsed,
   isSubagentRunViewStateActive,
@@ -19,13 +23,13 @@ import { cn } from "../lib/ui-utils";
 import { useCollapsibleBody } from "../lib/use-collapsible-body";
 import { useNow } from "../lib/use-now";
 import { useObserveSubagentGroup } from "../lib/subagent-group-visibility";
-import {
-  type SubagentMessageReferenceV1,
-  type SubagentRunSnapshot,
-} from "../shared/subagent-runs";
+import { type SubagentMessageReferenceV1, type SubagentRunSnapshot } from "../shared/subagent-runs";
 import type { ActivityMark } from "../shared/activity-marks";
 import { AidenActivityMark } from "./aiden-activity-mark";
-import { askMainChatToRetrySubagent, useSubagentHelperChatStore } from "../lib/subagent-helper-chat-store";
+import {
+  askMainChatToRetrySubagent,
+  useSubagentHelperChatStore,
+} from "../lib/subagent-helper-chat-store";
 import { subagentsApi } from "../lib/ipc";
 import { Markdown } from "./markdown";
 import { Badge, Button, HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
@@ -44,11 +48,11 @@ export function subagentActivityMark(
   if (state === "queued" || state === "starting") return "bounce";
   // A waiting child is blocked on the user, whatever its free-form question says.
   if (state === "needs_attention") return "glance";
-  if (/^(?:Reading|Listing|Matching|Searching)\b/u.test(activity ?? ""))
-    return "scan-grid";
+  if (/^(?:Reading|Listing|Matching|Searching)\b/u.test(activity ?? "")) return "scan-grid";
   if (activity === "Reviewing workspace context") return "tri-step";
   // Older saved runs say "Writing a bounded report".
-  if (activity === "Writing its report" || activity === "Writing a bounded report") return "compose";
+  if (activity === "Writing its report" || activity === "Writing a bounded report")
+    return "compose";
   return fallbackMarkForRole(role);
 }
 
@@ -56,9 +60,7 @@ function isActiveState(state: SubagentRunViewState | "finished"): boolean {
   return state !== "finished" && isSubagentRunViewStateActive(state);
 }
 
-export function subagentStateLabel(
-  state: SubagentRunViewState | "finished",
-): string {
+export function subagentStateLabel(state: SubagentRunViewState | "finished"): string {
   return state === "finished" ? "Done" : subagentViewStatusLabel(state);
 }
 
@@ -77,13 +79,7 @@ export interface SubagentMarkProps {
   className?: string;
 }
 
-export function SubagentMark({
-  role,
-  state,
-  activity,
-  size = 20,
-  className,
-}: SubagentMarkProps) {
+export function SubagentMark({ role, state, activity, size = 20, className }: SubagentMarkProps) {
   const active = isActiveState(state);
 
   return (
@@ -155,9 +151,9 @@ export function subagentRunTranscriptTarget(
   runId: string,
   root: ParentNode = document,
 ): HTMLElement | null {
-  const row = Array.from(
-    root.querySelectorAll<HTMLElement>("[data-subagent-chip-run-id]"),
-  ).find((element) => element.dataset.subagentChipRunId === runId);
+  const row = Array.from(root.querySelectorAll<HTMLElement>("[data-subagent-chip-run-id]")).find(
+    (element) => element.dataset.subagentChipRunId === runId,
+  );
   if (!row) return null;
   if (!row.closest("[inert]")) return row;
   return (
@@ -206,7 +202,9 @@ function subagentGroupSummaryParts(
 }
 
 /** "1 waiting on you · 2 running · 1 done", most urgent first. */
-export function subagentGroupSummary(states: readonly (SubagentRunViewState | "finished")[]): string {
+export function subagentGroupSummary(
+  states: readonly (SubagentRunViewState | "finished")[],
+): string {
   return subagentGroupSummaryParts(states)
     .map((part) => part.text)
     .join(" · ");
@@ -222,7 +220,10 @@ export function subagentGroupSharedRole(
 }
 
 /** "3 implementers" when every run shares a role, otherwise "3 subagents". */
-export function subagentGroupCountLabel(count: number, role: SubagentRunViewRole | undefined): string {
+export function subagentGroupCountLabel(
+  count: number,
+  role: SubagentRunViewRole | undefined,
+): string {
   const noun = role && role !== "unknown" ? role : "subagent";
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
@@ -354,11 +355,7 @@ export function SubagentChips({
               <React.Fragment key={part.word}>
                 {index > 0 ? " · " : null}
                 {/* Once settled, only the failures stand out. */}
-                <span
-                  className={cn(
-                    !active && part.word === "Failed" && "text-red",
-                  )}
-                >
+                <span className={cn(!active && part.word === "Failed" && "text-red")}>
                   {part.text}
                 </span>
               </React.Fragment>
@@ -444,7 +441,9 @@ function SubagentGroupRow({
   const modelName = run ? subagentModelName(run, catalog) : undefined;
   // Older snapshots never recorded a model choice; their label stays unchanged.
   const spokenModel =
-    run && run.modelSelection !== undefined ? `Model ${subagentModelLine(run, catalog)}` : undefined;
+    run && run.modelSelection !== undefined
+      ? `Model ${subagentModelLine(run, catalog)}`
+      : undefined;
   const elapsedMs = run ? subagentSnapshotElapsedMilliseconds(run, now) : undefined;
   const roleName = showRole ? subagentRoleLabel(role) : null;
   // One line per run: name, what it is doing, and how long it has run.
@@ -476,51 +475,78 @@ function SubagentGroupRow({
   );
   return (
     <li>
-      {!model ? row : <HoverCard openDelay={200} closeDelay={100}>
-        <HoverCardTrigger asChild>{row}</HoverCardTrigger>
-        <HoverCardContent
-          side="top"
-          align="start"
-          className="w-[min(18rem,calc(100vw-2rem))]"
-          data-subagent-model-card={runId}
-        >
-          <p className="truncate text-small font-medium text-primary">{label}</p>
-          <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-mini">
-            <dt className="text-tertiary">Model</dt>
-            <dd className="break-words text-secondary [overflow-wrap:anywhere]" title={model.model}>
-              {modelName}
-            </dd>
-            {model.effort && run?.thinkingLevel !== "off" ? (
-              <>
-                <dt className="text-tertiary">Effort</dt>
-                <dd className="text-secondary">{model.effort}</dd>
-              </>
-            ) : null}
-            {model.selection ? (
-              <>
-                <dt className="text-tertiary">Model choice</dt>
-                <dd className="text-secondary">{model.selection}</dd>
-              </>
-            ) : null}
-            <dt className="text-tertiary">Status</dt>
-            <dd className="break-words text-secondary">{status}</dd>
-          </dl>
-        </HoverCardContent>
-      </HoverCard>}
+      {!model ? (
+        row
+      ) : (
+        <HoverCard openDelay={200} closeDelay={100}>
+          <HoverCardTrigger asChild>{row}</HoverCardTrigger>
+          <HoverCardContent
+            side="top"
+            align="start"
+            className="w-[min(18rem,calc(100vw-2rem))]"
+            data-subagent-model-card={runId}
+          >
+            <p className="truncate text-small font-medium text-primary">{label}</p>
+            <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-mini">
+              <dt className="text-tertiary">Model</dt>
+              <dd
+                className="break-words text-secondary [overflow-wrap:anywhere]"
+                title={model.model}
+              >
+                {modelName}
+              </dd>
+              {model.effort && run?.thinkingLevel !== "off" ? (
+                <>
+                  <dt className="text-tertiary">Effort</dt>
+                  <dd className="text-secondary">{model.effort}</dd>
+                </>
+              ) : null}
+              {model.selection ? (
+                <>
+                  <dt className="text-tertiary">Model choice</dt>
+                  <dd className="text-secondary">{model.selection}</dd>
+                </>
+              ) : null}
+              <dt className="text-tertiary">Status</dt>
+              <dd className="break-words text-secondary">{status}</dd>
+            </dl>
+          </HoverCardContent>
+        </HoverCard>
+      )}
       {finished && (report || (chatId && store)) && (
-        <details className="mx-2 mb-1 text-small text-secondary"
-          onToggle={(event) => { if (event.currentTarget.open) void readFindings(); }}>
-          <summary className="cursor-pointer">{(snapshot?.state ?? state) === "completed" || (!snapshot && state === "finished") ? "Findings" : "Partial findings"}</summary>
-          {report ? <Markdown content={report} /> : <p>{
-            snapshot ? snapshot.warnings[0] || "This helper returned no findings."
-              : readState === "unavailable" ? "Couldn’t load these findings. Reopen to try again."
-              : "Loading findings…"
-          }</p>}
+        <details
+          className="mx-2 mb-1 text-small text-secondary"
+          onToggle={(event) => {
+            if (event.currentTarget.open) void readFindings();
+          }}
+        >
+          <summary className="cursor-pointer">
+            {(snapshot?.state ?? state) === "completed" || (!snapshot && state === "finished")
+              ? "Findings"
+              : "Partial findings"}
+          </summary>
+          {report ? (
+            <Markdown content={report} />
+          ) : (
+            <p>
+              {snapshot
+                ? snapshot.warnings[0] || "This helper returned no findings."
+                : readState === "unavailable"
+                  ? "Couldn’t load these findings. Reopen to try again."
+                  : "Loading findings…"}
+            </p>
+          )}
         </details>
       )}
       {finished && chatId && store && (
-        <Button variant="transparent" size="small" aria-label={`Follow up with ${label}`}
-          onClick={() => askMainChatToRetrySubagent(store, chatId, `Follow up with ${label} (${runId}): `)}>
+        <Button
+          variant="transparent"
+          size="small"
+          aria-label={`Follow up with ${label}`}
+          onClick={() =>
+            askMainChatToRetrySubagent(store, chatId, `Follow up with ${label} (${runId}): `)
+          }
+        >
           Follow up
         </Button>
       )}

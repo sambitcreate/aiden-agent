@@ -440,7 +440,12 @@ function UpdateReadyBanner({ blockedReason }: { blockedReason?: string }) {
             disabled={!open || retrying}
             onClick={() => void retry()}
           >
-            {retrying ? <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
+            {retrying ? (
+              <Loader2
+                className="motion-safe:animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            ) : null}
             {retrying ? "Retrying…" : "Try again"}
           </Button>
         ) : displayedSnapshot.status === "ready" ? (
@@ -453,7 +458,10 @@ function UpdateReadyBanner({ blockedReason }: { blockedReason?: string }) {
           >
             {restarting ? (
               <>
-                <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <Loader2
+                  className="motion-safe:animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
                 Restarting…
               </>
             ) : (
@@ -1993,7 +2001,10 @@ function WorkspaceChatSidebar({
         {...(inboxParts ? { layout: "inbox" as const, inbox: inboxParts } : {})}
         icon={
           renamingWithAppleId === chat.id ? (
-            <Loader2 className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            <Loader2
+              className="size-4 motion-safe:animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
           ) : undefined
         }
         busy={renamingWithAppleId === chat.id}

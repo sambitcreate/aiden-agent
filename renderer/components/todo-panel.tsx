@@ -230,7 +230,11 @@ export function TodoPanel({
             aria-label={`Tasks: step ${currentIndex} of ${tasks.length}. ${chipDetail}. Focus or hover for full details.`}
           >
             {current ? (
-              <AidenActivityMark mark="quad-shuffle" size={16} className="shrink-0 text-accent-text" />
+              <AidenActivityMark
+                mark="quad-shuffle"
+                size={16}
+                className="shrink-0 text-accent-text"
+              />
             ) : (
               <ListChecks className="size-4 shrink-0 text-accent-text" aria-hidden="true" />
             )}

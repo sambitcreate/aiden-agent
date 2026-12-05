@@ -265,7 +265,9 @@ export function ProfileView() {
   const [shareOpen, setShareOpen] = React.useState(false);
   const [sharing, setSharing] = React.useState(false);
   const [shareDark, setShareDark] = React.useState(false);
-  const [shareAccent, setShareAccent] = React.useState(() => getPresetVariant("aiden", "light").accent);
+  const [shareAccent, setShareAccent] = React.useState(
+    () => getPresetVariant("aiden", "light").accent,
+  );
   const shareCardRef = React.useRef<SVGSVGElement>(null);
   const usage = useUsageSummary(range);
   const profile = useProfile();
@@ -275,8 +277,8 @@ export function ProfileView() {
     const isDark = root.classList.contains("dark");
     setShareDark(isDark);
     setShareAccent(
-      getComputedStyle(root).getPropertyValue("--accent").trim()
-        || getPresetVariant("aiden", isDark ? "dark" : "light").accent,
+      getComputedStyle(root).getPropertyValue("--accent").trim() ||
+        getPresetVariant("aiden", isDark ? "dark" : "light").accent,
     );
     setShareOpen(true);
   };
@@ -344,7 +346,10 @@ export function ProfileView() {
               <div className="h-28 w-full rounded-card bg-well motion-safe:animate-pulse" />
               <div className="grid grid-cols-4 gap-5">
                 {Array.from({ length: 4 }, (_, index) => (
-                  <div key={index} className="h-16 rounded-card bg-well motion-safe:animate-pulse" />
+                  <div
+                    key={index}
+                    className="h-16 rounded-card bg-well motion-safe:animate-pulse"
+                  />
                 ))}
               </div>
               <span className="sr-only">Loading usage…</span>

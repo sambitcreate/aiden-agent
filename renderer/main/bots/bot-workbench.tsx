@@ -351,7 +351,8 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
             "h-full min-h-0 overflow-y-auto px-4 pt-2 outline-none [--keyboard-focus-offset:-2px]",
             // `!` keeps the sticky Save flush: `.settings-page` would add its own bottom padding.
             id === "advanced" ? "pb-0!" : "pb-5",
-            (id === "memory" || id === "routines" || id === "advanced") && "settings-responsive settings-page",
+            (id === "memory" || id === "routines" || id === "advanced") &&
+              "settings-responsive settings-page",
           )}
         >
           {body(id, presented && selected)}

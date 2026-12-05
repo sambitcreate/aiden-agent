@@ -116,7 +116,10 @@ export interface SubagentHelperChatProps {
  * A helper asking to write stays running in its record; while that question is
  * shown inside this chat, the chat says what the helper is waiting on.
  */
-function shownState(run: SubagentRunSnapshot, waitingOnApproval: boolean): SubagentRunSnapshot["state"] {
+function shownState(
+  run: SubagentRunSnapshot,
+  waitingOnApproval: boolean,
+): SubagentRunSnapshot["state"] {
   return waitingOnApproval && subagentHelperIsActive(run.state) ? "needs_attention" : run.state;
 }
 
@@ -269,142 +272,146 @@ export function SubagentHelperChat({
   className,
   ref: headingRef,
 }: SubagentHelperChatProps) {
-    const headingId = React.useId();
-    const detailsId = React.useId();
-    const scrollRef = React.useRef<HTMLDivElement | null>(null);
-    const detailsRef = React.useRef<HTMLElement | null>(null);
-    const userNavigatedRef = React.useRef(false);
-    const followGrowthRef = React.useRef(false);
-    const previousRef = React.useRef<{ runId: string; revision: number } | null>(null);
-    const [awayFromLatest, setAwayFromLatest] = React.useState(false);
-    const [detailsOpen, setDetailsOpen] = React.useState(false);
-    const state = shownState(run, approval !== null);
-    const tone = subagentHelperTone(state);
-    const active = subagentHelperIsActive(run.state);
-    const status = statusWord(state, presentation);
-    const role = subagentRoleLabel(run.role);
-    const endedAt = run.finishedAt ?? now;
-    const modelDisplay = subagentModelDisplay(run);
-    const catalog = useSubagentModelCatalog();
-    const modelLine = subagentModelLine(run, catalog);
-    const modelName = subagentModelName(run, catalog);
-    const summary = React.useMemo(() => subagentHelperWorkSummary(transcript), [transcript]);
-    const blocks = React.useMemo(() => subagentHelperBlocks(transcript), [transcript]);
-    const problem = subagentHelperProblem(run, summary, { trimmed: transcript.trimmed });
-    const canStop = run.version === 2 && run.execution === "foreground" && active && onStop;
-    const stopText = hasActiveHelpers ? "Stop all" : "Stop";
-    const working = !approval && (run.state === "running" || run.state === "queued" || run.state === "starting");
-    const growthRevision = transcript.revision * 1_000_000 + run.revision;
+  const headingId = React.useId();
+  const detailsId = React.useId();
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const detailsRef = React.useRef<HTMLElement | null>(null);
+  const userNavigatedRef = React.useRef(false);
+  const followGrowthRef = React.useRef(false);
+  const previousRef = React.useRef<{ runId: string; revision: number } | null>(null);
+  const [awayFromLatest, setAwayFromLatest] = React.useState(false);
+  const [detailsOpen, setDetailsOpen] = React.useState(false);
+  const state = shownState(run, approval !== null);
+  const tone = subagentHelperTone(state);
+  const active = subagentHelperIsActive(run.state);
+  const status = statusWord(state, presentation);
+  const role = subagentRoleLabel(run.role);
+  const endedAt = run.finishedAt ?? now;
+  const modelDisplay = subagentModelDisplay(run);
+  const catalog = useSubagentModelCatalog();
+  const modelLine = subagentModelLine(run, catalog);
+  const modelName = subagentModelName(run, catalog);
+  const summary = React.useMemo(() => subagentHelperWorkSummary(transcript), [transcript]);
+  const blocks = React.useMemo(() => subagentHelperBlocks(transcript), [transcript]);
+  const problem = subagentHelperProblem(run, summary, { trimmed: transcript.trimmed });
+  const canStop = run.version === 2 && run.execution === "foreground" && active && onStop;
+  const stopText = hasActiveHelpers ? "Stop all" : "Stop";
+  const working =
+    !approval && (run.state === "running" || run.state === "queued" || run.state === "starting");
+  const growthRevision = transcript.revision * 1_000_000 + run.revision;
 
-    const invokeStop = async () => {
-      if (stopPending || !onStop) return;
-      try {
-        await onStop(run);
-      } catch {
-        // The owner keeps and shows stop failures through stopError.
-      }
-    };
+  const invokeStop = async () => {
+    if (stopPending || !onStop) return;
+    try {
+      await onStop(run);
+    } catch {
+      // The owner keeps and shows stop failures through stopError.
+    }
+  };
 
-    const updateScrollPosition = React.useCallback(() => {
-      const element = scrollRef.current;
-      if (!element) return;
-      const away = subagentDetailIsAwayFromLatest(
-        element.scrollHeight,
-        element.clientHeight,
-        element.scrollTop,
-      );
-      if (!away && userNavigatedRef.current) {
-        userNavigatedRef.current = false;
-        followGrowthRef.current = true;
-      }
-      setAwayFromLatest(userNavigatedRef.current && away);
-    }, []);
-
-    React.useLayoutEffect(() => {
-      const element = scrollRef.current;
-      if (!element || typeof window === "undefined") return;
-      const next = { runId: run.runId, revision: growthRevision };
-      const action = subagentDetailGrowthAction(previousRef.current, next, userNavigatedRef.current);
-      const first = previousRef.current === null;
-      previousRef.current = next;
-      if (action === "reset" || first) {
-        // A helper opens at its latest message, like the main chat.
-        userNavigatedRef.current = false;
-        followGrowthRef.current = true;
-        element.scrollTop = element.scrollHeight;
-        setAwayFromLatest(false);
-      } else if (action === "follow") {
-        followGrowthRef.current = true;
-        element.scrollTop = element.scrollHeight;
-        setAwayFromLatest(false);
-      } else {
-        updateScrollPosition();
-      }
-      const frame = window.requestAnimationFrame(updateScrollPosition);
-      return () => window.cancelAnimationFrame(frame);
-    }, [growthRevision, run.runId, updateScrollPosition]);
-
-    React.useEffect(() => {
-      const element = scrollRef.current;
-      if (!element || typeof ResizeObserver === "undefined") return;
-      const observer = new ResizeObserver(() => {
-        if (followGrowthRef.current && !userNavigatedRef.current) {
-          element.scrollTop = element.scrollHeight;
-          setAwayFromLatest(false);
-          return;
-        }
-        updateScrollPosition();
-      });
-      observer.observe(element);
-      if (element.firstElementChild) observer.observe(element.firstElementChild);
-      return () => observer.disconnect();
-    }, [updateScrollPosition]);
-
-    const markUserNavigation = () => {
-      userNavigatedRef.current = true;
-      followGrowthRef.current = false;
-    };
-
-    const jumpToLatest = () => {
-      const element = scrollRef.current;
-      if (!element) return;
-      element.scrollTo({
-        top: element.scrollHeight,
-        behavior: prefersReducedMotion() ? "auto" : "smooth",
-      });
+  const updateScrollPosition = React.useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const away = subagentDetailIsAwayFromLatest(
+      element.scrollHeight,
+      element.clientHeight,
+      element.scrollTop,
+    );
+    if (!away && userNavigatedRef.current) {
       userNavigatedRef.current = false;
       followGrowthRef.current = true;
+    }
+    setAwayFromLatest(userNavigatedRef.current && away);
+  }, []);
+
+  React.useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element || typeof window === "undefined") return;
+    const next = { runId: run.runId, revision: growthRevision };
+    const action = subagentDetailGrowthAction(previousRef.current, next, userNavigatedRef.current);
+    const first = previousRef.current === null;
+    previousRef.current = next;
+    if (action === "reset" || first) {
+      // A helper opens at its latest message, like the main chat.
+      userNavigatedRef.current = false;
+      followGrowthRef.current = true;
+      element.scrollTop = element.scrollHeight;
       setAwayFromLatest(false);
-    };
+    } else if (action === "follow") {
+      followGrowthRef.current = true;
+      element.scrollTop = element.scrollHeight;
+      setAwayFromLatest(false);
+    } else {
+      updateScrollPosition();
+    }
+    const frame = window.requestAnimationFrame(updateScrollPosition);
+    return () => window.cancelAnimationFrame(frame);
+  }, [growthRevision, run.runId, updateScrollPosition]);
 
-    // Opened details sit at the top of the conversation: bring them into view
-    // and move focus there, so opening them visibly does something.
-    React.useEffect(() => {
-      if (!detailsOpen) return;
-      const section = detailsRef.current;
-      if (!section) return;
-      section.scrollIntoView?.({ block: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-      section.focus({ preventScroll: true });
-    }, [detailsOpen]);
+  React.useEffect(() => {
+    const element = scrollRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (followGrowthRef.current && !userNavigatedRef.current) {
+        element.scrollTop = element.scrollHeight;
+        setAwayFromLatest(false);
+        return;
+      }
+      updateScrollPosition();
+    });
+    observer.observe(element);
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    return () => observer.disconnect();
+  }, [updateScrollPosition]);
 
-    const toggleDetails = () => {
-      if (!detailsOpen) markUserNavigation();
-      setDetailsOpen((open) => !open);
-    };
+  const markUserNavigation = () => {
+    userNavigatedRef.current = true;
+    followGrowthRef.current = false;
+  };
 
-    const column = expanded ? EXPANDED_COLUMN : "px-4";
-    const frame = expanded ? EXPANDED_FRAME : undefined;
+  const jumpToLatest = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    element.scrollTo({
+      top: element.scrollHeight,
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
+    userNavigatedRef.current = false;
+    followGrowthRef.current = true;
+    setAwayFromLatest(false);
+  };
 
-    return (
-      <article
-        className={cn("relative flex h-full min-h-0 flex-col", className)}
-        data-subagent-helper-chat="true"
-        data-subagent-helper-state={tone}
-        data-subagent-helper-expanded={expanded ? "true" : undefined}
-        aria-labelledby={headingId}
-      >
-        <header className={cn("shrink-0", frame)}>
-          <div className={cn("flex min-w-0 items-start gap-2.5 pb-2 pt-3", column)}>
+  // Opened details sit at the top of the conversation: bring them into view
+  // and move focus there, so opening them visibly does something.
+  React.useEffect(() => {
+    if (!detailsOpen) return;
+    const section = detailsRef.current;
+    if (!section) return;
+    section.scrollIntoView?.({
+      block: "nearest",
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
+    section.focus({ preventScroll: true });
+  }, [detailsOpen]);
+
+  const toggleDetails = () => {
+    if (!detailsOpen) markUserNavigation();
+    setDetailsOpen((open) => !open);
+  };
+
+  const column = expanded ? EXPANDED_COLUMN : "px-4";
+  const frame = expanded ? EXPANDED_FRAME : undefined;
+
+  return (
+    <article
+      className={cn("relative flex h-full min-h-0 flex-col", className)}
+      data-subagent-helper-chat="true"
+      data-subagent-helper-state={tone}
+      data-subagent-helper-expanded={expanded ? "true" : undefined}
+      aria-labelledby={headingId}
+    >
+      <header className={cn("shrink-0", frame)}>
+        <div className={cn("flex min-w-0 items-start gap-2.5 pb-2 pt-3", column)}>
           <span
             aria-hidden="true"
             className={cn("mt-2 size-2 shrink-0 rounded-full", SUBAGENT_HELPER_TONE_DOT[tone])}
@@ -439,11 +446,11 @@ export function SubagentHelperChat({
           >
             <MoreHorizontal aria-hidden="true" />
           </Button>
-          </div>
-        </header>
+        </div>
+      </header>
 
-        {waitingOnMain && onReturnToMain ? (
-          <div className={cn("shrink-0", frame)}>
+      {waitingOnMain && onReturnToMain ? (
+        <div className={cn("shrink-0", frame)}>
           <div className={cn("pb-2", column)}>
             <Callout
               color="warning"
@@ -464,309 +471,328 @@ export function SubagentHelperChat({
               </Button>
             </Callout>
           </div>
-          </div>
-        ) : null}
-
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          <div
-            ref={scrollRef}
-            onScroll={updateScrollPosition}
-            onWheel={markUserNavigation}
-            onPointerDownCapture={markUserNavigation}
-            onKeyDown={markUserNavigation}
-            className="min-h-0 flex-1 overflow-y-auto pb-6 pt-2"
-            data-subagent-scroll-region="true"
-          >
-            <div className={cn("flex w-full flex-col gap-4", expanded ? EXPANDED_COLUMN : "mx-auto max-w-2xl px-4")}>
-              {detailsOpen ? (
-                <section
-                  ref={detailsRef}
-                  id={detailsId}
-                  tabIndex={-1}
-                  aria-label="Technical details"
-                  className="rounded-card bg-well px-3 py-2.5 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                  data-subagent-helper-details="true"
-                >
-                  <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-small">
-                    <dt className="text-tertiary">Context</dt>
-                    <dd className="text-secondary">
-                      {run.version === 2 && run.context === "fork"
-                        ? "Started with this chat's context"
-                        : "Started fresh"}
-                    </dd>
-                    {contextUsage ? (
-                      <>
-                        <dt className="text-tertiary">Context window</dt>
-                        <dd
-                          className={cn(
-                            "tabular-nums text-secondary",
-                            subagentContextIsApproachingLimit(contextUsage) && "text-support-warning",
-                          )}
-                          data-subagent-helper-context-usage="true"
-                        >
-                          {(() => {
-                            const labels = subagentContextUsageLabels(contextUsage);
-                            return `${labels.amount} (${labels.percent})`;
-                          })()}
-                        </dd>
-                      </>
-                    ) : null}
-                    <dt className="text-tertiary">Turns</dt>
-                    <dd className="tabular-nums text-secondary">{run.turns}</dd>
-                    <dt className="text-tertiary">Tokens</dt>
-                    <dd className="tabular-nums text-secondary">{run.tokens.toLocaleString()}</dd>
-                    <dt className="text-tertiary">Model</dt>
-                    <dd className="break-words text-secondary">{modelName}</dd>
-                    {modelDisplay.selection ? (
-                      <>
-                        <dt className="text-tertiary">Model choice</dt>
-                        <dd className="text-secondary">{modelDisplay.selection}</dd>
-                      </>
-                    ) : null}
-                    <dt className="text-tertiary">Model ID</dt>
-                    <dd className="flex min-w-0 items-center gap-1">
-                      <span className="min-w-0 truncate font-mono text-secondary" title={modelDisplay.model}>
-                        {modelDisplay.model}
-                      </span>
-                      <CopyButton text={modelDisplay.model} label="Copy model ID" className="shrink-0" />
-                    </dd>
-                    <dt className="text-tertiary">Run ID</dt>
-                    <dd className="flex min-w-0 items-center gap-1">
-                      <span className="min-w-0 truncate font-mono text-secondary">{run.runId}</span>
-                      <CopyButton text={run.runId} label="Copy run ID" className="shrink-0" />
-                    </dd>
-                  </dl>
-                </section>
-              ) : null}
-
-              {refreshError ? (
-                <Callout role="note" data-subagent-helper-refresh-error="true">
-                  <Text as="p" variant="small" color="secondary">
-                    Couldn't load the latest steps. What's shown may be out of date.
-                  </Text>
-                  {onRetryRefresh ? (
-                    <Button
-                      variant="muted"
-                      size="small"
-                      onClick={onRetryRefresh}
-                      className="mt-2 w-fit self-start motion-reduce:transition-none"
-                    >
-                      Try again
-                    </Button>
-                  ) : null}
-                </Callout>
-              ) : null}
-
-              {transcript.trimmed ? (
-                <Text
-                  as="p"
-                  variant="small"
-                  color="tertiary"
-                  className="text-center"
-                  data-subagent-helper-trimmed="true"
-                >
-                  Earlier steps aren't shown to save space.
-                </Text>
-              ) : null}
-
-              {blocks.map((block) =>
-                block.kind === "task" ? (
-                  <div key={block.key} data-subagent-helper-task="true">
-                    <SafeMessageBubble imageScope={run.runId} role="user" content={block.text} />
-                  </div>
-                ) : (
-                  <div
-                    key={block.key}
-                    className="flex min-w-0 flex-col gap-2"
-                    data-subagent-helper-message="true"
-                  >
-                    <HelperMessage
-                      runId={run.runId}
-                      index={block.index}
-                      entry={block.entry}
-                      runState={run.state}
-                    />
-                  </div>
-                ),
-              )}
-
-              {working ? (
-                // The main chat's working line: the same mark and shimmer, which
-                // Reduce Motion and an off-screen pane both hold still.
-                <div
-                  className="flex h-6 w-fit max-w-full items-center gap-2"
-                  data-subagent-helper-working="true"
-                >
-                  <AidenActivityMark
-                    mark={subagentActivityMark(run.state, run.role, run.activity)}
-                    size={20}
-                    className="shrink-0 text-primary"
-                  />
-                  <Text
-                    variant="small"
-                    color="secondary"
-                    ref={pauseWhenUnseen}
-                    className="agent-thinking-shimmer min-w-0 truncate"
-                  >
-                    {run.state === "running" ? "Working…" : "Starting…"}
-                  </Text>
-                </div>
-              ) : null}
-
-              {approval && expanded ? (
-                <div data-subagent-helper-approval="full">
-                  <ChatApprovalCard
-                    pending={approval.prompt}
-                    deciding={approval.deciding}
-                    onDecide={approval.onDecide}
-                    keyboardShortcuts
-                  />
-                </div>
-              ) : approval ? (
-                <Callout
-                  color="warning"
-                  className="flex-row items-center justify-between gap-3 px-3 py-2 text-small"
-                  data-subagent-helper-approval="compact"
-                >
-                  <Text as="p" variant="small" className="min-w-0 text-status-warning">
-                    {subagentHelperCompactApprovalText(approval.ahead ?? 0)}
-                  </Text>
-                  {onFocusMainApproval ? (
-                    <Button
-                      variant="transparent"
-                      size="small"
-                      onClick={onFocusMainApproval}
-                      className="shrink-0 motion-reduce:transition-none"
-                    >
-                      {/* Queued behind others, the main chat shows someone else's request first. */}
-                      {(approval.ahead ?? 0) > 0 ? "Go to main chat" : "Go to approval"}
-                    </Button>
-                  ) : null}
-                </Callout>
-              ) : null}
-
-              {problem ? (
-                <Callout
-                  role="note"
-                  color={problem.tone === "failed" ? "red" : undefined}
-                  className="text-small"
-                  data-subagent-helper-problem={problem.tone}
-                >
-                  <Text as="p" variant="small" color="secondary" className="break-words">
-                    {problem.text}
-                  </Text>
-                  {onAskRetry ? (
-                    <Button
-                      variant="muted"
-                      size="small"
-                      onClick={() => onAskRetry(problem.retryText)}
-                      className="mt-2 w-fit self-start motion-reduce:transition-none"
-                    >
-                      Ask the main chat to retry
-                    </Button>
-                  ) : null}
-                </Callout>
-              ) : null}
-
-              {run.finishedAt !== undefined && onAskRetry && (
-                <Button variant="muted" size="small" className="w-fit" onClick={() =>
-                  onAskRetry(`Follow up with ${run.label} (${run.runId}): `)}>
-                  Follow up
-                </Button>
-              )}
-
-              {stopError ? (
-                <Callout color="red" role="note" data-subagent-control-error="true">
-                  <Text as="p" variant="small" color="secondary">
-                    Couldn't stop this helper. {stopError} Try again if it's still running.
-                  </Text>
-                </Callout>
-              ) : null}
-            </div>
-          </div>
-
-          {awayFromLatest ? (
-            <Button
-              variant="glass"
-              size="small"
-              className="absolute bottom-3 right-3 motion-reduce:transition-none"
-              onClick={jumpToLatest}
-              data-subagent-jump-latest="true"
-            >
-              <ArrowDownToLine aria-hidden="true" className="size-3.5" />
-              Jump to latest
-            </Button>
-          ) : null}
         </div>
+      ) : null}
 
-        <footer className={cn("shrink-0 border-t border-separator", frame)} data-subagent-helper-bar="true">
-          <div className={cn("flex min-w-0 items-center gap-2 py-2", column)}>
-            <Text
-              as="p"
-              variant="small"
-              color="secondary"
-              className="min-w-0 flex-1 truncate"
-              title={modelLine}
-              data-subagent-helper-model="true"
-            >
-              {modelLine}
-            </Text>
-            {canStop ? (
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scrollRef}
+          onScroll={updateScrollPosition}
+          onWheel={markUserNavigation}
+          onPointerDownCapture={markUserNavigation}
+          onKeyDown={markUserNavigation}
+          className="min-h-0 flex-1 overflow-y-auto pb-6 pt-2"
+          data-subagent-scroll-region="true"
+        >
+          <div
+            className={cn(
+              "flex w-full flex-col gap-4",
+              expanded ? EXPANDED_COLUMN : "mx-auto max-w-2xl px-4",
+            )}
+          >
+            {detailsOpen ? (
+              <section
+                ref={detailsRef}
+                id={detailsId}
+                tabIndex={-1}
+                aria-label="Technical details"
+                className="rounded-card bg-well px-3 py-2.5 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                data-subagent-helper-details="true"
+              >
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-small">
+                  <dt className="text-tertiary">Context</dt>
+                  <dd className="text-secondary">
+                    {run.version === 2 && run.context === "fork"
+                      ? "Started with this chat's context"
+                      : "Started fresh"}
+                  </dd>
+                  {contextUsage ? (
+                    <>
+                      <dt className="text-tertiary">Context window</dt>
+                      <dd
+                        className={cn(
+                          "tabular-nums text-secondary",
+                          subagentContextIsApproachingLimit(contextUsage) && "text-support-warning",
+                        )}
+                        data-subagent-helper-context-usage="true"
+                      >
+                        {(() => {
+                          const labels = subagentContextUsageLabels(contextUsage);
+                          return `${labels.amount} (${labels.percent})`;
+                        })()}
+                      </dd>
+                    </>
+                  ) : null}
+                  <dt className="text-tertiary">Turns</dt>
+                  <dd className="tabular-nums text-secondary">{run.turns}</dd>
+                  <dt className="text-tertiary">Tokens</dt>
+                  <dd className="tabular-nums text-secondary">{run.tokens.toLocaleString()}</dd>
+                  <dt className="text-tertiary">Model</dt>
+                  <dd className="break-words text-secondary">{modelName}</dd>
+                  {modelDisplay.selection ? (
+                    <>
+                      <dt className="text-tertiary">Model choice</dt>
+                      <dd className="text-secondary">{modelDisplay.selection}</dd>
+                    </>
+                  ) : null}
+                  <dt className="text-tertiary">Model ID</dt>
+                  <dd className="flex min-w-0 items-center gap-1">
+                    <span
+                      className="min-w-0 truncate font-mono text-secondary"
+                      title={modelDisplay.model}
+                    >
+                      {modelDisplay.model}
+                    </span>
+                    <CopyButton
+                      text={modelDisplay.model}
+                      label="Copy model ID"
+                      className="shrink-0"
+                    />
+                  </dd>
+                  <dt className="text-tertiary">Run ID</dt>
+                  <dd className="flex min-w-0 items-center gap-1">
+                    <span className="min-w-0 truncate font-mono text-secondary">{run.runId}</span>
+                    <CopyButton text={run.runId} label="Copy run ID" className="shrink-0" />
+                  </dd>
+                </dl>
+              </section>
+            ) : null}
+
+            {refreshError ? (
+              <Callout role="note" data-subagent-helper-refresh-error="true">
+                <Text as="p" variant="small" color="secondary">
+                  Couldn't load the latest steps. What's shown may be out of date.
+                </Text>
+                {onRetryRefresh ? (
+                  <Button
+                    variant="muted"
+                    size="small"
+                    onClick={onRetryRefresh}
+                    className="mt-2 w-fit self-start motion-reduce:transition-none"
+                  >
+                    Try again
+                  </Button>
+                ) : null}
+              </Callout>
+            ) : null}
+
+            {transcript.trimmed ? (
+              <Text
+                as="p"
+                variant="small"
+                color="tertiary"
+                className="text-center"
+                data-subagent-helper-trimmed="true"
+              >
+                Earlier steps aren't shown to save space.
+              </Text>
+            ) : null}
+
+            {blocks.map((block) =>
+              block.kind === "task" ? (
+                <div key={block.key} data-subagent-helper-task="true">
+                  <SafeMessageBubble imageScope={run.runId} role="user" content={block.text} />
+                </div>
+              ) : (
+                <div
+                  key={block.key}
+                  className="flex min-w-0 flex-col gap-2"
+                  data-subagent-helper-message="true"
+                >
+                  <HelperMessage
+                    runId={run.runId}
+                    index={block.index}
+                    entry={block.entry}
+                    runState={run.state}
+                  />
+                </div>
+              ),
+            )}
+
+            {working ? (
+              // The main chat's working line: the same mark and shimmer, which
+              // Reduce Motion and an off-screen pane both hold still.
+              <div
+                className="flex h-6 w-fit max-w-full items-center gap-2"
+                data-subagent-helper-working="true"
+              >
+                <AidenActivityMark
+                  mark={subagentActivityMark(run.state, run.role, run.activity)}
+                  size={20}
+                  className="shrink-0 text-primary"
+                />
+                <Text
+                  variant="small"
+                  color="secondary"
+                  ref={pauseWhenUnseen}
+                  className="agent-thinking-shimmer min-w-0 truncate"
+                >
+                  {run.state === "running" ? "Working…" : "Starting…"}
+                </Text>
+              </div>
+            ) : null}
+
+            {approval && expanded ? (
+              <div data-subagent-helper-approval="full">
+                <ChatApprovalCard
+                  pending={approval.prompt}
+                  deciding={approval.deciding}
+                  onDecide={approval.onDecide}
+                  keyboardShortcuts
+                />
+              </div>
+            ) : approval ? (
+              <Callout
+                color="warning"
+                className="flex-row items-center justify-between gap-3 px-3 py-2 text-small"
+                data-subagent-helper-approval="compact"
+              >
+                <Text as="p" variant="small" className="min-w-0 text-status-warning">
+                  {subagentHelperCompactApprovalText(approval.ahead ?? 0)}
+                </Text>
+                {onFocusMainApproval ? (
+                  <Button
+                    variant="transparent"
+                    size="small"
+                    onClick={onFocusMainApproval}
+                    className="shrink-0 motion-reduce:transition-none"
+                  >
+                    {/* Queued behind others, the main chat shows someone else's request first. */}
+                    {(approval.ahead ?? 0) > 0 ? "Go to main chat" : "Go to approval"}
+                  </Button>
+                ) : null}
+              </Callout>
+            ) : null}
+
+            {problem ? (
+              <Callout
+                role="note"
+                color={problem.tone === "failed" ? "red" : undefined}
+                className="text-small"
+                data-subagent-helper-problem={problem.tone}
+              >
+                <Text as="p" variant="small" color="secondary" className="break-words">
+                  {problem.text}
+                </Text>
+                {onAskRetry ? (
+                  <Button
+                    variant="muted"
+                    size="small"
+                    onClick={() => onAskRetry(problem.retryText)}
+                    className="mt-2 w-fit self-start motion-reduce:transition-none"
+                  >
+                    Ask the main chat to retry
+                  </Button>
+                ) : null}
+              </Callout>
+            ) : null}
+
+            {run.finishedAt !== undefined && onAskRetry && (
               <Button
                 variant="muted"
                 size="small"
-                disabled={stopPending}
-                aria-label={stopPending ? `Stopping ${run.label}` : `${stopText} ${run.label}`}
-                aria-busy={stopPending ? true : undefined}
-                onClick={() => void invokeStop()}
-                className="shrink-0 motion-reduce:transition-none"
+                className="w-fit"
+                onClick={() => onAskRetry(`Follow up with ${run.label} (${run.runId}): `)}
               >
-                <Square aria-hidden="true" className="size-3" />
-                {stopPending ? "Stopping…" : stopText}
+                Follow up
               </Button>
-            ) : null}
-            {!expanded && onExpand ? (
-              <Button
-                variant="transparent"
-                size="small"
-                onClick={(event) => onExpand(event.currentTarget)}
-                className="shrink-0 motion-reduce:transition-none"
-                data-subagent-helper-expand={run.runId}
-              >
-                <Maximize2 aria-hidden="true" className="size-3.5" />
-                Expand
-              </Button>
-            ) : null}
-            {expanded && onBack ? (
-              // Esc also goes back; the hint says so, since this sits far from where Back usually is.
-              <Tooltip content="Back to main chat (Esc)">
-                <Button
-                  variant="transparent"
-                  size="small"
-                  onClick={onBack}
-                  aria-keyshortcuts="Escape"
-                  className="shrink-0 motion-reduce:transition-none"
-                  data-subagent-helper-back="true"
-                >
-                  <ArrowLeft aria-hidden="true" className="size-3.5" />
-                  Back to main chat
-                </Button>
-              </Tooltip>
-            ) : null}
-            {!expanded && onClose ? (
-              <Button
-                variant="transparent"
-                size="small"
-                onClick={onClose}
-                className="shrink-0 motion-reduce:transition-none"
-                data-subagent-helper-close="true"
-              >
-                <X aria-hidden="true" className="size-3.5" />
-                Close
-              </Button>
+            )}
+
+            {stopError ? (
+              <Callout color="red" role="note" data-subagent-control-error="true">
+                <Text as="p" variant="small" color="secondary">
+                  Couldn't stop this helper. {stopError} Try again if it's still running.
+                </Text>
+              </Callout>
             ) : null}
           </div>
-        </footer>
-      </article>
-    );
+        </div>
+
+        {awayFromLatest ? (
+          <Button
+            variant="glass"
+            size="small"
+            className="absolute bottom-3 right-3 motion-reduce:transition-none"
+            onClick={jumpToLatest}
+            data-subagent-jump-latest="true"
+          >
+            <ArrowDownToLine aria-hidden="true" className="size-3.5" />
+            Jump to latest
+          </Button>
+        ) : null}
+      </div>
+
+      <footer
+        className={cn("shrink-0 border-t border-separator", frame)}
+        data-subagent-helper-bar="true"
+      >
+        <div className={cn("flex min-w-0 items-center gap-2 py-2", column)}>
+          <Text
+            as="p"
+            variant="small"
+            color="secondary"
+            className="min-w-0 flex-1 truncate"
+            title={modelLine}
+            data-subagent-helper-model="true"
+          >
+            {modelLine}
+          </Text>
+          {canStop ? (
+            <Button
+              variant="muted"
+              size="small"
+              disabled={stopPending}
+              aria-label={stopPending ? `Stopping ${run.label}` : `${stopText} ${run.label}`}
+              aria-busy={stopPending ? true : undefined}
+              onClick={() => void invokeStop()}
+              className="shrink-0 motion-reduce:transition-none"
+            >
+              <Square aria-hidden="true" className="size-3" />
+              {stopPending ? "Stopping…" : stopText}
+            </Button>
+          ) : null}
+          {!expanded && onExpand ? (
+            <Button
+              variant="transparent"
+              size="small"
+              onClick={(event) => onExpand(event.currentTarget)}
+              className="shrink-0 motion-reduce:transition-none"
+              data-subagent-helper-expand={run.runId}
+            >
+              <Maximize2 aria-hidden="true" className="size-3.5" />
+              Expand
+            </Button>
+          ) : null}
+          {expanded && onBack ? (
+            // Esc also goes back; the hint says so, since this sits far from where Back usually is.
+            <Tooltip content="Back to main chat (Esc)">
+              <Button
+                variant="transparent"
+                size="small"
+                onClick={onBack}
+                aria-keyshortcuts="Escape"
+                className="shrink-0 motion-reduce:transition-none"
+                data-subagent-helper-back="true"
+              >
+                <ArrowLeft aria-hidden="true" className="size-3.5" />
+                Back to main chat
+              </Button>
+            </Tooltip>
+          ) : null}
+          {!expanded && onClose ? (
+            <Button
+              variant="transparent"
+              size="small"
+              onClick={onClose}
+              className="shrink-0 motion-reduce:transition-none"
+              data-subagent-helper-close="true"
+            >
+              <X aria-hidden="true" className="size-3.5" />
+              Close
+            </Button>
+          ) : null}
+        </div>
+      </footer>
+    </article>
+  );
 }

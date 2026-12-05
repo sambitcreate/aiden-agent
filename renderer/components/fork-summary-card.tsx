@@ -40,7 +40,12 @@ export function ForkSummaryCard({
       <Callout data-fork-summary="pending" aria-busy="true">
         <div className="flex items-center justify-between gap-3">
           <span className="flex min-w-0 items-center gap-2">
-            <AidenActivityMark mark="helix-twist" size={14} active className="shrink-0 text-tertiary" />
+            <AidenActivityMark
+              mark="helix-twist"
+              size={14}
+              active
+              className="shrink-0 text-tertiary"
+            />
             <span className="min-w-0">
               <Text as="p" variant="small-strong">
                 {title}

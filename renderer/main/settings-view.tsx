@@ -354,7 +354,9 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
 
                 return (
                   <div key={group}>
-                    <div className="mb-2 px-3 text-small-strong font-medium text-tertiary">{group}</div>
+                    <div className="mb-2 px-3 text-small-strong font-medium text-tertiary">
+                      {group}
+                    </div>
                     <div className="space-y-0.5">
                       {items.map(({ page, target }) => {
                         const selected = activePage.id === page.id;
