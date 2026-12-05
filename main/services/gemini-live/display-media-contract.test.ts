@@ -91,9 +91,7 @@ test("binds both custom-picker and system-picker permission admission to one exa
   );
   assert.match(binding.documentId, /^10:20:document-one$/u);
 
-  // Transient Blink userGesture may expire across async displaySources/picker/bindDisplay awaits;
-  // exact document + frameToken + URL binding remains the authorization boundary.
-  assert.equal(binding.allowsDisplayRequest(displayRequest(frame, { userGesture: false })), true);
+  assert.equal(binding.allowsDisplayRequest(displayRequest(frame, { userGesture: false })), false);
   assert.equal(
     binding.allowsDisplayRequest(displayRequest(frame, { videoRequested: false })),
     false,
@@ -347,7 +345,7 @@ test("session guards gate display-capture only and install exactly once", () => 
   assert.equal(installed.display, null);
 });
 
-test("with a source resolver (Linux) omits useSystemPicker, admits expired userGesture for bound doc, and drops unbound requests", async () => {
+test("with a source resolver (Linux) omits useSystemPicker, requires a user gesture, and drops unbound requests", async () => {
   let display:
     | ((
         request: Electron.DisplayMediaRequestHandlerHandlerRequest,
@@ -398,8 +396,10 @@ test("with a source resolver (Linux) omits useSystemPicker, admits expired userG
   const binding = bindGeminiLiveDisplayMediaDocument(invokeEvent(sender, frame), "window:9:0");
   assert.equal(binding.sourceId, "window:9:0");
   bindings.push(binding);
-  // Simulate Blink userGesture expiring across async displaySources/picker/bindDisplay awaits.
-  let pending = ask({ userGesture: false });
+  // A request without a user gesture never reaches the resolver.
+  assert.deepEqual(await ask({ userGesture: false }), {});
+  assert.deepEqual(resolved, []);
+  let pending = ask();
   await Promise.resolve();
   releaseResolve!();
   assert.deepEqual(await pending, { video: chosen });

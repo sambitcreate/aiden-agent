@@ -94,11 +94,10 @@ export function bindGeminiLiveDisplayMediaDocument(
     owner,
     sourceId,
     allowsDisplayRequest: (request) =>
-      // Explicit `bindDisplay` IPC authorization + exact document/frameToken/URL
-      // ownership is the security boundary; Blink's transient `userGesture` flag
-      // expires across async `displaySources()` / picker modal / `bindDisplay()`
-      // awaits and must not spuriously fail closed a bound request.
+      // The person's click (Choose…, or a source in Aiden's own picker) is the
+      // user gesture; binding, document, frame token, and URL must all match.
       current() &&
+      request.userGesture === true &&
       request.videoRequested === true &&
       request.audioRequested === false &&
       request.frame !== null &&
