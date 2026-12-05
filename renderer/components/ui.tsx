@@ -2191,9 +2191,13 @@ function menuItemTone(color: string | undefined, className: string | undefined) 
   const destructive = color === "red" || color === "status-red";
   return {
     "data-live-guard": destructive ? ("confirm" as const) : undefined,
-    className: cn(menuItemClass, color === "red" && "text-red",
+    className: cn(
+      menuItemClass,
+      color === "red" && "text-red",
       color === "status-red" && "text-status-red",
-      destructive && destructiveHighlightClass, className),
+      destructive && destructiveHighlightClass,
+      className,
+    ),
   };
 }
 
