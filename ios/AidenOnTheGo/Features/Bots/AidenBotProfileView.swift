@@ -736,7 +736,13 @@ struct AidenBotProfileView: View {
         guard memoryModel == nil,
               AidenBotHostFeature.isAdvertised(AidenBotHostFeature.memory, by: coordinator.botFeatures(on: machine)),
               let client = try? coordinator.remoteClient(for: context) else { return }
-        let model = AidenBotMemoryModel(botID: botID, botName: botName, transport: client)
+        let model = AidenBotMemoryModel(
+            botID: botID,
+            botName: botName,
+            transport: client,
+            cacheScope: (instanceId: context.instanceId, deviceId: context.deviceId),
+            readSnapshotCache: coordinator.readSnapshotCache
+        )
         memoryModel = model
         if opensMemory, !hasOpenedMemory {
             hasOpenedMemory = true

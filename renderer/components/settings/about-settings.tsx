@@ -7,6 +7,7 @@ import { useAppUpdateSnapshot } from "../../lib/use-app-update-snapshot";
 import { updateRestartError, type AppUpdateSnapshot } from "../../shared/app-update";
 import { DiagnosticsSettings } from "./diagnostics-settings";
 import { useAppCapabilities, type AppCapabilities } from "../../lib/app-capabilities";
+import { resetGetStartedDismissed } from "../../lib/onboarding-state";
 
 const APP_ICON_URL = new URL("../../../resources/app-icon.png", import.meta.url).href;
 const REPOSITORY_URL = "https://github.com/sambitcreate/aiden-agent";
@@ -22,10 +23,16 @@ function formatMegabytes(bytes: number): string {
   return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
 }
 
-type UpdateCapabilities = Pick<AppCapabilities, "platform" | "appUpdates" | "appUpdateNeedsPassword">;
+type UpdateCapabilities = Pick<
+  AppCapabilities,
+  "platform" | "appUpdates" | "appUpdateNeedsPassword"
+>;
 
 /** What the Software update row says for this install and update state. */
-export function softwareUpdateDescription(snapshot: AppUpdateSnapshot, capabilities: UpdateCapabilities): string {
+export function softwareUpdateDescription(
+  snapshot: AppUpdateSnapshot,
+  capabilities: UpdateCapabilities,
+): string {
   if (capabilities.platform !== "darwin" && !capabilities.appUpdates) {
     return capabilities.platform === "linux"
       ? "Install updates through your package manager, or download the newest Linux package from GitHub Releases."
@@ -63,7 +70,6 @@ export function softwareUpdateDescription(snapshot: AppUpdateSnapshot, capabilit
   }
 }
 
-
 export function AboutSettings() {
   const capabilities = useAppCapabilities();
   const showUpdateControls = capabilities.platform === "darwin" || capabilities.appUpdates;
@@ -97,6 +103,7 @@ export function AboutSettings() {
     setResetting(true);
     setResetError(null);
     try {
+      resetGetStartedDismissed();
       const restarting = await appApi.resetOnboarding();
       if (!restarting) {
         throw new Error(
@@ -117,6 +124,7 @@ export function AboutSettings() {
     setShowingOnboarding(true);
     try {
       await appApi.setOnboardingOutcome("incomplete");
+      resetGetStartedDismissed();
       window.dispatchEvent(new Event("aiden:show-onboarding"));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Aiden couldn't reopen onboarding.");
@@ -135,9 +143,11 @@ export function AboutSettings() {
           appInfo ? `Aiden Agent ${appInfo.version} is up to date.` : "Aiden Agent is up to date.",
         );
       } else if (result.outcome === "unavailable") {
-        toast.info(capabilities.platform === "linux"
-          ? "Automatic updates need the Aiden .deb or .rpm package, or a writable Aiden AppImage."
-          : "Automatic updates are available in signed production builds.");
+        toast.info(
+          capabilities.platform === "linux"
+            ? "Automatic updates need the Aiden .deb or .rpm package, or a writable Aiden AppImage."
+            : "Automatic updates are available in signed production builds.",
+        );
       }
     } catch {
       toast.error("Aiden could not start an update check.");
@@ -226,40 +236,40 @@ export function AboutSettings() {
               </a>
             </Button>
           ) : (
-          <div className="flex flex-col items-end gap-2 @max-[540px]:items-start">
-            {updateSnapshot.status === "downloading" && updateSnapshot.percent !== null ? (
-              <Progress
-                className="max-w-48"
-                label="Update download progress"
-                value={updateSnapshot.percent}
-              />
-            ) : null}
-            <Button
-              size="small"
-              variant={updateSnapshot.status === "ready" ? "accent" : "filled"}
-              disabled={updateActionBusy || updateInProgress}
-              onClick={() =>
-                void (updateSnapshot.status === "ready" ? restartToUpdate() : checkForUpdates())
-              }
-            >
-              {updateActionBusy || updateInProgress ? (
-                <Loader2 className="motion-safe:animate-spin" />
-              ) : updateSnapshot.status === "ready" ? (
-                <Download />
-              ) : (
-                <RefreshCw />
-              )}
-              {updateSnapshot.status === "ready"
-                ? "Update and restart"
-                : updateSnapshot.status === "checking"
-                  ? "Checking…"
-                  : updateSnapshot.status === "downloading"
-                    ? "Downloading…"
-                    : updateSnapshot.status === "error"
-                      ? "Try again"
-                      : "Check for updates"}
-            </Button>
-          </div>
+            <div className="flex flex-col items-end gap-2 @max-[540px]:items-start">
+              {updateSnapshot.status === "downloading" && updateSnapshot.percent !== null ? (
+                <Progress
+                  className="max-w-48"
+                  label="Update download progress"
+                  value={updateSnapshot.percent}
+                />
+              ) : null}
+              <Button
+                size="small"
+                variant={updateSnapshot.status === "ready" ? "accent" : "filled"}
+                disabled={updateActionBusy || updateInProgress}
+                onClick={() =>
+                  void (updateSnapshot.status === "ready" ? restartToUpdate() : checkForUpdates())
+                }
+              >
+                {updateActionBusy || updateInProgress ? (
+                  <Loader2 className="motion-safe:animate-spin" />
+                ) : updateSnapshot.status === "ready" ? (
+                  <Download />
+                ) : (
+                  <RefreshCw />
+                )}
+                {updateSnapshot.status === "ready"
+                  ? "Update and restart"
+                  : updateSnapshot.status === "checking"
+                    ? "Checking…"
+                    : updateSnapshot.status === "downloading"
+                      ? "Downloading…"
+                      : updateSnapshot.status === "error"
+                        ? "Try again"
+                        : "Check for updates"}
+              </Button>
+            </div>
           )}
         </Field>
       </FieldSet>
@@ -288,7 +298,6 @@ export function AboutSettings() {
           </div>
         </Field>
       </FieldSet>
-
 
       <AlertDialog
         open={confirmReset}

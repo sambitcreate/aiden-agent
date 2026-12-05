@@ -3,7 +3,11 @@
 // frame's own listener and the probe, as a real page's bridge would.
 
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
-import { emitBotTestNotification, installBotTestIpc, type BotTestIpcCall } from "../main/bots/test-dom";
+import {
+  emitBotTestNotification,
+  installBotTestIpc,
+  type BotTestIpcCall,
+} from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
@@ -12,17 +16,26 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
 import { Toaster, TooltipProvider } from "../components/ui";
 import { openLayer } from "../lib/layer-stack";
-import { emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import {
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignFrame,
+} from "../shared/design-canvas/schema";
 import type { DesignMeasure } from "../shared/design-canvas/measures";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
 import { DesignCanvasRegion } from "./design-canvas-region";
-import { addDesignElementChip, clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
+import {
+  addDesignElementChip,
+  clearDesignElementChips,
+  peekDesignElementChips,
+} from "./element-chip-store";
 import { rawInspected, rawInspectValues } from "./inspect-test-fixtures";
 import { INSPECT_REPLY_TIMEOUT_MS } from "./design-inspect";
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier.endsWith(".css")) return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
     return next(specifier, context);
   },
 });
@@ -41,7 +54,17 @@ afterEach(() => {
 /** Every element measures as the 1000 × 800 canvas: a 1280-wide page shows at 1000, 1.28 page px to a screen px. */
 function measureAt1000x800() {
   window.HTMLElement.prototype.getBoundingClientRect = function () {
-    return { x: 0, y: 0, top: 0, left: 0, width: 1000, height: 800, right: 1000, bottom: 800, toJSON: () => ({}) } as DOMRect;
+    return {
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      width: 1000,
+      height: 800,
+      right: 1000,
+      bottom: 800,
+      toJSON: () => ({}),
+    } as DOMRect;
   };
 }
 
@@ -93,13 +116,25 @@ function componentAnswer(over: Record<string, unknown> = {}): Answer {
       ? {
           type: "inspected",
           requestId: command.requestId,
-          element: rawInspected({ source: { component: "PriceCard", owners: ["Pricing", "App"], path: "src/PriceCard.tsx", line: 12 }, ...over }),
+          element: rawInspected({
+            source: {
+              component: "PriceCard",
+              owners: ["Pricing", "App"],
+              path: "src/PriceCard.tsx",
+              line: 12,
+            },
+            ...over,
+          }),
         }
       : undefined;
 }
 
 /** Gives the frame's iframe a stand-in page and returns what it was sent. */
-function standIn(iframe: HTMLIFrameElement, prefix: "aiden-app:" | "aiden-design:", answer: () => Answer) {
+function standIn(
+  iframe: HTMLIFrameElement,
+  prefix: "aiden-app:" | "aiden-design:",
+  answer: () => Answer,
+) {
   const sent: Command[] = [];
   const guest = {
     postMessage(data: unknown) {
@@ -123,7 +158,10 @@ function standIn(iframe: HTMLIFrameElement, prefix: "aiden-app:" | "aiden-design
   return { sent, guest };
 }
 
-function setup(doc: DesignCanvas, extra: Record<string, (...args: unknown[]) => unknown> = {}): BotTestIpcCall[] {
+function setup(
+  doc: DesignCanvas,
+  extra: Record<string, (...args: unknown[]) => unknown> = {},
+): BotTestIpcCall[] {
   let revision = doc.revision;
   return installBotTestIpc({
     "designCanvas:get": () => doc,
@@ -150,18 +188,33 @@ async function mount(options: { designLive?: boolean; composer?: boolean } = {})
   measureAt1000x800();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (hidden: boolean) => (
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: options.designLive ?? true }}>
+    <AppCapabilitiesProvider
+      capabilities={{
+        ...DISABLED_APP_CAPABILITIES,
+        designMode: true,
+        designLive: options.designLive ?? true,
+      }}
+    >
       <QueryClientProvider client={client}>
         <TooltipProvider>
           {options.composer ? <textarea aria-label="Composer" /> : null}
-          <DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={1000} placement="split" hidden={hidden} />
+          <DesignCanvasRegion
+            chatId="chat-1"
+            workspaceId="workspace-1"
+            width={1000}
+            placement="split"
+            hidden={hidden}
+          />
         </TooltipProvider>
       </QueryClientProvider>
     </AppCapabilitiesProvider>
   );
   const { rerender } = render(tree(false));
   setRegionHidden = (hidden) => rerender(tree(hidden));
-  await waitFor(() => assert.equal(screen.queryByRole("status", { name: "Loading canvas" }) === null, true), WAIT);
+  await waitFor(
+    () => assert.equal(screen.queryByRole("status", { name: "Loading canvas" }) === null, true),
+    WAIT,
+  );
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
@@ -169,7 +222,12 @@ async function mount(options: { designLive?: boolean; composer?: boolean } = {})
 }
 
 /** The canvas with a live app frame whose page answers `answer`. */
-async function mountApp(doc: DesignCanvas = canvasWith(appFrame()), answer: Answer = componentAnswer(), extra: Record<string, (...args: unknown[]) => unknown> = {}, options: { composer?: boolean } = {}) {
+async function mountApp(
+  doc: DesignCanvas = canvasWith(appFrame()),
+  answer: Answer = componentAnswer(),
+  extra: Record<string, (...args: unknown[]) => unknown> = {},
+  options: { composer?: boolean } = {},
+) {
   const calls = setup(doc, extra);
   const region = await mount(options);
   const iframe = await waitFor(() => {
@@ -186,18 +244,30 @@ function canvasWith(...frames: DesignFrame[]): DesignCanvas {
   return { ...emptyDesignCanvas(), revision: 1, frames };
 }
 
-const nodeOf = (title: string) => screen.getByRole("group", { name: title }).closest(".react-flow__node") as HTMLElement;
+const nodeOf = (title: string) =>
+  screen.getByRole("group", { name: title }).closest(".react-flow__node") as HTMLElement;
 const key = (target: Element, code: string, init: Record<string, unknown> = {}) =>
-  fireEvent.keyDown(target, { key: code.startsWith("Key") ? code.slice(3).toLowerCase() : code, code, ...init });
+  fireEvent.keyDown(target, {
+    key: code.startsWith("Key") ? code.slice(3).toLowerCase() : code,
+    code,
+    ...init,
+  });
 const inspector = () => screen.queryByRole("dialog", { name: /^Inspector, / });
-const status = () => Array.from(document.querySelectorAll('[role="status"]')).map((element) => element.textContent ?? "").join(" | ");
+const status = () =>
+  Array.from(document.querySelectorAll('[role="status"]'))
+    .map((element) => element.textContent ?? "")
+    .join(" | ");
 const pressed = (name: string) => screen.getByRole("button", { name }).getAttribute("aria-pressed");
 const flush = () =>
   act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
 
-async function clickToInspect(title = "Pricing", at = { clientX: 300, clientY: 200 }, init: Record<string, unknown> = {}) {
+async function clickToInspect(
+  title = "Pricing",
+  at = { clientX: 300, clientY: 200 },
+  init: Record<string, unknown> = {},
+) {
   fireEvent.click(nodeOf(title), { ...at, ...init });
   await flush();
 }
@@ -216,7 +286,12 @@ test("X turns Inspect on and Comment off; C turns it back off, and V, H, a draw 
   key(region, "KeyC");
   assert.equal(pressed("Inspect"), "false");
   assert.equal(pressed("Comment"), "true");
-  for (const [code, init] of [["KeyV", {}], ["KeyH", {}], ["KeyR", {}], ["Escape", {}]] as const) {
+  for (const [code, init] of [
+    ["KeyV", {}],
+    ["KeyH", {}],
+    ["KeyR", {}],
+    ["Escape", {}],
+  ] as const) {
     key(region, "KeyX");
     assert.equal(pressed("Inspect"), "true", `on before ${code}`);
     key(region, code, init);
@@ -256,25 +331,45 @@ test("hover posts hover-at once a frame; a click opens the popover with the pars
     return found;
   }, WAIT);
   assert.equal(dialog.getAttribute("aria-label"), "Inspector, PriceCard");
-  await waitFor(() => assert.ok(within(dialog).getByRole("button", { name: /web\/src\/PriceCard\.tsx:12/u })), WAIT);
+  await waitFor(
+    () => assert.ok(within(dialog).getByRole("button", { name: /web\/src\/PriceCard\.tsx:12/u })),
+    WAIT,
+  );
   assert.deepEqual(
     calls.find((call) => call.channel === "designCanvas:elementSource")?.args,
     ["chat-1", { frameId: "app-1", path: "src/PriceCard.tsx", line: 12 }],
     "main resolves the page's path",
   );
   const text = dialog.textContent ?? "";
-  for (const expected of ["320 × 200", "Inter", "16px · 600", "24px", "24 16 24 16", "flex", "12px normal", "center · space-between", "12px", "#1a1c1e", "#ffffff", "in Pricing › App"]) {
+  for (const expected of [
+    "320 × 200",
+    "Inter",
+    "16px · 600",
+    "24px",
+    "24 16 24 16",
+    "flex",
+    "12px normal",
+    "center · space-between",
+    "12px",
+    "#1a1c1e",
+    "#ffffff",
+    "in Pricing › App",
+  ]) {
     assert.ok(text.includes(expected), `shows ${expected}`);
   }
   assert.deepEqual(
-    within(within(dialog).getByRole("list", { name: "Breadcrumb" })).getAllByRole("listitem").map((item) => item.textContent?.replace("› ", "")),
+    within(within(dialog).getByRole("list", { name: "Breadcrumb" }))
+      .getAllByRole("listitem")
+      .map((item) => item.textContent?.replace("› ", "")),
     ["body", "div#root", "main#main", "section.card"],
   );
   assert.ok(status().includes("Inspecting PriceCard"));
 });
 
 test("an unresolved source shows the component and 'Source not found in the app's files.'", async () => {
-  const { region } = await mountApp(undefined, componentAnswer(), { "designCanvas:elementSource": () => null });
+  const { region } = await mountApp(undefined, componentAnswer(), {
+    "designCanvas:elementSource": () => null,
+  });
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
@@ -283,7 +378,11 @@ test("an unresolved source shows the component and 'Source not found in the app'
     return inspector()!;
   }, WAIT);
   assert.equal(dialog.getAttribute("aria-label"), "Inspector, PriceCard");
-  assert.equal(dialog.textContent?.includes("src/PriceCard.tsx"), false, "a path main didn't resolve is never shown");
+  assert.equal(
+    dialog.textContent?.includes("src/PriceCard.tsx"),
+    false,
+    "a path main didn't resolve is never shown",
+  );
 });
 
 test("the popover is a labelled dialog, focus lands on its element summary, Esc closes it and returns focus to the canvas, a second Esc leaves Inspect", async () => {
@@ -312,7 +411,10 @@ test("arrow keys step from anywhere in the popover; at an end the button is aria
   const dialog = inspector()!;
   key(dialog.querySelector("h2")!, "ArrowUp", { key: "ArrowUp" });
   await flush();
-  assert.deepEqual(page.sent.filter((command) => command.type === "inspect-step").map((command) => command.step), ["parent"]);
+  assert.deepEqual(
+    page.sent.filter((command) => command.type === "inspect-step").map((command) => command.step),
+    ["parent"],
+  );
 
   // The fixture's element has no next sibling.
   const next = within(inspector()!).getByRole("button", { name: "Next element" });
@@ -324,7 +426,11 @@ test("arrow keys step from anywhere in the popover; at an end the button is aria
   await flush();
   assert.equal(document.activeElement === next, true);
   assert.ok(status().includes("No next element"));
-  assert.equal(page.sent.filter((command) => command.type === "inspect-step").length, 1, "nothing was asked");
+  assert.equal(
+    page.sent.filter((command) => command.type === "inspect-step").length,
+    1,
+    "nothing was asked",
+  );
 });
 
 test("select a frame, press X, press Enter: the selection survives X and Enter inspects its first element; Enter never enters a frame", async () => {
@@ -335,24 +441,47 @@ test("select a frame, press X, press Enter: the selection survives X and Enter i
   assert.equal(nodeOf("Pricing").classList.contains("selected"), true, "X keeps the selection");
   key(region, "Enter");
   await flush();
-  assert.equal(page.sent.some((command) => command.type === "inspect-root"), true);
-  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
-  assert.equal(document.querySelector('iframe[data-app-frame-id="app-1"]')?.hasAttribute("inert"), true, "the frame wasn't entered");
+  assert.equal(
+    page.sent.some((command) => command.type === "inspect-root"),
+    true,
+  );
+  await waitFor(
+    () => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"),
+    WAIT,
+  );
+  assert.equal(
+    document.querySelector('iframe[data-app-frame-id="app-1"]')?.hasAttribute("inert"),
+    true,
+    "the frame wasn't entered",
+  );
 });
 
 test("Enter on a frame that isn't live opens the not-live state; a stopped app's frame says Start the app", async () => {
   // Far off screen, so outside the live set.
-  setup(canvasWith(appFrame({ id: "app-far", title: "Far", x: 40_000, y: 40_000 }), appFrame()), { "designApp:status:get": () => snapshot("stopped") });
+  setup(canvasWith(appFrame({ id: "app-far", title: "Far", x: 40_000, y: 40_000 }), appFrame()), {
+    "designApp:status:get": () => snapshot("stopped"),
+  });
   const region = await mount();
   fireEvent.click(nodeOf("Pricing"));
   region.focus();
   key(region, "KeyX");
   key(region, "Enter");
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("Start the app to inspect this frame.")), WAIT);
+  await waitFor(
+    () => assert.ok(inspector()?.textContent?.includes("Start the app to inspect this frame.")),
+    WAIT,
+  );
   key(region, "Escape");
   await waitFor(() => assert.equal(inspector() === null, true), WAIT);
   await clickToInspect("Far");
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("This frame isn't live. Zoom in to 25% or more, or bring it into view.")), WAIT);
+  await waitFor(
+    () =>
+      assert.ok(
+        inspector()?.textContent?.includes(
+          "This frame isn't live. Zoom in to 25% or more, or bring it into view.",
+        ),
+      ),
+    WAIT,
+  );
 });
 
 test("Ask Aiden adds one chip and announces; again announces Already in your message", async () => {
@@ -360,9 +489,15 @@ test("Ask Aiden adds one chip and announces; again announces Already in your mes
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  await waitFor(
+    () => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")),
+    WAIT,
+  );
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
-  await waitFor(() => assert.ok(status().includes("Added PriceCard on /pricing to your message")), WAIT);
+  await waitFor(
+    () => assert.ok(status().includes("Added PriceCard on /pricing to your message")),
+    WAIT,
+  );
   const chips = peekDesignElementChips("chat-1")!;
   assert.equal(chips.chips.length, 1);
   const only = chips.chips[0]!;
@@ -418,15 +553,23 @@ test("⇧-click whose page answers after design mode is confirmed off adds nothi
 
 test("Copy reference writes the one-line reference", async () => {
   const written: string[] = [];
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (value: string) => void written.push(value) } });
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (value: string) => void written.push(value) },
+  });
   const { region } = await mountApp();
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  await waitFor(
+    () => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")),
+    WAIT,
+  );
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Copy reference" }));
   await flush();
-  assert.deepEqual(written, ["PriceCard · web/src/PriceCard.tsx:12 · #main > section:nth-of-type(2) · /pricing at 1280×800"]);
+  assert.deepEqual(written, [
+    "PriceCard · web/src/PriceCard.tsx:12 · #main > section:nth-of-type(2) · /pricing at 1280×800",
+  ]);
 });
 
 test("the page reloads under the popover: the late reply is dropped and the popover closes, focus back on the canvas", async () => {
@@ -438,7 +581,13 @@ test("the page reloads under the popover: the late reply is dropped and the popo
   answerWith(() => null);
   key(inspector()!.querySelector("h2")!, "ArrowUp", { key: "ArrowUp" });
   act(() => {
-    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-app:ready" }, source: page.guest as unknown as Window, origin: ORIGIN }));
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        data: { type: "aiden-app:ready" },
+        source: page.guest as unknown as Window,
+        origin: ORIGIN,
+      }),
+    );
   });
   await waitFor(() => assert.equal(inspector() === null, true), WAIT);
   await flush();
@@ -461,18 +610,28 @@ test("no reply in 2 s to a step: the popover stays on the current element, says 
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
+  await waitFor(
+    () => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"),
+    WAIT,
+  );
   answerWith(() => null);
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Parent" }));
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, INSPECT_REPLY_TIMEOUT_MS + 100));
   });
   assert.ok(inspector()?.textContent?.includes("The page didn't answer."));
-  assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard", "still on the element");
+  assert.equal(
+    inspector()?.getAttribute("aria-label"),
+    "Inspector, PriceCard",
+    "still on the element",
+  );
   assert.ok(status().includes("The page didn't answer."));
   answerWith(componentAnswer({ source: { component: "PricingSection", owners: [] } }));
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Try again" }));
-  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PricingSection"), WAIT);
+  await waitFor(
+    () => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PricingSection"),
+    WAIT,
+  );
   assert.equal(page.sent.filter((command) => command.type === "inspect-step").length, 2);
 });
 
@@ -491,7 +650,10 @@ test("no reply in 2 s to the first inspect: the heading names the frame, not 'In
 });
 
 test("⇧-click on empty page space says there's nothing to inspect; on a live frame's header it says nothing and adds nothing", async () => {
-  const empty: Answer = (command) => (command.type === "inspect-at" ? { type: "inspected", requestId: command.requestId, element: null } : undefined);
+  const empty: Answer = (command) =>
+    command.type === "inspect-at"
+      ? { type: "inspected", requestId: command.requestId, element: null }
+      : undefined;
   const { region, page } = await mountApp(undefined, empty);
   region.focus();
   key(region, "KeyX");
@@ -502,7 +664,11 @@ test("⇧-click on empty page space says there's nothing to inspect; on a live f
   // Above the page: the frame's header.
   await clickToInspect("Pricing", { clientX: 300, clientY: -6 }, { shiftKey: true });
   assert.ok(!status().includes("Start the app"), "a live frame isn't called stopped");
-  assert.equal(page.sent.filter((command) => command.type === "inspect-at").length, asked, "the page isn't asked");
+  assert.equal(
+    page.sent.filter((command) => command.type === "inspect-at").length,
+    asked,
+    "the page isn't asked",
+  );
   assert.equal(peekDesignElementChips("chat-1"), null);
 });
 
@@ -511,7 +677,10 @@ test("hiding the canvas behind the Chat pane closes the inspector, its outline a
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
+  await waitFor(
+    () => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"),
+    WAIT,
+  );
   assert.ok(document.querySelector("[data-design-inspect-outline]"));
   act(() => setRegionHidden(true));
   await flush();
@@ -528,12 +697,25 @@ test("the outline follows the element when the canvas moves without a pan or zoo
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
+  await waitFor(
+    () => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"),
+    WAIT,
+  );
   const outline = () => document.querySelector<HTMLElement>("[data-design-inspect-outline]")!;
   const before = Number.parseFloat(outline().style.left);
   // The whole canvas now sits 100 px further right, as after dragging the divider.
   window.HTMLElement.prototype.getBoundingClientRect = function () {
-    return { x: 100, y: 0, top: 0, left: 100, width: 1000, height: 800, right: 1100, bottom: 800, toJSON: () => ({}) } as DOMRect;
+    return {
+      x: 100,
+      y: 0,
+      top: 0,
+      left: 100,
+      width: 1000,
+      height: 800,
+      right: 1100,
+      bottom: 800,
+      toJSON: () => ({}),
+    } as DOMRect;
   };
   act(() => {
     window.dispatchEvent(new window.Event("resize"));
@@ -545,19 +727,35 @@ test("the outline follows the element when the canvas moves without a pan or zoo
 test("a source main couldn't name is asked again after a hot update, not served from the cache", async () => {
   let named = false;
   const { region, page, calls } = await mountApp(undefined, componentAnswer(), {
-    "designCanvas:elementSource": (_chatId, request) => (named ? { path: `web/${(request as { path: string }).path}`, line: 12 } : { error: "not-found" }),
+    "designCanvas:elementSource": (_chatId, request) =>
+      named
+        ? { path: `web/${(request as { path: string }).path}`, line: 12 }
+        : { error: "not-found" },
   });
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("Source not found in the app's files.")), WAIT);
+  await waitFor(
+    () => assert.ok(inspector()?.textContent?.includes("Source not found in the app's files.")),
+    WAIT,
+  );
   // The file appears with an edit, which the page reports as a hot update.
   named = true;
   act(() => {
-    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-app:hmr" }, source: page.guest as unknown as Window, origin: ORIGIN }));
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        data: { type: "aiden-app:hmr" },
+        source: page.guest as unknown as Window,
+        origin: ORIGIN,
+      }),
+    );
   });
   await clickToInspect();
-  await waitFor(() => assert.ok(within(inspector()!).getByRole("button", { name: /web\/src\/PriceCard\.tsx:12/u })), WAIT);
+  await waitFor(
+    () =>
+      assert.ok(within(inspector()!).getByRole("button", { name: /web\/src\/PriceCard\.tsx:12/u })),
+    WAIT,
+  );
   assert.equal(calls.filter((call) => call.channel === "designCanvas:elementSource").length, 2);
 });
 
@@ -566,7 +764,10 @@ test("the app stopping under an open inspector closes it, rather than outlining 
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"), WAIT);
+  await waitFor(
+    () => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, PriceCard"),
+    WAIT,
+  );
   act(() => emitBotTestNotification("designApp:status", snapshot("stopped")));
   await waitFor(() => assert.equal(inspector(), null), WAIT);
   assert.equal(document.querySelector("[data-design-inspect-outline]"), null);
@@ -586,7 +787,13 @@ test("on a scrolled page the outline and popover anchor to the element, not the 
   const { region, page } = await mountApp();
   // The page scrolled before Inspect was turned on.
   act(() => {
-    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-app:scroll", x: 0, y: 100 }, source: page.guest as unknown as Window, origin: ORIGIN }));
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        data: { type: "aiden-app:scroll", x: 0, y: 100 },
+        source: page.guest as unknown as Window,
+        origin: ORIGIN,
+      }),
+    );
   });
   region.focus();
   key(region, "KeyX");
@@ -597,15 +804,42 @@ test("on a scrolled page the outline and popover anchor to the element, not the 
   assert.equal(outline.style.top, "15.625px");
   assert.equal(outline.style.left, "31.25px");
   act(() => {
-    window.dispatchEvent(new window.MessageEvent("message", { data: { type: "aiden-app:scroll", x: 0, y: 0 }, source: page.guest as unknown as Window, origin: ORIGIN }));
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        data: { type: "aiden-app:scroll", x: 0, y: 0 },
+        source: page.guest as unknown as Window,
+        origin: ORIGIN,
+      }),
+    );
   });
-  await waitFor(() => assert.equal(document.querySelector<HTMLElement>("[data-design-inspect-outline]")!.style.top, "93.75px"), WAIT);
+  await waitFor(
+    () =>
+      assert.equal(
+        document.querySelector<HTMLElement>("[data-design-inspect-outline]")!.style.top,
+        "93.75px",
+      ),
+    WAIT,
+  );
 });
 
 test("a page frame inspects through its own listener", async () => {
-  const file: DesignFrame = { id: "page-1f", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const file: DesignFrame = {
+    id: "page-1f",
+    kind: "file",
+    title: "Hero",
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    path: "design/hero.html",
+    designWidth: 1280,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
   setup(canvasWith(file), {
-    "designCanvas:elementSource": (_chatId, request) => ({ path: (request as { path: string }).path }),
+    "designCanvas:elementSource": (_chatId, request) => ({
+      path: (request as { path: string }).path,
+    }),
   });
   const region = await mount();
   const iframe = await waitFor(() => {
@@ -613,10 +847,20 @@ test("a page frame inspects through its own listener", async () => {
     assert.ok(element);
     return element;
   }, WAIT);
-  standIn(iframe, "aiden-design:", () => (command) =>
-    command.type === "inspect-at"
-      ? { type: "inspected", requestId: command.requestId, element: rawInspected({ tag: "h1", source: { owners: [], path: "design/hero.html", line: 4 } }) }
-      : undefined,
+  standIn(
+    iframe,
+    "aiden-design:",
+    () => (command) =>
+      command.type === "inspect-at"
+        ? {
+            type: "inspected",
+            requestId: command.requestId,
+            element: rawInspected({
+              tag: "h1",
+              source: { owners: [], path: "design/hero.html", line: 4 },
+            }),
+          }
+        : undefined,
   );
   region.focus();
   key(region, "KeyX");
@@ -651,7 +895,10 @@ test("Comment in the inspector opens the comment box on this element, with focus
   assert.equal(pressed("Comment"), "true");
   assert.equal(pressed("Inspect"), "false");
   const box = screen.getByRole("dialog", { name: "New comment" });
-  assert.equal(document.activeElement === within(box).getByRole("textbox", { name: "Comment" }), true);
+  assert.equal(
+    document.activeElement === within(box).getByRole("textbox", { name: "Comment" }),
+    true,
+  );
   assert.ok(box.textContent?.includes("Pricing › section"));
 });
 
@@ -684,14 +931,22 @@ test("frames can't be dragged while inspecting, and can again after", async () =
 
 test("Comment from the inspector on a phone-width app frame places the pin on the element, with its resolved source", async () => {
   const phone = appFrame({ viewport: { width: 390, height: 844 }, w: 195, h: 458 });
-  const { region, calls } = await mountApp(canvasWith(phone), componentAnswer({ rect: { x: 20, y: 600, w: 350, h: 40 } }));
+  const { region, calls } = await mountApp(
+    canvasWith(phone),
+    componentAnswer({ rect: { x: 20, y: 600, w: 350, h: 40 } }),
+  );
   region.focus();
   key(region, "KeyX");
   await clickToInspect("Pricing", { clientX: 100, clientY: 100 });
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  await waitFor(
+    () => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")),
+    WAIT,
+  );
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Comment" }));
   const box = await screen.findByRole("dialog", { name: "New comment" }, WAIT);
-  fireEvent.change(within(box).getByRole("textbox", { name: "Comment" }), { target: { value: "Tighter" } });
+  fireEvent.change(within(box).getByRole("textbox", { name: "Comment" }), {
+    target: { value: "Tighter" },
+  });
   fireEvent.click(within(box).getByRole("button", { name: "Save" }));
   const saved = await waitFor(() => {
     const saves = calls.filter((call) => call.channel === "designCanvas:save");
@@ -709,7 +964,9 @@ test("Comment from the inspector on a phone-width app frame places the pin on th
 // ── design_point_used (S127) ──
 
 const pointUses = (calls: BotTestIpcCall[]) =>
-  calls.filter((call) => call.channel === "designCanvas:pointUsed").map((call) => [call.args[0], (call.args[1] as { action: string }).action]);
+  calls
+    .filter((call) => call.channel === "designCanvas:pointUsed")
+    .map((call) => [call.args[0], (call.args[1] as { action: string }).action]);
 
 test("three clicks in one Inspect activation send one inspect; the next activation sends another", async () => {
   const { region, calls } = await mountApp();
@@ -729,7 +986,10 @@ test("three clicks in one Inspect activation send one inspect; the next activati
   assert.deepEqual(pointUses(calls), [["chat-1", "inspect"]], "turning it on is not a use");
   await clickToInspect();
   await waitFor(() => assert.ok(inspector()?.querySelector("h2")), WAIT);
-  assert.deepEqual(pointUses(calls), [["chat-1", "inspect"], ["chat-1", "inspect"]]);
+  assert.deepEqual(pointUses(calls), [
+    ["chat-1", "inspect"],
+    ["chat-1", "inspect"],
+  ]);
 });
 
 test("each added chip sends ask; an already or full answer doesn't", async () => {
@@ -737,7 +997,10 @@ test("each added chip sends ask; an already or full answer doesn't", async () =>
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  await waitFor(
+    () => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")),
+    WAIT,
+  );
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
   await waitFor(() => assert.ok(status().includes("to your message")), WAIT);
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
@@ -746,7 +1009,18 @@ test("each added chip sends ask; an already or full answer doesn't", async () =>
   // Fill the message to 8 with other elements: the next add is full.
   clearDesignElementChips("chat-1");
   for (let index = 0; index < 8; index += 1) {
-    addDesignElementChip("chat-1", "workspace-1", { kind: "element", id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div", crumbs: [] } as never);
+    addDesignElementChip("chat-1", "workspace-1", {
+      kind: "element",
+      id: `c${index}`,
+      frameId: "app-1",
+      frameTitle: "Pricing",
+      frameKind: "app",
+      look: "light",
+      owners: [],
+      selector: `#other-${index}`,
+      tag: "div",
+      crumbs: [],
+    } as never);
   }
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
   await waitFor(() => assert.ok(status().includes("already has 8 elements")), WAIT);
@@ -760,7 +1034,10 @@ test("a duplicate or a 9th element is refused before any picture is taken, and t
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  await waitFor(
+    () => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")),
+    WAIT,
+  );
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
   await waitFor(() => assert.ok(status().includes("to your message")), WAIT);
   assert.equal(captures(), 1);
@@ -770,23 +1047,42 @@ test("a duplicate or a 9th element is refused before any picture is taken, and t
   act(() => {
     clearDesignElementChips("chat-1");
     for (let index = 0; index < 8; index += 1) {
-      addDesignElementChip("chat-1", "workspace-1", { kind: "element", id: `c${index}`, frameId: "app-1", frameTitle: "Pricing", frameKind: "app", look: "light", owners: [], selector: `#other-${index}`, tag: "div" } as never);
+      addDesignElementChip("chat-1", "workspace-1", {
+        kind: "element",
+        id: `c${index}`,
+        frameId: "app-1",
+        frameTitle: "Pricing",
+        frameKind: "app",
+        look: "light",
+        owners: [],
+        selector: `#other-${index}`,
+        tag: "div",
+      } as never);
     }
   });
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
-  assert.ok(await screen.findByText("Your message already has 8 elements. Remove one to add another."), "a toast a sighted person sees");
+  assert.ok(
+    await screen.findByText("Your message already has 8 elements. Remove one to add another."),
+    "a toast a sighted person sees",
+  );
   assert.equal(captures(), 1, "the 9th took no picture");
 });
 
 test("design mode going off while Ask Aiden takes its picture: no chip comes back, and nothing is said or counted", async () => {
   let release: (() => void) | undefined;
   const { region, calls } = await mountApp(undefined, componentAnswer(), {
-    "designCanvas:capture": () => new Promise((resolve) => (release = () => resolve({ dataUrl: "data:image/png;base64,iVBORw0KGgo=" }))),
+    "designCanvas:capture": () =>
+      new Promise(
+        (resolve) => (release = () => resolve({ dataUrl: "data:image/png;base64,iVBORw0KGgo=" })),
+      ),
   });
   region.focus();
   key(region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  await waitFor(
+    () => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")),
+    WAIT,
+  );
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Ask Aiden" }));
   for (let index = 0; index < 20 && !release; index += 1) await flush();
   assert.ok(release, "the picture is being taken");
@@ -813,12 +1109,20 @@ test("a comment saved from the inspector's Comment sends comment; a cancelled dr
   const comments = () => pointUses(calls).filter(([, action]) => action === "comment").length;
   // Cancelled.
   let box = await commentFromInspector();
-  fireEvent.keyDown(within(box).getByRole("textbox", { name: "Comment" }), { key: "Escape", code: "Escape" });
-  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "New comment" }), null), WAIT);
+  fireEvent.keyDown(within(box).getByRole("textbox", { name: "Comment" }), {
+    key: "Escape",
+    code: "Escape",
+  });
+  await waitFor(
+    () => assert.equal(screen.queryByRole("dialog", { name: "New comment" }), null),
+    WAIT,
+  );
   assert.equal(comments(), 0);
   // Saved.
   box = await commentFromInspector();
-  fireEvent.change(within(box).getByRole("textbox", { name: "Comment" }), { target: { value: "Tighter" } });
+  fireEvent.change(within(box).getByRole("textbox", { name: "Comment" }), {
+    target: { value: "Tighter" },
+  });
   fireEvent.click(within(box).getByRole("button", { name: "Save" }));
   await waitFor(() => assert.equal(comments(), 1), WAIT);
   // The C tool's own draft.
@@ -827,9 +1131,14 @@ test("a comment saved from the inspector's Comment sends comment; a cancelled dr
   key(region, "KeyC");
   fireEvent.click(nodeOf("Pricing"), { clientX: 200, clientY: 300 });
   box = await screen.findByRole("dialog", { name: "New comment" }, WAIT);
-  fireEvent.change(within(box).getByRole("textbox", { name: "Comment" }), { target: { value: "Bigger" } });
+  fireEvent.change(within(box).getByRole("textbox", { name: "Comment" }), {
+    target: { value: "Bigger" },
+  });
   fireEvent.click(within(box).getByRole("button", { name: "Save" }));
-  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "New comment" }), null), WAIT);
+  await waitFor(
+    () => assert.equal(screen.queryByRole("dialog", { name: "New comment" }), null),
+    WAIT,
+  );
   await flush();
   assert.equal(comments(), 1);
 });
@@ -837,17 +1146,42 @@ test("a comment saved from the inspector's Comment sends comment; a cancelled dr
 // ── Measure (S121) ──
 
 /** The page's answers, with `measure-at` answered from what the test points at. */
-function measuringAnswer(at: { target: { x: number; y: number; w: number; h: number } | null; contains: boolean }): Answer {
+function measuringAnswer(at: {
+  target: { x: number; y: number; w: number; h: number } | null;
+  contains: boolean;
+}): Answer {
   const inspect = componentAnswer();
   return (command) =>
     command.type === "measure-at"
-      ? { type: "measured", requestId: command.requestId, target: at.target, contains: at.contains, ...(at.target ? { element: { selector: "#main > section:nth-of-type(3)", tag: "section", text: "Team plan" } } : {}) }
+      ? {
+          type: "measured",
+          requestId: command.requestId,
+          target: at.target,
+          contains: at.contains,
+          ...(at.target
+            ? {
+                element: {
+                  selector: "#main > section:nth-of-type(3)",
+                  tag: "section",
+                  text: "Team plan",
+                },
+              }
+            : {}),
+        }
       : inspect(command);
 }
 
 async function openForMeasure(options: { composer?: boolean; doc?: DesignCanvas } = {}) {
-  const at: { target: { x: number; y: number; w: number; h: number } | null; contains: boolean } = { target: null, contains: false };
-  const mounted = await mountApp(options.doc, measuringAnswer(at), {}, { composer: options.composer ?? false });
+  const at: { target: { x: number; y: number; w: number; h: number } | null; contains: boolean } = {
+    target: null,
+    contains: false,
+  };
+  const mounted = await mountApp(
+    options.doc,
+    measuringAnswer(at),
+    {},
+    { composer: options.composer ?? false },
+  );
   mounted.region.focus();
   key(mounted.region, "KeyX");
   await clickToInspect();
@@ -857,11 +1191,19 @@ async function openForMeasure(options: { composer?: boolean; doc?: DesignCanvas 
   return { ...mounted, at, summary };
 }
 
-const alt = (target: Element | Window, type: "keyDown" | "keyUp", init: Record<string, unknown> = {}) =>
+const alt = (
+  target: Element | Window,
+  type: "keyDown" | "keyUp",
+  init: Record<string, unknown> = {},
+) =>
   // fireEvent returns false when the event was default-prevented.
   !fireEvent[type](target, { key: "Alt", code: "AltLeft", altKey: type === "keyDown", ...init });
-const measures = (page: { sent: Command[] }) => page.sent.filter((command) => command.type === "measure-at");
-const labels = () => Array.from(document.querySelectorAll("[data-design-measure] [data-measure-label]")).map((label) => label.textContent).sort();
+const measures = (page: { sent: Command[] }) =>
+  page.sent.filter((command) => command.type === "measure-at");
+const labels = () =>
+  Array.from(document.querySelectorAll("[data-design-measure] [data-measure-label]"))
+    .map((label) => label.textContent)
+    .sort();
 const overlay = () => document.querySelector("[data-design-measure]");
 async function moveWithAlt(title: string, at = { clientX: 400, clientY: 300 }, altKey = true) {
   fireEvent.mouseMove(nodeOf(title), { ...at, altKey });
@@ -877,7 +1219,11 @@ test("holding ⌥ over a sibling draws the horizontal and vertical gaps in page 
   assert.equal(sent.length, 1);
   assert.deepEqual([sent[0]!.x, sent[0]!.y], [400 * 1.28, 300 * 1.28]);
   await waitFor(() => assert.deepEqual(labels(), ["30", "50"]), WAIT);
-  assert.equal(overlay()?.getAttribute("aria-hidden"), "true", "decorative: the numbers are in the popover");
+  assert.equal(
+    overlay()?.getAttribute("aria-hidden"),
+    "true",
+    "decorative: the numbers are in the popover",
+  );
 });
 
 test("a target panned past the canvas's edge is drawn only inside the canvas, never over the Chat pane", async () => {
@@ -894,7 +1240,10 @@ test("a target panned past the canvas's edge is drawn only inside the canvas, ne
     const top = Number.parseFloat(piece.style.top);
     const right = left + Number.parseFloat(piece.style.width);
     const bottom = top + Number.parseFloat(piece.style.height);
-    assert.ok(left >= 0 && top >= 0 && right <= 1000 && bottom <= 800, `inside the canvas: ${left},${top} → ${right},${bottom}`);
+    assert.ok(
+      left >= 0 && top >= 0 && right <= 1000 && bottom <= 800,
+      `inside the canvas: ${left},${top} → ${right},${bottom}`,
+    );
   }
 });
 
@@ -930,10 +1279,26 @@ test("releasing ⌥, leaving the frame or closing the popover clears it", async 
 });
 
 test("over another frame nothing is drawn and nothing is posted to it", async () => {
-  const file: DesignFrame = { id: "page-2", kind: "file", title: "Hero", x: 700, y: 0, w: 280, h: 200, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const file: DesignFrame = {
+    id: "page-2",
+    kind: "file",
+    title: "Hero",
+    x: 700,
+    y: 0,
+    w: 280,
+    h: 200,
+    path: "design/hero.html",
+    designWidth: 1280,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
   const { summary, at, page } = await openForMeasure({ doc: canvasWith(appFrame(), file) });
   at.target = { x: 410, y: 350, w: 100, h: 100 };
-  const hero = standIn(document.querySelector<HTMLIFrameElement>('iframe[data-frame-id="page-2"]')!, "aiden-design:", () => () => undefined);
+  const hero = standIn(
+    document.querySelector<HTMLIFrameElement>('iframe[data-frame-id="page-2"]')!,
+    "aiden-design:",
+    () => () => undefined,
+  );
   alt(summary, "keyDown");
   await moveWithAlt("Hero", { clientX: 800, clientY: 100 });
   await flush();
@@ -945,16 +1310,24 @@ test("over another frame nothing is drawn and nothing is posted to it", async ()
 test("the popover's To parent row reads the four numbers with px; an overflowing child shows a minus; body has no row", async () => {
   const { answerWith, page } = await openForMeasure();
   const row = () => {
-    const name = Array.from(inspector()!.querySelectorAll("dt")).find((dt) => dt.textContent === "To parent");
+    const name = Array.from(inspector()!.querySelectorAll("dt")).find(
+      (dt) => dt.textContent === "To parent",
+    );
     return name ? name.nextElementSibling?.textContent : null;
   };
   assert.equal(row(), "top 24 px, right 24 px, bottom 24 px, left 24 px");
   answerWith(componentAnswer({ rect: { x: 0, y: 120, w: 400, h: 200 } }));
   fireEvent.click(within(inspector()!).getByRole("button", { name: "First child" }));
-  await waitFor(() => assert.equal(row(), "top 24 px, right −16 px, bottom 24 px, left −16 px"), WAIT);
+  await waitFor(
+    () => assert.equal(row(), "top 24 px, right −16 px, bottom 24 px, left −16 px"),
+    WAIT,
+  );
   answerWith(componentAnswer({ tag: "body", parentRect: undefined, source: undefined }));
   fireEvent.click(within(inspector()!).getByRole("button", { name: "Parent" }));
-  await waitFor(() => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, body"), WAIT);
+  await waitFor(
+    () => assert.equal(inspector()?.getAttribute("aria-label"), "Inspector, body"),
+    WAIT,
+  );
   assert.equal(row(), null);
   assert.equal(page.sent.filter((command) => command.type === "inspect-step").length, 2);
 });
@@ -1061,27 +1434,51 @@ test("⌥ never sticks: a window blur, or a keyup a guard skipped, clears it", a
 
 /** The page's answers for an editable element: it inspects as editable and answers edit-begin with edit-start. */
 function editableAnswer(): Answer {
-  const inspect = componentAnswer({ editable: true, tag: "p", text: "Ship faster", selector: "#tagline" });
+  const inspect = componentAnswer({
+    editable: true,
+    tag: "p",
+    text: "Ship faster",
+    selector: "#tagline",
+  });
   return (command) =>
     command.type === "edit-begin"
-      ? { type: "edit-start", requestId: command.requestId, element: { selector: "#tagline", text: "Ship faster", tag: "p", rect: { x: 0, y: 0, w: 100, h: 20 } } }
+      ? {
+          type: "edit-start",
+          requestId: command.requestId,
+          element: {
+            selector: "#tagline",
+            text: "Ship faster",
+            tag: "p",
+            rect: { x: 0, y: 0, w: 100, h: 20 },
+          },
+        }
       : inspect(command);
 }
 
 function pageSays(guest: unknown, message: Record<string, unknown>) {
   act(() => {
-    window.dispatchEvent(new window.MessageEvent("message", { data: { ...message, type: `aiden-app:${message.type as string}` }, source: guest as Window, origin: ORIGIN }));
+    window.dispatchEvent(
+      new window.MessageEvent("message", {
+        data: { ...message, type: `aiden-app:${message.type as string}` },
+        source: guest as Window,
+        origin: ORIGIN,
+      }),
+    );
   });
 }
 
-const appIframe = () => document.querySelector<HTMLIFrameElement>('iframe[data-app-frame-id="app-1"]')!;
+const appIframe = () =>
+  document.querySelector<HTMLIFrameElement>('iframe[data-app-frame-id="app-1"]')!;
 
 async function inspectEditable(options: { composer?: boolean } = {}) {
   const mounted = await mountApp(undefined, editableAnswer(), {}, options);
   mounted.region.focus();
   key(mounted.region, "KeyX");
   await clickToInspect();
-  await waitFor(() => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")), WAIT);
+  await waitFor(
+    () => assert.ok(inspector()?.textContent?.includes("web/src/PriceCard.tsx:12")),
+    WAIT,
+  );
   return mounted;
 }
 
@@ -1104,7 +1501,19 @@ test("4b: Edit text shows only for an editable element on an app frame; a non-ed
   await waitFor(() => assert.equal(inspector()?.textContent?.includes("Edit text"), false), WAIT);
   cleanup();
 
-  const file: DesignFrame = { id: "page-1f", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const file: DesignFrame = {
+    id: "page-1f",
+    kind: "file",
+    title: "Hero",
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    path: "design/hero.html",
+    designWidth: 1280,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
   setup(canvasWith(file));
   const region = await mount();
   const iframe = await waitFor(() => {
@@ -1112,8 +1521,17 @@ test("4b: Edit text shows only for an editable element on an app frame; a non-ed
     assert.ok(element);
     return element;
   }, WAIT);
-  standIn(iframe, "aiden-design:", () => (command) =>
-    command.type === "inspect-at" ? { type: "inspected", requestId: command.requestId, element: rawInspected({ tag: "h1", editable: true }) } : undefined,
+  standIn(
+    iframe,
+    "aiden-design:",
+    () => (command) =>
+      command.type === "inspect-at"
+        ? {
+            type: "inspected",
+            requestId: command.requestId,
+            element: rawInspected({ tag: "h1", editable: true }),
+          }
+        : undefined,
   );
   region.focus();
   key(region, "KeyX");
@@ -1124,7 +1542,9 @@ test("4b: Edit text shows only for an editable element on an app frame; a non-ed
 
 test("4b: Edit text closes the popover, turns Inspect off, enters the frame and posts edit-begin once the iframe isn't inert, with no inspect-clear and no canvas refocus", async () => {
   const mounted = await inspectEditable();
-  const clearsBefore = mounted.page.sent.filter((command) => command.type === "inspect-clear").length;
+  const clearsBefore = mounted.page.sent.filter(
+    (command) => command.type === "inspect-clear",
+  ).length;
   let inertAtBegin: boolean | null = null;
   const answer = editableAnswer();
   mounted.answerWith((command) => {
@@ -1135,8 +1555,16 @@ test("4b: Edit text closes the popover, turns Inspect off, enters the frame and 
   assert.equal(inspector(), null);
   assert.equal(pressed("Inspect"), "false");
   assert.equal(inertAtBegin, false, "edit-begin waits for the entered frame");
-  assert.equal(mounted.page.sent.filter((command) => command.type === "inspect-clear").length, clearsBefore, "the page keeps its selection");
-  assert.equal(document.activeElement === appIframe(), true, "the frame has the keyboard, not the canvas");
+  assert.equal(
+    mounted.page.sent.filter((command) => command.type === "inspect-clear").length,
+    clearsBefore,
+    "the page keeps its selection",
+  );
+  assert.equal(
+    document.activeElement === appIframe(),
+    true,
+    "the frame has the keyboard, not the canvas",
+  );
 });
 
 test("4b: a plain edit-end adds a text-edit chip with its changes, leaves the frame, focuses the canvas and announces", async () => {
@@ -1151,7 +1579,9 @@ test("4b: a plain edit-end adds a text-edit chip with its changes, leaves the fr
     element: { selector: "#forged", text: "Forged", tag: "h1", rect: { x: 0, y: 0, w: 1, h: 1 } },
   });
   await waitFor(() => assert.ok(status().includes("Added a text change to your message")), WAIT);
-  const [chip] = peekDesignElementChips("chat-1")!.chips as unknown as Array<Record<string, unknown>>;
+  const [chip] = peekDesignElementChips("chat-1")!.chips as unknown as Array<
+    Record<string, unknown>
+  >;
   assert.equal(chip!.kind, "text-edit");
   assert.deepEqual(chip!.changes, [{ before: "Ship faster", after: "Ship sooner" }]);
   assert.equal(chip!.selector, "#tagline", "the inspected element's, not the message's");
@@ -1166,7 +1596,14 @@ test("4b: an edit committed by clicking the composer leaves focus in the compose
   const requestId = await editTextOn(mounted);
   const composer = screen.getByRole("textbox", { name: "Composer" });
   composer.focus();
-  pageSays(mounted.page.guest, { type: "edit-end", requestId, cancelled: false, plain: true, changes: [{ before: "Ship faster", after: "Ship now" }], element: null });
+  pageSays(mounted.page.guest, {
+    type: "edit-end",
+    requestId,
+    cancelled: false,
+    plain: true,
+    changes: [{ before: "Ship faster", after: "Ship now" }],
+    element: null,
+  });
   await waitFor(() => assert.ok(status().includes("Added a text change to your message")), WAIT);
   await flush();
   assert.equal(document.activeElement === composer, true);
@@ -1179,8 +1616,24 @@ test("4b: leaving the frame while editing posts edit-finish without cancelling, 
   pageSays(mounted.page.guest, { type: "escape" });
   await flush();
   assert.equal(appIframe().hasAttribute("inert"), true, "left");
-  await waitFor(() => assert.ok(mounted.page.sent.some((command) => command.type === "edit-finish" && (command as { cancel?: boolean }).cancel === false)), WAIT);
-  pageSays(mounted.page.guest, { type: "edit-end", requestId, cancelled: false, plain: true, changes: [{ before: "Ship faster", after: "Ship later" }], element: null });
+  await waitFor(
+    () =>
+      assert.ok(
+        mounted.page.sent.some(
+          (command) =>
+            command.type === "edit-finish" && (command as { cancel?: boolean }).cancel === false,
+        ),
+      ),
+    WAIT,
+  );
+  pageSays(mounted.page.guest, {
+    type: "edit-end",
+    requestId,
+    cancelled: false,
+    plain: true,
+    changes: [{ before: "Ship faster", after: "Ship later" }],
+    element: null,
+  });
   await waitFor(() => assert.equal(peekDesignElementChips("chat-1")?.chips.length, 1), WAIT);
 });
 
@@ -1209,7 +1662,8 @@ async function measuringSibling() {
   await waitFor(() => assert.ok(labels().length > 0), WAIT);
   return mounted;
 }
-const keepButton = () => within(inspector()!).getByRole("button", { name: "Keep this measurement" });
+const keepButton = () =>
+  within(inspector()!).getByRole("button", { name: "Keep this measurement" });
 const keptMeasure = (index: number): DesignMeasure => ({
   id: `m${index}`,
   from: { selector: `#a${index}`, tag: "div", text: "", rect: { x: 0, y: 0, w: 10, h: 10 } },
@@ -1258,7 +1712,10 @@ test("4c: two ⌥S presses before the canvas re-renders keep it once, and the se
 test("4c: ⌥S with nothing measured announces the hint, and is default-prevented only while the inspector is open", async () => {
   const { summary, calls } = await openForMeasure();
   assert.equal(keepKey(summary), true);
-  await waitFor(() => assert.match(status(), /Hold ⌥ over another element to measure it first\./u), WAIT);
+  await waitFor(
+    () => assert.match(status(), /Hold ⌥ over another element to measure it first\./u),
+    WAIT,
+  );
   key(summary, "Escape", { key: "Escape" });
   await waitFor(() => assert.equal(inspector(), null), WAIT);
   assert.equal(keepKey(window), false, "closed: ⌥S is the page's");
@@ -1335,14 +1792,19 @@ test("4c: Keep is aria-disabled, focusable and does nothing when the reply has p
 });
 
 test("4c: the 21st keep on a frame says the frame is full", async () => {
-  const full = appFrame({ measures: Array.from({ length: 20 }, (_, index) => keptMeasure(index)) } as Partial<DesignFrame>);
+  const full = appFrame({
+    measures: Array.from({ length: 20 }, (_, index) => keptMeasure(index)),
+  } as Partial<DesignFrame>);
   const { summary, at, calls } = await openForMeasure({ doc: canvasWith(full) });
   at.target = { x: 40, y: 344, w: 320, h: 120 };
   alt(summary, "keyDown");
   await moveWithAlt("Pricing");
   await waitFor(() => assert.ok(labels().length > 0), WAIT);
   assert.equal(keepKey(summary), true);
-  await waitFor(() => assert.match(status(), /This frame has 20 measurements\. Remove one first\./u), WAIT);
+  await waitFor(
+    () => assert.match(status(), /This frame has 20 measurements\. Remove one first\./u),
+    WAIT,
+  );
   await flush();
   assert.equal(savedMeasures(calls), undefined);
 });
@@ -1355,7 +1817,11 @@ test("4c: a keep is one undo step", async () => {
   key(summary, "Escape", { key: "Escape" });
   await waitFor(() => assert.equal(inspector(), null), WAIT);
   region.focus();
-  fireEvent.keyDown(region, { key: "z", code: "KeyZ", ...(isMacPlatform() ? { metaKey: true } : { ctrlKey: true }) });
+  fireEvent.keyDown(region, {
+    key: "z",
+    code: "KeyZ",
+    ...(isMacPlatform() ? { metaKey: true } : { ctrlKey: true }),
+  });
   await waitFor(() => assert.equal(savedMeasures(calls), undefined), WAIT);
 });
 
@@ -1371,16 +1837,41 @@ const DESIGN_MD = {
     { path: "spacing.md", kind: "dimension", value: "16px" },
   ],
 };
-const allPadding = (value: string) => ({ paddingTop: value, paddingRight: value, paddingBottom: value, paddingLeft: value });
+const allPadding = (value: string) => ({
+  paddingTop: value,
+  paddingRight: value,
+  paddingBottom: value,
+  paddingLeft: value,
+});
 /** The page answers inspects with `values` (and own text), tokens-read with `vars`, and scan with nothing. */
-function tokenAnswer(values: Record<string, unknown>, vars: Array<{ name: string; value: string }> = []): Answer {
+function tokenAnswer(
+  values: Record<string, unknown>,
+  vars: Array<{ name: string; value: string }> = [],
+): Answer {
   return (command) => {
-    if (command.type === "tokens-read") return { type: "tokens", requestId: command.requestId, rootFontSize: 16, vars, truncated: false };
-    if (command.type === "scan") return { type: "scanned", requestId: command.requestId, groups: [], elements: 0, truncated: false };
+    if (command.type === "tokens-read")
+      return {
+        type: "tokens",
+        requestId: command.requestId,
+        rootFontSize: 16,
+        vars,
+        truncated: false,
+      };
+    if (command.type === "scan")
+      return {
+        type: "scanned",
+        requestId: command.requestId,
+        groups: [],
+        elements: 0,
+        truncated: false,
+      };
     return componentAnswer({ values: rawInspectValues(values), ownText: true })(command);
   };
 }
-async function inspectWith(values: Record<string, unknown>, options: { designSystem?: () => unknown; vars?: Array<{ name: string; value: string }> } = {}) {
+async function inspectWith(
+  values: Record<string, unknown>,
+  options: { designSystem?: () => unknown; vars?: Array<{ name: string; value: string }> } = {},
+) {
   const mounted = await mountApp(canvasWith(appFrame()), tokenAnswer(values, options.vars), {
     "designCanvas:designSystem": options.designSystem ?? (() => DESIGN_MD),
   });
@@ -1396,7 +1887,9 @@ async function inspectWith(values: Record<string, unknown>, options: { designSys
 }
 /** The value cell beside `name`, and its text. */
 const rowCell = (dialog: HTMLElement, name: string) => {
-  const term = within(dialog).getAllByText(name).find((element) => element.tagName === "DT");
+  const term = within(dialog)
+    .getAllByText(name)
+    .find((element) => element.tagName === "DT");
   assert.ok(term?.nextElementSibling, `a ${name} row`);
   return term.nextElementSibling as HTMLElement;
 };
@@ -1405,26 +1898,40 @@ const rowText = (dialog: HTMLElement, name: string) => rowCell(dialog, name).tex
 test("5a: a padding of 16px on a DESIGN.md spacing.md shows spacing.md", async () => {
   const { dialog, calls } = await inspectWith(allPadding("16px"));
   await waitFor(() => assert.match(rowText(dialog, "Padding"), /16px\s*· spacing\.md/u), WAIT);
-  assert.deepEqual(calls.find((call) => call.channel === "designCanvas:designSystem")?.args, [{ chatId: "chat-1", appRoot: "." }]);
+  assert.deepEqual(calls.find((call) => call.channel === "designCanvas:designSystem")?.args, [
+    { chatId: "chat-1", appRoot: "." },
+  ]);
 });
 
 test("5a: a padding of 13px is labelled Off scale, and its description names the nearest token and the source", async () => {
   const { dialog } = await inspectWith(allPadding("13px"));
-  const label = await waitFor(() => within(rowCell(dialog, "Padding")).getByText("Off scale"), WAIT);
+  const label = await waitFor(
+    () => within(rowCell(dialog, "Padding")).getByText("Off scale"),
+    WAIT,
+  );
   const described = document.getElementById(label.getAttribute("aria-describedby") ?? "");
-  assert.equal(described?.textContent, "Not on the spacing scale from DESIGN.md. Nearest: spacing.md (16px).");
+  assert.equal(
+    described?.textContent,
+    "Not on the spacing scale from DESIGN.md. Nearest: spacing.md (16px).",
+  );
   // The label carries its meaning in text, not colour alone.
   assert.equal(label.textContent, "Off scale");
 });
 
 test("5a: a colour within ΔE00 2 of colors.primary names it; one far from it is off scale", async () => {
   const near = await inspectWith({ color: "rgb(26, 28, 30)" });
-  await waitFor(() => assert.match(rowText(near.dialog, "Colour"), /#1a1c1e\s*· colors\.primary/u), WAIT);
+  await waitFor(
+    () => assert.match(rowText(near.dialog, "Colour"), /#1a1c1e\s*· colors\.primary/u),
+    WAIT,
+  );
   cleanup();
   const far = await inspectWith({ color: "rgb(200, 30, 30)" });
   await waitFor(() => assert.ok(rowText(far.dialog, "Colour").includes("Off scale")), WAIT);
   const label = within(rowCell(far.dialog, "Colour")).getByText("Off scale");
-  assert.match(document.getElementById(label.getAttribute("aria-describedby") ?? "")?.textContent ?? "", /colour scale from DESIGN\.md\. Nearest: colors\.primary/u);
+  assert.match(
+    document.getElementById(label.getAttribute("aria-describedby") ?? "")?.textContent ?? "",
+    /colour scale from DESIGN\.md\. Nearest: colors\.primary/u,
+  );
 });
 
 test("5a: rows render without names while the set is loading, then gain them", async () => {
@@ -1442,37 +1949,71 @@ test("5a: a set that arrives after the selection moved to another frame isn't ap
   const other = appFrame({ id: "app-2", title: "Checkout", x: 700, route: "/checkout" });
   // Each DESIGN.md read answers on its own, with its own token name.
   const pending: Array<(value: unknown) => void> = [];
-  const named = (name: string) => ({ ...DESIGN_MD, tokens: [{ path: name, kind: "dimension", value: "16px" }] });
-  const calls = setup(canvasWith(appFrame(), other), { "designCanvas:designSystem": () => new Promise((resolve) => pending.push(resolve)) });
+  const named = (name: string) => ({
+    ...DESIGN_MD,
+    tokens: [{ path: name, kind: "dimension", value: "16px" }],
+  });
+  const calls = setup(canvasWith(appFrame(), other), {
+    "designCanvas:designSystem": () => new Promise((resolve) => pending.push(resolve)),
+  });
   const region = await mount();
   const iframes = await waitFor(() => {
     const found = [...document.querySelectorAll<HTMLIFrameElement>("iframe[data-app-frame-id]")];
     assert.equal(found.length, 2);
     return found;
   }, WAIT);
-  for (const iframe of iframes) standIn(iframe, "aiden-app:", () => tokenAnswer(allPadding("16px")));
+  for (const iframe of iframes)
+    standIn(iframe, "aiden-app:", () => tokenAnswer(allPadding("16px")));
   region.focus();
   key(region, "KeyX");
   await clickToInspect("Pricing");
   await waitFor(() => assert.ok(inspector()), WAIT);
   await clickToInspect("Checkout");
-  await waitFor(() => assert.equal(calls.filter((call) => call.channel === "designCanvas:designSystem").length, 2), WAIT);
+  await waitFor(
+    () =>
+      assert.equal(calls.filter((call) => call.channel === "designCanvas:designSystem").length, 2),
+    WAIT,
+  );
   // Pricing's read lands after the move: Checkout shows none of it.
   await act(async () => pending[0]!(named("spacing.pricing")));
   await flush();
   const dialog = inspector()!;
   await waitFor(() => assert.match(rowText(dialog, "Padding"), /16px/u), WAIT);
-  assert.doesNotMatch(rowText(dialog, "Padding"), /spacing\.pricing/u, "Pricing's set isn't Checkout's");
-  assert.equal(within(dialog).queryAllByText(/Tokens:/u).length, 0, "no sources line before Checkout's own set");
+  assert.doesNotMatch(
+    rowText(dialog, "Padding"),
+    /spacing\.pricing/u,
+    "Pricing's set isn't Checkout's",
+  );
+  assert.equal(
+    within(dialog).queryAllByText(/Tokens:/u).length,
+    0,
+    "no sources line before Checkout's own set",
+  );
   // Checkout's own read names its token.
   await act(async () => pending[1]!(named("spacing.checkout")));
   await flush();
   await waitFor(() => assert.match(rowText(inspector()!, "Padding"), /spacing\.checkout/u), WAIT);
-  assert.equal(within(inspector()!).queryAllByText(/Tokens:/u).length, 1, "one sources line, for the frame shown");
+  assert.equal(
+    within(inspector()!).queryAllByText(/Tokens:/u).length,
+    1,
+    "one sources line, for the frame shown",
+  );
 });
 
 test("5a: a file frame shows no token names", async () => {
-  const file: DesignFrame = { id: "page-1f", kind: "file", title: "Hero", x: 0, y: 0, w: 640, h: 436, path: "design/hero.html", designWidth: 1280, pageId: "page-1", createdBy: "aiden" };
+  const file: DesignFrame = {
+    id: "page-1f",
+    kind: "file",
+    title: "Hero",
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 436,
+    path: "design/hero.html",
+    designWidth: 1280,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
   const calls = setup(canvasWith(file), { "designCanvas:designSystem": () => DESIGN_MD });
   const region = await mount();
   const iframe = await waitFor(() => {
@@ -1480,8 +2021,17 @@ test("5a: a file frame shows no token names", async () => {
     assert.ok(element);
     return element;
   }, WAIT);
-  standIn(iframe, "aiden-design:", () => (command) =>
-    command.type === "inspect-at" ? { type: "inspected", requestId: command.requestId, element: rawInspected({ values: rawInspectValues(allPadding("13px")), ownText: true }) } : undefined,
+  standIn(
+    iframe,
+    "aiden-design:",
+    () => (command) =>
+      command.type === "inspect-at"
+        ? {
+            type: "inspected",
+            requestId: command.requestId,
+            element: rawInspected({ values: rawInspectValues(allPadding("13px")), ownText: true }),
+          }
+        : undefined,
   );
   region.focus();
   key(region, "KeyX");
@@ -1490,14 +2040,37 @@ test("5a: a file frame shows no token names", async () => {
   await flush();
   assert.equal(within(inspector()!).queryByText("Off scale"), null);
   assert.equal(within(inspector()!).queryByText(/Tokens:/u), null);
-  assert.equal(calls.some((call) => call.channel === "designCanvas:designSystem"), false, "nothing asked for a file frame");
+  assert.equal(
+    calls.some((call) => call.channel === "designCanvas:designSystem"),
+    false,
+    "nothing asked for a file frame",
+  );
 });
 
 test("5a: the sources line names DESIGN.md and CSS variables, and a DESIGN.md that can't be read says why", async () => {
   const vars = [{ name: "--radius-md", value: "8px" }];
   const first = await inspectWith(allPadding("16px"), { vars });
-  await waitFor(() => assert.ok(within(first.dialog).getByText("Tokens: DESIGN.md (colours, spacing), CSS variables (radii)")), WAIT);
+  await waitFor(
+    () =>
+      assert.ok(
+        within(first.dialog).getByText(
+          "Tokens: DESIGN.md (colours, spacing), CSS variables (radii)",
+        ),
+      ),
+    WAIT,
+  );
   cleanup();
-  const missing = await inspectWith(allPadding("16px"), { vars, designSystem: () => ({ status: "missing", appRoot: "." }) });
-  await waitFor(() => assert.ok(within(missing.dialog).getByText("Tokens: CSS variables (radii). This app has no DESIGN.md.")), WAIT);
+  const missing = await inspectWith(allPadding("16px"), {
+    vars,
+    designSystem: () => ({ status: "missing", appRoot: "." }),
+  });
+  await waitFor(
+    () =>
+      assert.ok(
+        within(missing.dialog).getByText(
+          "Tokens: CSS variables (radii). This app has no DESIGN.md.",
+        ),
+      ),
+    WAIT,
+  );
 });

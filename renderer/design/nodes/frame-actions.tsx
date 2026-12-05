@@ -30,7 +30,10 @@ import { useAppCapabilities } from "../../lib/app-capabilities";
 import { toastAdoptLocked } from "../app-adopt";
 import { ADOPT_LOCKED_REASON, AppDeviceMenu, AppMoreMenu } from "../app-frame-menus";
 import { useFrameFeedback } from "../app-frame-feedback";
-import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
+import {
+  designExportFormats,
+  type DesignExportFormat,
+} from "../../shared/design-canvas/frame-export";
 import { latestSaveEpochMs, readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
 import type { DesignFrame, DesignPaper, DesignPrintMode } from "../../shared/design-canvas/schema";
 import { useDesignNodeContext } from "./design-node-context";
@@ -41,7 +44,13 @@ const FORMAT_LABELS: Readonly<Record<DesignExportFormat, string>> = {
   source: "Original file",
 };
 
-export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /** A narrow frame's header (3c). */ compact?: boolean }) {
+export function FrameActions({
+  frame,
+  compact = false,
+}: {
+  frame: DesignFrame;
+  /** A narrow frame's header (3c). */ compact?: boolean;
+}) {
   const canvas = useDesignNodeContext();
   const { designLive } = useAppCapabilities();
   const feedback = useFrameFeedback(frame.id);
@@ -49,7 +58,10 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
   const app = frame.kind === "app";
   const readyStatus = app
     ? readyForDevStatus(frame, {
-        lastSavedAtMs: latestSaveEpochMs(feedback.lastChangedEpochMs, canvas.appLastSavedAt?.(frame.appRoot)),
+        lastSavedAtMs: latestSaveEpochMs(
+          feedback.lastChangedEpochMs,
+          canvas.appLastSavedAt?.(frame.appRoot),
+        ),
         openComments: canvas.unresolvedCommentCount?.(frame.id) ?? 0,
       })
     : undefined;
@@ -61,7 +73,8 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
   const live = app && designLive;
   // A narrow live frame's header keeps the device button and More; Dark and Download move into More.
   const fold = live && compact;
-  const toggleDark = () => canvas.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
+  const toggleDark = () =>
+    canvas.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
   // 5c (S246, S345): a direction's Adopt, from the latest document; the header button folds into More when narrow.
   const direction = live ? (canvas.directionInfo?.(frame.id) ?? null) : null;
   const adoptDirection = live ? canvas.adoptDirection : undefined;
@@ -94,7 +107,13 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
           </span>
         </>
       ) : (
-        <Button ref={headerTrigger} size="small" variant="muted" aria-label={adoptName} onClick={() => adoptDirection(frame.id, "header")}>
+        <Button
+          ref={headerTrigger}
+          size="small"
+          variant="muted"
+          aria-label={adoptName}
+          onClick={() => adoptDirection(frame.id, "header")}
+        >
           Adopt
         </Button>
       )
@@ -102,7 +121,13 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
   return (
     <div className="flex items-center gap-0.5" onDoubleClick={stop} onPointerDown={stop}>
       {adoptButton}
-      {live ? <AppDeviceMenu frame={frame} compact={compact} onViewport={(viewport) => canvas.setViewport(frame.id, viewport)} /> : null}
+      {live ? (
+        <AppDeviceMenu
+          frame={frame}
+          compact={compact}
+          onViewport={(viewport) => canvas.setViewport(frame.id, viewport)}
+        />
+      ) : null}
       {fold ? null : app ? (
         <Button
           iconOnly
@@ -130,7 +155,13 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
       {formats.length > 0 && !fold ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button iconOnly size="small" variant="transparent" aria-label={`Download ${name}`} title="Download">
+            <Button
+              iconOnly
+              size="small"
+              variant="transparent"
+              aria-label={`Download ${name}`}
+              title="Download"
+            >
               <Download aria-hidden />
             </Button>
           </DropdownMenuTrigger>
@@ -147,21 +178,37 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
                 <DropdownMenuRadioGroup
                   value={frame.paper ?? "letter"}
                   onValueChange={(value) =>
-                    canvas.update(frame.id, { paper: value === "a4" ? "a4" : undefined }, { record: true })
+                    canvas.update(
+                      frame.id,
+                      { paper: value === "a4" ? "a4" : undefined },
+                      { record: true },
+                    )
                   }
                 >
-                  <DropdownMenuRadioItem value={"letter" satisfies DesignPaper}>Letter</DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value={"a4" satisfies DesignPaper}>A4</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value={"letter" satisfies DesignPaper}>
+                    Letter
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value={"a4" satisfies DesignPaper}>
+                    A4
+                  </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
                 <DropdownMenuLabel>PDF layout</DropdownMenuLabel>
                 <DropdownMenuRadioGroup
                   value={frame.printMode ?? "flow"}
                   onValueChange={(value) =>
-                    canvas.update(frame.id, { printMode: value === "fixed" ? "fixed" : undefined }, { record: true })
+                    canvas.update(
+                      frame.id,
+                      { printMode: value === "fixed" ? "fixed" : undefined },
+                      { record: true },
+                    )
                   }
                 >
-                  <DropdownMenuRadioItem value={"flow" satisfies DesignPrintMode}>Flow to the paper</DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value={"fixed" satisfies DesignPrintMode}>Fixed at design width</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value={"flow" satisfies DesignPrintMode}>
+                    Flow to the paper
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value={"fixed" satisfies DesignPrintMode}>
+                    Fixed at design width
+                  </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
               </>
             ) : null}
@@ -175,10 +222,18 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
           onDuplicate={() => canvas.duplicateAppPage(frame.id)}
           onTrash={() => canvas.trashAppPage(frame.id)}
           onRemove={() => canvas.remove(frame.id)}
-          {...(canvas.checkConsistency ? { onCheckConsistency: () => canvas.checkConsistency!(frame.id) } : {})}
-          {...(canvas.exploreDirections ? { onExplore: () => canvas.exploreDirections!(frame.id) } : {})}
-          {...(canvas.toggleReadyForDev ? { onToggleReady: () => canvas.toggleReadyForDev!(frame.id) } : {})}
-          {...(canvas.reconfirmReadyForDev ? { onReconfirmReady: () => canvas.reconfirmReadyForDev!(frame.id) } : {})}
+          {...(canvas.checkConsistency
+            ? { onCheckConsistency: () => canvas.checkConsistency!(frame.id) }
+            : {})}
+          {...(canvas.exploreDirections
+            ? { onExplore: () => canvas.exploreDirections!(frame.id) }
+            : {})}
+          {...(canvas.toggleReadyForDev
+            ? { onToggleReady: () => canvas.toggleReadyForDev!(frame.id) }
+            : {})}
+          {...(canvas.reconfirmReadyForDev
+            ? { onReconfirmReady: () => canvas.reconfirmReadyForDev!(frame.id) }
+            : {})}
           {...(canvas.handoffToPr ? { onHandoffPr: () => canvas.handoffToPr!(frame.id) } : {})}
           {...(readyStatus ? { readyStatus } : {})}
           {...(adoptDirection && canvas.adoptActions
@@ -200,7 +255,10 @@ export function FrameActions({ frame, compact = false }: { frame: DesignFrame; /
                     <DropdownMenuSubTrigger>Download</DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="min-w-44">
                       {formats.map((format) => (
-                        <DropdownMenuItem key={format} onSelect={() => canvas.download(frame.id, format)}>
+                        <DropdownMenuItem
+                          key={format}
+                          onSelect={() => canvas.download(frame.id, format)}
+                        >
                           {FORMAT_LABELS[format]}
                         </DropdownMenuItem>
                       ))}

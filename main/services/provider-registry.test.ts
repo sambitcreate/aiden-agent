@@ -32,8 +32,17 @@ async function registryHarness(refresh: () => Promise<unknown>) {
   const ports: Record<string, unknown> = {
     "node:path": nodePath,
     "@earendil-works/pi-ai/providers/all": { builtinProviders: () => [] },
-    "@earendil-works/pi-ai": { createModels: () => ({ setProvider() {}, getProviders: () => [], getProvider: () => undefined }) },
-    "./codex-provider.js": { CodexProviderService: class {}, OPENAI_CODEX_PROVIDER_ID: "openai-codex" },
+    "@earendil-works/pi-ai": {
+      createModels: () => ({
+        setProvider() {},
+        getProviders: () => [],
+        getProvider: () => undefined,
+      }),
+    },
+    "./codex-provider.js": {
+      CodexProviderService: class {},
+      OPENAI_CODEX_PROVIDER_ID: "openai-codex",
+    },
     "./concentrate-provider.js": { registerAidenBuiltinProviders: (models: unknown) => models },
     "./antigravity/index.js": { antigravityEnabled: () => false },
     "./provider-login-identity.js": { createProviderLoginDeviceId: () => () => "device" },
@@ -46,14 +55,18 @@ async function registryHarness(refresh: () => Promise<unknown>) {
     write: false,
     platform: "node",
     format: "cjs",
-    plugins: [{
-      name: "synthetic-registry-ports",
-      setup(builder) {
-        builder.onResolve({ filter: /.*/ }, (args) =>
-          args.importer.endsWith("/provider-registry.ts") ? { path: args.path, external: true } : undefined,
-        );
+    plugins: [
+      {
+        name: "synthetic-registry-ports",
+        setup(builder) {
+          builder.onResolve({ filter: /.*/ }, (args) =>
+            args.importer.endsWith("/provider-registry.ts")
+              ? { path: args.path, external: true }
+              : undefined,
+          );
+        },
       },
-    }],
+    ],
   });
   const module = { exports: {} };
   new Function("require", "module", "exports", bundle.outputFiles[0]!.text)(
@@ -77,11 +90,16 @@ test("a failed offline catalog hydration is retried by the next caller while con
   const registry = await registryHarness(async () => {
     const outcome = outcomes[calls];
     calls += 1;
-    await new Promise<void>((resolve) => { release = resolve; });
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
     if (outcome === "throw") throw new Error("transient catalog read failure");
     return {
       aborted: false,
-      errors: outcome === "provider-error" ? new Map([["openrouter", new Error("offline cache unreadable")]]) : new Map(),
+      errors:
+        outcome === "provider-error"
+          ? new Map([["openrouter", new Error("offline cache unreadable")]])
+          : new Map(),
     };
   });
   const settle = () => new Promise((resolve) => setImmediate(resolve));

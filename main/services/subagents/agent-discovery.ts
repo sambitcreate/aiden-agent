@@ -58,7 +58,8 @@ export const BUILTIN_SUBAGENT_DESCRIPTIONS: Readonly<Record<SubagentRole, string
   scout: "Read-only workspace investigator for gathering concrete code evidence.",
   planner: "Read-only architect for grounded, ordered implementation plans.",
   reviewer: "Read-only adversarial reviewer for correctness, security, and regression checks.",
-  implementer: "Coding helper that edits files and runs checks within approved workspace permissions.",
+  implementer:
+    "Coding helper that edits files and runs checks within approved workspace permissions.",
 };
 
 export function builtinSubagentEntries(): readonly BuiltinSubagentEntry[] {
@@ -98,7 +99,9 @@ export function normalizeRelativeAgentPath(rawRelativePath: string): string | un
 async function readContainedMarkdownFile(
   realAgentsRoot: string,
   relativePath: string,
-): Promise<{ readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string }> {
+): Promise<
+  { readonly ok: true; readonly content: string } | { readonly ok: false; readonly error: string }
+> {
   const normalized = normalizeRelativeAgentPath(relativePath);
   if (!normalized) {
     return { ok: false, error: "Invalid custom agent relative path." };
@@ -128,7 +131,10 @@ async function readContainedMarkdownFile(
   }
 
   const realParent = await fs.realpath(path.dirname(targetPath)).catch(() => undefined);
-  if (!realParent || (realParent !== realAgentsRoot && !isPathInsideDir(realAgentsRoot, realParent))) {
+  if (
+    !realParent ||
+    (realParent !== realAgentsRoot && !isPathInsideDir(realAgentsRoot, realParent))
+  ) {
     return { ok: false, error: "Agent parent directory escapes agents root." };
   }
   const containedPath = path.join(realParent, path.basename(targetPath));
@@ -483,9 +489,7 @@ export async function resolveApprovedCustomSubagentForLaunch(input: {
     });
   }
 
-  const userMatches = inventory.user.filter(
-    (entry) => entry.definition?.name === input.agentName,
-  );
+  const userMatches = inventory.user.filter((entry) => entry.definition?.name === input.agentName);
   if (userMatches.length > 1) {
     throw new Error(
       `Multiple user custom agents declare name "${input.agentName}". Keep agent names unique.`,

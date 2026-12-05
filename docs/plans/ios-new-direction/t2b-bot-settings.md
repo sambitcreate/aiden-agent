@@ -8,6 +8,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
 ## Screen 11 — Bot profile
 
 ### 1. Entry points and views
+
 - Main view: `ios/AidenOnTheGo/Features/Bots/AidenBotProfileView.swift:118` `struct AidenBotProfileView`. Its parameters are coordinator, machine, initialSummary, onChanged, onDeleted, showsDismissButton, opensMemory and opensAdvanced.
 - The profile is **presented as a sheet** everywhere. The concept shows a pushed page with a back button.
   - Bots home: `ios/AidenOnTheGo/Features/Bots/AidenBotsHomeView.swift:418-440` has sheets for `.profile`, `.memory` (`opensMemory: true`) and `.advanced`. The row context menu that opens them is at `:795-810`.
@@ -29,6 +30,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
   - `AidenBotAdvancedView`: `ios/AidenOnTheGo/Features/Bots/AidenBotAdvancedView.swift`.
 
 ### 2. What's live today
+
 - **Layout, top to bottom** (`AidenBotProfileView.swift:354-487`):
   1. Offline banner "Offline — showing saved details".
   2. A 112pt round character ("pebble") avatar with a ••• photo badge (`:363`, `:496-575`). The photo menu offers Choose Photo, Create with Apple Intelligence and Remove Photo.
@@ -60,20 +62,22 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
   - `canPause` needs `canWrite`, a `sessionState`, and `supportsBotHandoffs`.
 
 ### 3. Concept delta (and the faithful version)
-| # | Concept shows | Reality / rule | Faithful version |
-|---|---|---|---|
-| a | Large Hi-bit sprite | AGENTS: the Hi-bit sprite is the only Bot avatar. Main still draws the pebble character. The sprite is in **open PR #925** (`claude/hibit-sprite-avatars`: `AidenBotSprite.swift`, `AidenBotSpriteView.swift`, changes to `AidenBotSemanticAvatarView`). | Build on #925 and do not fork the sprite. Keep the photo badge, because a user photo still overrides the sprite. |
-| b | Pink header gradient tinted from the Bot colour | Tint must come from theme tokens. | Use a soft wash from the Bot's semantic colour token, as a background only and not a border. It depends on the T4B Aurora token set. |
-| c | "Runs on Studio Mac · active 4 min ago" | `AidenBotDetail` (`ios/AidenOnTheGo/Models/AidenBot.swift:479`) has **no machine field and no lastActive**. The machine name is available client-side via `coordinator.botInstallation(on:)?.name` (`AidenBotCreateOperations+Machine.swift:130-152`). Activity could come from `AidenBotConversationItem.updatedAt` (`AidenBot.swift:763`). | Show "Runs on {machine}" from the client. Show "active N ago" from the newest conversation `updatedAt` if one is loaded, otherwise leave it out. A dedicated `lastActiveAt` field is optional and needs the server. |
-| d | Chat / Voice / Pause tiles | Pause already exists, buried in ••• behind `canPause`. Chat is the Bot session. Voice is owned by T1B/T2A. | Use three squircle action tiles with the shared button treatment (`docs/design-guide.md`). Hide Pause when `supportsBotHandoffs` is false. Hide Voice until T1B's live-voice entry exists. Chat dismisses the sheet or pops to the session. |
-| e | Routines card with a calendar or clock icon per row and a toggle | Rows have **no leading icon** today (`AidenBotRoutinesView.swift:126-320`). The schedule text is the host's `routine.label`. | Add a leading SF Symbol (calendar for weekly, clock for daily, chosen from the routine schedule kind) in a soft neutral fill. Keep the host label, the optimistic toggle, the suggestion row and "Add routine". |
-| f | Memory chips ("No mushrooms") plus "Manage memory >" with an SD-card label | Today it is a single row: sdcard icon, "Memory", count and chevron (`AidenBotMemoryView.swift:512-540`). Memory is already loaded on the profile (`prepareMemory`, `:662`). | Show the first 2-3 entries as chips (truncated, from the `user` group then the `memory` group), then a "Manage memory" link. Keep the **`sdcard`** symbol (`AidenBotMemoryView.swift:241-243`). Never use a brain. When `readable == false`, show the existing unreadable copy instead. |
-| g | "Can use": Reminders "Allowed" (green), Calendar "Asks first" (orange) | **No per-tool Allowed/Asks-first model exists.** `AidenBotCapabilityOption` is `{id, label, available, description}` (`AidenBot.swift:1005`). The catalog is on/off toggles in Advanced (`AidenBotAdvancedView.swift:318-350`, "Everything / Only what I pick"). "Allowed without asking" is a separate grants list (`AidenBotAllowedView.swift`). | **Faithful:** a "Can use" card that lists enabled connections and skills (or "Everything") and links to Advanced. Below it, a row "Allowed without asking: N" linking to AidenBotAllowedView. Status uses soft semantic fills and labels with **no coloured borders**. Real per-tool "Asks first" needs the server (see §4). |
-| h | No Character editor, name/subtitle fields or Instructions | All of these are live editing features and must not be lost. | Move editing behind **••• → Edit Bot** (a pushed "Edit" page that holds the identity card, Character card, photo menu and Instructions). Alternatively keep an "Edit" row. This is an owner question. |
-| i | Drops Open work, Bot peers, Routine models, Watches and Advanced | These are live, feature-gated rows. | Keep them in a grouped "More" card with inset separators per `docs/settings-design-system.md`. Today each is a separate raised card, which breaks the grouped-card rule. |
-| j | Pushed page with a back button | Live uses a sheet with "Done". | Depends on the shell/nav decision (T1A). The profile view already supports `showsDismissButton`, so push vs sheet is a call-site change. |
+
+| #   | Concept shows                                                              | Reality / rule                                                                                                                                                                                                                                                                                                                                     | Faithful version                                                                                                                                                                                                                                                                                                             |
+| --- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a   | Large Hi-bit sprite                                                        | AGENTS: the Hi-bit sprite is the only Bot avatar. Main still draws the pebble character. The sprite is in **open PR #925** (`claude/hibit-sprite-avatars`: `AidenBotSprite.swift`, `AidenBotSpriteView.swift`, changes to `AidenBotSemanticAvatarView`).                                                                                           | Build on #925 and do not fork the sprite. Keep the photo badge, because a user photo still overrides the sprite.                                                                                                                                                                                                             |
+| b   | Pink header gradient tinted from the Bot colour                            | Tint must come from theme tokens.                                                                                                                                                                                                                                                                                                                  | Use a soft wash from the Bot's semantic colour token, as a background only and not a border. It depends on the T4B Aurora token set.                                                                                                                                                                                         |
+| c   | "Runs on Studio Mac · active 4 min ago"                                    | `AidenBotDetail` (`ios/AidenOnTheGo/Models/AidenBot.swift:479`) has **no machine field and no lastActive**. The machine name is available client-side via `coordinator.botInstallation(on:)?.name` (`AidenBotCreateOperations+Machine.swift:130-152`). Activity could come from `AidenBotConversationItem.updatedAt` (`AidenBot.swift:763`).       | Show "Runs on {machine}" from the client. Show "active N ago" from the newest conversation `updatedAt` if one is loaded, otherwise leave it out. A dedicated `lastActiveAt` field is optional and needs the server.                                                                                                          |
+| d   | Chat / Voice / Pause tiles                                                 | Pause already exists, buried in ••• behind `canPause`. Chat is the Bot session. Voice is owned by T1B/T2A.                                                                                                                                                                                                                                         | Use three squircle action tiles with the shared button treatment (`docs/design-guide.md`). Hide Pause when `supportsBotHandoffs` is false. Hide Voice until T1B's live-voice entry exists. Chat dismisses the sheet or pops to the session.                                                                                  |
+| e   | Routines card with a calendar or clock icon per row and a toggle           | Rows have **no leading icon** today (`AidenBotRoutinesView.swift:126-320`). The schedule text is the host's `routine.label`.                                                                                                                                                                                                                       | Add a leading SF Symbol (calendar for weekly, clock for daily, chosen from the routine schedule kind) in a soft neutral fill. Keep the host label, the optimistic toggle, the suggestion row and "Add routine".                                                                                                              |
+| f   | Memory chips ("No mushrooms") plus "Manage memory >" with an SD-card label | Today it is a single row: sdcard icon, "Memory", count and chevron (`AidenBotMemoryView.swift:512-540`). Memory is already loaded on the profile (`prepareMemory`, `:662`).                                                                                                                                                                        | Show the first 2-3 entries as chips (truncated, from the `user` group then the `memory` group), then a "Manage memory" link. Keep the **`sdcard`** symbol (`AidenBotMemoryView.swift:241-243`). Never use a brain. When `readable == false`, show the existing unreadable copy instead.                                      |
+| g   | "Can use": Reminders "Allowed" (green), Calendar "Asks first" (orange)     | **No per-tool Allowed/Asks-first model exists.** `AidenBotCapabilityOption` is `{id, label, available, description}` (`AidenBot.swift:1005`). The catalog is on/off toggles in Advanced (`AidenBotAdvancedView.swift:318-350`, "Everything / Only what I pick"). "Allowed without asking" is a separate grants list (`AidenBotAllowedView.swift`). | **Faithful:** a "Can use" card that lists enabled connections and skills (or "Everything") and links to Advanced. Below it, a row "Allowed without asking: N" linking to AidenBotAllowedView. Status uses soft semantic fills and labels with **no coloured borders**. Real per-tool "Asks first" needs the server (see §4). |
+| h   | No Character editor, name/subtitle fields or Instructions                  | All of these are live editing features and must not be lost.                                                                                                                                                                                                                                                                                       | Move editing behind **••• → Edit Bot** (a pushed "Edit" page that holds the identity card, Character card, photo menu and Instructions). Alternatively keep an "Edit" row. This is an owner question.                                                                                                                        |
+| i   | Drops Open work, Bot peers, Routine models, Watches and Advanced           | These are live, feature-gated rows.                                                                                                                                                                                                                                                                                                                | Keep them in a grouped "More" card with inset separators per `docs/settings-design-system.md`. Today each is a separate raised card, which breaks the grouped-card rule.                                                                                                                                                     |
+| j   | Pushed page with a back button                                             | Live uses a sheet with "Done".                                                                                                                                                                                                                                                                                                                     | Depends on the shell/nav decision (T1A). The profile view already supports `showsDismissButton`, so push vs sheet is a call-site change.                                                                                                                                                                                     |
 
 ### 4. Gap class
+
 - a: cross-platform asset dependency (PR #925). Not a server change.
 - b, d (layout), e, f, h, i: **UI-only**.
 - c (machine name, activity from conversations): **client model/state**. It is new derived state on the profile model.
@@ -82,6 +86,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
 - j: **cross-platform nav** (T1A shell).
 
 ### 5. Implementation steps
+
 1. Extract `AidenBotProfileHeader` (sprite, name, subtitle, tint wash) into `ios/AidenOnTheGo/Features/Bots/AidenBotProfileHeader.swift`, using the #925 sprite view.
 2. Add `AidenBotActionTiles` (Chat / Voice / Pause) as a shared squircle-tile component, reusing the shared button style. It is wired to the existing `setPaused` (`AidenBotProfileView.swift:862`) and the `canPause` gate.
 3. Add a leading schedule icon to the routine rows in `AidenBotRoutinesView.swift`. The icon is derived from the schedule kind, with no new data.
@@ -99,6 +104,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
     - Extend `AidenBotHomeProfileTests.swift` rather than adding one-offs.
 
 ### 6. Effort and risk
+
 - Effort: **L**. Most of it is UI-only, but the edit-page split touches the saver flow.
 - Risk:
   - Hiding editing could regress discoverability.
@@ -111,6 +117,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
 ## Screen 25 — Bot memory (and idea-bot-memory "Forget all")
 
 ### 1. Entry points and views
+
 - Profile → Memory: `AidenBotProfileView.swift:224-228` pushes `AidenBotMemoryView(model:canWrite:)`.
 - Bots-home context menu "Memory": `AidenBotsHomeView.swift:795-810`, opened with `opensMemory: true`.
 - The chat "Memory updated" line: `AidenBotSessionChatView.swift:1811`.
@@ -130,6 +137,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
   - Failures at `~:314`.
 
 ### 2. What's live today
+
 - **Data:**
   - `AidenBotMemoryTransport` (`AidenBotMemoryView.swift:73`) has two calls:
     - `AidenRemoteClient.botMemory(botId:)` (`AidenRemoteClient.swift:3060`) sends GET `/bots/{id}/memory`.
@@ -158,22 +166,25 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
 - **Demo:** `AidenDemoHosts.swift:764` advertises `bot-memory-v1` but **does not serve `/bots/{id}/memory`** (only `/bots`, `/bots/{id}` and `/session` at `:720-724`). In demo mode the memory row and page therefore fail. The live screenshot used scratch data.
 
 ### 3. Concept delta (and the faithful version)
-| # | Concept | Faithful version |
-|---|---|---|
-| a | Large title "Memory" with a small sprite and the Bot name under it | Large nav title. A sprite plus name header uses the #925 sprite at a small size. |
-| b | Usage "47 of 1,375 characters" trailing in the group header, no meter bars | Move `AidenBotMemoryCopy.usage(used:limit:)` into the section header's trailing slot. Drop the bar. Keep the over-budget state as a soft warning label, with no coloured border. |
-| c | Plain rows with no per-row icons | Drop the per-row sdcard icon. **Keep SD-card iconography** (`AidenBotMemorySymbol`) in the header, the empty state and the profile summary card. Never a brain. |
-| d | No description text | Keep the privacy line ("stored on your computer") as a short footer under the last group. It is the only on-screen privacy statement and AGENTS asks onboarding and privacy expectations to stay visible. This is an owner question if they want it gone. |
-| e | Centered red destructive text at the bottom, "Erase memory" (25) or **"Forget all"** (idea) | A centered plain destructive button in its own section, keeping the confirmation. |
-| f | idea: rename to "Forget all" | The copy is **shared across platforms**: iOS `AidenBotMemoryCopy` (`:5-69`, "shared with desktop and Android"), Android `strings.xml:613-633` (`bot_memory_erase`), and desktop `renderer/main/bots/bot-memory-page.tsx:415,446,475`. The rename must land on all three. Suggested set: button "Forget all"; confirm title "Forget everything {bot} remembers?"; failure "Memory wasn't cleared. Please try again." Keep "This can't be undone." |
-| g | Pre-existing drift | Android `bot_memory_description` says "stored on this Mac" while iOS says "stored on your computer". Fix both in the same PR. "your computer" is correct, since hosts include Linux and the CLI. |
+
+| #   | Concept                                                                                     | Faithful version                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| a   | Large title "Memory" with a small sprite and the Bot name under it                          | Large nav title. A sprite plus name header uses the #925 sprite at a small size.                                                                                                                                                                                                                                                                                                                                                                 |
+| b   | Usage "47 of 1,375 characters" trailing in the group header, no meter bars                  | Move `AidenBotMemoryCopy.usage(used:limit:)` into the section header's trailing slot. Drop the bar. Keep the over-budget state as a soft warning label, with no coloured border.                                                                                                                                                                                                                                                                 |
+| c   | Plain rows with no per-row icons                                                            | Drop the per-row sdcard icon. **Keep SD-card iconography** (`AidenBotMemorySymbol`) in the header, the empty state and the profile summary card. Never a brain.                                                                                                                                                                                                                                                                                  |
+| d   | No description text                                                                         | Keep the privacy line ("stored on your computer") as a short footer under the last group. It is the only on-screen privacy statement and AGENTS asks onboarding and privacy expectations to stay visible. This is an owner question if they want it gone.                                                                                                                                                                                        |
+| e   | Centered red destructive text at the bottom, "Erase memory" (25) or **"Forget all"** (idea) | A centered plain destructive button in its own section, keeping the confirmation.                                                                                                                                                                                                                                                                                                                                                                |
+| f   | idea: rename to "Forget all"                                                                | The copy is **shared across platforms**: iOS `AidenBotMemoryCopy` (`:5-69`, "shared with desktop and Android"), Android `strings.xml:613-633` (`bot_memory_erase`), and desktop `renderer/main/bots/bot-memory-page.tsx:415,446,475`. The rename must land on all three. Suggested set: button "Forget all"; confirm title "Forget everything {bot} remembers?"; failure "Memory wasn't cleared. Please try again." Keep "This can't be undone." |
+| g   | Pre-existing drift                                                                          | Android `bot_memory_description` says "stored on this Mac" while iOS says "stored on your computer". Fix both in the same PR. "your computer" is correct, since hosts include Linux and the CLI.                                                                                                                                                                                                                                                 |
 
 ### 4. Gap class
+
 - a-e: **UI-only**.
 - f-g: **cross-platform**, copy only. No server or protocol change.
 - Demo memory fixture: **UI-only** (demo).
 
 ### 5. Implementation steps
+
 1. **(P0)** Copy: update `AidenBotMemoryCopy.eraseMemory`, `eraseConfirmation` and `notErased` in `AidenBotMemoryView.swift:5-69`. Make the matching edits in Android `strings.xml:613-633` (plus the description drift) and desktop `bot-memory-page.tsx`. Update the existing assertions that pin the old copy:
    - iOS: `AidenBotMemoryTests.swift` (`:138`, `:244`, `:271`, `:325`, `:357`, `:363`).
    - Android: the memory screen tests.
@@ -188,6 +199,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
    - Unreadable shows the unreadable section and no edit actions.
 
 ### 6. Effort and risk
+
 - Copy rename: **S**, though it touches three platforms. Restyle: **M**.
 - Risk: low. The protocol is unchanged. The main risk is copy drift between platforms, so land the rename in one PR.
 - Dependencies: #925 for the header sprite (it can fall back to the current avatar).
@@ -197,6 +209,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
 ## Screen 26 — Delete Bot
 
 ### 1. Entry points and views
+
 - Shared confirmation: `ios/AidenOnTheGo/Features/Bots/AidenBotCharacter.swift:~230` `AidenBotDeleteConfirmation`:
   - Title: "Delete {name}?"
   - Message: "This permanently erases {name}'s chat, memory, instructions, routines, files, and photo. This can't be undone."
@@ -215,6 +228,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
   - `forget` purges the routine and peer control stores, `AidenBotCache.removeBotAndStore`, the avatars and `AidenChatDraftStore`.
 
 ### 2. What's live today
+
 - **Client call:** `AidenRemoteClient.deleteBot(id:revision:)` (`AidenRemoteClient.swift:2341`) sends DELETE `/bots/{id}` with `If-Match` and accepts 204 or 404.
 - **Server:** `aiden-remote-router.ts:4075-4092` requires `bot:write` plus `bot:read`, requires the `if-match` header, and returns 204. The feature is advertised at `:1927`.
 - **UI:** a system alert (iOS 26 glass) over the list or profile, with Cancel and a destructive "Delete Bot". The copy already **matches the concept word for word**.
@@ -223,18 +237,21 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
   - Home awaits `deleteListed`, then `await load()` (`AidenBotsHomeView.swift:960-970`), so the row stays until the server answers.
 
 ### 3. Concept delta (and the faithful version)
-| # | Concept | Faithful version |
-|---|---|---|
-| a | Dialog over the Bot's own page | Already possible from Profile ••• and the Bot chat. Nothing to do beyond the nav decision (screen 11 j). |
-| b | Custom centered card with pill buttons: Cancel (neutral fill) and "Delete Bot" (red text on a soft red fill) | Option 1 (recommended): keep the system `.alert`, which gives free accessibility, focus and glass. Option 2: a shared `AidenConfirmCard` (also usable for Forget all) with two squircle buttons, the danger one on a soft semantic danger fill, which AGENTS allows. It needs no border, a visible focus ring, and a reduced-motion-safe present. |
-| c | (implicit) instant | Make delete **optimistic**, per the owner's preference: on confirm, remove the row or dismiss the profile immediately, call `forget` after success, and on failure re-insert the row with the existing error message. A 404 counts as success (`isAlreadyGone`). |
+
+| #   | Concept                                                                                                      | Faithful version                                                                                                                                                                                                                                                                                                                                  |
+| --- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a   | Dialog over the Bot's own page                                                                               | Already possible from Profile ••• and the Bot chat. Nothing to do beyond the nav decision (screen 11 j).                                                                                                                                                                                                                                          |
+| b   | Custom centered card with pill buttons: Cancel (neutral fill) and "Delete Bot" (red text on a soft red fill) | Option 1 (recommended): keep the system `.alert`, which gives free accessibility, focus and glass. Option 2: a shared `AidenConfirmCard` (also usable for Forget all) with two squircle buttons, the danger one on a soft semantic danger fill, which AGENTS allows. It needs no border, a visible focus ring, and a reduced-motion-safe present. |
+| c   | (implicit) instant                                                                                           | Make delete **optimistic**, per the owner's preference: on confirm, remove the row or dismiss the profile immediately, call `forget` after success, and on failure re-insert the row with the existing error message. A 404 counts as success (`isAlreadyGone`).                                                                                  |
 
 ### 4. Gap class
+
 - a: cross-platform nav (T1A).
 - b: **UI-only**. If the card is chosen, it is a shared component, and desktop already has `renderer/main/bots/bot-delete-dialog.tsx:20` with the same message.
 - c: **client model/state**. It needs a pending-deletion set in the home list model and the profile's `onDeleted` contract. No server change.
 
 ### 5. Implementation steps
+
 1. **(P3)** Add a `pendingDeletions: Set<String>` to the Bots home list state (`AidenBotsHomeView.swift`). Filter rows by it. On confirm, insert the id and run `AidenBotDeletion.deleteListed` in a Task. On success call `load()`; on failure remove the id and show the error.
 2. Profile: call `onDeleted` and dismiss before the network call. Hand the work to the same home-level deleter so a failure surfaces on the list, not in a dismissed sheet. The Bot chat (`AidenBotSessionChatView.swift:528-542`) and chat detail (`AidenChatDetailView.swift:1306`) paths route through it too.
 3. Optional: add `AidenConfirmCard` in `ios/AidenOnTheGo/Shared/` and swap `aidenBotDeleteConfirmation` (`AidenBotCharacter.swift:243`) to use it, keeping the same title, message and button API.
@@ -246,6 +263,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
    - Extend `AidenBotHomeProfileTests.swift` (deletion gate at `:199-203`).
 
 ### 6. Effort and risk
+
 - Optimistic delete: **M**. Confirm card: **S-M**.
 - Risk:
   - A failed optimistic delete after the profile is dismissed needs a visible home-level error.
@@ -255,6 +273,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
 ---
 
 ## Shared components to extract
+
 - `AidenBotProfileHeader`: sprite (#925), name, subtitle and tint wash. Reused by Profile (11) and Memory (25). T2A's Bot chat header could also use it.
 - `AidenBotActionTiles`: squircle action tiles (Chat / Voice / Pause).
 - `AidenBotMemorySummaryCard`: chips plus "Manage memory", with the `sdcard` symbol.
@@ -264,6 +283,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
 - Demo bot fixtures for memory, routines, allowed and delete, in `AidenDemoHosts.swift` / `AidenDemoBotUX.swift`.
 
 ## Phase order
+
 1. **P0:** "Forget all" copy rename across iOS, Android and desktop, plus the Android "this Mac" drift fix. Add the demo memory, routines, allowed and delete fixtures with captures. (S, no dependencies)
 2. **P1:** Memory page restyle: header usage, plain rows, centered Forget all, footer description, and a test of the optimistic erase rollback. (M)
 3. **P2:** Profile glance layout: header, action tiles, routine icons, memory summary, Can use (faithful version), grouped More card, and editing moved to an Edit page. (L; needs #925, T4B tokens and the owner's answer on editing)
@@ -271,6 +291,7 @@ Current Aiden Remote contract revision on main: **65** (`main/services/aiden-rem
 5. **P4, only if wanted:** server `lastActiveAt` on the bot detail, and/or per-capability "asks first". Each is a protocol bump (65 → next) across iOS, Android and fixtures.
 
 ## Open questions for the owner
+
 1. Where do name, subtitle, Character, photo and Instructions editing live once the profile becomes a glance page: ••• → Edit Bot, or an inline "Edit" row?
 2. "Can use" with Allowed / Asks first: accept the faithful version (enabled capabilities plus the Allowed-without-asking count), or fund a real per-tool approval mode (a server change)?
 3. What does the Voice tile open, and should it ship before T1B's live voice?

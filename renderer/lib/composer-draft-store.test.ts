@@ -42,8 +42,12 @@ function countStorageWrites(): { readonly count: number; restore: () => void } {
     original.call(this, name, value);
   };
   return {
-    get count() { return counter.count; },
-    restore: () => { proto.setItem = original; },
+    get count() {
+      return counter.count;
+    },
+    restore: () => {
+      proto.setItem = original;
+    },
   };
 }
 
@@ -53,7 +57,8 @@ test("typing coalesces keystrokes into one storage write per delay, and the late
   mock.timers.enable({ apis: ["setTimeout"] });
   const writes = countStorageWrites();
   try {
-    for (const text of ["H", "He", "Hel", "Hell", "Hello"]) saveComposerDraftText("chat-typing", text);
+    for (const text of ["H", "He", "Hel", "Hell", "Hello"])
+      saveComposerDraftText("chat-typing", text);
     assert.equal(writes.count, 0, "no keystroke writes synchronously");
     assert.equal(loadComposerDraft("chat-typing").text, "Hello", "reads see the pending draft");
 

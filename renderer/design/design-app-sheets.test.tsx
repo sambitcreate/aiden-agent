@@ -4,13 +4,27 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { DesignAppRunningScan, DesignAppRunningServer, DesignAppsSnapshot, DesignAppStatus } from "../shared/design-app";
+import type {
+  DesignAppRunningScan,
+  DesignAppRunningServer,
+  DesignAppsSnapshot,
+  DesignAppStatus,
+} from "../shared/design-app";
 import { DesignAppChooseSheet, DesignAppConnectSheet } from "./design-app-sheets";
 
 afterEach(cleanup);
 
 function status(overrides: Partial<DesignAppStatus> = {}): DesignAppStatus {
-  return { workspaceId: "ws", appRoot: ".", source: "started", frameworkLabel: "Vite", phase: "stopped", since: 1, revision: 1, ...overrides };
+  return {
+    workspaceId: "ws",
+    appRoot: ".",
+    source: "started",
+    frameworkLabel: "Vite",
+    phase: "stopped",
+    since: 1,
+    revision: 1,
+    ...overrides,
+  };
 }
 
 function server(overrides: Partial<DesignAppRunningServer> = {}): DesignAppRunningServer {
@@ -26,7 +40,10 @@ function server(overrides: Partial<DesignAppRunningServer> = {}): DesignAppRunni
   };
 }
 
-function scanOf(servers: DesignAppRunningServer[], extra: Partial<DesignAppRunningScan> = {}): DesignAppRunningScan {
+function scanOf(
+  servers: DesignAppRunningServer[],
+  extra: Partial<DesignAppRunningScan> = {},
+): DesignAppRunningScan {
   return { workspaceId: "ws", ok: true, incomplete: false, servers, ...extra };
 }
 
@@ -46,10 +63,29 @@ function pending<T>() {
 const CHOOSE_SNAPSHOT: DesignAppsSnapshot = {
   workspaceId: "ws",
   target: "choose",
-  apps: [status({ appRoot: "apps/admin", phase: "running", origin: "http://127.0.0.1:5174", port: 5174 })],
+  apps: [
+    status({
+      appRoot: "apps/admin",
+      phase: "running",
+      origin: "http://127.0.0.1:5174",
+      port: 5174,
+    }),
+  ],
   candidates: [
-    { appRoot: "apps/web", framework: "vite", frameworkLabel: "Vite", script: "dev", name: "@acme/web" },
-    { appRoot: "apps/admin", framework: "next", frameworkLabel: "Next.js", script: "dev", name: "@acme/admin" },
+    {
+      appRoot: "apps/web",
+      framework: "vite",
+      frameworkLabel: "Vite",
+      script: "dev",
+      name: "@acme/web",
+    },
+    {
+      appRoot: "apps/admin",
+      framework: "next",
+      frameworkLabel: "Next.js",
+      script: "dev",
+      name: "@acme/admin",
+    },
   ],
   chosen: [],
 };
@@ -75,14 +111,23 @@ test("Choose lists each candidate with its label, escaped root, package and scri
   render(<ChooseHarness />);
   const dialog = await screen.findByRole("dialog", { name: "Choose apps" });
   const text = dialog.textContent ?? "";
-  for (const expected of ["Vite · apps/web", "@acme/web", "runs dev", "Next.js · apps/admin", "@acme/admin"]) assert.ok(text.includes(expected), expected);
+  for (const expected of [
+    "Vite · apps/web",
+    "@acme/web",
+    "runs dev",
+    "Next.js · apps/admin",
+    "@acme/admin",
+  ])
+    assert.ok(text.includes(expected), expected);
   assert.equal(within(dialog).queryAllByRole("radio").length, 0);
   assert.equal(within(dialog).queryAllByRole("radiogroup").length, 0);
   assert.ok(within(dialog).getByRole("button", { name: "Run apps/web" }));
 });
 
 test("Run calls choose for that root and closes the sheet", async () => {
-  const calls = installBotTestIpc({ "designApp:choose": () => status({ appRoot: "apps/web", phase: "consent" }) });
+  const calls = installBotTestIpc({
+    "designApp:choose": () => status({ appRoot: "apps/web", phase: "consent" }),
+  });
   let closed = 0;
   render(<ChooseHarness onClose={() => (closed += 1)} />);
   fireEvent.click(await screen.findByRole("button", { name: "Run apps/web" }));
@@ -143,15 +188,40 @@ test("opening scans once and shows two skeleton rows until the scan answers", as
 
 test("rows show the address, process, folder and app root, and Connect calls connect with that port and pid", async () => {
   const calls = installBotTestIpc({
-    "designApp:running": () => scanOf([server(), server({ port: 4321, pid: 410, origin: "http://[::1]:4321", appRoot: "docs", folder: "docs/site", processName: "astro" })]),
-    "designApp:connect": () => status({ appRoot: "docs", source: "attached", phase: "running", origin: "http://[::1]:4321", port: 4321 }),
+    "designApp:running": () =>
+      scanOf([
+        server(),
+        server({
+          port: 4321,
+          pid: 410,
+          origin: "http://[::1]:4321",
+          appRoot: "docs",
+          folder: "docs/site",
+          processName: "astro",
+        }),
+      ]),
+    "designApp:connect": () =>
+      status({
+        appRoot: "docs",
+        source: "attached",
+        phase: "running",
+        origin: "http://[::1]:4321",
+        port: 4321,
+      }),
   });
   let closed = 0;
   render(<ConnectHarness onClose={() => (closed += 1)} />);
   const shown = await dialog();
   await within(shown).findByText("[::1]:4321");
   const text = shown.textContent ?? "";
-  for (const expected of ["127.0.0.1:5173", "vite · apps/web", "App apps/web", "astro · docs/site", "App docs"]) assert.ok(text.includes(expected), expected);
+  for (const expected of [
+    "127.0.0.1:5173",
+    "vite · apps/web",
+    "App apps/web",
+    "astro · docs/site",
+    "App docs",
+  ])
+    assert.ok(text.includes(expected), expected);
   fireEvent.click(within(shown).getByRole("button", { name: "Connect to [::1]:4321" }));
   await waitFor(() => assert.equal(closed, 1));
   assert.deepEqual(
@@ -175,10 +245,22 @@ test("rows that can't connect are disabled and say why: beyond this computer wit
   installBotTestIpc({
     "designApp:running": () =>
       scanOf([
-        server({ port: 3000, pid: 1, origin: undefined, connectable: false, why: "beyond-loopback" }),
+        server({
+          port: 3000,
+          pid: 1,
+          origin: undefined,
+          connectable: false,
+          why: "beyond-loopback",
+        }),
         server({ port: 3001, pid: 2, origin: undefined, connectable: false, why: "other-address" }),
         server({ port: 3002, pid: 3, origin: undefined, connectable: false, why: "other-user" }),
-        server({ port: 3003, pid: 4, connectable: false, why: "already-running", origin: "http://127.0.0.1:3003" }),
+        server({
+          port: 3003,
+          pid: 4,
+          connectable: false,
+          why: "already-running",
+          origin: "http://127.0.0.1:3003",
+        }),
       ]),
   });
   render(<ConnectHarness />);
@@ -200,13 +282,21 @@ test("rows that can't connect are disabled and say why: beyond this computer wit
 test("a failed connect shows its fixed message under the row and keeps the sheet open", async () => {
   installBotTestIpc({
     "designApp:running": () => scanOf([server()]),
-    "designApp:connect": () => status({ appRoot: "apps/web", phase: "stopped", problem: { problem: "attach-not-loopback" } }),
+    "designApp:connect": () =>
+      status({
+        appRoot: "apps/web",
+        phase: "stopped",
+        problem: { problem: "attach-not-loopback" },
+      }),
   });
   render(<ConnectHarness />);
   const shown = await dialog();
   fireEvent.click(await within(shown).findByRole("button", { name: "Connect to 127.0.0.1:5173" }));
   const alert = await within(shown).findByRole("alert");
-  assert.match(alert.textContent ?? "", /connects only to a server that listens on this computer alone/u);
+  assert.match(
+    alert.textContent ?? "",
+    /connects only to a server that listens on this computer alone/u,
+  );
   assert.equal(shown.isConnected, true, "the sheet stays open");
 });
 
@@ -226,7 +316,14 @@ test("a rejected connect shows the error under the row and keeps the sheet open"
 test("a successful connect closes the sheet and returns focus through returnFocus", async () => {
   installBotTestIpc({
     "designApp:running": () => scanOf([server()]),
-    "designApp:connect": () => status({ appRoot: "apps/web", source: "attached", phase: "running", origin: "http://127.0.0.1:5173", port: 5173 }),
+    "designApp:connect": () =>
+      status({
+        appRoot: "apps/web",
+        source: "attached",
+        phase: "running",
+        origin: "http://127.0.0.1:5173",
+        port: 5173,
+      }),
   });
   const chip = document.createElement("button");
   chip.textContent = "Live app";
@@ -242,7 +339,9 @@ test("a successful connect closes the sheet and returns focus through returnFocu
       }}
     />,
   );
-  fireEvent.click(await within(await dialog()).findByRole("button", { name: "Connect to 127.0.0.1:5173" }));
+  fireEvent.click(
+    await within(await dialog()).findByRole("button", { name: "Connect to 127.0.0.1:5173" }),
+  );
   await waitFor(() => assert.equal(closed, 1));
   await waitFor(() => assert.ok(asked > 0));
   await waitFor(() => assert.equal(document.activeElement, chip));
@@ -252,7 +351,10 @@ test("a successful connect closes the sheet and returns focus through returnFocu
 test("a connect still pending when the sheet closes and opens again neither closes the new sheet nor writes its failure there", async () => {
   for (const ending of ["fails", "succeeds"] as const) {
     const answer = pending<DesignAppStatus>();
-    installBotTestIpc({ "designApp:running": () => scanOf([server()]), "designApp:connect": () => answer.promise });
+    installBotTestIpc({
+      "designApp:running": () => scanOf([server()]),
+      "designApp:connect": () => answer.promise,
+    });
     let setOpen: (open: boolean) => void = () => undefined;
     let closes = 0;
     function Toggle() {
@@ -270,24 +372,44 @@ test("a connect still pending when the sheet closes and opens again neither clos
       );
     }
     render(<Toggle />);
-    fireEvent.click(await within(await dialog()).findByRole("button", { name: "Connect to 127.0.0.1:5173" }));
+    fireEvent.click(
+      await within(await dialog()).findByRole("button", { name: "Connect to 127.0.0.1:5173" }),
+    );
     act(() => setOpen(false));
-    await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Connect running server" }) === null, true));
+    await waitFor(() =>
+      assert.equal(screen.queryByRole("dialog", { name: "Connect running server" }) === null, true),
+    );
     act(() => setOpen(true));
     const reopened = await dialog();
     await within(reopened).findByRole("button", { name: "Connect to 127.0.0.1:5173" });
     await act(async () =>
       answer.resolve(
         ending === "fails"
-          ? status({ appRoot: "apps/web", phase: "stopped", problem: { problem: "attach-not-loopback" } })
-          : status({ appRoot: "apps/web", source: "attached", phase: "running", origin: "http://127.0.0.1:5173", port: 5173 }),
+          ? status({
+              appRoot: "apps/web",
+              phase: "stopped",
+              problem: { problem: "attach-not-loopback" },
+            })
+          : status({
+              appRoot: "apps/web",
+              source: "attached",
+              phase: "running",
+              origin: "http://127.0.0.1:5173",
+              port: 5173,
+            }),
       ),
     );
     await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-    assert.equal(within(reopened).queryAllByRole("alert").length, 0, `${ending}: no failure in the new sheet`);
+    assert.equal(
+      within(reopened).queryAllByRole("alert").length,
+      0,
+      `${ending}: no failure in the new sheet`,
+    );
     assert.equal(closes, 0, `${ending}: the new sheet stays open`);
     assert.equal(reopened.isConnected, true, ending);
-    const button = within(reopened).getByRole("button", { name: "Connect to 127.0.0.1:5173" }) as HTMLButtonElement;
+    const button = within(reopened).getByRole("button", {
+      name: "Connect to 127.0.0.1:5173",
+    }) as HTMLButtonElement;
     assert.equal(button.disabled, false, `${ending}: its rows can connect`);
     cleanup();
   }
@@ -314,7 +436,9 @@ test("empty and failed scans say so and offer Refresh, which scans again", async
   });
   render(<ConnectHarness />);
   const shown = await dialog();
-  assert.ok(await within(shown).findByText("No server of yours is running in this workspace's folder."));
+  assert.ok(
+    await within(shown).findByText("No server of yours is running in this workspace's folder."),
+  );
   fireEvent.click(within(shown).getByRole("button", { name: "Refresh" }));
   assert.ok(await within(shown).findByText("Aiden couldn't read the running servers."));
   fireEvent.click(within(shown).getByRole("button", { name: "Refresh" }));
@@ -324,7 +448,17 @@ test("empty and failed scans say so and offer Refresh, which scans again", async
 
 test("with filterRoot only that root's rows show, with a way to show all", async () => {
   installBotTestIpc({
-    "designApp:running": () => scanOf([server(), server({ port: 4321, pid: 410, origin: "http://127.0.0.1:4321", appRoot: "docs", folder: "docs" })]),
+    "designApp:running": () =>
+      scanOf([
+        server(),
+        server({
+          port: 4321,
+          pid: 410,
+          origin: "http://127.0.0.1:4321",
+          appRoot: "docs",
+          folder: "docs",
+        }),
+      ]),
   });
   render(<ConnectHarness filterRoot="docs" />);
   const shown = await dialog();
@@ -336,12 +470,14 @@ test("with filterRoot only that root's rows show, with a way to show all", async
 
 test("process names, folders and app roots with a bidi override show escapes, not the character", async () => {
   installBotTestIpc({
-    "designApp:running": () => scanOf([server({ processName: "vi‮te", folder: "apps/⁦web", appRoot: "apps/​web" })]),
+    "designApp:running": () =>
+      scanOf([server({ processName: "vi‮te", folder: "apps/⁦web", appRoot: "apps/​web" })]),
   });
   render(<ConnectHarness />);
   const shown = await dialog();
   await within(shown).findByText("127.0.0.1:5173");
   const text = shown.textContent ?? "";
   for (const hidden of ["‮", "⁦", "​"]) assert.equal(text.includes(hidden), false);
-  for (const escape of ["vi\\u{202E}te", "apps/\\u{2066}web", "apps/\\u{200B}web"]) assert.ok(text.includes(escape), escape);
+  for (const escape of ["vi\\u{202E}te", "apps/\\u{2066}web", "apps/\\u{200B}web"])
+    assert.ok(text.includes(escape), escape);
 });

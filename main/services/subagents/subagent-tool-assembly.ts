@@ -185,7 +185,9 @@ export async function buildProductionSubagentChildTools(
       throw new Error("Subagent workspace-write permission is unavailable.");
     }
     const write = createSubagentWorkspaceWriteTools(input.role === "implementer");
-    const allowedWrite = input.allowedWriteTools ? new Set<string>(input.allowedWriteTools) : undefined;
+    const allowedWrite = input.allowedWriteTools
+      ? new Set<string>(input.allowedWriteTools)
+      : undefined;
     tools.push(
       ...(allowedWrite ? write.tools.filter((tool) => allowedWrite.has(tool.name)) : write.tools),
     );
@@ -203,11 +205,7 @@ export async function buildProductionSubagentChildTools(
     tools.push(shell.tool);
     shellApprovalBindings.push(shell.binding);
   }
-  if (
-    input.contactSupervisorTool &&
-    authority.depth === 1 &&
-    authority.parentRunId === undefined
-  ) {
+  if (input.contactSupervisorTool && authority.depth === 1 && authority.parentRunId === undefined) {
     tools.push(input.contactSupervisorTool);
   }
   return {

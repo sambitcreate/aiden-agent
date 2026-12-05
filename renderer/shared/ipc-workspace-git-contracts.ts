@@ -342,7 +342,12 @@ export interface WorkspaceFileDocument {
   warning?: string;
 }
 
-export type WorkspaceImageMimeType = "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp";
+export type WorkspaceImageMimeType =
+  | "image/png"
+  | "image/jpeg"
+  | "image/gif"
+  | "image/webp"
+  | "image/bmp";
 
 export interface WorkspaceImageDocument {
   path: string;

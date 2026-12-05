@@ -54,8 +54,19 @@ export const DESIGN_MD_TIMED_OUT_RETRY_MS = 5 * 60_000;
 const UNRESOLVED_REF = /^\{[^}]+\}$/;
 
 /** `parts` only on typography levels, each part cut to 200 characters (S229). */
-export type DesignMdToken = { path: string; kind: string; value: string; parts?: DesignMdTypographyParts };
-const TYPOGRAPHY_PARTS = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing"] as const;
+export type DesignMdToken = {
+  path: string;
+  kind: string;
+  value: string;
+  parts?: DesignMdTypographyParts;
+};
+const TYPOGRAPHY_PARTS = [
+  "fontFamily",
+  "fontSize",
+  "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+] as const;
 
 function cutParts(parts: unknown): DesignMdTypographyParts | undefined {
   if (!parts || typeof parts !== "object") return undefined;
@@ -116,10 +127,14 @@ type ContentExportOutcome = Exclude<DesignMdContentExportState, { status: "too-l
 
 type ReportEvent = (
   event: "design_md_linted",
-  props: { errors_bucket: ReturnType<typeof countBucket>; warnings_bucket: ReturnType<typeof countBucket> },
+  props: {
+    errors_bucket: ReturnType<typeof countBucket>;
+    warnings_bucket: ReturnType<typeof countBucket>;
+  },
 ) => void;
 
-const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const cut = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 /** Aiden's own findings, added to the library's and counted in the summary. Pure. */
 export function withAidenFindings(result: DesignMdLintResult): DesignMdLintResult {
@@ -163,7 +178,11 @@ export function withAidenFindings(result: DesignMdLintResult): DesignMdLintResul
  */
 function cutComponents(value: unknown): DesignMdComponent[] {
   if (!Array.isArray(value)) return [];
-  const { components: maxComponents, properties: maxProperties, chars } = DESIGN_MD_COMPONENT_LIMITS;
+  const {
+    components: maxComponents,
+    properties: maxProperties,
+    chars,
+  } = DESIGN_MD_COMPONENT_LIMITS;
   const components: DesignMdComponent[] = [];
   for (const entry of value) {
     if (components.length >= maxComponents) break;
@@ -173,15 +192,28 @@ function cutComponents(value: unknown): DesignMdComponent[] {
     for (const property of properties) {
       if (kept.length >= maxProperties) break;
       const fields = (property ?? {}) as { name?: unknown; kind?: unknown; value?: unknown };
-      if (typeof fields.name !== "string" || typeof fields.kind !== "string" || typeof fields.value !== "string") continue;
-      kept.push({ name: cut(fields.name, chars), kind: cut(fields.kind, chars), value: cut(fields.value, chars) });
+      if (
+        typeof fields.name !== "string" ||
+        typeof fields.kind !== "string" ||
+        typeof fields.value !== "string"
+      )
+        continue;
+      kept.push({
+        name: cut(fields.name, chars),
+        kind: cut(fields.kind, chars),
+        value: cut(fields.value, chars),
+      });
     }
     components.push({ name: cut(name, chars), properties: kept });
   }
   return components;
 }
 
-function okState(result: DesignMdLintResult, hash: string, content: string): Omit<DesignMdOkState, "path" | "source"> {
+function okState(
+  result: DesignMdLintResult,
+  hash: string,
+  content: string,
+): Omit<DesignMdOkState, "path" | "source"> {
   const withAiden = withAidenFindings(result);
   const tokens = withAiden.symbols
     .flatMap(([key, value]): DesignMdToken[] =>
@@ -192,7 +224,9 @@ function okState(result: DesignMdLintResult, hash: string, content: string): Omi
               path: cut(key, MAX_VALUE_CHARS),
               kind: value.kind,
               value: cut(value.text, MAX_VALUE_CHARS),
-              ...(value.kind === "typography" && value.parts ? { parts: cutParts(value.parts) } : {}),
+              ...(value.kind === "typography" && value.parts
+                ? { parts: cutParts(value.parts) }
+                : {}),
             },
           ],
     )
@@ -232,7 +266,10 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 async function readPinned(joinedPath: string, realPath: string): Promise<string | null> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    handle = await open(realPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    handle = await open(
+      realPath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
     // BigInt stats: 64-bit device and inode numbers past Number.MAX_SAFE_INTEGER compare exactly.
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile()) return null;
@@ -244,7 +281,8 @@ async function readPinned(joinedPath: string, realPath: string): Promise<string 
       length += bytesRead;
     }
     if (length > DESIGN_MD_MAX_BYTES) return null;
-    if ((await realpath(joinedPath)) !== realPath || (await realpath(realPath)) !== realPath) return null;
+    if ((await realpath(joinedPath)) !== realPath || (await realpath(realPath)) !== realPath)
+      return null;
     const current = await stat(realPath, { bigint: true });
     if (current.dev !== opened.dev || current.ino !== opened.ino) return null;
     return buffer.subarray(0, length).toString("utf8");
@@ -323,8 +361,10 @@ export class DesignMdReader {
   }
 
   private async load(workspaceRoot: string, located: LocatedDesignMd): Promise<Loaded> {
-    if ("missing" in located) return { ok: false, state: { status: "missing", searched: [...located.searched] } };
-    if ("invalid" in located) return { ok: false, state: { status: "invalid", reason: located.invalid } };
+    if ("missing" in located)
+      return { ok: false, state: { status: "missing", searched: [...located.searched] } };
+    if ("invalid" in located)
+      return { ok: false, state: { status: "invalid", reason: located.invalid } };
     const file: FileFields = { path: located.path, source: located.source };
     let realRoot: string;
     let realPath: string;
@@ -334,15 +374,20 @@ export class DesignMdReader {
     } catch {
       return { ok: false, state: { status: "unreadable", ...file } };
     }
-    if (!isPathInside(realRoot, realPath)) return { ok: false, state: { status: "invalid", reason: "outside-workspace" } };
+    if (!isPathInside(realRoot, realPath))
+      return { ok: false, state: { status: "invalid", reason: "outside-workspace" } };
     // A DESIGN.md that is, or links to, a credential file is never read (S11).
-    if (isCredentialTarget(realRoot, realPath) || isCredentialTarget(realRoot, path.join(realRoot, ...located.path.split("/")))) {
+    if (
+      isCredentialTarget(realRoot, realPath) ||
+      isCredentialTarget(realRoot, path.join(realRoot, ...located.path.split("/")))
+    ) {
       return { ok: false, state: { status: "unreadable", ...file } };
     }
     try {
       const info = await lstat(realPath);
       if (!info.isFile()) return { ok: false, state: { status: "unreadable", ...file } };
-      if (info.size > DESIGN_MD_MAX_BYTES) return { ok: false, state: { status: "too-large", ...file, size: info.size } };
+      if (info.size > DESIGN_MD_MAX_BYTES)
+        return { ok: false, state: { status: "too-large", ...file, size: info.size } };
     } catch {
       return { ok: false, state: { status: "unreadable", ...file } };
     }
@@ -392,12 +437,21 @@ export class DesignMdReader {
   ): Promise<DesignMdComponentRef[]> {
     const loaded = await this.load(workspaceRoot, located);
     if (!loaded.ok) return [];
-    const parsed = this.getParsedRefs(loaded.realPath, loaded.hash, appRoot, loaded.file.path, loaded.content);
+    const parsed = this.getParsedRefs(
+      loaded.realPath,
+      loaded.hash,
+      appRoot,
+      loaded.file.path,
+      loaded.content,
+    );
     return resolveDesignMdComponentRefStatus(workspaceRoot, appRoot, parsed);
   }
 
   /** Runs the worker unless the linter already failed to load in time this run. */
-  private async runWorker<R extends Parameters<typeof runDesignMdWorker>[0]>(request: R, signal?: AbortSignal) {
+  private async runWorker<R extends Parameters<typeof runDesignMdWorker>[0]>(
+    request: R,
+    signal?: AbortSignal,
+  ) {
     if (this.unavailable) return { ok: false as const, status: "linter-unavailable" as const };
     const outcome = await this.run(request, { signal });
     if (!outcome.ok && outcome.cause === "load-timeout") this.unavailable = true;
@@ -445,9 +499,15 @@ export class DesignMdReader {
             hash,
             state,
             reported: false,
-            ...(state.status === "timed-out" ? { retryAt: this.now() + DESIGN_MD_TIMED_OUT_RETRY_MS } : {}),
+            ...(state.status === "timed-out"
+              ? { retryAt: this.now() + DESIGN_MD_TIMED_OUT_RETRY_MS }
+              : {}),
           };
-          if (state.status === "ok" || state.status === "timed-out" || state.status === "lint-failed") {
+          if (
+            state.status === "ok" ||
+            state.status === "timed-out" ||
+            state.status === "lint-failed"
+          ) {
             this.remember(realPath, fresh);
           }
           return fresh;
@@ -466,8 +526,18 @@ export class DesignMdReader {
       });
     }
     if (options.componentRefs) {
-      const parsed = this.getParsedRefs(realPath, hash, options.componentRefs.appRoot, file.path, content);
-      const refs = await resolveDesignMdComponentRefStatus(workspaceRoot, options.componentRefs.appRoot, parsed);
+      const parsed = this.getParsedRefs(
+        realPath,
+        hash,
+        options.componentRefs.appRoot,
+        file.path,
+        content,
+      );
+      const refs = await resolveDesignMdComponentRefStatus(
+        workspaceRoot,
+        options.componentRefs.appRoot,
+        parsed,
+      );
       return { ...baseState, componentRefs: refs } as DesignMdState;
     }
     return baseState;
@@ -499,21 +569,35 @@ export class DesignMdReader {
    * S110): the same cap, worker, limits and cache as `export`, keyed by the
    * text's hash.
    */
-  async exportContent(content: string, format: DesignMdExportFormat, signal?: AbortSignal): Promise<DesignMdContentExportState> {
+  async exportContent(
+    content: string,
+    format: DesignMdExportFormat,
+    signal?: AbortSignal,
+  ): Promise<DesignMdContentExportState> {
     const text = stripBom(content);
     const size = Buffer.byteLength(text);
     if (size > DESIGN_MD_MAX_BYTES) return { status: "too-large", size };
     return this.exportCached(text, sha256(text), format, signal);
   }
 
-  private async exportCached(content: string, hash: string, format: DesignMdExportFormat, signal?: AbortSignal): Promise<ContentExportOutcome> {
+  private async exportCached(
+    content: string,
+    hash: string,
+    format: DesignMdExportFormat,
+    signal?: AbortSignal,
+  ): Promise<ContentExportOutcome> {
     const key = `${hash}:${format}`;
     const cached = this.exports.get(key);
-    if (cached && (cached.retryAt === undefined || this.now() < cached.retryAt)) return cached.state;
+    if (cached && (cached.retryAt === undefined || this.now() < cached.retryAt))
+      return cached.state;
     return this.shared(`export\0${key}`, () => this.exportFresh(content, format, key), signal);
   }
 
-  private async exportFresh(content: string, format: DesignMdExportFormat, key: string): Promise<ContentExportOutcome> {
+  private async exportFresh(
+    content: string,
+    format: DesignMdExportFormat,
+    key: string,
+  ): Promise<ContentExportOutcome> {
     const outcome = await this.runWorker({ op: "export", content, format });
     let state: ContentExportOutcome;
     if (!outcome.ok) {
@@ -522,16 +606,25 @@ export class DesignMdReader {
       if (outcome.status === "busy" || outcome.status === "linter-unavailable") return state;
     } else if (outcome.result.success && typeof outcome.result.text === "string") {
       const size = Buffer.byteLength(outcome.result.text);
-      state = size > DESIGN_MD_EXPORT_MAX_BYTES ? { status: "oversized", bytes: size } : { status: "ok", text: outcome.result.text };
+      state =
+        size > DESIGN_MD_EXPORT_MAX_BYTES
+          ? { status: "oversized", bytes: size }
+          : { status: "ok", text: outcome.result.text };
     } else {
-      state = { status: "error", errors: (outcome.result.errors ?? []).map((error) => cut(error, MAX_MESSAGE_CHARS)) };
+      state = {
+        status: "error",
+        errors: (outcome.result.errors ?? []).map((error) => cut(error, MAX_MESSAGE_CHARS)),
+      };
     }
     this.exports.delete(key);
     this.exports.set(key, {
       state,
-      ...(state.status === "timed-out" ? { retryAt: this.now() + DESIGN_MD_TIMED_OUT_RETRY_MS } : {}),
+      ...(state.status === "timed-out"
+        ? { retryAt: this.now() + DESIGN_MD_TIMED_OUT_RETRY_MS }
+        : {}),
     });
-    while (this.exports.size > this.maxEntries) this.exports.delete(this.exports.keys().next().value!);
+    while (this.exports.size > this.maxEntries)
+      this.exports.delete(this.exports.keys().next().value!);
     return state;
   }
 }

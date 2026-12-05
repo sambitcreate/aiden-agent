@@ -20,14 +20,26 @@ const ticks = () =>
 
 test("the readout shows width × height", () => {
   const { container } = render(
-    <AppViewportRuler side="right" viewport={{ width: 1180, height: 800 }} scale={0.5} zoom={1} breakpoints={[]} />,
+    <AppViewportRuler
+      side="right"
+      viewport={{ width: 1180, height: 800 }}
+      scale={0.5}
+      zoom={1}
+      breakpoints={[]}
+    />,
   );
   assert.equal(container.textContent, "1180 × 800");
 });
 
 test("ticks sit at breakpoint × scale × zoom from the fixed edge", () => {
   const view = render(
-    <AppViewportRuler side="right" viewport={{ width: 1280, height: 800 }} scale={0.5} zoom={1} breakpoints={[640, 768, 1024]} />,
+    <AppViewportRuler
+      side="right"
+      viewport={{ width: 1280, height: 800 }}
+      scale={0.5}
+      zoom={1}
+      breakpoints={[640, 768, 1024]}
+    />,
   );
   assert.deepEqual(
     ticks().map(({ width, left, right }) => ({ width, left, right })),
@@ -37,13 +49,29 @@ test("ticks sit at breakpoint × scale × zoom from the fixed edge", () => {
       { width: 1024, left: "512px", right: "" },
     ],
   );
-  view.rerender(<AppViewportRuler side="right" viewport={{ width: 1280, height: 800 }} scale={0.5} zoom={0.5} breakpoints={[640, 768, 1024]} />);
+  view.rerender(
+    <AppViewportRuler
+      side="right"
+      viewport={{ width: 1280, height: 800 }}
+      scale={0.5}
+      zoom={0.5}
+      breakpoints={[640, 768, 1024]}
+    />,
+  );
   assert.deepEqual(
     ticks().map(({ left }) => left),
     ["160px", "192px", "256px"],
   );
   // A left drag keeps the right edge, so it measures from there.
-  view.rerender(<AppViewportRuler side="left" viewport={{ width: 1280, height: 800 }} scale={0.5} zoom={1} breakpoints={[640, 768, 1024]} />);
+  view.rerender(
+    <AppViewportRuler
+      side="left"
+      viewport={{ width: 1280, height: 800 }}
+      scale={0.5}
+      zoom={1}
+      breakpoints={[640, 768, 1024]}
+    />,
+  );
   assert.deepEqual(
     ticks().map(({ left, right }) => ({ left, right })),
     [
@@ -55,7 +83,15 @@ test("ticks sit at breakpoint × scale × zoom from the fixed edge", () => {
 });
 
 test("a label too close to the previous one is hidden", () => {
-  render(<AppViewportRuler side="right" viewport={{ width: 1280, height: 800 }} scale={0.5} zoom={1} breakpoints={[640, 660, 768, 800]} />);
+  render(
+    <AppViewportRuler
+      side="right"
+      viewport={{ width: 1280, height: 800 }}
+      scale={0.5}
+      zoom={1}
+      breakpoints={[640, 660, 768, 800]}
+    />,
+  );
   // 320 px, then 330 (10 from 320: hidden), 384 (64 from 320: shown), 400 (16 from 384: hidden).
   assert.deepEqual(
     ticks().map(({ width, label }) => [width, label]),
@@ -71,7 +107,13 @@ test("a label too close to the previous one is hidden", () => {
 test("a height drag or a corner shows the readout and no ticks", () => {
   for (const side of ["top", "bottom", "corner"] as const) {
     const { container, unmount } = render(
-      <AppViewportRuler side={side} viewport={{ width: 1280, height: 640 }} scale={0.5} zoom={1} breakpoints={[640, 768]} />,
+      <AppViewportRuler
+        side={side}
+        viewport={{ width: 1280, height: 640 }}
+        scale={0.5}
+        zoom={1}
+        breakpoints={[640, 768]}
+      />,
     );
     assert.equal(container.textContent, "1280 × 640", side);
     assert.equal(ticks().length, 0, side);

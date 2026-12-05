@@ -9,7 +9,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const RUNNER_DIR = fileURLToPath(new URL("../../../../resources/design-board-runner/", import.meta.url));
+const RUNNER_DIR = fileURLToPath(
+  new URL("../../../../resources/design-board-runner/", import.meta.url),
+);
 
 test("bundled runner package.json, lockfile, and .npmrc carry exact pins without react and scripts off", async () => {
   const pkg = JSON.parse(await readFile(path.join(RUNNER_DIR, "package.json"), "utf8")) as {
@@ -39,7 +41,10 @@ test("bundled runner package.json, lockfile, and .npmrc carry exact pins without
   assert.equal(lock.packages?.[""]?.name, "aiden-design-board-runner");
   assert.equal(lock.packages?.["node_modules/vite"]?.version, "8.3.5");
   assert.equal(lock.packages?.["node_modules/@vitejs/plugin-react"]?.version, "6.0.3");
-  assert.ok(typeof lock.packages?.["node_modules/vite"]?.engines?.node === "string" && lock.packages["node_modules/vite"].engines.node.length > 0);
+  assert.ok(
+    typeof lock.packages?.["node_modules/vite"]?.engines?.node === "string" &&
+      lock.packages["node_modules/vite"].engines.node.length > 0,
+  );
   assert.equal("node_modules/react" in (lock.packages ?? {}), false);
   assert.equal("node_modules/react-dom" in (lock.packages ?? {}), false);
 
@@ -51,11 +56,18 @@ test("bundled runner package.json, lockfile, and .npmrc carry exact pins without
 });
 
 test("zero-network next/* shims render Link, Image (string + object + fill), Navigation, Router, Head, Script, and Fonts cleanly", async () => {
-  const loadShim = async (name: string) => import(pathToFileURL(path.join(RUNNER_DIR, "shims", "next", `${name}.mjs`)).href);
+  const loadShim = async (name: string) =>
+    import(pathToFileURL(path.join(RUNNER_DIR, "shims", "next", `${name}.mjs`)).href);
 
-  const linkMod = (await loadShim("link")) as { default: React.ComponentType<Record<string, unknown>> };
+  const linkMod = (await loadShim("link")) as {
+    default: React.ComponentType<Record<string, unknown>>;
+  };
   const linkHtml = renderToStaticMarkup(
-    React.createElement(linkMod.default, { href: { pathname: "/pricing", query: { plan: "pro" }, hash: "faq" }, prefetch: false }, "Upgrade"),
+    React.createElement(
+      linkMod.default,
+      { href: { pathname: "/pricing", query: { plan: "pro" }, hash: "faq" }, prefetch: false },
+      "Upgrade",
+    ),
   );
   assert.match(linkHtml, /href="\/pricing\?plan=pro#faq"/u);
   assert.doesNotMatch(linkHtml, /prefetch/u);
@@ -66,14 +78,25 @@ test("zero-network next/* shims render Link, Image (string + object + fill), Nav
     getImageProps(props: Record<string, unknown>): { props: Record<string, unknown> };
   };
   const imgStrHtml = renderToStaticMarkup(
-    React.createElement(imageMod.default, { src: "/logo.png", alt: "Logo", width: 20, height: 20, priority: true, unoptimized: true, placeholder: "blur" }),
+    React.createElement(imageMod.default, {
+      src: "/logo.png",
+      alt: "Logo",
+      width: 20,
+      height: 20,
+      priority: true,
+      unoptimized: true,
+      placeholder: "blur",
+    }),
   );
   assert.match(imgStrHtml, /src="\/logo\.png"/u);
   assert.match(imgStrHtml, /loading="eager"/u);
   assert.doesNotMatch(imgStrHtml, /unoptimized|priority|placeholder/u);
 
   const imgObjHtml = renderToStaticMarkup(
-    React.createElement(imageMod.default, { src: { src: "/hero.png", width: 320, height: 180 }, alt: "Hero" }),
+    React.createElement(imageMod.default, {
+      src: { src: "/hero.png", width: 320, height: 180 },
+      alt: "Hero",
+    }),
   );
   assert.match(imgObjHtml, /src="\/hero\.png"/u);
   assert.match(imgObjHtml, /width="320"/u);
@@ -84,7 +107,10 @@ test("zero-network next/* shims render Link, Image (string + object + fill), Nav
   );
   assert.match(imgFillHtml, /position:absolute/u);
   assert.doesNotMatch(imgFillHtml, /width="|height="/u);
-  assert.equal(imageMod.getImageProps({ src: { src: "/a.png", width: 10, height: 12 }, alt: "A" }).props.src, "/a.png");
+  assert.equal(
+    imageMod.getImageProps({ src: { src: "/a.png", width: 10, height: 12 }, alt: "A" }).props.src,
+    "/a.png",
+  );
 
   const navMod = (await loadShim("navigation")) as {
     useRouter(): { push(): void };
@@ -126,16 +152,45 @@ test("zero-network next/* shims render Link, Image (string + object + fill), Nav
   }
   assert.equal(renderToStaticMarkup(React.createElement(PagesRouterProbe)), "<span>/</span>");
 
-  const headMod = (await loadShim("head")) as { default: React.ComponentType<Record<string, unknown>> };
-  assert.equal(renderToStaticMarkup(React.createElement(headMod.default, null, React.createElement("title", null, "X"))), "");
+  const headMod = (await loadShim("head")) as {
+    default: React.ComponentType<Record<string, unknown>>;
+  };
+  assert.equal(
+    renderToStaticMarkup(
+      React.createElement(headMod.default, null, React.createElement("title", null, "X")),
+    ),
+    "",
+  );
 
-  const scriptMod = (await loadShim("script")) as { default: React.ComponentType<Record<string, unknown>> };
-  assert.equal(renderToStaticMarkup(React.createElement(scriptMod.default, { src: "https://example.com/a.js" })), "");
+  const scriptMod = (await loadShim("script")) as {
+    default: React.ComponentType<Record<string, unknown>>;
+  };
+  assert.equal(
+    renderToStaticMarkup(
+      React.createElement(scriptMod.default, { src: "https://example.com/a.js" }),
+    ),
+    "",
+  );
 
   const fontMod = (await loadShim("font")) as {
-    __aidenCreateGoogleFont(name: string): (opts?: { variable?: string }) => { className: string; variable: string; style: { fontFamily: string } };
-    __aidenGoogleFontNamespace: Record<string, (opts?: { variable?: string }) => { className: string; variable: string; style: { fontFamily: string } }>;
-    localFont(opts?: { variable?: string }): { className: string; variable: string; style: { fontFamily: string } };
+    __aidenCreateGoogleFont(name: string): (opts?: { variable?: string }) => {
+      className: string;
+      variable: string;
+      style: { fontFamily: string };
+    };
+    __aidenGoogleFontNamespace: Record<
+      string,
+      (opts?: { variable?: string }) => {
+        className: string;
+        variable: string;
+        style: { fontFamily: string };
+      }
+    >;
+    localFont(opts?: { variable?: string }): {
+      className: string;
+      variable: string;
+      style: { fontFamily: string };
+    };
   };
   const inter = fontMod.__aidenCreateGoogleFont("Plus_Jakarta_Sans")({ variable: "--font-sans" });
   assert.equal(inter.className, "aiden-font-plus-jakarta-sans");

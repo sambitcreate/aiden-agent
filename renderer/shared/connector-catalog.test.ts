@@ -38,16 +38,22 @@ test("catalog entries are unique, documented, and reachable only over HTTPS, thi
       assert.equal(entry.auth.kind, "none", "a local server never receives a credential");
     } else {
       assert.equal(url.protocol, "https:", `${entry.id} uses HTTPS`);
-      assert.notEqual(entry.auth.kind, "none", `${entry.id} is a hosted service that needs a credential`);
+      assert.notEqual(
+        entry.auth.kind,
+        "none",
+        `${entry.id} is a hosted service that needs a credential`,
+      );
     }
-    if (entry.auth.kind === "apiKey") assert.equal(new URL(entry.auth.keyHelpUrl).protocol, "https:");
+    if (entry.auth.kind === "apiKey")
+      assert.equal(new URL(entry.auth.keyHelpUrl).protocol, "https:");
     if (entry.selfHosted) {
       for (const link of [
         entry.selfHosted.cloudDocsUrl,
         entry.selfHosted.selfHostedDocsUrl,
         entry.selfHosted.selfHostedKeyHelpUrl,
       ]) {
-        if (link) assert.equal(new URL(link).protocol, "https:", `${entry.id} self-hosted link is HTTPS`);
+        if (link)
+          assert.equal(new URL(link).protocol, "https:", `${entry.id} self-hosted link is HTTPS`);
       }
     }
   }
@@ -55,17 +61,32 @@ test("catalog entries are unique, documented, and reachable only over HTTPS, thi
 
 test("an unavailable connector explains why and names an alternative that can be set up", () => {
   const unavailable = CONNECTOR_CATALOG.filter((entry) => !isConnectorAvailable(entry));
-  assert.deepEqual(unavailable.map((entry) => entry.id), ["figma"]);
+  assert.deepEqual(
+    unavailable.map((entry) => entry.id),
+    ["figma"],
+  );
   for (const entry of unavailable) {
     assert.ok(entry.availability?.reason);
     const alternative = getConnectorCatalogEntry(entry.availability!.alternativeId!);
-    assert.ok(alternative && isConnectorAvailable(alternative), `${entry.id} points at a usable alternative`);
+    assert.ok(
+      alternative && isConnectorAvailable(alternative),
+      `${entry.id} points at a usable alternative`,
+    );
   }
   assert.equal(getConnectorCatalogEntry("figma")?.availability?.alternativeId, "figma-desktop");
 });
 
 test("searching for an app Composio reaches finds the Composio card with a hint", () => {
-  for (const app of ["Gmail", "google calendar", "Google Drive", "slack", "Teams", "outlook", "Zoom", "shopify"]) {
+  for (const app of [
+    "Gmail",
+    "google calendar",
+    "Google Drive",
+    "slack",
+    "Teams",
+    "outlook",
+    "Zoom",
+    "shopify",
+  ]) {
     const results = filterConnectorCatalog(CONNECTOR_CATALOG, app, "all");
     const composio = results.find((result) => result.entry.id === "composio");
     assert.ok(composio, `${app} finds Composio`);
@@ -81,7 +102,11 @@ test("a match on the card itself carries no alias hint, and category filters app
   assert.deepEqual(ids("jira"), ["atlassian-rovo"]);
   assert.ok(ids("figma").includes("figma-desktop"));
   assert.deepEqual(ids("gmail", "Developer Tools"), []);
-  assert.ok(ids("", "Developer Tools").every((id) => getConnectorCatalogEntry(id)?.category === "Developer Tools"));
+  assert.ok(
+    ids("", "Developer Tools").every(
+      (id) => getConnectorCatalogEntry(id)?.category === "Developer Tools",
+    ),
+  );
   assert.equal(ids("").length, CONNECTOR_CATALOG.length);
   assert.deepEqual(ids("no such connector anywhere"), []);
 });
@@ -98,7 +123,9 @@ test("a connector served by a Mac app is offered only where main reports Mac app
 
 test("searching for a Mac app iMCP reaches finds the iMCP card with its hint", () => {
   for (const app of ["iMessage", "messages", "reminders", "Apple Notes", "voice memos"]) {
-    const imcp = filterConnectorCatalog(CONNECTOR_CATALOG, app, "all").find((result) => result.entry.id === "imcp");
+    const imcp = filterConnectorCatalog(CONNECTOR_CATALOG, app, "all").find(
+      (result) => result.entry.id === "imcp",
+    );
     assert.ok(imcp?.matchedAlias, `${app} finds iMCP through an alias`);
     assert.match(imcp.entry.aliasHint ?? "", /through iMCP/u);
   }
@@ -123,10 +150,22 @@ test("Umami Analytics is cataloged under Data & Analytics with Cloud and Self-ho
   assert.equal(isSelfHostedConnectorUrl(umami, "https://analytics.example.com/mcp"), true);
   assert.equal(isSelfHostedConnectorUrl(umami, "http://localhost:3000/mcp"), true);
 
-  assert.equal(normalizeConnectorUrl("https://analytics.example.com", "/mcp"), "https://analytics.example.com/mcp");
-  assert.equal(normalizeConnectorUrl("  https://analytics.example.com/  ", "/mcp"), "https://analytics.example.com/mcp");
-  assert.equal(normalizeConnectorUrl("https://analytics.example.com/mcp", "/mcp"), "https://analytics.example.com/mcp");
-  assert.equal(normalizeConnectorUrl("https://analytics.example.com/umami/mcp", "/mcp"), "https://analytics.example.com/umami/mcp");
+  assert.equal(
+    normalizeConnectorUrl("https://analytics.example.com", "/mcp"),
+    "https://analytics.example.com/mcp",
+  );
+  assert.equal(
+    normalizeConnectorUrl("  https://analytics.example.com/  ", "/mcp"),
+    "https://analytics.example.com/mcp",
+  );
+  assert.equal(
+    normalizeConnectorUrl("https://analytics.example.com/mcp", "/mcp"),
+    "https://analytics.example.com/mcp",
+  );
+  assert.equal(
+    normalizeConnectorUrl("https://analytics.example.com/umami/mcp", "/mcp"),
+    "https://analytics.example.com/umami/mcp",
+  );
   assert.equal(normalizeConnectorUrl("http://localhost:3000", "/mcp"), "http://localhost:3000/mcp");
   assert.equal(normalizeConnectorUrl("not a url", "/mcp"), "not a url");
 });

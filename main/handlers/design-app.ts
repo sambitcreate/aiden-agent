@@ -8,11 +8,21 @@
 // Production wiring is in design-canvas-main.ts.
 
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
-import { chatRunsDesignApps, DESIGN_APP_CHANNELS, type DesignComponentDiscovery } from "../../renderer/shared/design-app.js";
+import {
+  chatRunsDesignApps,
+  DESIGN_APP_CHANNELS,
+  type DesignComponentDiscovery,
+} from "../../renderer/shared/design-app.js";
 import type { WorkspaceGatePermission } from "../services/approval-gate/workspace-tool-approval.js";
 import { isSafeWorkspaceRelativePath } from "../services/design-canvas/canvas-config.js";
-import type { DesignAppConsent, DesignAppConsentOwner } from "../services/design-canvas/app-server/app-consent.js";
-import { DESIGN_APP_LOG_MAX_BYTES, type DesignAppServers } from "../services/design-canvas/app-server/app-server-main.js";
+import type {
+  DesignAppConsent,
+  DesignAppConsentOwner,
+} from "../services/design-canvas/app-server/app-consent.js";
+import {
+  DESIGN_APP_LOG_MAX_BYTES,
+  type DesignAppServers,
+} from "../services/design-canvas/app-server/app-server-main.js";
 import type { DesignBoardServers } from "../services/design-canvas/components/board-server-main.js";
 
 const MAX_ID_CHARS = 200;
@@ -34,8 +44,24 @@ export interface DesignAppHandlerDeps<Event> {
   /** The sender's current main-frame document; throws for a subframe or a stale document. */
   owner(event: Event): DesignAppConsentOwner;
   getChat(chatId: string): Promise<DesignAppChat | null>;
-  workspace(workspaceId: string): Promise<{ id: string; folderPath?: string; permission: WorkspaceGatePermission } | null | undefined>;
-  servers: Pick<DesignAppServers, "snapshot" | "start" | "stop" | "restart" | "choose" | "logs" | "running" | "connect" | "retry" | "scaffold">;
+  workspace(
+    workspaceId: string,
+  ): Promise<
+    { id: string; folderPath?: string; permission: WorkspaceGatePermission } | null | undefined
+  >;
+  servers: Pick<
+    DesignAppServers,
+    | "snapshot"
+    | "start"
+    | "stop"
+    | "restart"
+    | "choose"
+    | "logs"
+    | "running"
+    | "connect"
+    | "retry"
+    | "scaffold"
+  >;
   /** 6a: component card board servers; left out, board channels answer unavailable. */
   boards?: Pick<DesignBoardServers, "snapshot" | "start" | "stop" | "restart" | "retry" | "logs">;
   /** 6a: static `*.canvas.{tsx,jsx}` discovery for the chat's workspace. */
@@ -55,22 +81,27 @@ function chatIdOf(value: unknown): string {
 }
 
 function appRootOf(value: unknown): string {
-  if (!isSafeWorkspaceRelativePath(value)) throw new Error('Expected an app root such as "." or "apps/web".');
+  if (!isSafeWorkspaceRelativePath(value))
+    throw new Error('Expected an app root such as "." or "apps/web".');
   return value;
 }
 
 function optionsOf(value: unknown): Record<string, unknown> {
   if (value === undefined) return {};
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected an options object.");
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Expected an options object.");
   return value as Record<string, unknown>;
 }
 
 /** A Connect pick: the row's port and pid. Main checks the pid again; it only selects (D8). */
 function pickOf(value: unknown): { port: number; pid: number } {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a running server to connect.");
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Expected a running server to connect.");
   const { port, pid } = value as Record<string, unknown>;
-  if (!Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65_535) throw new Error('Expected a port from 1 to 65535 for "port".');
-  if (!Number.isSafeInteger(pid) || (pid as number) < 1) throw new Error('Expected a process id for "pid".');
+  if (!Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65_535)
+    throw new Error('Expected a port from 1 to 65535 for "port".');
+  if (!Number.isSafeInteger(pid) || (pid as number) < 1)
+    throw new Error('Expected a process id for "pid".');
   return { port: port as number, pid: pid as number };
 }
 
@@ -84,12 +115,19 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
     // Only an attended desktop chat runs apps: never a Bot's or a feature-owned one.
     if (!chatRunsDesignApps(chat)) throw new Error("This chat can't run apps.");
     const workspace = await deps.workspace(persistedChatWorkspaceId(chat.workspaceId));
-    if (!workspace?.folderPath) throw new Error("This chat's workspace has no folder on this computer.");
+    if (!workspace?.folderPath)
+      throw new Error("This chat's workspace has no folder on this computer.");
     return {
       owner,
       chat,
       workspaceFolder: workspace.folderPath,
-      base: { workspaceId: workspace.id, chatId, by: "person" as const, owner, permission: workspace.permission },
+      base: {
+        workspaceId: workspace.id,
+        chatId,
+        by: "person" as const,
+        owner,
+        permission: workspace.permission,
+      },
     };
   };
 
@@ -119,18 +157,30 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
   deps.handle(DESIGN_APP_CHANNELS.restart, async (event, chatId, appRoot, options) => {
     const root = appRootOf(appRoot);
     const { install } = optionsOf(options);
-    if (install !== undefined && typeof install !== "boolean") throw new Error('Expected a boolean for "install".');
+    if (install !== undefined && typeof install !== "boolean")
+      throw new Error('Expected a boolean for "install".');
     const { base } = await person(event, chatId);
-    return deps.servers.restart({ ...base, appRoot: root, ...(install !== undefined ? { install } : {}) });
+    return deps.servers.restart({
+      ...base,
+      appRoot: root,
+      ...(install !== undefined ? { install } : {}),
+    });
   });
 
   deps.handle(DESIGN_APP_CHANNELS.choose, async (event, chatId, appRoot, script) => {
     const root = appRootOf(appRoot);
-    if (script !== undefined && (typeof script !== "string" || script.length === 0 || script.length > MAX_ID_CHARS)) {
+    if (
+      script !== undefined &&
+      (typeof script !== "string" || script.length === 0 || script.length > MAX_ID_CHARS)
+    ) {
       throw new Error('Expected a script name for "script".');
     }
     const { base } = await person(event, chatId);
-    return deps.servers.choose({ ...base, appRoot: root, ...(script !== undefined ? { script } : {}) });
+    return deps.servers.choose({
+      ...base,
+      appRoot: root,
+      ...(script !== undefined ? { script } : {}),
+    });
   });
 
   deps.handle(DESIGN_APP_CHANNELS.logs, async (event, chatId, appRoot, options) => {
@@ -139,7 +189,10 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
     if (after !== undefined && !(Number.isSafeInteger(after) && (after as number) >= 0)) {
       throw new Error('Expected a non-negative whole number for "after".');
     }
-    if (run !== undefined && (typeof run !== "string" || run.length === 0 || run.length > MAX_ID_CHARS)) {
+    if (
+      run !== undefined &&
+      (typeof run !== "string" || run.length === 0 || run.length > MAX_ID_CHARS)
+    ) {
       throw new Error('Expected a run id for "run".');
     }
     const { base } = await person(event, chatId);
@@ -153,7 +206,11 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
   // 2c (D6): the person opened Connect running server… or pressed Refresh in it.
   deps.handle(DESIGN_APP_CHANNELS.running, async (event, chatId) => {
     const { base } = await person(event, chatId);
-    return deps.servers.running({ workspaceId: base.workspaceId, owner: base.owner, permission: base.permission });
+    return deps.servers.running({
+      workspaceId: base.workspaceId,
+      owner: base.owner,
+      permission: base.permission,
+    });
   });
 
   deps.handle(DESIGN_APP_CHANNELS.connect, async (event, chatId, pick) => {
@@ -172,10 +229,12 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
   // (a refused offer, a declined card, a missing Node) resolve; the chip reads them.
   deps.handle(DESIGN_APP_CHANNELS.scaffold, async (event, chatId, options) => {
     const { pageId } = optionsOf(options);
-    if (typeof pageId !== "string" || pageId.length === 0 || pageId.length > MAX_ID_CHARS) throw new Error('Expected a page id for "pageId".');
+    if (typeof pageId !== "string" || pageId.length === 0 || pageId.length > MAX_ID_CHARS)
+      throw new Error('Expected a page id for "pageId".');
     const { base, chat } = await person(event, chatId);
     if (chat.designMode !== true) throw new Error("This chat isn't in design mode.");
-    if (!(await deps.pageOnScreen(base.chatId, pageId))) throw new Error("That page isn't on this chat's canvas.");
+    if (!(await deps.pageOnScreen(base.chatId, pageId)))
+      throw new Error("That page isn't on this chat's canvas.");
     return deps.servers.scaffold({ ...base, page: { pageId } });
   });
 
@@ -255,19 +314,26 @@ export function registerDesignAppHandlers<Event>(deps: DesignAppHandlerDeps<Even
  * run-app card first).
  */
 export function createDesignModeCardEnter(deps: {
-  setDesignMode(chatId: string): Promise<{ id: string; workspaceId?: string; botId?: string; owner?: unknown } | null>;
+  setDesignMode(
+    chatId: string,
+  ): Promise<{ id: string; workspaceId?: string; botId?: string; owner?: unknown } | null>;
   broadcastEntered(chatId: string): void;
   designApp: {
     enabled(): boolean;
     entered(input: { chatId: string; workspaceId: string; owner: DesignAppConsentOwner }): void;
   };
 }) {
-  return (owner: DesignAppConsentOwner) => async (chatId: string): Promise<void> => {
-    const chat = await deps.setDesignMode(chatId);
-    deps.broadcastEntered(chatId);
-    // The same guard as the designApp:* channels and the Design toggle.
-    if (chat && chatRunsDesignApps(chat) && deps.designApp.enabled()) {
-      deps.designApp.entered({ chatId, workspaceId: persistedChatWorkspaceId(chat.workspaceId), owner });
-    }
-  };
+  return (owner: DesignAppConsentOwner) =>
+    async (chatId: string): Promise<void> => {
+      const chat = await deps.setDesignMode(chatId);
+      deps.broadcastEntered(chatId);
+      // The same guard as the designApp:* channels and the Design toggle.
+      if (chat && chatRunsDesignApps(chat) && deps.designApp.enabled()) {
+        deps.designApp.entered({
+          chatId,
+          workspaceId: persistedChatWorkspaceId(chat.workspaceId),
+          owner,
+        });
+      }
+    };
 }

@@ -7,10 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import {
-  runDesignMdWorker,
-  type DesignMdLintResult,
-} from "./lint-client.js";
+import { runDesignMdWorker, type DesignMdLintResult } from "./lint-client.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, "fixtures");
@@ -32,7 +29,11 @@ test("the worker reports what the fixtures hold", async () => {
   const valid = await lintFixture("valid.md");
   assert.equal(valid.summary.errors, 0);
   assert.deepEqual(valid.sections.slice(0, 2), ["Overview", "Colors"]);
-  assert.ok(valid.symbols.some(([key, value]) => key === "colors.primary" && "text" in value && value.text === "#1a1c1e"));
+  assert.ok(
+    valid.symbols.some(
+      ([key, value]) => key === "colors.primary" && "text" in value && value.text === "#1a1c1e",
+    ),
+  );
 
   const broken = await lintFixture("broken-ref.md");
   const brokenRefs = broken.findings.filter((finding) => finding.rule === "broken-ref");
@@ -46,14 +47,22 @@ test("the worker reports what the fixtures hold", async () => {
   );
 
   const contrast = await lintFixture("low-contrast.md");
-  assert.ok(contrast.findings.some((finding) => finding.rule === "contrast-ratio" && finding.severity === "warning"));
+  assert.ok(
+    contrast.findings.some(
+      (finding) => finding.rule === "contrast-ratio" && finding.severity === "warning",
+    ),
+  );
 
   const badYaml = await lintFixture("bad-yaml.md");
   assert.ok(badYaml.summary.warnings >= 1);
   assert.equal(badYaml.summary.errors, 0);
 
   const motion = await lintFixture("motion.md");
-  assert.ok(motion.findings.some((finding) => finding.rule === "token-like-ignored" && finding.path === "motion"));
+  assert.ok(
+    motion.findings.some(
+      (finding) => finding.rule === "token-like-ignored" && finding.path === "motion",
+    ),
+  );
   assert.ok(!motion.symbols.some(([key]) => key.startsWith("motion.")));
 });
 
@@ -67,11 +76,21 @@ test("a typography token reports its parts, letterSpacing included", async () =>
   assert.deepEqual(body, {
     kind: "typography",
     text: "fontFamily: Inter; fontSize: 16px; fontWeight: 600; lineHeight: 1.5",
-    parts: { fontFamily: "Inter", fontSize: "16px", fontWeight: "600", lineHeight: "1.5", letterSpacing: "0.02em" },
+    parts: {
+      fontFamily: "Inter",
+      fontSize: "16px",
+      fontWeight: "600",
+      lineHeight: "1.5",
+      letterSpacing: "0.02em",
+    },
   });
   // An unquoted YAML number is dropped by the linter, so that level has no line height.
   const bare = symbols.find(([key]) => key === "typography.bare")?.[1];
-  assert.deepEqual(bare, { kind: "typography", text: "fontSize: 14px", parts: { fontSize: "14px" } });
+  assert.deepEqual(bare, {
+    kind: "typography",
+    text: "fontSize: 14px",
+    parts: { fontSize: "14px" },
+  });
 });
 
 test("a pathological file comes back timed-out within the deadline", async () => {
@@ -97,7 +116,11 @@ test("a worker that never posts ready gives linter-unavailable after the load ti
 });
 
 test("the worker's environment has no debug switches", async () => {
-  const saved = { DEBUG: process.env.DEBUG, LOG_STREAM: process.env.LOG_STREAM, LOG_TOKENS: process.env.LOG_TOKENS };
+  const saved = {
+    DEBUG: process.env.DEBUG,
+    LOG_STREAM: process.env.LOG_STREAM,
+    LOG_TOKENS: process.env.LOG_TOKENS,
+  };
   process.env.DEBUG = "*";
   process.env.LOG_STREAM = "1";
   process.env.LOG_TOKENS = "1";
@@ -134,7 +157,9 @@ test("the export shapes are right", async () => {
   assert.match(vars, /--color-primary:/);
   const dtcg = JSON.parse(await text("dtcg")) as Record<string, unknown>;
   assert.equal(typeof dtcg.$schema, "string");
-  const config = JSON.parse(await text("json-tailwind")) as { theme: { extend: { colors: Record<string, string> } } };
+  const config = JSON.parse(await text("json-tailwind")) as {
+    theme: { extend: { colors: Record<string, string> } };
+  };
   assert.equal(config.theme.extend.colors.primary, "#1a1c1e");
 });
 
@@ -158,7 +183,10 @@ async function runTrapped(mode: "inherit" | "explicit-execargv" | "calls-network
       { env: { ...process.env, AIDEN_TEST_TRAP_LOG: logFile }, timeout: 60_000 },
     );
     const log = (await readFile(logFile, "utf8").catch(() => "")).split("\n").filter(Boolean);
-    return { outcomes: JSON.parse(stdout) as Array<{ ok: boolean; summary?: { errors: number } }>, log };
+    return {
+      outcomes: JSON.parse(stdout) as Array<{ ok: boolean; summary?: { errors: number } }>,
+      log,
+    };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -175,20 +203,34 @@ test("the worker lints with no network and no subprocess, and only the linter en
     outcomes.map((outcome) => outcome.ok && outcome.summary?.errors),
     [0, 1, 0],
   );
-  assert.deepEqual(log.filter((line) => line.startsWith("call ")), []);
+  assert.deepEqual(
+    log.filter((line) => line.startsWith("call ")),
+    [],
+  );
 
   const resolved = workerLines(log, "resolve").map((line) => line.split(" ").slice(2).join(" "));
   // Positive control: the resolve hook saw the linter load in the worker.
-  assert.ok(resolved.some((url) => url.endsWith("@google/design.md/dist/linter/index.js")), resolved.join("\n"));
+  assert.ok(
+    resolved.some((url) => url.endsWith("@google/design.md/dist/linter/index.js")),
+    resolved.join("\n"),
+  );
   assert.ok(!resolved.some((url) => url.endsWith("@google/design.md/dist/index.js")));
-  for (const banned of ["node_modules/citty/", "node_modules/remark-mdx/", "node_modules/remark-frontmatter/", "@google/design.md/node_modules/"]) {
+  for (const banned of [
+    "node_modules/citty/",
+    "node_modules/remark-mdx/",
+    "node_modules/remark-frontmatter/",
+    "@google/design.md/node_modules/",
+  ]) {
     assert.ok(!resolved.some((url) => url.includes(banned)), banned);
   }
 });
 
 test("the trap catches a worker that calls http.request", async () => {
   const { outcomes, log } = await runTrapped("calls-network");
-  assert.deepEqual(outcomes.map((outcome) => outcome.ok), [true, true, true]);
+  assert.deepEqual(
+    outcomes.map((outcome) => outcome.ok),
+    [true, true, true],
+  );
   const calls = log.filter((line) => line.startsWith("call "));
   assert.equal(calls.length, 3, log.join("\n"));
   for (const line of calls) {
@@ -205,7 +247,10 @@ test("an explicit execArgv option replaces the inherited one", async () => {
     [true, true, true],
   );
   assert.deepEqual(workerLines(log, "installed"), []);
-  assert.ok(log.some((line) => line === "installed 0"), "the main thread still installed the trap");
+  assert.ok(
+    log.some((line) => line === "installed 0"),
+    "the main thread still installed the trap",
+  );
 });
 
 test("a worker that can't load gives linter-unavailable", async () => {
@@ -219,7 +264,10 @@ test("a worker that can't load gives linter-unavailable", async () => {
 test("with two running and sixteen waiting, the nineteenth request is busy", async () => {
   const outcomes = await Promise.all(
     Array.from({ length: 19 }, () =>
-      runDesignMdWorker({ op: "lint", content: "# x" }, { workerUrl: supportUrl("sleepy-worker.mjs") }),
+      runDesignMdWorker(
+        { op: "lint", content: "# x" },
+        { workerUrl: supportUrl("sleepy-worker.mjs") },
+      ),
     ),
   );
   assert.equal(outcomes.filter((outcome) => outcome.ok).length, 18);
@@ -292,23 +340,39 @@ test("components report each property, colours as hex and references resolved or
   ]);
   // The valid fixture's one component comes back too, in file order.
   const valid = await lintFixture("valid.md");
-  assert.deepEqual(valid.components.map((component) => component.name), ["button-primary"]);
-  assert.deepEqual(valid.components[0]!.properties.map((property) => property.name), ["backgroundColor", "textColor", "rounded", "padding"]);
+  assert.deepEqual(
+    valid.components.map((component) => component.name),
+    ["button-primary"],
+  );
+  assert.deepEqual(
+    valid.components[0]!.properties.map((property) => property.name),
+    ["backgroundColor", "textColor", "rounded", "padding"],
+  );
 });
 
 test("41 components and 21 properties are cut to 40 and 20, and a 1 MB name to 200 characters", async () => {
-  const properties = Array.from({ length: 21 }, (_, index) => `    p${index}: ${index}px`).join("\n");
+  const properties = Array.from({ length: 21 }, (_, index) => `    p${index}: ${index}px`).join(
+    "\n",
+  );
   const many = Array.from({ length: 41 }, (_, index) => `  c${index}:\n${properties}`).join("\n");
-  const { components } = await lintText(`---\nname: Many\ncomponents:\n${many}\n---\n\n## Overview\n`);
+  const { components } = await lintText(
+    `---\nname: Many\ncomponents:\n${many}\n---\n\n## Overview\n`,
+  );
   assert.equal(components.length, 40);
   assert.equal(components[0]!.name, "c0");
   assert.equal(components[39]!.name, "c39");
   for (const component of components) assert.equal(component.properties.length, 20);
-  assert.deepEqual(components[0]!.properties[19], { name: "p19", kind: "dimension", value: "19px" });
+  assert.deepEqual(components[0]!.properties[19], {
+    name: "p19",
+    kind: "dimension",
+    value: "19px",
+  });
 
   // YAML's explicit keys (`? key`), because an implicit key stops at 1024 characters.
   const huge = "n".repeat(1024 * 1024);
-  const long = await lintText(`---\nname: Long\ncomponents:\n  ? ${huge}\n  : ? ${huge}\n    : "${huge}"\n---\n\n## Overview\n`);
+  const long = await lintText(
+    `---\nname: Long\ncomponents:\n  ? ${huge}\n  : ? ${huge}\n    : "${huge}"\n---\n\n## Overview\n`,
+  );
   assert.equal(long.components.length, 1);
   const [component] = long.components;
   assert.equal(component!.name.length, 200);
@@ -318,14 +382,26 @@ test("41 components and 21 properties are cut to 40 and 20, and a 1 MB name to 2
 });
 
 test("a property referencing {colors.missing} is kind unresolved with the reference as its value", async () => {
-  const content = COMPONENTS_FIXTURE.replace('    padding: 12px\n', '    padding: 12px\n    border: "{colors.missing}"\n    label: plain text\n    weight: 600\n');
+  const content = COMPONENTS_FIXTURE.replace(
+    "    padding: 12px\n",
+    '    padding: 12px\n    border: "{colors.missing}"\n    label: plain text\n    weight: 600\n',
+  );
   const { components } = await lintText(content);
   const button = components.find((component) => component.name === "button-primary")!;
-  assert.deepEqual(button.properties.find((property) => property.name === "border"), {
-    name: "border",
-    kind: "unresolved",
-    value: "{colors.missing}",
-  });
-  assert.deepEqual(button.properties.find((property) => property.name === "label"), { name: "label", kind: "value", value: "plain text" });
-  assert.deepEqual(button.properties.find((property) => property.name === "weight"), { name: "weight", kind: "value", value: "600" });
+  assert.deepEqual(
+    button.properties.find((property) => property.name === "border"),
+    {
+      name: "border",
+      kind: "unresolved",
+      value: "{colors.missing}",
+    },
+  );
+  assert.deepEqual(
+    button.properties.find((property) => property.name === "label"),
+    { name: "label", kind: "value", value: "plain text" },
+  );
+  assert.deepEqual(
+    button.properties.find((property) => property.name === "weight"),
+    { name: "weight", kind: "value", value: "600" },
+  );
 });

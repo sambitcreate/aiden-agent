@@ -237,6 +237,7 @@ final class AidenChatViewModel {
 
     private(set) var chat: AidenChat
     private(set) var catalog: AidenModelCatalog?
+    @ObservationIgnored private var catalogETag: String?
     /// A catalog read has finished, landed or failed. Home's Send waits for
     /// it so the Agent Slider stop the sheet showed is the one that sends.
     private(set) var hasSettledModelCatalog = false
@@ -1146,17 +1147,62 @@ final class AidenChatViewModel {
         // Only this read, still current and not cancelled, may release it: a
         // superseded load unwinding must not send without the Agent Slider stop.
         hasSettledModelCatalog = false
-        do {
-            let remoteCatalog = try await coordinator.remoteClient(for: context).modelCatalog()
+        if catalog == nil,
+           let cached = await coordinator.readSnapshotCache.load(
+               AidenModelCatalog.self,
+               key: AidenReadSnapshotKey.modelCatalog,
+               instanceId: context.instanceId,
+               deviceId: context.deviceId
+           ) {
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
-            catalog = remoteCatalog
-            // Resolve against the live selection, never the values captured at load.
-            resolveModelSelection()
-            hasSettledModelCatalog = true
+            if catalog == nil {
+                catalog = cached.payload
+                catalogETag = cached.etag
+                resolveModelSelection()
+            }
+        }
+        do {
+            let client = try coordinator.remoteClient(for: context)
+            let result = try await client.modelCatalogConditional(ifNoneMatch: catalog != nil ? catalogETag : nil)
+            guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else {
+                if isRemoved || !coordinator.isLive(context) {
+                    catalog = nil
+                    catalogETag = nil
+                }
+                return
+            }
+            switch result {
+            case .notModified:
+                // Cached catalog already matches server; skip decode and state churn.
+                hasSettledModelCatalog = true
+            case .modified(let remoteCatalog, let etag):
+                catalog = remoteCatalog
+                catalogETag = etag
+                // Resolve against the live selection, never the values captured at load.
+                resolveModelSelection()
+                hasSettledModelCatalog = true
+                coordinator.readSnapshotCache.enqueueSave(
+                    remoteCatalog,
+                    key: AidenReadSnapshotKey.modelCatalog,
+                    instanceId: context.instanceId,
+                    deviceId: context.deviceId,
+                    etag: etag
+                )
+            }
         } catch {
             clearProgressStateIfCredentialRevoked(error)
-            if await coordinator.handleCredentialRevocation(error, context: context) { return }
-            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else { return }
+            if await coordinator.handleCredentialRevocation(error, context: context) {
+                catalog = nil
+                catalogETag = nil
+                return
+            }
+            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else {
+                if isRemoved || !coordinator.isLive(context) {
+                    catalog = nil
+                    catalogETag = nil
+                }
+                return
+            }
             // An optional catalog failure must not replace a readable transcript
             // with a load error or discard the last usable model choices.
             hasSettledModelCatalog = true

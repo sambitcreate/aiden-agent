@@ -13,7 +13,9 @@ import MAIN_WINDOW_FRAME_SRC from "../../../../renderer/shared/design-canvas/mai
 import { isAppLoopback, isLoopbackHttpOrigin } from "./app-network-policy.js";
 
 /** The loopback hosts the main window's frame-src names (`http://<host>:*`), from the list the release check holds it to. */
-const FRAME_SRC_LOOPBACK_HOSTS = new Set(MAIN_WINDOW_FRAME_SRC.flatMap((source) => /^http:\/\/([^:/]+):\*$/u.exec(source)?.[1] ?? []));
+const FRAME_SRC_LOOPBACK_HOSTS = new Set(
+  MAIN_WINDOW_FRAME_SRC.flatMap((source) => /^http:\/\/([^:/]+):\*$/u.exec(source)?.[1] ?? []),
+);
 
 export type GuardNavigation = {
   url: string;
@@ -23,7 +25,11 @@ export type GuardNavigation = {
 };
 
 export type V1DesignGuard = {
-  allows(navigation: { url: string; isMainFrame: boolean; frame: { frameTreeNodeId: number; url: string } | null }): boolean;
+  allows(navigation: {
+    url: string;
+    isMainFrame: boolean;
+    frame: { frameTreeNodeId: number; url: string } | null;
+  }): boolean;
   has(frameTreeNodeId: number): boolean;
 };
 
@@ -47,7 +53,13 @@ export type GuardVerdict = {
 };
 
 /** Schemes `frame: null` and v1's handling already know, apart from the web. */
-const KNOWN_FRAME_NULL_SCHEMES = new Set(["aiden-design:", "aiden-genui:", "about:", "data:", "blob:"]);
+const KNOWN_FRAME_NULL_SCHEMES = new Set([
+  "aiden-design:",
+  "aiden-genui:",
+  "about:",
+  "data:",
+  "blob:",
+]);
 
 function parse(url: string): URL | null {
   try {
@@ -59,7 +71,9 @@ function parse(url: string): URL | null {
 
 function hostOrScheme(parsed: URL | null): string {
   if (!parsed) return "unknown";
-  return /^(?:https?|wss?):$/u.test(parsed.protocol) ? parsed.hostname : parsed.protocol.slice(0, -1);
+  return /^(?:https?|wss?):$/u.test(parsed.protocol)
+    ? parsed.hostname
+    : parsed.protocol.slice(0, -1);
 }
 
 function isWeb(parsed: URL | null): boolean {
@@ -95,7 +109,10 @@ function onDesignHost(frame: NamedFrameRef): boolean {
 }
 
 /** `will-frame-navigate` for the main window (D9). */
-export function decideFrameNavigation(navigation: GuardNavigation, context: GuardContext): GuardVerdict {
+export function decideFrameNavigation(
+  navigation: GuardNavigation,
+  context: GuardContext,
+): GuardVerdict {
   const { frame } = navigation;
   const parsed = parse(navigation.url);
   if (navigation.isMainFrame) return { allow: context.v1.allows({ ...navigation, frame }) };
@@ -110,7 +127,8 @@ export function decideFrameNavigation(navigation: GuardNavigation, context: Guar
   if (id === null) return { allow: false };
 
   // 2. The v1 pin decides for a frame that has shown a design page.
-  if (context.v1.has(id) || onDesignHost(frame)) return { allow: context.v1.allows({ ...navigation, frame }) };
+  if (context.v1.has(id) || onDesignHost(frame))
+    return { allow: context.v1.allows({ ...navigation, frame }) };
 
   if (context.designLive && context.registry) {
     const registry = context.registry;
@@ -127,7 +145,11 @@ export function decideFrameNavigation(navigation: GuardNavigation, context: Guar
     }
     // 3. Admission.
     const admitted = registry.admit({
-      frame: { frameTreeNodeId: id, name: safe(() => frame.name, ""), url: safe(() => frame.url, "unreadable") },
+      frame: {
+        frameTreeNodeId: id,
+        name: safe(() => frame.name, ""),
+        url: safe(() => frame.url, "unreadable"),
+      },
       targetUrl: navigation.url,
       isDirectChild: safe(() => frame.parent?.isMainFrame === true, false),
       initiator: navigation.initiator,
@@ -147,7 +169,11 @@ export function decideFrameNavigation(navigation: GuardNavigation, context: Guar
   return { allow: context.v1.allows({ ...navigation, frame }) };
 }
 
-export type RedirectVerdict = { action: "proceed" | "prevent" | "prevent-and-open"; blocked?: string; refusedUrl?: string };
+export type RedirectVerdict = {
+  action: "proceed" | "prevent" | "prevent-and-open";
+  blocked?: string;
+  refusedUrl?: string;
+};
 
 /** `will-redirect` for the main window (S1). When `AIDEN_DESIGN_LIVE=0`, prevent and open externally. */
 export function decideRedirect(
@@ -160,7 +186,8 @@ export function decideRedirect(
   const kind = context.registry.appContext(frame, true);
   if (!kind) return { action: "prevent" };
   const parsed = parse(redirect.url);
-  if (parsed && parsed.protocol === "http:" && isAppLoopback(parsed.href, context.ownPorts)) return { action: "proceed" };
+  if (parsed && parsed.protocol === "http:" && isAppLoopback(parsed.href, context.ownPorts))
+    return { action: "proceed" };
   const id = safe(() => frame.frameTreeNodeId, null as number | null);
   const isApp = id !== null && context.registry.isAppFrame(id);
   return {
@@ -187,7 +214,14 @@ export function decideBlockedLoad(
   load: { url: string; errorCode: number; isMainFrame: boolean; frame: NamedFrameRef | null },
   context: GuardContext,
 ): BlockedLoadVerdict | null {
-  if (load.isMainFrame || load.errorCode !== ERR_BLOCKED_BY_CSP || !context.designLive || !context.registry || !load.frame) return null;
+  if (
+    load.isMainFrame ||
+    load.errorCode !== ERR_BLOCKED_BY_CSP ||
+    !context.designLive ||
+    !context.registry ||
+    !load.frame
+  )
+    return null;
   const id = safe(() => load.frame!.frameTreeNodeId, null as number | null);
   if (id === null || !context.registry.isAppFrame(id)) return null;
   const parsed = parse(load.url);
@@ -198,7 +232,9 @@ export function decideBlockedLoad(
     parsed !== null &&
     (parsed.href === "about:blank" ||
       parsed.href === "about:srcdoc" ||
-      (parsed.protocol === "http:" && FRAME_SRC_LOOPBACK_HOSTS.has(parsed.hostname) && isAppLoopback(parsed.href, context.ownPorts)));
+      (parsed.protocol === "http:" &&
+        FRAME_SRC_LOOPBACK_HOSTS.has(parsed.hostname) &&
+        isAppLoopback(parsed.href, context.ownPorts)));
   if (framable) return null;
   // Only a page on the web is offered in the browser: a loopback one isn't outside the app.
   const offered = isWeb(parsed) && !isLoopbackHttpOrigin(parsed!.origin);

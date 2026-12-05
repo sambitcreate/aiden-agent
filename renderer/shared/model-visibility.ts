@@ -175,7 +175,11 @@ function hiddenListRule(
   ) {
     return undefined;
   }
-  return { defaultVisibility: "shown", exceptions, ...(policyHidden ? { policyHidden: true } : {}) };
+  return {
+    defaultVisibility: "shown",
+    exceptions,
+    ...(policyHidden ? { policyHidden: true } : {}),
+  };
 }
 
 /**

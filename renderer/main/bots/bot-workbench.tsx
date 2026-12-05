@@ -10,8 +10,16 @@
 
 import * as React from "react";
 import { LiveGuard } from "../../components/live-guard";
-import { WorkbenchPanel, useWorkbenchWidth, type WorkbenchTab, type WorkbenchView } from "../../components/workbench-panel";
-import { BOT_PANEL_WIDTH_BOUNDS, resolveEnvironmentPanelLayout } from "../../lib/environment-panel-layout";
+import {
+  WorkbenchPanel,
+  useWorkbenchWidth,
+  type WorkbenchTab,
+  type WorkbenchView,
+} from "../../components/workbench-panel";
+import {
+  BOT_PANEL_WIDTH_BOUNDS,
+  resolveEnvironmentPanelLayout,
+} from "../../lib/environment-panel-layout";
 import { returnFocus } from "../../lib/focus-return";
 import { useLayer } from "../../lib/layer-stack";
 import { useBot } from "../../lib/queries";
@@ -21,11 +29,22 @@ import { BotAdvancedTab, clearUnsavedBotName, getUnsavedBotName } from "./bot-ad
 import { BotBrowserTab, useBotBrowserPresence } from "./bot-browser-tab";
 import { useBotChatHome } from "./bot-bubble-card";
 import { BotComputerFloat } from "./bot-computer-float";
-import { BotComputerSignInReveal, BotComputerTab, useBotComputer, useBotComputerStart } from "./bot-computer-tab";
+import {
+  BotComputerSignInReveal,
+  BotComputerTab,
+  useBotComputer,
+  useBotComputerStart,
+} from "./bot-computer-tab";
 import { BotConnectorWatches } from "./bot-connector-watches";
 import { BotEventRoutines } from "./bot-event-routines";
 import { BotMemoryContent } from "./bot-memory-page";
-import { BOT_PANEL_ID, BOT_PANEL_TABS, BOT_PANEL_WIDTH_KEY, useBotPanel, type BotPanelTab } from "./bot-panel-context";
+import {
+  BOT_PANEL_ID,
+  BOT_PANEL_TABS,
+  BOT_PANEL_WIDTH_KEY,
+  useBotPanel,
+  type BotPanelTab,
+} from "./bot-panel-context";
 import { BotPanelFiles } from "./bot-panel-files";
 import { BotPanelHandoff } from "./bot-panel-handoff";
 import { BOT_PANEL_PRIMARY_TABS, BotPanelHeader, isBotPanelSubView } from "./bot-panel-header";
@@ -37,7 +56,18 @@ import { BotRoutines } from "./bot-routines";
  * subscription for as long as it is shown; the Activity tab shares it.
  */
 export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botId: string }>) {
-  const { open, tab: storedTab, fileRequest, sectionRequest, focusRequest, close, consumeFocusRequest, setTab, reveal, show } = useBotPanel();
+  const {
+    open,
+    tab: storedTab,
+    fileRequest,
+    sectionRequest,
+    focusRequest,
+    close,
+    consumeFocusRequest,
+    setTab,
+    reveal,
+    show,
+  } = useBotPanel();
   const bot = useBot(botId).data ?? null;
   // While the Bot is bubbled its chat lives in the bubble: nothing here reads its live feed.
   const { liveHere } = useBotChatHome(botId);
@@ -48,15 +78,19 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
   const [browserSeen, setBrowserSeen] = React.useState(false);
   if (browser.hasTabs && !browserSeen) setBrowserSeen(true);
   const browserShown =
-    (browser.workspaceId !== null && (browser.hasTabs || browserSeen)) || (!browser.resolved && storedTab === "browser");
+    (browser.workspaceId !== null && (browser.hasTabs || browserSeen)) ||
+    (!browser.resolved && storedTab === "browser");
   const computer = useBotComputer(botId);
   // Never on a Mac without Bot computers; a stored Computer tab waits for the status before falling back.
   const computerShown =
-    computer.supported && (computer.computer !== undefined || (!computer.loaded && !computer.failed && storedTab === "computer"));
+    computer.supported &&
+    (computer.computer !== undefined ||
+      (!computer.loaded && !computer.failed && storedTab === "computer"));
   const computerStart = useBotComputerStart({ id: botId, name: bot?.name ?? "this Bot" });
   const [computerFloating, setComputerFloating] = React.useState(false);
   if (computerFloating && !computer.computer) setComputerFloating(false);
-  const hidden = (id: BotPanelTab) => (id === "browser" && !browserShown) || (id === "computer" && !computerShown);
+  const hidden = (id: BotPanelTab) =>
+    (id === "browser" && !browserShown) || (id === "computer" && !computerShown);
   const tab: BotPanelTab = hidden(storedTab) ? "activity" : storedTab;
   const shownTabs = BOT_PANEL_TABS.filter((id) => !hidden(id));
 
@@ -68,7 +102,11 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
   const containerWidth = useContainerWidth(containerRef);
   const panelWidth = useWorkbenchWidth(BOT_PANEL_WIDTH_KEY, BOT_PANEL_WIDTH_BOUNDS);
   // Beside the chat, reflowing it, wherever the chat keeps a usable column.
-  const { width, inline } = resolveEnvironmentPanelLayout(panelWidth.preferredWidth, containerWidth, BOT_PANEL_WIDTH_BOUNDS);
+  const { width, inline } = resolveEnvironmentPanelLayout(
+    panelWidth.preferredWidth,
+    containerWidth,
+    BOT_PANEL_WIDTH_BOUNDS,
+  );
   const [visited, setVisited] = React.useState<ReadonlySet<BotPanelTab>>(() => new Set());
   // Mark the shown tab visited in the same render, so its body never paints a blank frame.
   if (open && !visited.has(tab)) setVisited(new Set([...visited, tab]));
@@ -158,7 +196,8 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
 
   const handleSelectTab = React.useCallback(
     (next: BotPanelTab) => {
-      if (next === "computer" && tab !== "computer" && computer.computer?.state === "stopped") computerStart.start();
+      if (next === "computer" && tab !== "computer" && computer.computer?.state === "stopped")
+        computerStart.start();
       if (isBotPanelSubView(next)) focusAfterNavigationRef.current = "subview";
       setTab(next);
     },
@@ -292,7 +331,9 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
     render: ({ presented, selected }) =>
       id === "browser" || id === "computer" ? (
         // The page owns the whole area: no padding or scroller of its own.
-        visited.has(id) ? <div className="flex h-full min-h-0 flex-col">{body(id, presented && selected)}</div> : null
+        visited.has(id) ? (
+          <div className="flex h-full min-h-0 flex-col">{body(id, presented && selected)}</div>
+        ) : null
       ) : visited.has(id) ? (
         <div
           // The Activity view's scroller takes a tab stop to scroll by keyboard.
@@ -301,7 +342,8 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
             "h-full min-h-0 overflow-y-auto px-4 pt-2 outline-none [--keyboard-focus-offset:-2px]",
             // `!` keeps the sticky Save flush: `.settings-page` would add its own bottom padding.
             id === "advanced" ? "pb-0!" : "pb-5",
-            (id === "memory" || id === "routines" || id === "advanced") && "settings-responsive settings-page",
+            (id === "memory" || id === "routines" || id === "advanced") &&
+              "settings-responsive settings-page",
           )}
         >
           {body(id, presented && selected)}
@@ -366,7 +408,11 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
           />
         }
         // Floating, the panel covers the hand-off card above the composer; it carries the card's buttons instead.
-        notice={open && !inline && bot && liveHere ? <BotPanelHandoff botId={bot.id} name={bot.name} avatar={bot.avatar} /> : null}
+        notice={
+          open && !inline && bot && liveHere ? (
+            <BotPanelHandoff botId={bot.id} name={bot.name} avatar={bot.avatar} />
+          ) : null
+        }
         activeTabRef={activeTabRef}
         tabs={tabs}
         idPrefix={BOT_PANEL_ID}

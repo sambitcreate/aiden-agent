@@ -161,7 +161,9 @@ test("sandboxed worker enforces WORKFLOW_UNAWAITED_LAUNCH and cancels leaked in-
 
   await Promise.race([
     abortedPromise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("leaked child not aborted")), 3_000)),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("leaked child not aborted")), 3_000),
+    ),
   ]);
   assert.equal(res.status, "failed");
   assert.equal(res.errorCode, WORKFLOW_SCRIPT_ERROR_CODES.UNAWAITED_LAUNCH);
@@ -277,7 +279,9 @@ test("runtimeContext prototype isolation blocks #253-1 IPC frame forgery via Obj
 
   await Promise.race([
     abortedPromise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("leaked child not aborted")), 3_000)),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("leaked child not aborted")), 3_000),
+    ),
   ]);
   assert.equal(res.status, "failed");
   assert.equal(res.errorCode, WORKFLOW_SCRIPT_ERROR_CODES.UNAWAITED_LAUNCH);

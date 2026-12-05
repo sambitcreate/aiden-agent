@@ -66,9 +66,7 @@ export interface ChatTitleServiceDependencies {
   ): Promise<ResolvedModelRuntime>;
   usageStore: {
     record(
-      entry:
-        | ReturnType<typeof assistantUsageRecord>
-        | ReturnType<typeof unreportedUsageRecord>,
+      entry: ReturnType<typeof assistantUsageRecord> | ReturnType<typeof unreportedUsageRecord>,
     ): Promise<unknown>;
   };
   broadcastMetadataUpdated(update: Omit<ChatTitleRenameResult, "changed">): void;
@@ -216,8 +214,7 @@ export function createChatTitleService(deps: ChatTitleServiceDependencies) {
     const settings = await deps.configStore.getSettings();
     const titleProviderId = settings.chatTitleProviderId ?? "automatic";
     const foundationModelsStatus =
-      titleProviderId === "chat-model" ||
-      !deps.hostPlatformCapabilities().appleFoundationModels
+      titleProviderId === "chat-model" || !deps.hostPlatformCapabilities().appleFoundationModels
         ? null
         : await deps.foundationModelsConnection.status();
     const route = resolveChatTitleRoute(titleProviderId, foundationModelsStatus);
@@ -242,7 +239,11 @@ export function createChatTitleService(deps: ChatTitleServiceDependencies) {
             });
       const generatedTitle = sanitizeGeneratedChatTitle(rawTitle);
       if (!generatedTitle) return;
-      const updated = await deps.chatStore.replaceAutoTitle(input.chatId, titleSeed, generatedTitle);
+      const updated = await deps.chatStore.replaceAutoTitle(
+        input.chatId,
+        titleSeed,
+        generatedTitle,
+      );
       if (!updated) return;
 
       publishTitleUpdate(updated);
@@ -302,7 +303,9 @@ export function createChatTitleService(deps: ChatTitleServiceDependencies) {
         generatedTitle,
       );
       if (!updated) {
-        throw new Error("The chat title changed while Apple was generating. The newer title was kept.");
+        throw new Error(
+          "The chat title changed while Apple was generating. The newer title was kept.",
+        );
       }
       return { ...publishTitleUpdate(updated), changed: true };
     } finally {

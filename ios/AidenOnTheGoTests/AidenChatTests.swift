@@ -2643,6 +2643,9 @@ final class AidenChatTests: XCTestCase {
         let coordinator = AidenRemoteCoordinator(
             installationStore: store,
             chatCache: cache,
+            readSnapshotCache: AidenReadSnapshotCache(
+                root: storageRoot.appending(path: "read-snapshots-\(UUID().uuidString)")
+            ),
             clientFactory: { installation, credential in
                 AidenRemoteClient(
                     endpoint: installation.endpoint,

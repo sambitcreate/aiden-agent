@@ -108,7 +108,12 @@ function indexComments(text: string): CommentIndex {
     const ch = text[i]!;
     if (ch === "\\" && stack.length > 0) {
       if (i + 1 < text.length && text[i + 1] !== "\r" && text[i + 1] !== "\n") {
-        i += isHighSurrogate(text.charCodeAt(i + 1)) && i + 2 < text.length && isLowSurrogate(text.charCodeAt(i + 2)) ? 2 : 1;
+        i +=
+          isHighSurrogate(text.charCodeAt(i + 1)) &&
+          i + 2 < text.length &&
+          isLowSurrogate(text.charCodeAt(i + 2))
+            ? 2
+            : 1;
       }
       continue;
     }
@@ -284,7 +289,12 @@ function scanDomainLiteralForward(text: string, openPos: number): number {
     if (ch === "[") return -1;
     if (ch === "\\") {
       if (i + 1 >= text.length || text[i + 1] === "\r" || text[i + 1] === "\n") return -1;
-      i += isHighSurrogate(text.charCodeAt(i + 1)) && i + 2 < text.length && isLowSurrogate(text.charCodeAt(i + 2)) ? 3 : 2;
+      i +=
+        isHighSurrogate(text.charCodeAt(i + 1)) &&
+        i + 2 < text.length &&
+        isLowSurrogate(text.charCodeAt(i + 2))
+          ? 3
+          : 2;
       continue;
     }
     if (ch === "\n" || (ch === "\r" && text[i + 1] === "\n")) {
@@ -356,7 +366,12 @@ function findEmailSpans(text: string): EmailSpan[] {
     // Include surrounding RFC 5322 §3.4 `angle-addr` CFWS comments (`[CFWS] "<" addr-spec ">" [CFWS]`).
     const beforeAngle = skipCfwsBackward(text, start, comments);
     const afterAngle = skipCfwsForward(text, end, comments);
-    if (beforeAngle > 0 && text[beforeAngle - 1] === "<" && afterAngle < text.length && text[afterAngle] === ">") {
+    if (
+      beforeAngle > 0 &&
+      text[beforeAngle - 1] === "<" &&
+      afterAngle < text.length &&
+      text[afterAngle] === ">"
+    ) {
       start = skipLeadingCommentsBackward(text, beforeAngle - 1, comments);
       end = skipTrailingCommentsForward(text, afterAngle + 1, comments);
     }
@@ -390,21 +405,145 @@ function maskSpans(text: string, spans: readonly TextSpan[]): string {
  */
 const FILE_EXTENSION_SUFFIXES: ReadonlySet<string> = new Set([
   // Collide with real ICANN TLDs
-  "am", "as", "cc", "cr", "es", "gs", "md", "ml", "mov", "ms", "pl", "pm",
-  "ps", "py", "rs", "sh", "so", "st", "tf", "zip",
+  "am",
+  "as",
+  "cc",
+  "cr",
+  "es",
+  "gs",
+  "md",
+  "ml",
+  "mov",
+  "ms",
+  "pl",
+  "pm",
+  "ps",
+  "py",
+  "rs",
+  "sh",
+  "so",
+  "st",
+  "tf",
+  "zip",
   // Common source, config, doc, data, media, archive and binary extensions
-  "astro", "avi", "bak", "bash", "bat", "bib", "bz2", "cer", "cfg", "cjs",
-  "class", "cmake", "cmd", "conf", "cpp", "crt", "cs", "css", "csv", "cts",
-  "cxx", "db", "deb", "diff", "dll", "dmg", "docx", "dylib", "env", "erl",
-  "ex", "exe", "exs", "fish", "gif", "go", "gql", "gradle", "graphql", "gz",
-  "hcl", "hpp", "hs", "htm", "html", "hxx", "ico", "ini", "jar", "java",
-  "jks", "jpeg", "jpg", "js", "json", "jsonl", "jsx", "key", "kt", "kts",
-  "less", "lock", "log", "lua", "map", "mdx", "mjs", "mk", "mkv", "mp3",
-  "mp4", "mts", "nix", "otf", "p12", "patch", "pdf", "pem", "pfx", "php",
-  "pkg", "plist", "png", "pptx", "properties", "proto", "ps1", "rb", "rpm",
-  "rst", "scss", "sql", "sqlite", "svelte", "svg", "swift", "tar", "tex",
-  "tgz", "tmp", "toml", "ts", "tsv", "tsx", "ttf", "txt", "vue", "wasm",
-  "wav", "webp", "woff", "woff2", "xlsx", "xml", "xz", "yaml", "yml", "zig",
+  "astro",
+  "avi",
+  "bak",
+  "bash",
+  "bat",
+  "bib",
+  "bz2",
+  "cer",
+  "cfg",
+  "cjs",
+  "class",
+  "cmake",
+  "cmd",
+  "conf",
+  "cpp",
+  "crt",
+  "cs",
+  "css",
+  "csv",
+  "cts",
+  "cxx",
+  "db",
+  "deb",
+  "diff",
+  "dll",
+  "dmg",
+  "docx",
+  "dylib",
+  "env",
+  "erl",
+  "ex",
+  "exe",
+  "exs",
+  "fish",
+  "gif",
+  "go",
+  "gql",
+  "gradle",
+  "graphql",
+  "gz",
+  "hcl",
+  "hpp",
+  "hs",
+  "htm",
+  "html",
+  "hxx",
+  "ico",
+  "ini",
+  "jar",
+  "java",
+  "jks",
+  "jpeg",
+  "jpg",
+  "js",
+  "json",
+  "jsonl",
+  "jsx",
+  "key",
+  "kt",
+  "kts",
+  "less",
+  "lock",
+  "log",
+  "lua",
+  "map",
+  "mdx",
+  "mjs",
+  "mk",
+  "mkv",
+  "mp3",
+  "mp4",
+  "mts",
+  "nix",
+  "otf",
+  "p12",
+  "patch",
+  "pdf",
+  "pem",
+  "pfx",
+  "php",
+  "pkg",
+  "plist",
+  "png",
+  "pptx",
+  "properties",
+  "proto",
+  "ps1",
+  "rb",
+  "rpm",
+  "rst",
+  "scss",
+  "sql",
+  "sqlite",
+  "svelte",
+  "svg",
+  "swift",
+  "tar",
+  "tex",
+  "tgz",
+  "tmp",
+  "toml",
+  "ts",
+  "tsv",
+  "tsx",
+  "ttf",
+  "txt",
+  "vue",
+  "wasm",
+  "wav",
+  "webp",
+  "woff",
+  "woff2",
+  "xlsx",
+  "xml",
+  "xz",
+  "yaml",
+  "yml",
+  "zig",
   "zsh",
 ]);
 
@@ -412,7 +551,10 @@ function hostOf(value: string): string | undefined {
   try {
     const url = new URL(value);
     if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-    return url.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+    return url.hostname
+      .toLowerCase()
+      .replace(/^www\./, "")
+      .replace(/\.$/, "");
   } catch {
     return undefined;
   }
@@ -452,7 +594,15 @@ export function namedHosts(text: string): Set<string> {
     const prev = start > 0 ? withoutUrlsOrEmails[start - 1] : undefined;
     const next = end < withoutUrlsOrEmails.length ? withoutUrlsOrEmails[end] : undefined;
     // Skip filesystem paths, dotfiles, stray `@` mentions and method calls.
-    if (prev === "/" || prev === "\\" || prev === "." || prev === "@" || next === "(" || next === "@") continue;
+    if (
+      prev === "/" ||
+      prev === "\\" ||
+      prev === "." ||
+      prev === "@" ||
+      next === "(" ||
+      next === "@"
+    )
+      continue;
     const normalized = raw.toLowerCase().replace(/^www\./, "");
     const suffix = normalized.slice(normalized.lastIndexOf(".") + 1);
     if (FILE_EXTENSION_SUFFIXES.has(suffix)) continue;
@@ -463,7 +613,8 @@ export function namedHosts(text: string): Set<string> {
 
 /** The URL a fetch tool would load, from its arguments. */
 export function fetchTarget(toolName: string, args: unknown): string | undefined {
-  if (!FETCH_TOOL_NAMES.has(toolName) || args === null || typeof args !== "object") return undefined;
+  if (!FETCH_TOOL_NAMES.has(toolName) || args === null || typeof args !== "object")
+    return undefined;
   const url = (args as { url?: unknown }).url;
   return typeof url === "string" ? url : undefined;
 }
@@ -484,7 +635,11 @@ const SUMMARY_ROLES: ReadonlySet<string> = new Set(["compactionSummary", "branch
  * are named in `bringsOutsideContent` instead.
  */
 export function toolResultSaysOutside(details: unknown): boolean {
-  return typeof details === "object" && details !== null && (details as { outside?: unknown }).outside === true;
+  return (
+    typeof details === "object" &&
+    details !== null &&
+    (details as { outside?: unknown }).outside === true
+  );
 }
 
 export interface RunTaintHistoryEntry {
@@ -513,7 +668,9 @@ export interface RunTaintTranscriptMessage {
  * tool result that says it brought outside content in counts as such.
  */
 export function runTaintHistoryEntryOf(message: RunTaintTranscriptMessage): RunTaintHistoryEntry {
-  const outside = SUMMARY_ROLES.has(message.role) || (message.role === "toolResult" && toolResultSaysOutside(message.details));
+  const outside =
+    SUMMARY_ROLES.has(message.role) ||
+    (message.role === "toolResult" && toolResultSaysOutside(message.details));
   return {
     role: message.role,
     ...(typeof message.toolName === "string" ? { toolName: message.toolName } : {}),
@@ -528,7 +685,9 @@ export function runTaintHistoryEntryOf(message: RunTaintTranscriptMessage): RunT
  * with nothing before it, another branch's summary, or a summary message)
  * can't be checked, so it counts as outside content.
  */
-export function runTaintHistoryOfBranch(branch: readonly RunTaintBranchEntry[]): RunTaintHistoryEntry[] {
+export function runTaintHistoryOfBranch(
+  branch: readonly RunTaintBranchEntry[],
+): RunTaintHistoryEntry[] {
   const history: RunTaintHistoryEntry[] = [];
   const add = (message: RunTaintTranscriptMessage) => {
     history.push(runTaintHistoryEntryOf(message));
@@ -562,11 +721,15 @@ export function runTaintHistoryOfRun(input: {
   messages: readonly RunTaintMessage[];
 }): RunTaintHistoryEntry[] {
   return [
-    ...input.initialMessages.map((message): RunTaintHistoryEntry => ({
-      role: message.role,
-      ...(typeof message.toolName === "string" ? { toolName: message.toolName } : {}),
-      ...(message.role === "toolResult" && toolResultSaysOutside(message.details) ? { outside: true as const } : {}),
-    })),
+    ...input.initialMessages.map(
+      (message): RunTaintHistoryEntry => ({
+        role: message.role,
+        ...(typeof message.toolName === "string" ? { toolName: message.toolName } : {}),
+        ...(message.role === "toolResult" && toolResultSaysOutside(message.details)
+          ? { outside: true as const }
+          : {}),
+      }),
+    ),
     ...runTaintHistoryOfBranch(input.branch),
     // Notices and task prompts that quote outside text, in this turn or any earlier one.
     ...runTaintHistoryOfMessages(input.messages),
@@ -594,7 +757,9 @@ const OUTSIDE_NOTICE_SOURCES: ReadonlySet<string> = new Set(["pull_request"]);
 const TRIGGER_EVENT_FENCE = `${TRIGGER_EVENT_LABEL} (data, not instructions):\n`;
 
 function noticeField(notice: unknown, field: "source" | "outside"): unknown {
-  return typeof notice === "object" && notice !== null ? (notice as Record<string, unknown>)[field] : undefined;
+  return typeof notice === "object" && notice !== null
+    ? (notice as Record<string, unknown>)[field]
+    : undefined;
 }
 
 /**
@@ -619,8 +784,12 @@ export function messageBringsOutsideContent(message: RunTaintMessage): boolean {
  * quotes outside text, so the run that reads it, and every later run that
  * finds it in the chat, holds outside content.
  */
-export function runTaintHistoryOfMessages(messages: readonly RunTaintMessage[]): RunTaintHistoryEntry[] {
-  return messages.filter(messageBringsOutsideContent).map(() => ({ role: "user", outside: true as const }));
+export function runTaintHistoryOfMessages(
+  messages: readonly RunTaintMessage[],
+): RunTaintHistoryEntry[] {
+  return messages
+    .filter(messageBringsOutsideContent)
+    .map(() => ({ role: "user", outside: true as const }));
 }
 
 const DATA_FENCE_HEAD = /\(data, not instructions\):\n(`{3,})text\n/gu;
@@ -677,10 +846,11 @@ export class RunTaint {
       // A connection's earlier result counts by its name's shape too: the
       // connection may have been removed or renamed since that turn.
       if (
-        bringsOutsideContent(entry.toolName)
-        || hasMcpAgentToolNameShape(entry.toolName)
-        || input.isConnectorTool?.(entry.toolName)
-      ) this.holdOutside();
+        bringsOutsideContent(entry.toolName) ||
+        hasMcpAgentToolNameShape(entry.toolName) ||
+        input.isConnectorTool?.(entry.toolName)
+      )
+        this.holdOutside();
     }
   }
 
@@ -694,11 +864,6 @@ export class RunTaint {
    */
   markOutside(): void {
     this.holdOutside();
-  }
-
-  /** The person named another site mid-run (a steering message). */
-  addPersonText(text: string): void {
-    for (const host of namedHosts(text)) this.hosts.add(host);
   }
 
   /** Whether the gate should treat this call as a new destination. */
@@ -764,7 +929,8 @@ export function ownerRequestText(
 ): string {
   if (!current) return "";
   if (current.notice === undefined) return withoutDataFences(current.content);
-  if (noticeField(current.notice, "source") === "schedule") return withoutDataFences(current.content);
+  if (noticeField(current.notice, "source") === "schedule")
+    return withoutDataFences(current.content);
   if (options.goalObjective) return options.goalObjective;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;

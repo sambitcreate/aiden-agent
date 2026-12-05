@@ -1,14 +1,14 @@
 /* global Buffer, structuredClone */
 
 /**
- * The macOS tools/list surface of cua-driver-rs-v0.36.0 for the tools Aiden's
- * broker allowlists, plus the upstream-only batch and script tools the broker
- * filters out (`UNFORWARDED_TOOLS`), the driver's argument boundary and result
- * shapes. Shared by the stdio fake driver and the in-memory test sessions so
- * both reject exactly what the pinned driver rejects. Hand-maintained from the
- * upstream sources below; there is no generator.
+ * The macOS tools/list surface of cua-driver-rs-v0.38.0 for the tools Aiden's
+ * broker allowlists, plus the upstream-only batch, script, guide, and browser
+ * tools the broker filters out (`UNFORWARDED_TOOLS`), the driver's argument
+ * boundary and result shapes. Shared by the stdio fake driver and the in-memory
+ * test sessions so both reject exactly what the pinned driver rejects.
+ * Hand-maintained from the upstream sources below; there is no generator.
  *
- * Sources (all at tag cua-driver-rs-v0.36.0, libs/cua-driver/):
+ * Sources (all at tag cua-driver-rs-v0.38.0, libs/cua-driver/):
  * - input schemas: rust/crates/platform-macos/src/tools/*.rs `def()` (and
  *   cua-driver-core/src/window_state_view.rs::schema_properties for the
  *   get_window_state view options), with the advertised `session` (closed
@@ -17,14 +17,17 @@
  *   tools (verify_state, invoke_menu, set_window_frame, sessions) and the
  *   `target` field from contract/manifest.json, which 0.35 made
  *   Vertex-compatible (no type arrays, oneOf, const, or nullable defaults);
- *   run_steps from cua-driver-core/src/batch_tools.rs and run_script from
- *   cua-driver-core/src/script_tool.rs. Descriptions are omitted.
+ *   run_steps from cua-driver-core/src/batch_tools.rs, run_script from
+ *   cua-driver-core/src/script_tool.rs, get_guide from
+ *   cua-driver-core/src/guide.rs (#5491), and browser_select from
+ *   cua-driver-core/src/browser/tools.rs (#5232). Descriptions are omitted.
  * - capabilities: the manifest's per-tool capabilities, else
  *   cua-driver-core/src/tool.rs::default_capabilities_for, plus the
  *   schema-derived `input.delivery_mode` and `input.scroll.coordinates`.
  * - unknown arguments: tool.rs::unknown_argument -> protected_refusal
  *   `{status:"refused", refusal:{code:"invalid_arguments"}}`.
- * - action results: cua-driver-contract/src/outputs.rs::ActionResult.
+ * - action results: cua-driver-contract/src/outputs.rs::ActionResult (with
+ *   0.37/0.38 optional `hint` and `next_call` from recovery_hint.rs).
  * - stale tokens / missing screenshot: cua-driver-core/src/snapshot_store.rs.
  */
 
@@ -540,16 +543,43 @@ export const TOOL_DEFINITIONS = {
     ),
     capabilities: ["input.script"],
   },
+  get_guide: {
+    inputSchema: open({
+      session: string,
+      topic: string,
+    }),
+    capabilities: [],
+  },
+  browser_select: {
+    inputSchema: closed(
+      {
+        target_id: string,
+        tab_id: string,
+        ref: string,
+        label: string,
+        value: string,
+      },
+      ["target_id", "tab_id", "ref"],
+    ),
+    capabilities: [],
+  },
 };
 
 /**
- * Tools 0.36.0 lists that Aiden's broker allowlist drops from tools/list and
- * refuses on tools/call: one call would run many actions (or arbitrary
- * script) past Aiden's per-action approval. The broker also starts the driver
- * with CUA_DRIVER_DISABLE_RUN_SCRIPT=1, so a live driver omits run_script.
- * `run_actions` is run_steps' hidden alias and is never listed.
+ * Tools 0.38.0 lists that Aiden's broker allowlist drops from tools/list and
+ * refuses on tools/call: batch/script tools would run many actions past Aiden's
+ * per-action approval; `get_guide` is replaced by Aiden's own guidance; and
+ * `browser_select` stays off the desktop allowlist. The broker also starts the
+ * driver with CUA_DRIVER_DISABLE_RUN_SCRIPT=1, so a live driver omits
+ * run_script. `run_actions` is run_steps' hidden alias and is never listed.
  */
-export const UNFORWARDED_TOOLS = new Set(["run_steps", "run_actions", "run_script"]);
+export const UNFORWARDED_TOOLS = new Set([
+  "run_steps",
+  "run_actions",
+  "run_script",
+  "get_guide",
+  "browser_select",
+]);
 
 const ACTION_RESULT_OUTPUT_SCHEMA = {
   type: "object",
@@ -568,6 +598,8 @@ const ACTION_RESULT_OUTPUT_SCHEMA = {
         escalation: { type: "object" },
         summary: string,
         error: { type: "object" },
+        hint: string,
+        next_call: { type: "object" },
       },
       required: ["effect", "route"],
     },
@@ -579,7 +611,7 @@ const ACTION_RESULT_OUTPUT_SCHEMA = {
   ],
 };
 
-/** tools/list entries in the 0.36.0 wire shape for the given tool names. */
+/** tools/list entries in the 0.38.0 wire shape for the given tool names. */
 export function toolListEntries(names) {
   return names.map((name) => {
     const definition = TOOL_DEFINITIONS[name];
@@ -605,7 +637,7 @@ export function toolListEntries(names) {
   });
 }
 
-/** The full 0.36.0 tools/list result for the given tool names. */
+/** The full 0.38.0 tools/list result for the given tool names. */
 export function toolListResult(names) {
   return {
     tools: toolListEntries(names),
@@ -705,7 +737,11 @@ export function argumentRefusal(name, args) {
   const missing = schema.required.find((key) => !Object.hasOwn(args, key));
   if (missing) return refusalResult("invalid_arguments", `${name}: missing required ${missing}`);
   if (Object.hasOwn(args, "target")) {
-    if (Object.hasOwn(args, "pid") || Object.hasOwn(args, "window_id") || Object.hasOwn(args, "scope")) {
+    if (
+      Object.hasOwn(args, "pid") ||
+      Object.hasOwn(args, "window_id") ||
+      Object.hasOwn(args, "scope")
+    ) {
       return codedRefusal(
         "invalid_action_target",
         "target cannot be combined with legacy scope, pid, or window_id fields",
@@ -718,7 +754,10 @@ export function argumentRefusal(name, args) {
       !Number.isSafeInteger(target.window_id) ||
       Object.keys(target).length !== 3
     ) {
-      return codedRefusal("invalid_action_target", "window target accepts only kind, pid, and window_id");
+      return codedRefusal(
+        "invalid_action_target",
+        "window target accepts only kind, pid, and window_id",
+      );
     }
   }
   if (
@@ -817,8 +856,7 @@ export class FakeSnapshotStore {
     }
     // set_window_frame's x/y are desktop points, not screenshot pixels.
     const pixels =
-      name !== "set_window_frame" &&
-      ["x", "from_x"].some((key) => typeof args[key] === "number");
+      name !== "set_window_frame" && ["x", "from_x"].some((key) => typeof args[key] === "number");
     if (pixels) {
       const snapshot = this.windows.get(`${pid}:${windowId}`);
       if (!snapshot?.withScreenshot) return screenshotContextRefusal(pid, windowId);
@@ -904,7 +942,13 @@ export const DEFAULT_ELEMENTS = [
  */
 export const ECHO_ROW_ELEMENTS = [
   { role: "AXGroup", label: "Discard changes?", frame: { x: 110, y: 50, w: 200, h: 80 }, depth: 1 },
-  { role: "AXStaticText", label: "Discard changes?", echo: true, frame: { x: 120, y: 55, w: 120, h: 16 }, depth: 2 },
+  {
+    role: "AXStaticText",
+    label: "Discard changes?",
+    echo: true,
+    frame: { x: 120, y: 55, w: 120, h: 16 },
+    depth: 2,
+  },
   { role: "AXButton", label: "Cancel", frame: { x: 130, y: 100, w: 60, h: 20 }, depth: 2 },
   { role: "AXButton", label: "Delete", frame: { x: 220, y: 100, w: 60, h: 20 }, depth: 2 },
 ];
@@ -916,7 +960,7 @@ export const ECHO_ROW_ELEMENTS = [
 export const ECHO_ROW_PRUNED_ELEMENTS = ECHO_ROW_ELEMENTS.filter((row) => row.echo !== true);
 
 /**
- * Stateful 0.36.0 driver behaviour for Aiden's allowlisted tools: closed
+ * Stateful 0.38.0 driver behaviour for Aiden's allowlisted tools: closed
  * argument schemas, per-window snapshot tokens that the next capture stales,
  * same-session screenshot context for pixels, background drag, and
  * the closed ActionResult on success. Its get_window_state is lean by default
@@ -955,7 +999,9 @@ function diffRows(oldMarkdown, newMarkdown, since, snapshotId) {
   const replaced = new Set();
   for (const row of newRows) {
     if (oldKeys.has(row.key)) continue;
-    const old = oldRows.find((candidate) => candidate.index === row.index && !newKeys.has(candidate.key));
+    const old = oldRows.find(
+      (candidate) => candidate.index === row.index && !newKeys.has(candidate.key),
+    );
     if (old) {
       replaced.add(old.key);
       changed.push(row);
@@ -1072,11 +1118,11 @@ export class FakeCuaDriver {
     const names = ["binary_version", "platform_supported", "session_active"];
     const include = Array.isArray(args.include) ? new Set(args.include) : null;
     return {
-      content: [{ type: "text", text: "cua-driver 0.36.0 on darwin — ok" }],
+      content: [{ type: "text", text: "cua-driver 0.38.0 on darwin — ok" }],
       structuredContent: {
         schema_version: "1",
         platform: "darwin",
-        driver_version: "0.36.0",
+        driver_version: "0.38.0",
         overall: "ok",
         checks: names.map((check) =>
           include && !include.has(check)
@@ -1137,7 +1183,11 @@ export class FakeCuaDriver {
         structuredContent: { code: "invalid_arguments" },
       };
     }
-    const { id, invalidated } = this.snapshots.publish(window.pid, window.window_id, withScreenshot);
+    const { id, invalidated } = this.snapshots.publish(
+      window.pid,
+      window.window_id,
+      withScreenshot,
+    );
     const width = Math.round(window.bounds.width * this.screenshotScale);
     const height = Math.round(window.bounds.height * this.screenshotScale);
     const rows = withTree ? this.elements(window).slice(0, args.max_elements ?? 2_000) : [];
@@ -1178,7 +1228,13 @@ export class FakeCuaDriver {
     const snapshotId = `s${id.toString(16).padStart(8, "0")}`;
     const since = withTree ? this.sinceView(args, window, snapshotId, treeMarkdown) : null;
     if (withTree) {
-      this.snapshots.remember(snapshotId, window.pid, window.window_id, args.max_elements ?? null, treeMarkdown);
+      this.snapshots.remember(
+        snapshotId,
+        window.pid,
+        window.window_id,
+        args.max_elements ?? null,
+        treeMarkdown,
+      );
     }
     if (since?.diff) {
       // window_state_view.rs: a diff keeps only the + and ~ rows' elements
@@ -1308,14 +1364,17 @@ export class FakeCuaDriver {
       if (predicate.element && !predicate.window) {
         if (!window) return outcome("unknown", "target_missing", { window_exists: false });
         const { selector, value_equals: valueEquals, enabled, selected } = predicate.element;
-        if (!selector?.role && !selector?.label_contains) return outcome("unknown", "invalid_predicate");
+        if (!selector?.role && !selector?.label_contains)
+          return outcome("unknown", "invalid_predicate");
         const rows = this.elements(window);
         if (rows.some((row) => row.in_web_content)) return outcome("unknown", "untrusted_source");
         const matches = rows.filter(
           (row) =>
             (!selector.role || row.role === selector.role) &&
             (!selector.label_contains ||
-              String(row.label ?? "").toLowerCase().includes(selector.label_contains.toLowerCase())),
+              String(row.label ?? "")
+                .toLowerCase()
+                .includes(selector.label_contains.toLowerCase())),
         );
         if (matches.length === 0) return outcome("unknown", "observation_unavailable");
         if (matches.length > 1) return outcome("unknown", "multi_match");

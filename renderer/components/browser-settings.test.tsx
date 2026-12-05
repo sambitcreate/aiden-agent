@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
-import { DEFAULT_BROWSER_SETTINGS, type BrowserCommand, type BrowserState } from "../shared/browser";
+import {
+  DEFAULT_BROWSER_SETTINGS,
+  type BrowserCommand,
+  type BrowserState,
+} from "../shared/browser";
 import { BrowserSettings } from "./browser-settings";
 
 afterEach(cleanup);
@@ -39,7 +43,9 @@ test("browser settings apply as they change, so the dialog offers one Done and n
   );
   const dialog = await screen.findByRole("dialog", { name: "Browser settings" });
 
-  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Show the browser when Aiden uses it" }));
+  fireEvent.click(
+    within(dialog).getByRole("checkbox", { name: "Show the browser when Aiden uses it" }),
+  );
   assert.deepEqual(commands, [{ action: "defaults", defaults: { autoShow: false } }]);
 
   assert.equal(within(dialog).queryByRole("button", { name: "Cancel" }), null);
@@ -56,15 +62,29 @@ test("Live may not grant browser access: the access controls and their portaled 
   );
   const dialog = await screen.findByRole("dialog", { name: "Browser settings" });
   // Main reads the nearest data-live-guard on the element or an ancestor before every Live action.
-  const guardOf = (element: Element) => element.closest("[data-live-guard]")?.getAttribute("data-live-guard") ?? null;
+  const guardOf = (element: Element) =>
+    element.closest("[data-live-guard]")?.getAttribute("data-live-guard") ?? null;
 
-  assert.equal(guardOf(within(dialog).getByRole("checkbox", { name: "Allow Aiden to use browsers by default" })), "you");
+  assert.equal(
+    guardOf(
+      within(dialog).getByRole("checkbox", { name: "Allow Aiden to use browsers by default" }),
+    ),
+    "you",
+  );
   const trigger = within(dialog).getByRole("combobox", { name: "Access in this workspace" });
   assert.equal(guardOf(trigger), "you");
-  assert.equal(guardOf(within(dialog).getByRole("combobox", { name: "Open links in" })), null, "other rows stay open to Live");
+  assert.equal(
+    guardOf(within(dialog).getByRole("combobox", { name: "Open links in" })),
+    null,
+    "other rows stay open to Live",
+  );
 
   fireEvent.click(trigger);
   const allow = await screen.findByRole("option", { name: "Allow" });
-  assert.equal(trigger.contains(allow) || dialog.contains(allow), false, "the options are portaled out of the row");
+  assert.equal(
+    trigger.contains(allow) || dialog.contains(allow),
+    false,
+    "the options are portaled out of the row",
+  );
   assert.equal(guardOf(allow), "you");
 });

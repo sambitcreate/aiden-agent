@@ -104,6 +104,7 @@ Local `npm run dist` builds do not embed a feed or perform automatic update chec
 workflow opts in with `AIDEN_ENABLE_AUTO_UPDATES=1`.
 
 <a id="linux-package-provenance"></a>
+
 ## Release artifact provenance
 
 Every release build and publication job attests its verified artifacts using the

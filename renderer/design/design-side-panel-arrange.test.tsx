@@ -6,7 +6,11 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { emptyDesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { createReadyForDev } from "../shared/design-canvas/ready-for-dev";
 import { markFrameUpdated, resetFrameFeedbackForTests } from "./app-frame-feedback";
-import { recordBoardSaveForTests, resetBoardSaveGenerationsForTests, useBoardSaveGenerations } from "./component-snapshots";
+import {
+  recordBoardSaveForTests,
+  resetBoardSaveGenerationsForTests,
+  useBoardSaveGenerations,
+} from "./component-snapshots";
 import { DesignSidePanel, type DesignSidePanelProps } from "./design-side-panel";
 import type { DesignTweakOps } from "./design-tweaks-panel";
 
@@ -15,7 +19,18 @@ afterEach(() => cleanup());
 const noTweaks = new Proxy({}, { get: () => () => false }) as DesignTweakOps;
 
 function note(id: string): DesignFrame {
-  return { id, kind: "note", title: id, x: 0, y: 0, w: 200, h: 120, text: id, pageId: "page-1", createdBy: "person" };
+  return {
+    id,
+    kind: "note",
+    title: id,
+    x: 0,
+    y: 0,
+    w: 200,
+    h: 120,
+    text: id,
+    pageId: "page-1",
+    createdBy: "person",
+  };
 }
 
 function panel(selection: string[], extra: Partial<DesignSidePanelProps> = {}) {
@@ -44,7 +59,9 @@ function panel(selection: string[], extra: Partial<DesignSidePanelProps> = {}) {
 test("4c: the Arrange section offers Tidy up and Copy as image with any selection count", () => {
   for (const selection of [[], ["One"], ["One", "Two"]]) {
     const pressed: string[] = [];
-    panel(selection, { arrange: { onTidy: () => pressed.push("tidy"), onCopyImage: () => pressed.push("copy") } });
+    panel(selection, {
+      arrange: { onTidy: () => pressed.push("tidy"), onCopyImage: () => pressed.push("copy") },
+    });
     const section = screen.getByRole("region", { name: "Arrange" });
     fireEvent.click(within(section).getByRole("button", { name: "Tidy up" }));
     fireEvent.click(within(section).getByRole("button", { name: "Copy as image" }));
@@ -91,7 +108,10 @@ test("6a (m11): selecting a component card shows its Properties and loads its *.
     tab: "code",
     readSource: async (frameId) => {
       readIds.push(frameId);
-      return { text: "export function Primary() { return <button>Go</button>; }", truncated: false };
+      return {
+        text: "export function Primary() { return <button>Go</button>; }",
+        truncated: false,
+      };
     },
   });
   await act(async () => {
@@ -227,7 +247,10 @@ test("H7: live app saves occurring while the canvas is unmounted mark a Ready fr
 
   // Unmount (e.g., user switches to another chat), then a save lands in appRoot "web".
   firstMount.unmount();
-  recordBoardSaveForTests({ workspaceId: "ws-unmount", appRoot: "web" }, approvedAt.getTime() + 60_000);
+  recordBoardSaveForTests(
+    { workspaceId: "ws-unmount", appRoot: "web" },
+    approvedAt.getTime() + 60_000,
+  );
 
   // Remount: frame must show Needs re-review with code-saved reason.
   render(<Harness />);

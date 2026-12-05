@@ -38,7 +38,12 @@ export function parseBotChatPlaces(value: unknown): BotChatPlace[] {
   for (const entry of value) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const row = entry as Record<string, unknown>;
-    if (typeof row.workspaceId !== "string" || !WORKSPACE_ID.test(row.workspaceId) || seen.has(row.workspaceId)) continue;
+    if (
+      typeof row.workspaceId !== "string" ||
+      !WORKSPACE_ID.test(row.workspaceId) ||
+      seen.has(row.workspaceId)
+    )
+      continue;
     if (!BOT_CHAT_PLACE_APPROVALS.includes(row.approval as BotChatPlaceApproval)) continue;
     seen.add(row.workspaceId);
     places.push({ workspaceId: row.workspaceId, approval: row.approval as BotChatPlaceApproval });
@@ -69,14 +74,36 @@ export interface BotChatPlacesView {
 function parseView(value: unknown): BotChatPlaceView | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const row = value as Record<string, unknown>;
-  if (typeof row.workspaceId !== "string" || typeof row.name !== "string" || typeof row.folderPath !== "string") return undefined;
-  const approval = BOT_CHAT_PLACE_APPROVALS.includes(row.approval as BotChatPlaceApproval) ? (row.approval as BotChatPlaceApproval) : undefined;
-  return { workspaceId: row.workspaceId, name: row.name, folderPath: row.folderPath, ...(approval ? { approval } : {}) };
+  if (
+    typeof row.workspaceId !== "string" ||
+    typeof row.name !== "string" ||
+    typeof row.folderPath !== "string"
+  )
+    return undefined;
+  const approval = BOT_CHAT_PLACE_APPROVALS.includes(row.approval as BotChatPlaceApproval)
+    ? (row.approval as BotChatPlaceApproval)
+    : undefined;
+  return {
+    workspaceId: row.workspaceId,
+    name: row.name,
+    folderPath: row.folderPath,
+    ...(approval ? { approval } : {}),
+  };
 }
 
 /** The view main sent, with damaged rows dropped. */
 export function parseBotChatPlacesView(value: unknown): BotChatPlacesView {
-  const record = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  const list = (rows: unknown) => (Array.isArray(rows) ? rows.map(parseView).filter((row): row is BotChatPlaceView => row !== undefined) : []);
-  return { places: list(record.places).filter((row) => row.approval !== undefined), available: list(record.available), enabled: record.enabled === true };
+  const record =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const list = (rows: unknown) =>
+    Array.isArray(rows)
+      ? rows.map(parseView).filter((row): row is BotChatPlaceView => row !== undefined)
+      : [];
+  return {
+    places: list(record.places).filter((row) => row.approval !== undefined),
+    available: list(record.available),
+    enabled: record.enabled === true,
+  };
 }

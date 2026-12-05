@@ -33,7 +33,11 @@ import type {
   WebSearchAdapterRequest,
   WebSearchFetch,
 } from "./web-search-provider-registry.js";
-import { adapterTestSupport, fixture, oversizedStreamResponse } from "./web-search-adapter-test-support.js";
+import {
+  adapterTestSupport,
+  fixture,
+  oversizedStreamResponse,
+} from "./web-search-adapter-test-support.js";
 
 const PRIVATE_KEY = "wave2-batch-b-provider-key-7c18e2";
 const PRIVATE_BODY = "WAVE2_BATCH_B_PRIVATE_UPSTREAM_BODY_7c18e2";

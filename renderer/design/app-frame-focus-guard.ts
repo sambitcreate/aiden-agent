@@ -37,15 +37,28 @@ const guards = new WeakMap<Document, Guard>();
 function guardedFrame(target: EventTarget | null | undefined): HTMLIFrameElement | null {
   const element = target as Element | null | undefined;
   if (!element || element.nodeType !== 1 || element.tagName !== "IFRAME") return null;
-  if (!element.hasAttribute(APP_FRAME_ID_ATTRIBUTE) || element.hasAttribute(APP_FRAME_ENTERED_ATTRIBUTE)) return null;
+  if (
+    !element.hasAttribute(APP_FRAME_ID_ATTRIBUTE) ||
+    element.hasAttribute(APP_FRAME_ENTERED_ATTRIBUTE)
+  )
+    return null;
   return element as HTMLIFrameElement;
 }
 
 /** Whether focus can go back to `target`: a connected element of Aiden's, not the body, not inert or disabled. */
-function canTakeFocusBack(target: EventTarget | null | undefined, doc: Document): target is HTMLElement {
+function canTakeFocusBack(
+  target: EventTarget | null | undefined,
+  doc: Document,
+): target is HTMLElement {
   const element = target as HTMLElement | null | undefined;
   if (!element || element.nodeType !== 1 || typeof element.focus !== "function") return false;
-  if (!element.isConnected || element.ownerDocument !== doc || element === doc.body || element === doc.documentElement) return false;
+  if (
+    !element.isConnected ||
+    element.ownerDocument !== doc ||
+    element === doc.body ||
+    element === doc.documentElement
+  )
+    return false;
   if (element.tagName === "IFRAME" || element.closest("[inert]")) return false;
   return !(element as HTMLButtonElement).disabled;
 }

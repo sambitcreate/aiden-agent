@@ -185,9 +185,7 @@ export interface LoadedSubsystemMap {
   botComputers: { shutdownBotComputers: typeof shutdownBotComputers };
 }
 
-export interface LoadedSubsystemRegistry<
-  TMap extends object = LoadedSubsystemMap,
-> {
+export interface LoadedSubsystemRegistry<TMap extends object = LoadedSubsystemMap> {
   register<K extends keyof TMap>(key: K, value: TMap[K]): TMap[K];
   peek<K extends keyof TMap>(key: K): TMap[K] | undefined;
   isLoaded(key: keyof TMap): boolean;

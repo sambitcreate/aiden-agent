@@ -15,7 +15,15 @@ import { appendGithubOutput, appendGithubSummary } from "./ci-github-output.mjs"
 // - catalog: model catalog contracts plus the desktop unit lanes (the runtime
 //   reads model limits from the catalog). Implied by desktop, and the only area
 //   a bundled models.dev catalog refresh selects.
-export const AREA_NAMES = Object.freeze(["desktop", "apple", "ios", "android", "cli", "linux", "catalog"]);
+export const AREA_NAMES = Object.freeze([
+  "desktop",
+  "apple",
+  "ios",
+  "android",
+  "cli",
+  "linux",
+  "catalog",
+]);
 
 export const MODEL_CATALOG_PATHS = Object.freeze(["resources/model-capabilities.json"]);
 
@@ -32,8 +40,10 @@ const LINUX_SPECIFIC = /(?:^|[/._-])linux(?:$|[/._-])/iu;
 // The Remote server is the only main/ code whose behavior native clients
 // consume. Its wire contract is also pinned by protocol/ fixtures.
 const REMOTE_SERVER_PATH = /^main\/(?:services|handlers)\/(?:[^/]+\/)*aiden-remote[^/]*(?:\/.*)?$/u;
-const LOCK_FILE = /(?:^|\/)(?:[^/]+\.(?:lock|lockfile)|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock(?:b)?)$/u;
-const CONFIG_FILE = /(?:^|\/)(?:[^/]*\.config\.[^/]+|(?:config|tsconfig)(?:\.[^/]+)?|\.eslintrc(?:\.[^/]+)?|\.prettierrc(?:\.[^/]+)?)$/u;
+const LOCK_FILE =
+  /(?:^|\/)(?:[^/]+\.(?:lock|lockfile)|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock(?:b)?)$/u;
+const CONFIG_FILE =
+  /(?:^|\/)(?:[^/]*\.config\.[^/]+|(?:config|tsconfig)(?:\.[^/]+)?|\.eslintrc(?:\.[^/]+)?|\.prettierrc(?:\.[^/]+)?|\.oxfmtrc(?:\.[^/]+)?)$/u;
 // Shared renderer files whose contract a native client mirrors by hand. Add a
 // file here when a native client starts mirroring it. No mobile build or test
 // reads renderer/shared/, and the wire contract is pinned by protocol/ fixtures,
@@ -100,7 +110,11 @@ const HOST_AREAS = Object.freeze(["desktop", "cli", "linux"]);
 const TEST_REGISTRY_PATH = "scripts/ci-test-registry.json";
 const ROOT_MANIFEST_PATH = "package.json";
 // npm scripts the Apple and iOS jobs run. Android runs none.
-const NATIVE_JOB_NPM_SCRIPTS = Object.freeze(["test:native", "test:form-fill:native", "test:ios-release"]);
+const NATIVE_JOB_NPM_SCRIPTS = Object.freeze([
+  "test:native",
+  "test:form-fill:native",
+  "test:ios-release",
+]);
 
 function selectAreas(selected = []) {
   const areas = {};
@@ -254,7 +268,10 @@ function classifyPath(path, { hostOnlyManifest = false } = {}) {
     }
     return scoped("main", selected, path);
   }
-  if (path.startsWith("native/apple-foundation-models/") || path.startsWith("native/cua-s1-forms/")) {
+  if (
+    path.startsWith("native/apple-foundation-models/") ||
+    path.startsWith("native/cua-s1-forms/")
+  ) {
     return scoped("native", ["desktop", "apple"], path);
   }
   if (path.startsWith("native/")) {
@@ -289,7 +306,11 @@ function forceFullRequested(options) {
 }
 
 function validPathList(paths) {
-  return Array.isArray(paths) && paths.length > 0 && paths.every((path) => typeof path === "string" && path.length > 0);
+  return (
+    Array.isArray(paths) &&
+    paths.length > 0 &&
+    paths.every((path) => typeof path === "string" && path.length > 0)
+  );
 }
 
 // Forced runs (main pushes and merge groups) are always full, even for a
@@ -376,8 +397,6 @@ export function buildDiffArgs({ eventName, baseSha, headSha }) {
   return ["diff", "--name-only", "--no-renames", "-z", `${baseSha}${separator}${headSha}`];
 }
 
-export const buildDiffArguments = buildDiffArgs;
-
 function envValue(environment, optionValue, ...names) {
   if (optionValue !== undefined) {
     return optionValue;
@@ -414,12 +433,20 @@ function fullDetection(reason, changedCount = 0, changedPaths = []) {
 
 function readManifest(spawn, ref, cwd) {
   const result = invokeGit(spawn, ["show", `${ref}:${ROOT_MANIFEST_PATH}`], cwd);
-  if (!result || result.error || result.status !== 0 || result.signal || typeof result.stdout !== "string") {
+  if (
+    !result ||
+    result.error ||
+    result.status !== 0 ||
+    result.signal ||
+    typeof result.stdout !== "string"
+  ) {
     return null;
   }
   try {
     const manifest = JSON.parse(result.stdout);
-    return manifest !== null && typeof manifest === "object" && !Array.isArray(manifest) ? manifest : null;
+    return manifest !== null && typeof manifest === "object" && !Array.isArray(manifest)
+      ? manifest
+      : null;
   } catch {
     return null;
   }
@@ -435,7 +462,9 @@ function nativeJobScriptNames(scripts) {
       return;
     }
     names.add(name);
-    for (const [, nested] of String(scripts?.[name] ?? "").matchAll(/\bnpm (?:run-script|run)\s+(?:-\S+\s+)*([\w:.-]+)/gu)) {
+    for (const [, nested] of String(scripts?.[name] ?? "").matchAll(
+      /\bnpm (?:run-script|run)\s+(?:-\S+\s+)*([\w:.-]+)/gu,
+    )) {
       visitWithHooks(nested);
     }
   };
@@ -464,7 +493,10 @@ function manifestChangeIsHostOnly(spawn, baseSha, headSha, cwd) {
   }
   const { scripts: baseScripts, ...baseRest } = base;
   const { scripts: headScripts, ...headRest } = head;
-  const nativeScripts = [...nativeJobScriptNames(baseScripts), ...nativeJobScriptNames(headScripts)];
+  const nativeScripts = [
+    ...nativeJobScriptNames(baseScripts),
+    ...nativeJobScriptNames(headScripts),
+  ];
   return (
     isDeepStrictEqual(baseRest, headRest) &&
     nativeScripts.every((name) => baseScripts?.[name] === headScripts?.[name])
@@ -474,20 +506,26 @@ function manifestChangeIsHostOnly(spawn, baseSha, headSha, cwd) {
 export function detectChangedAreas(options = {}) {
   const environment = options.env ?? process.env;
   const eventName = envValue(environment, options.eventName, "GITHUB_EVENT_NAME") ?? "push";
-  let baseSha = envValue(
-    environment,
-    options.baseSha,
-    "BASE_SHA",
-  );
+  let baseSha = envValue(environment, options.baseSha, "BASE_SHA");
   const headSha = envValue(environment, options.headSha, "HEAD_SHA");
   const cwd = options.cwd ?? process.cwd();
   const spawn = options.spawn ?? defaultSpawnSync;
   // A push that creates a branch has no
   // previous tip. Classify it by everything it adds over main instead.
-  if (eventName === "push" && typeof baseSha === "string" && /^0+$/u.test(baseSha) && validGitRef(headSha)) {
+  if (
+    eventName === "push" &&
+    typeof baseSha === "string" &&
+    /^0+$/u.test(baseSha) &&
+    validGitRef(headSha)
+  ) {
     const mergeBase = invokeGit(spawn, ["merge-base", "origin/main", headSha], cwd);
     const resolved = typeof mergeBase?.stdout === "string" ? mergeBase.stdout.trim() : "";
-    if (mergeBase && !mergeBase.error && mergeBase.status === 0 && /^[0-9a-f]{40}$/u.test(resolved)) {
+    if (
+      mergeBase &&
+      !mergeBase.error &&
+      mergeBase.status === 0 &&
+      /^[0-9a-f]{40}$/u.test(resolved)
+    ) {
       baseSha = resolved;
     }
   }
@@ -510,7 +548,14 @@ export function detectChangedAreas(options = {}) {
   }
 
   const result = invokeGit(spawn, buildDiffArgs({ eventName, baseSha, headSha }), cwd);
-  if (!result || result.error || result.status !== 0 || result.signal || result.stdout === undefined || result.stdout === null) {
+  if (
+    !result ||
+    result.error ||
+    result.status !== 0 ||
+    result.signal ||
+    result.stdout === undefined ||
+    result.stdout === null
+  ) {
     return fullDetection("git-diff-failed");
   }
   const paths = parseChangedPaths(result.stdout);
@@ -518,10 +563,11 @@ export function detectChangedAreas(options = {}) {
     eventName === "pull_request" &&
     paths.includes(ROOT_MANIFEST_PATH) &&
     manifestChangeIsHostOnly(spawn, baseSha, headSha, cwd);
-  return { ...analyzeChangedPaths(paths, { eventName, forceFull, hostOnlyManifest }), changedPaths: paths };
+  return {
+    ...analyzeChangedPaths(paths, { eventName, forceFull, hostOnlyManifest }),
+    changedPaths: paths,
+  };
 }
-
-export const runChangedAreaDetection = detectChangedAreas;
 
 function outputLines(result) {
   const summary =
@@ -549,7 +595,9 @@ function main() {
   const result = detectChangedAreas();
   writeChangedAreaOutputs(result, process.env.GITHUB_OUTPUT);
   writeChangedAreaSummary(result, process.env.GITHUB_STEP_SUMMARY);
-  process.stdout.write(`CI changed-area decision recorded for ${result.changedCount} changed paths.\n`);
+  process.stdout.write(
+    `CI changed-area decision recorded for ${result.changedCount} changed paths.\n`,
+  );
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

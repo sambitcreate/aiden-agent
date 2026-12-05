@@ -65,8 +65,15 @@ const CONTROL = /[\u0000-\u001f\u007f]/u;
 
 /** A route of the app: `/`-rooted, same-origin, no fragment, no hidden characters, at most 2 048 characters. */
 export function isAppRoute(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.length > APP_FRAME_LIMITS.routeChars) return false;
-  if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\") || value.includes("#")) return false;
+  if (typeof value !== "string" || value.length === 0 || value.length > APP_FRAME_LIMITS.routeChars)
+    return false;
+  if (
+    !value.startsWith("/") ||
+    value.startsWith("//") ||
+    value.includes("\\") ||
+    value.includes("#")
+  )
+    return false;
   if (CONTROL.test(value) || consentDisplayText(value) !== value) return false;
   try {
     return new URL(value, "http://x.invalid").origin === "http://x.invalid";
@@ -102,11 +109,19 @@ export function isAppViewportSide(value: unknown): value is number {
 }
 
 export function isAppScale(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= APP_FRAME_LIMITS.minScale && value <= APP_FRAME_LIMITS.maxScale;
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= APP_FRAME_LIMITS.minScale &&
+    value <= APP_FRAME_LIMITS.maxScale
+  );
 }
 
 /** The frame's box on the canvas: the viewport times the scale, rounded, plus the title row (S62). */
-export function appFrameBox(viewport: { width: number; height: number }, scale: number): { w: number; h: number } {
+export function appFrameBox(
+  viewport: { width: number; height: number },
+  scale: number,
+): { w: number; h: number } {
   return {
     w: Math.round(viewport.width * scale),
     h: Math.round(viewport.height * scale) + DESIGN_FRAME_HEADER_PX,
@@ -114,11 +129,19 @@ export function appFrameBox(viewport: { width: number; height: number }, scale: 
 }
 
 /** The largest 4-decimal scale at or below `scale` whose box fits `maxSize`. */
-export function fitAppScale(viewport: { width: number; height: number }, scale: number, maxSize: number): number {
+export function fitAppScale(
+  viewport: { width: number; height: number },
+  scale: number,
+  maxSize: number,
+): number {
   let fitted = roundAppScale(scale);
   const box = appFrameBox(viewport, fitted);
   if (box.w <= maxSize && box.h <= maxSize) return fitted;
-  fitted = Math.min(fitted, Math.floor((maxSize / viewport.width) * 10_000) / 10_000, Math.floor(((maxSize - DESIGN_FRAME_HEADER_PX) / viewport.height) * 10_000) / 10_000);
+  fitted = Math.min(
+    fitted,
+    Math.floor((maxSize / viewport.width) * 10_000) / 10_000,
+    Math.floor(((maxSize - DESIGN_FRAME_HEADER_PX) / viewport.height) * 10_000) / 10_000,
+  );
   while (fitted > APP_FRAME_LIMITS.minScale) {
     const next = appFrameBox(viewport, fitted);
     if (next.w <= maxSize && next.h <= maxSize) break;
@@ -142,8 +165,12 @@ export function appResizeScale(
   maxSize: number,
 ): number {
   const shown = viewport ?? APP_DEFAULT_VIEWPORT;
-  const raw = w !== undefined ? w / shown.width : ((h ?? 0) - DESIGN_FRAME_HEADER_PX) / shown.height;
-  const scale = Math.min(APP_FRAME_LIMITS.maxScale, Math.max(APP_FRAME_LIMITS.minScale, roundAppScale(raw)));
+  const raw =
+    w !== undefined ? w / shown.width : ((h ?? 0) - DESIGN_FRAME_HEADER_PX) / shown.height;
+  const scale = Math.min(
+    APP_FRAME_LIMITS.maxScale,
+    Math.max(APP_FRAME_LIMITS.minScale, roundAppScale(raw)),
+  );
   return fitAppScale(shown, scale, maxSize);
 }
 
@@ -164,7 +191,10 @@ function largestSide(scale: number, room: number, limit: number): number {
 
 function viewportSide(raw: number, scale: number, room: number): number {
   const rounded = Number.isFinite(raw) ? Math.round(raw) : APP_FRAME_LIMITS.minViewport;
-  return Math.min(largestSide(scale, room, APP_FRAME_LIMITS.maxViewport), Math.max(APP_FRAME_LIMITS.minViewport, rounded));
+  return Math.min(
+    largestSide(scale, room, APP_FRAME_LIMITS.maxViewport),
+    Math.max(APP_FRAME_LIMITS.minViewport, rounded),
+  );
 }
 
 /**
@@ -174,7 +204,14 @@ function viewportSide(raw: number, scale: number, room: number): number {
  * the opposite edge where it was, even when the drag went past the clamp.
  */
 export function appEdgeResize(
-  frame: { x: number; y: number; w: number; h: number; viewport?: { width: number; height: number }; scale?: number },
+  frame: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    viewport?: { width: number; height: number };
+    scale?: number;
+  },
   side: AppResizeSide,
   drag: { x?: number; y?: number; w?: number; h?: number },
   maxSize: number,
@@ -184,7 +221,14 @@ export function appEdgeResize(
   const viewport =
     side === "left" || side === "right"
       ? { width: viewportSide((drag.w ?? frame.w) / scale, scale, maxSize), height: own.height }
-      : { width: own.width, height: viewportSide(((drag.h ?? frame.h) - DESIGN_FRAME_HEADER_PX) / scale, scale, maxSize - DESIGN_FRAME_HEADER_PX) };
+      : {
+          width: own.width,
+          height: viewportSide(
+            ((drag.h ?? frame.h) - DESIGN_FRAME_HEADER_PX) / scale,
+            scale,
+            maxSize - DESIGN_FRAME_HEADER_PX,
+          ),
+        };
   const box = appFrameBox(viewport, scale);
   return {
     x: side === "left" ? frame.x + frame.w - box.w : frame.x,
@@ -220,7 +264,11 @@ export function withAppViewport(
   maxSize: number,
 ): { viewport: { width: number; height: number }; scale: number; w: number; h: number } {
   const scale = fitAppScale(viewport, frame.scale ?? APP_DEFAULT_SCALE, maxSize);
-  return { viewport: { width: viewport.width, height: viewport.height }, scale, ...appFrameBox(viewport, scale) };
+  return {
+    viewport: { width: viewport.width, height: viewport.height },
+    scale,
+    ...appFrameBox(viewport, scale),
+  };
 }
 
 /** The iframe's `name`: the frame id and a one-use mount token (D2). Throws for an id it can't carry. */
@@ -251,7 +299,12 @@ export function isAppFrameId(frameId: string): boolean {
  * root, or the workspace for a `ws:` stamp, before use.
  */
 export function isAppSourcePath(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.length > APP_FRAME_LIMITS.sourcePathChars) return false;
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > APP_FRAME_LIMITS.sourcePathChars
+  )
+    return false;
   // A colon would let a raw `ws:` stamp or a `scheme:` form through (S142).
   if (value.includes("?") || value.includes("#") || value.includes(":")) return false;
   if (/^(?:@fs|@id)(?:\/|$)/u.test(value)) return false;

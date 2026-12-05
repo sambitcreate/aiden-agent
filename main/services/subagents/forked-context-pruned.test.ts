@@ -43,7 +43,11 @@ function memoryStorageFactory(
       },
       async read() {
         if (!file.contents) {
-          return { status: "missing" as const, contents: undefined, generation: "missing" as const };
+          return {
+            status: "missing" as const,
+            contents: undefined,
+            generation: "missing" as const,
+          };
         }
         return {
           status: "data" as const,
@@ -251,7 +255,10 @@ test("pruned fork projects prose, attachments, and compact redacted tool summari
     "raw-unredacted-payload",
     "raw tool protocol output",
   ]) {
-    assert.doesNotMatch(serialized, new RegExp(forbidden.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"));
+    assert.doesNotMatch(
+      serialized,
+      new RegExp(forbidden.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"),
+    );
   }
 });
 
@@ -267,7 +274,8 @@ test("pruned fork enforces 64 KiB budget and spills tool summaries -> older assi
     bigMessages.push({
       id: `a-${turn}`,
       role: "assistant",
-      content: `ASSISTANT_TURN_${turn} sk-proj-abcdefghijklmnopqrstuvwxyz123456 ` + "a".repeat(3_500),
+      content:
+        `ASSISTANT_TURN_${turn} sk-proj-abcdefghijklmnopqrstuvwxyz123456 ` + "a".repeat(3_500),
       createdAt: turn * 10 + 2,
       timeline: {
         version: 3,
@@ -279,7 +287,9 @@ test("pruned fork enforces 64 KiB budget and spills tool summaries -> older assi
           toolName: "read_file",
           status: "completed",
           target: `src/file_${turn}_${stepIdx}.ts`,
-          detail: `TOOL_DETAIL_${turn}_${stepIdx} sk-proj-abcdefghijklmnopqrstuvwxyz123456 ` + "d".repeat(120),
+          detail:
+            `TOOL_DETAIL_${turn}_${stepIdx} sk-proj-abcdefghijklmnopqrstuvwxyz123456 ` +
+            "d".repeat(120),
         })),
       },
     });
@@ -313,10 +323,7 @@ test("pruned fork enforces 64 KiB budget and spills tool summaries -> older assi
   // Every spilled entry must be credential-redacted with matching SHA-256 digest.
   for (const entry of capture.spilledEntries) {
     assert.doesNotMatch(entry.content, /sk-proj-/u);
-    assert.equal(
-      entry.sha256,
-      createHash("sha256").update(entry.content, "utf8").digest("hex"),
-    );
+    assert.equal(entry.sha256, createHash("sha256").update(entry.content, "utf8").digest("hex"));
     assert.equal(entry.bytes, Buffer.byteLength(entry.content, "utf8"));
   }
 
@@ -364,15 +371,18 @@ test("overflow sidecar writes atomically with 0o600/0o700, protects root additiv
       id: "chat-alpha",
       updatedAt: 1,
       messages: [
-        { id: "u1", role: "user", content: "x".repeat(70_000) + " sk-proj-abcdefghijklmnopqrstuvwxyz123456", createdAt: 1 },
+        {
+          id: "u1",
+          role: "user",
+          content: "x".repeat(70_000) + " sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+          createdAt: 1,
+        },
       ],
     });
     const captureB = capturePrunedSubagentContext({
       id: "chat-beta",
       updatedAt: 2,
-      messages: [
-        { id: "u2", role: "user", content: "y".repeat(70_000), createdAt: 2 },
-      ],
+      messages: [{ id: "u2", role: "user", content: "y".repeat(70_000), createdAt: 2 }],
     });
 
     const pathA = await writePrunedForkOverflowSidecar({
@@ -446,7 +456,10 @@ test("overflow sidecar writes atomically with 0o600/0o700, protects root additiv
     await store.close();
 
     assert.equal(await readPrunedForkOverflowSidecar(tmpProfile, "run-alpha-1"), null);
-    assert.ok(await readPrunedForkOverflowSidecar(tmpProfile, "run-beta-1"), "chat-beta overflow must survive");
+    assert.ok(
+      await readPrunedForkOverflowSidecar(tmpProfile, "run-beta-1"),
+      "chat-beta overflow must survive",
+    );
     assert.ok(pathB);
   } finally {
     await rm(tmpProfile, { recursive: true, force: true });
@@ -502,11 +515,19 @@ test("forkMode contract rejects forkMode without context=fork, honors AIDEN_SUBA
     { forkModeDeclared: true },
   );
   assert.equal(
-    new Ajv().compile(withoutFlag.parameters as object)({ context: "fork", forkMode: "pruned", tasks: baseTasks }),
+    new Ajv().compile(withoutFlag.parameters as object)({
+      context: "fork",
+      forkMode: "pruned",
+      tasks: baseTasks,
+    }),
     false,
   );
   assert.equal(
-    new Ajv().compile(withFlag.parameters as object)({ context: "fork", forkMode: "pruned", tasks: baseTasks }),
+    new Ajv().compile(withFlag.parameters as object)({
+      context: "fork",
+      forkMode: "pruned",
+      tasks: baseTasks,
+    }),
     true,
   );
 
@@ -605,7 +626,12 @@ test("pruned fork strips unclosed hidden-envelope tags and cleans up overflow si
           { id: "u-big", role: "user", content: "Big " + "w".repeat(70_000), createdAt: 1 },
         ],
       }),
-      runChild: async () => ({ role: "scout", label: "TaskOne", status: "completed", summary: "ok" }),
+      runChild: async () => ({
+        role: "scout",
+        label: "TaskOne",
+        status: "completed",
+        summary: "ok",
+      }),
     });
 
     await assert.rejects(
@@ -644,7 +670,8 @@ test("pruned-fork retry writes overflow sidecar for retried runId and cleans up 
         {
           id: "u-big",
           role: "user",
-          content: "Retry big chat " + "q".repeat(70_000) + " sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+          content:
+            "Retry big chat " + "q".repeat(70_000) + " sk-proj-abcdefghijklmnopqrstuvwxyz123456",
           createdAt: 10,
         },
       ],
@@ -746,7 +773,12 @@ test("pruned-fork retry writes overflow sidecar for retried runId and cleans up 
       getWorkspace: async () => workspace,
       validateWorkspace: async () => undefined,
       resolveRuntime: async () => dummyRuntime(),
-      runChild: async () => ({ role: "scout", label: "Forked scout", status: "completed", summary: "done" }),
+      runChild: async () => ({
+        role: "scout",
+        label: "Forked scout",
+        status: "completed",
+        summary: "done",
+      }),
       forkOverflowProfileRoot: tmpProfile,
       now: () => 1_700_000_000_001,
     });

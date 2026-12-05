@@ -10,9 +10,14 @@ type AppsSnapshot = Pick<DesignAppsSnapshot, "apps" | "candidates" | "chosen">;
 export function designPickerApps(snapshot: AppsSnapshot): { appRoot: string; label: string }[] {
   const apps = new Map<string, string>();
   for (const candidate of snapshot.candidates) {
-    apps.set(candidate.appRoot, candidate.name ?? (candidate.appRoot === "." ? candidate.frameworkLabel : candidate.appRoot));
+    apps.set(
+      candidate.appRoot,
+      candidate.name ?? (candidate.appRoot === "." ? candidate.frameworkLabel : candidate.appRoot),
+    );
   }
-  for (const app of snapshot.apps) if (!apps.has(app.appRoot)) apps.set(app.appRoot, app.appRoot === "." ? app.frameworkLabel : app.appRoot);
+  for (const app of snapshot.apps)
+    if (!apps.has(app.appRoot))
+      apps.set(app.appRoot, app.appRoot === "." ? app.frameworkLabel : app.appRoot);
   for (const root of snapshot.chosen) if (!apps.has(root)) apps.set(root, root);
   return [...apps].map(([appRoot, label]) => ({ appRoot, label }));
 }

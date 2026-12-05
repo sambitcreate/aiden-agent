@@ -13,12 +13,25 @@ import { parse as parseYaml } from "yaml";
 import { MAX_JOB_COMMAND_CHARS } from "../../follow-through/background-jobs.js";
 import { readBounded } from "./app-detect.js";
 import { launchFingerprint, type LaunchSurface } from "./app-launch-core.js";
-import { installCommand, parsePackageJson, runScriptCommand, type DetectedApp, type PackageJson } from "./app-server-core.js";
+import {
+  installCommand,
+  parsePackageJson,
+  runScriptCommand,
+  type DetectedApp,
+  type PackageJson,
+} from "./app-server-core.js";
 
 const RC_CAP = 1024 * 1024;
 const LOCK_CAP = 64 * 1024 * 1024;
 const PACKAGE_JSON_CAP = 512 * 1024;
-const RC_FILES = [".npmrc", ".yarnrc", ".yarnrc.yml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "bunfig.toml"];
+const RC_FILES = [
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  "pnpm-workspace.yaml",
+  ".pnpmfile.cjs",
+  "bunfig.toml",
+];
 const CONFIG_BASES = [
   "vite.config",
   "next.config",
@@ -30,8 +43,18 @@ const CONFIG_BASES = [
   "gatsby-node",
 ];
 const CONFIG_EXTENSIONS = ["js", "mjs", "cjs", "ts", "mts", "cts"];
-const CONFIG_FILES = [...CONFIG_BASES.flatMap((base) => CONFIG_EXTENSIONS.map((ext) => `${base}.${ext}`)), "angular.json"];
-const INSTALL_LIFECYCLE = ["preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare"];
+const CONFIG_FILES = [
+  ...CONFIG_BASES.flatMap((base) => CONFIG_EXTENSIONS.map((ext) => `${base}.${ext}`)),
+  "angular.json",
+];
+const INSTALL_LIFECYCLE = [
+  "preinstall",
+  "install",
+  "postinstall",
+  "preprepare",
+  "prepare",
+  "postprepare",
+];
 const MAX_FILE_NAME = 200;
 
 export type HashResult = { hash: string } | { unreadable: true } | { missing: true };
@@ -43,9 +66,14 @@ export type HashResult = { hash: string } | { unreadable: true } | { missing: tr
 export async function hashBounded(filePath: string, cap: number): Promise<HashResult> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    handle = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    handle = await open(
+      filePath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { missing: true } : { unreadable: true };
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? { missing: true }
+      : { unreadable: true };
   }
   try {
     if (!(await handle.stat()).isFile()) return { unreadable: true };
@@ -121,7 +149,9 @@ export async function launchDirsUnchanged(dirs: LaunchDirs): Promise<boolean> {
   }
 }
 
-export type LaunchSurfaceProblem = { problem: "launch-file-unreadable"; file: string } | { problem: "script-too-long" };
+export type LaunchSurfaceProblem =
+  | { problem: "launch-file-unreadable"; file: string }
+  | { problem: "script-too-long" };
 
 class Refused extends Error {
   constructor(readonly result: LaunchSurfaceProblem) {
@@ -131,7 +161,9 @@ class Refused extends Error {
 
 function scriptsOf(pkg: PackageJson | null): Record<string, unknown> {
   const scripts = pkg?.scripts;
-  return scripts && typeof scripts === "object" && !Array.isArray(scripts) ? (scripts as Record<string, unknown>) : {};
+  return scripts && typeof scripts === "object" && !Array.isArray(scripts)
+    ? (scripts as Record<string, unknown>)
+    : {};
 }
 
 function scriptText(pkg: PackageJson | null, name: string): string | null {
@@ -149,7 +181,10 @@ function isInside(parent: string, child: string): boolean {
  * workspace folder; names in the result are relative to it (`../` above it,
  * for the hash only).
  */
-export async function readLaunchSurface(workspaceRoot: string, app: DetectedApp): Promise<LaunchSurfaceRead | LaunchSurfaceProblem> {
+export async function readLaunchSurface(
+  workspaceRoot: string,
+  app: DetectedApp,
+): Promise<LaunchSurfaceRead | LaunchSurfaceProblem> {
   try {
     return await readSurface(workspaceRoot, app);
   } catch (error) {
@@ -160,20 +195,27 @@ export async function readLaunchSurface(workspaceRoot: string, app: DetectedApp)
 
 async function readSurface(workspaceRoot: string, app: DetectedApp): Promise<LaunchSurfaceRead> {
   const realRoot = await realpath(workspaceRoot);
-  const relName = (absolute: string) => path.relative(realRoot, absolute).split(path.sep).join("/") || ".";
+  const relName = (absolute: string) =>
+    path.relative(realRoot, absolute).split(path.sep).join("/") || ".";
   const appDir = await realpath(path.join(realRoot, ...app.root.split("/")));
   const installDir = await realpath(path.join(realRoot, ...app.installRoot.split("/")));
-  if (!isInside(realRoot, appDir) || !isInside(realRoot, installDir)) throw new Error("The app is outside the workspace.");
+  if (!isInside(realRoot, appDir) || !isInside(realRoot, installDir))
+    throw new Error("The app is outside the workspace.");
 
   const files: Array<[string, string]> = [];
   const launchFiles: string[] = [];
   const seen = new Set<string>();
-  const hashFile = async (absolute: string, cap: number, listed: boolean): Promise<string | null> => {
+  const hashFile = async (
+    absolute: string,
+    cap: number,
+    listed: boolean,
+  ): Promise<string | null> => {
     const name = relName(absolute).slice(0, MAX_FILE_NAME);
     if (seen.has(absolute)) return files.find(([existing]) => existing === name)?.[1] ?? null;
     seen.add(absolute);
     const result = await hashBounded(absolute, cap);
-    if ("unreadable" in result) throw new Refused({ problem: "launch-file-unreadable", file: name });
+    if ("unreadable" in result)
+      throw new Refused({ problem: "launch-file-unreadable", file: name });
     const value = "hash" in result ? result.hash : "missing";
     files.push([name, value]);
     if (listed && value !== "missing" && !name.startsWith("..")) launchFiles.push(name);
@@ -183,7 +225,8 @@ async function readSurface(workspaceRoot: string, app: DetectedApp): Promise<Lau
   const readPackage = async (dir: string): Promise<PackageJson | null> => {
     const file = path.join(dir, "package.json");
     const text = await readBounded(file, PACKAGE_JSON_CAP);
-    if (text === null) throw new Refused({ problem: "launch-file-unreadable", file: relName(file) });
+    if (text === null)
+      throw new Refused({ problem: "launch-file-unreadable", file: relName(file) });
     return parsePackageJson(text);
   };
   const appPkg = await readPackage(appDir);
@@ -202,13 +245,16 @@ async function readSurface(workspaceRoot: string, app: DetectedApp): Promise<Lau
   for (const name of INSTALL_LIFECYCLE) {
     const text = scriptText(installPkg, name);
     scripts[`install:${name}`] = text;
-    if (text !== null && installDir !== appDir) shown.push({ name: `${name} (${app.installRoot})`, text });
+    if (text !== null && installDir !== appDir)
+      shown.push({ name: `${name} (${app.installRoot})`, text });
   }
-  if (shown.some(({ text }) => text.length > MAX_JOB_COMMAND_CHARS)) throw new Refused({ problem: "script-too-long" });
+  if (shown.some(({ text }) => text.length > MAX_JOB_COMMAND_CHARS))
+    throw new Refused({ problem: "script-too-long" });
 
   // The lockfile R5 chose, possibly in an enclosing folder.
   let lockDir = installDir;
-  for (let level = 0; level < app.packageManager.lockfileLevelsUp; level += 1) lockDir = path.dirname(lockDir);
+  for (let level = 0; level < app.packageManager.lockfileLevelsUp; level += 1)
+    lockDir = path.dirname(lockDir);
   const lockfile = app.packageManager.lockfile;
   const lockHash = lockfile ? await hashFile(path.join(lockDir, lockfile), LOCK_CAP, false) : null;
 
@@ -231,7 +277,8 @@ async function readSurface(workspaceRoot: string, app: DetectedApp): Promise<Lau
       } catch {
         yarnPath = undefined;
       }
-      if (typeof yarnPath === "string" && yarnPath.length > 0) await hashFile(path.resolve(dir, yarnPath), LOCK_CAP, false);
+      if (typeof yarnPath === "string" && yarnPath.length > 0)
+        await hashFile(path.resolve(dir, yarnPath), LOCK_CAP, false);
     }
   }
 
@@ -243,7 +290,10 @@ async function readSurface(workspaceRoot: string, app: DetectedApp): Promise<Lau
     await hashFile(absolute, RC_CAP, true);
   }
 
-  const packageJsonHash = await hashBounded(path.join(installDir, "package.json"), PACKAGE_JSON_CAP);
+  const packageJsonHash = await hashBounded(
+    path.join(installDir, "package.json"),
+    PACKAGE_JSON_CAP,
+  );
   const info = app.packageManager;
   const install = info.name ? installCommand(info) : null;
   const run = info.name ? runScriptCommand(info, script) : null;
@@ -269,7 +319,11 @@ async function readSurface(workspaceRoot: string, app: DetectedApp): Promise<Lau
     launchFiles: [...new Set(launchFiles)].sort(),
     ...(app.name ? { packageName: app.name } : {}),
     lockHash: lockHash ?? ("hash" in packageJsonHash ? packageJsonHash.hash : "none"),
-    dirs: { app: appDir, install: installDir, ids: { app: await dirId(appDir), install: await dirId(installDir) } },
+    dirs: {
+      app: appDir,
+      install: installDir,
+      ids: { app: await dirId(appDir), install: await dirId(installDir) },
+    },
   };
 }
 
@@ -284,7 +338,11 @@ async function readSurface(workspaceRoot: string, app: DetectedApp): Promise<Lau
  * this, so the consent never covers a byte the card didn't show. `checkout` is
  * the workspace's real path. Null for files that can't be a design app.
  */
-export function writtenMockLaunchFingerprint(input: { checkout: string; folder: string; files: ReadonlyMap<string, Buffer> }): string | null {
+export function writtenMockLaunchFingerprint(input: {
+  checkout: string;
+  folder: string;
+  files: ReadonlyMap<string, Buffer>;
+}): string | null {
   const pkgBytes = input.files.get("package.json");
   const lock = input.files.get("package-lock.json");
   if (!pkgBytes || !lock || input.files.has(".yarnrc.yml")) return null;
@@ -292,7 +350,8 @@ export function writtenMockLaunchFingerprint(input: { checkout: string; folder: 
   const script = "dev";
   if (!pkg || scriptText(pkg, script) === null) return null;
   const scripts: Record<string, string | null> = {};
-  for (const name of [script, `pre${script}`, `post${script}`, ...INSTALL_LIFECYCLE]) scripts[`app:${name}`] = scriptText(pkg, name);
+  for (const name of [script, `pre${script}`, `post${script}`, ...INSTALL_LIFECYCLE])
+    scripts[`app:${name}`] = scriptText(pkg, name);
   for (const name of INSTALL_LIFECYCLE) scripts[`install:${name}`] = scriptText(pkg, name);
   const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   const named = (name: string) => `${input.folder}/${name}`;
@@ -305,7 +364,12 @@ export function writtenMockLaunchFingerprint(input: { checkout: string; folder: 
     const bytes = input.files.get(name);
     if (bytes) files.push([named(name), sha(bytes)]);
   }
-  const info = { name: "npm" as const, source: "lockfile" as const, lockfile: "package-lock.json", lockfileLevelsUp: 0 };
+  const info = {
+    name: "npm" as const,
+    source: "lockfile" as const,
+    lockfile: "package-lock.json",
+    lockfileLevelsUp: 0,
+  };
   const install = installCommand(info);
   const run = runScriptCommand(info, script);
   return launchFingerprint({

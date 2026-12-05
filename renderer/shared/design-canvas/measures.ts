@@ -14,7 +14,12 @@ import { measureGaps, parseInspectRect, type DesignGaps } from "./inspect-values
 import { pageText } from "./page-text.js";
 import type { DesignCanvas, DesignFrame, DesignRect } from "./schema.js";
 
-export const DESIGN_MEASURE_LIMITS = { perFrame: 20, perPage: 100, selector: 300, text: 80 } as const;
+export const DESIGN_MEASURE_LIMITS = {
+  perFrame: 20,
+  perPage: 100,
+  selector: 300,
+  text: 80,
+} as const;
 /** "<id>:from" stays under the bridge's 128-character key cap (S205). */
 const MAX_MEASURE_ID_CHARS = 64;
 const MAX_TAG_CHARS = 64;
@@ -48,7 +53,11 @@ export function canKeepMeasures(kind: DesignFrame["kind"]): boolean {
 function parseEnd(value: unknown): DesignMeasureEnd | null {
   if (!isRecord(value)) return null;
   // A hostile megabyte is refused before it is cleaned.
-  if (typeof value.selector !== "string" || value.selector.length > DESIGN_MEASURE_LIMITS.selector * 2) return null;
+  if (
+    typeof value.selector !== "string" ||
+    value.selector.length > DESIGN_MEASURE_LIMITS.selector * 2
+  )
+    return null;
   const selector = pageText(value.selector, DESIGN_MEASURE_LIMITS.selector);
   const tag = pageText(value.tag, MAX_TAG_CHARS);
   const text = pageText(value.text ?? "", DESIGN_MEASURE_LIMITS.text);
@@ -59,7 +68,9 @@ function parseEnd(value: unknown): DesignMeasureEnd | null {
 
 function whole(value: unknown): number | null | undefined {
   if (value === null) return null;
-  return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 10_000_000 ? Math.round(value) : undefined;
+  return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 10_000_000
+    ? Math.round(value)
+    : undefined;
 }
 
 function parseGaps(value: unknown, relation: DesignMeasure["relation"]): DesignGaps | null {
@@ -87,15 +98,27 @@ export function parseDesignMeasure(value: unknown): DesignMeasure | null {
   const to = parseEnd(value.to);
   const gaps = parseGaps(value.gaps, relation);
   if (!from || !to || !gaps) return null;
-  if (typeof value.createdAt !== "string" || value.createdAt.length > MAX_TIMESTAMP_CHARS) return null;
-  return { id, from, to, relation, gaps, state: value.state === "stale" ? "stale" : "ok", createdAt: value.createdAt };
+  if (typeof value.createdAt !== "string" || value.createdAt.length > MAX_TIMESTAMP_CHARS)
+    return null;
+  return {
+    id,
+    from,
+    to,
+    relation,
+    gaps,
+    state: value.state === "stale" ? "stale" : "ok",
+    createdAt: value.createdAt,
+  };
 }
 
 /**
  * A frame's stored measurements: its first `room` valid ones (at most 20),
  * ids unique. `dropped` counts every entry left out.
  */
-export function parseDesignMeasureList(value: unknown, room: number = DESIGN_MEASURE_LIMITS.perFrame): { measures: DesignMeasure[]; dropped: number } {
+export function parseDesignMeasureList(
+  value: unknown,
+  room: number = DESIGN_MEASURE_LIMITS.perFrame,
+): { measures: DesignMeasure[]; dropped: number } {
   if (!Array.isArray(value)) return { measures: [], dropped: 0 };
   const cap = Math.max(0, Math.min(room, DESIGN_MEASURE_LIMITS.perFrame));
   const measures: DesignMeasure[] = [];
@@ -122,12 +145,18 @@ export function parseDesignMeasures(value: unknown): DesignMeasure[] {
  * its tag, as finding it again needs both (S205), so an element whose tag
  * changed under the same id is another end (S301).
  */
-const sameEnd = (a: DesignMeasureEnd, b: DesignMeasureEnd) => a.selector === b.selector && a.tag.toLowerCase() === b.tag.toLowerCase();
-const sameKind = (a: Pick<DesignMeasure, "from" | "to" | "relation">, b: Pick<DesignMeasure, "from" | "to" | "relation">) =>
-  sameEnd(a.from, b.from) && sameEnd(a.to, b.to) && a.relation === b.relation;
+const sameEnd = (a: DesignMeasureEnd, b: DesignMeasureEnd) =>
+  a.selector === b.selector && a.tag.toLowerCase() === b.tag.toLowerCase();
+const sameKind = (
+  a: Pick<DesignMeasure, "from" | "to" | "relation">,
+  b: Pick<DesignMeasure, "from" | "to" | "relation">,
+) => sameEnd(a.from, b.from) && sameEnd(a.to, b.to) && a.relation === b.relation;
 
 function measuresOnPageCount(doc: DesignCanvas, pageId: string): number {
-  return doc.frames.reduce((count, frame) => count + (frame.pageId === pageId ? (frame.measures?.length ?? 0) : 0), 0);
+  return doc.frames.reduce(
+    (count, frame) => count + (frame.pageId === pageId ? (frame.measures?.length ?? 0) : 0),
+    0,
+  );
 }
 
 /** Keeps a measurement on an app or file frame (S197): one change, so one undo step. */
@@ -145,9 +174,15 @@ export function keepMeasure(
   const existing = frame.measures ?? [];
   if (existing.some((entry) => sameKind(entry, parsed))) return { doc, result: "already" };
   if (existing.length >= DESIGN_MEASURE_LIMITS.perFrame) return { doc, result: "full-frame" };
-  if (measuresOnPageCount(doc, frame.pageId) >= DESIGN_MEASURE_LIMITS.perPage) return { doc, result: "full-page" };
+  if (measuresOnPageCount(doc, frame.pageId) >= DESIGN_MEASURE_LIMITS.perPage)
+    return { doc, result: "full-page" };
   return {
-    doc: { ...doc, frames: doc.frames.map((entry) => (entry === frame ? { ...entry, measures: [...existing, parsed] } : entry)) },
+    doc: {
+      ...doc,
+      frames: doc.frames.map((entry) =>
+        entry === frame ? { ...entry, measures: [...existing, parsed] } : entry,
+      ),
+    },
     result: "kept",
   };
 }
@@ -168,10 +203,22 @@ export function removeMeasure(doc: DesignCanvas, frameId: string, id: string): D
 }
 
 /** The bridge's `locate` items for a frame's measurements: two per measurement, at most 40. */
-export function measureLocateItems(frame: DesignFrame): { commentId: string; selector: string; text: string; tag: string }[] {
+export function measureLocateItems(
+  frame: DesignFrame,
+): { commentId: string; selector: string; text: string; tag: string }[] {
   return (frame.measures ?? []).slice(0, DESIGN_MEASURE_LIMITS.perFrame).flatMap((measure) => [
-    { commentId: `${measure.id}:from`, selector: measure.from.selector, text: measure.from.text, tag: measure.from.tag },
-    { commentId: `${measure.id}:to`, selector: measure.to.selector, text: measure.to.text, tag: measure.to.tag },
+    {
+      commentId: `${measure.id}:from`,
+      selector: measure.from.selector,
+      text: measure.from.text,
+      tag: measure.from.tag,
+    },
+    {
+      commentId: `${measure.id}:to`,
+      selector: measure.to.selector,
+      text: measure.to.text,
+      tag: measure.to.tag,
+    },
   ]);
 }
 
@@ -180,16 +227,25 @@ export function measureLocateItems(frame: DesignFrame): { commentId: string; sel
  * tag. A fuzzy candidate never counts, and neither does `byId`: a page can
  * put any id on any element (S205).
  */
-function anchoredRect(end: DesignMeasureEnd, result: DesignLocateResult | undefined): DesignRect | null {
+function anchoredRect(
+  end: DesignMeasureEnd,
+  result: DesignLocateResult | undefined,
+): DesignRect | null {
   for (const candidate of result?.candidates ?? []) {
-    if (candidate.selectorMatch !== true || candidate.selector !== end.selector || candidate.tag.toLowerCase() !== end.tag) continue;
+    if (
+      candidate.selectorMatch !== true ||
+      candidate.selector !== end.selector ||
+      candidate.tag.toLowerCase() !== end.tag
+    )
+      continue;
     const rect = parseInspectRect(candidate.rect);
     if (rect) return rect;
   }
   return null;
 }
 
-const sameRect = (a: DesignRect, b: DesignRect) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+const sameRect = (a: DesignRect, b: DesignRect) =>
+  a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 const sameGaps = (a: DesignGaps, b: DesignGaps) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
@@ -215,17 +271,31 @@ export function applyMeasureLocate(
       return { ...measure, state: "stale" };
     }
     const gaps = measureGaps(from, to, measure.relation === "inside");
-    if (measure.state === "ok" && sameRect(from, measure.from.rect) && sameRect(to, measure.to.rect) && sameGaps(gaps, measure.gaps)) {
+    if (
+      measure.state === "ok" &&
+      sameRect(from, measure.from.rect) &&
+      sameRect(to, measure.to.rect) &&
+      sameGaps(gaps, measure.gaps)
+    ) {
       return measure;
     }
     changed = true;
-    return { ...measure, from: { ...measure.from, rect: from }, to: { ...measure.to, rect: to }, gaps, state: "ok" };
+    return {
+      ...measure,
+      from: { ...measure.from, rect: from },
+      to: { ...measure.to, rect: to },
+      gaps,
+      state: "ok",
+    };
   });
   return changed ? next : null;
 }
 
 /** How many ends the page didn't find by their selector, for the retry after a hot update. */
-export function unfoundMeasureEnds(frame: DesignFrame, results: Readonly<Record<string, DesignLocateResult>>): number {
+export function unfoundMeasureEnds(
+  frame: DesignFrame,
+  results: Readonly<Record<string, DesignLocateResult>>,
+): number {
   let unfound = 0;
   for (const measure of frame.measures ?? []) {
     if (!anchoredRect(measure.from, results[`${measure.id}:from`])) unfound += 1;
@@ -276,8 +346,10 @@ function endName(end: DesignMeasureEnd): string {
 /** The distances in words: "24 px apart vertically", "inside, 16 px top, …". */
 export function measureDistances(measure: Pick<DesignMeasure, "gaps">): string {
   const { gaps } = measure;
-  if (gaps.kind === "inside") return `inside, ${px(gaps.top)} top, ${px(gaps.right)} right, ${px(gaps.bottom)} bottom, ${px(gaps.left)} left`;
-  if (gaps.vertical !== null && gaps.horizontal !== null) return `${px(gaps.vertical)} apart vertically and ${px(gaps.horizontal)} horizontally`;
+  if (gaps.kind === "inside")
+    return `inside, ${px(gaps.top)} top, ${px(gaps.right)} right, ${px(gaps.bottom)} bottom, ${px(gaps.left)} left`;
+  if (gaps.vertical !== null && gaps.horizontal !== null)
+    return `${px(gaps.vertical)} apart vertically and ${px(gaps.horizontal)} horizontally`;
   if (gaps.vertical !== null) return `${px(gaps.vertical)} apart vertically`;
   if (gaps.horizontal !== null) return `${px(gaps.horizontal)} apart horizontally`;
   return "overlapping";

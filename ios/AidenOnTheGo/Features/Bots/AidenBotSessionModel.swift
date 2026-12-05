@@ -86,6 +86,8 @@ enum AidenBotChatRoute: Equatable {
 protocol AidenBotSessionTransport: Sendable {
     func botSession(botId: String) async throws -> AidenBotSession
     func botSessionEvents(botId: String) -> AsyncThrowingStream<AidenBotSessionEvent, Error>
+    /// Revision 73: optional `Last-Event-ID: <epoch>:<seq>` header for ring-journal resume.
+    func botSessionEvents(botId: String, lastEventId: String?) -> AsyncThrowingStream<AidenBotSessionEvent, Error>
     func sendBotMessage(
         botId: String,
         request: AidenBotMessageRequest,
@@ -167,6 +169,11 @@ protocol AidenBotSessionTransport: Sendable {
 }
 
 extension AidenBotSessionTransport {
+    /// A transport without `Last-Event-ID` support falls back to opening the feed fresh.
+    func botSessionEvents(botId: String, lastEventId: String?) -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
+        botSessionEvents(botId: botId)
+    }
+
     /// A transport without Bot uploads refuses them, as a Mac without the feature does.
     func uploadBotAttachment(botId: String, upload: AidenAttachmentUpload) async throws -> AidenAttachmentReference {
         throw AidenRemoteClientError.invalidResponse
@@ -1387,10 +1394,25 @@ final class AidenBotSessionModel {
     private(set) var queued: [AidenBotQueuedMessage] = []
     /// The session stream dropped and is reconnecting.
     private(set) var isStreamDown = false
+    /// True once at least one live server snapshot (SSE or `GET /session`) has
+    /// landed in this model instance, distinct from disk-cache hydration.
+    private var hasLiveSnapshot = false
     /// Ends the feed connection `listen()` follows now; nil between connections.
     private var endFeedConnection: (() -> Void)?
-    /// `reopenFeed()` ended the connection, so the next one opens at once.
+    /// Cancels an active reconnect backoff sleep when foreground wake or an
+    /// interface handover arrives.
+    private var backoffSleepTask: Task<Void, Never>?
+    /// `reopenFeed()` or `wakeForForeground()` ended the connection, so the
+    /// next one opens at once.
     private var feedReopenRequested = false
+    /// Revision 73: set by `reopenFeed()` (capability change) so the next
+    /// stream omits `Last-Event-ID` and receives a fresh full snapshot shaped
+    /// for the new grants; cleared once any SSE frame arrives.
+    private var feedConnectionGeneration: UInt64 = 0
+    private var resumeCursorRequiresGeneration: UInt64?
+    /// Suppresses the "Reconnecting to your computer" banner briefly on
+    /// foreground wake while a suspended socket is silently replaced.
+    private var foregroundWakeGraceUntil: ContinuousClock.Instant?
     /// Messages sent from this phone the Mac's transcript doesn't show yet, oldest first.
     private(set) var outbox: [AidenBotOutgoingMessage] = [] {
         didSet { if outbox != oldValue { outboxDidChange() } }
@@ -1411,9 +1433,16 @@ final class AidenBotSessionModel {
     @ObservationIgnored private var retainedKeys: [Action: UUID] = [:]
     @ObservationIgnored private var retainedKeyDates: [Action: Date] = [:]
     @ObservationIgnored private let cache: AidenBotSessionCache
+    @ObservationIgnored private let botCache: AidenBotCache?
     @ObservationIgnored private let cacheKey: AidenBotSessionKey?
     @ObservationIgnored private let outboxStore: AidenBotOutboxStore?
     @ObservationIgnored private let retryDelays: [Duration]
+    @ObservationIgnored private let firstFrameFallbackDelay: Duration
+    @ObservationIgnored private var lastPersistedSessionSignature: PersistedSessionSignature?
+    @ObservationIgnored private var sessionPersistTask: Task<Void, Never>?
+    @ObservationIgnored private var lastWakeAt: ContinuousClock.Instant?
+    @ObservationIgnored private var currentFeedDeliveredFrame = false
+    @ObservationIgnored private var attemptedFallbackSnapshot = false
     @ObservationIgnored private var retainedQuestion: (waitId: String, request: AidenQuestionRespondRequest, key: UUID)?
     var allowedSupported = false
     var approvalSuccessNotice: String?
@@ -1467,6 +1496,20 @@ final class AidenBotSessionModel {
 
     private enum Intent { case none, requested, acknowledged }
 
+    private struct PersistedSessionSignature: Equatable {
+        let epoch: String
+        let seq: Int
+        let hasOlder: Bool
+        let entries: [AidenBotSessionEntry]
+
+        init(snapshot: AidenBotSessionDiskSnapshot) {
+            self.epoch = snapshot.epoch
+            self.seq = snapshot.seq
+            self.hasOlder = snapshot.hasOlder
+            self.entries = snapshot.entries
+        }
+    }
+
     /// Tries a message gets on a connection that keeps failing before it says "Couldn’t send".
     static let maxConnectionAttempts = 3
     /// How long a taken message a snapshot didn't show stays before it goes (FR-m5).
@@ -1486,12 +1529,14 @@ final class AidenBotSessionModel {
         allowedSupported: Bool = false,
         plansSupported: Bool = false,
         cache: AidenBotSessionCache? = nil,
+        botCache: AidenBotCache? = nil,
         outboxStore: AidenBotOutboxStore? = .shared,
         isOwnerRetained: @escaping @MainActor () -> Bool = { true },
         draftStore: AidenChatDraftStore? = .shared,
         speech: (any AidenMacSpeechTransport)? = nil,
         retryDelays: [Duration] = [.seconds(1), .seconds(4)],
         requestLimit: Duration = .seconds(12),
+        firstFrameFallbackDelay: Duration = .seconds(4),
         sharedImageBudget: Int = AidenSharedImageBytes.defaultMaxBytes,
         now: @escaping () -> Date = { Date() }
     ) {
@@ -1510,17 +1555,19 @@ final class AidenBotSessionModel {
         self.sharedImages = AidenSharedImageBytes(maxBytes: sharedImageBudget)
         self.transport = transport
         self.cacheKey = cacheKey
-        let cache = cache ?? .shared
-        self.cache = cache
+        let resolvedCache = cache ?? .shared
+        self.cache = resolvedCache
+        self.botCache = botCache ?? (cache == nil || resolvedCache === AidenBotSessionCache.shared ? .shared : nil)
         self.outboxStore = cacheKey == nil ? nil : outboxStore
         self.retryDelays = retryDelays
         self.requestLimit = requestLimit
+        self.firstFrameFallbackDelay = firstFrameFallbackDelay
         self.now = now
         if let cacheKey {
-            entries = cache.transcript(for: cacheKey) ?? []
-            hasOlderEntries = cache.transcriptHasOlder(for: cacheKey)
+            entries = resolvedCache.transcript(for: cacheKey) ?? []
+            hasOlderEntries = resolvedCache.transcriptHasOlder(for: cacheKey)
             let now = now()
-            outbox = cache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map { Self.adopted($0, now: now) }
+            outbox = resolvedCache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map { Self.adopted($0, now: now) }
         }
     }
 
@@ -1547,6 +1594,9 @@ final class AidenBotSessionModel {
     /// writer finishes a write already handed to it, so the next launch sees
     /// the latest outbox.
     func release() {
+        if sessionPersistTask != nil {
+            flushPendingSessionSnapshot()
+        }
         released = true
         setResumeForegroundVisit(active: false)
 
@@ -1721,11 +1771,56 @@ final class AidenBotSessionModel {
 
     // MARK: Loading and the event stream
 
+    /// Restores cached disk session entries, local draft, and outbox state
+    /// without issuing a duplicate `GET /session` network snapshot alongside
+    /// `listen()`, whose opening SSE frame delivers the authoritative snapshot.
+    func hydrateLocalState() async {
+        if let botCache, !hasLoaded, entries.isEmpty, let cacheKey, isOwnerLive(),
+           let saved = await botCache.loadSession(
+               instanceId: cacheKey.instanceId,
+               deviceId: cacheKey.deviceId,
+               botId: cacheKey.botID
+           ),
+           !hasLoaded, entries.isEmpty, isOwnerLive() {
+            entries = saved.entries
+            hasOlderEntries = saved.hasOlder
+            epoch = saved.epoch
+            seq = saved.seq
+            lastPersistedSessionSignature = PersistedSessionSignature(snapshot: saved)
+            cache.store(saved.entries, for: cacheKey, hasOlder: saved.hasOlder)
+        }
+        await restoreDraft()
+        await restoreOutbox()
+    }
+
+    /// Wakes a suspended or backing-off SSE feed immediately on foreground
+    /// return or network interface handover, suppressing the "Reconnecting"
+    /// banner during a short 1.5 s grace window while the replacement stream
+    /// connects. Back-to-back wakes within 500 ms are coalesced while the
+    /// replacement stream has not delivered its first frame yet.
+    func wakeForForeground(graceDuration: Duration = .milliseconds(1500)) {
+        let now = ContinuousClock.now
+        if let lastWakeAt,
+           !currentFeedDeliveredFrame,
+           now < lastWakeAt.advanced(by: .milliseconds(500)) {
+            return
+        }
+        lastWakeAt = now
+        currentFeedDeliveredFrame = false
+        foregroundWakeGraceUntil = now.advanced(by: graceDuration)
+        isStreamDown = false
+        backoffSleepTask?.cancel()
+        backoffSleepTask = nil
+        if let end = endFeedConnection {
+            feedReopenRequested = true
+            end()
+        }
+    }
+
     /// `GET /session`, after the outbox a previous launch left is restored;
     /// returns once what waits in the outbox has gone out.
     func load() async {
-        await restoreDraft()
-        await restoreOutbox()
+        await hydrateLocalState()
         _ = await fetchSnapshot()
         await runFlush()
     }
@@ -1761,33 +1856,104 @@ final class AidenBotSessionModel {
     /// beside it and never hold up a frame.
     func listen() async {
         await restoreOutbox()
+        let interfaceSwitches = AidenNetworkPathMonitor.shared.interfaceSwitches()
+        let handoverWatch = Task { @MainActor [weak self] in
+            for await _ in interfaceSwitches {
+                self?.wakeForForeground()
+            }
+        }
+        defer {
+            handoverWatch.cancel()
+            backoffSleepTask?.cancel()
+            backoffSleepTask = nil
+        }
         var failures = 0
+        attemptedFallbackSnapshot = false
         while !Task.isCancelled, isOwnerLive() {
+            currentFeedDeliveredFrame = false
+            var firstFrameWatchdog: Task<Void, Never>?
+            if !hasLiveSnapshot, !attemptedFallbackSnapshot {
+                let delay = firstFrameFallbackDelay
+                firstFrameWatchdog = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: delay)
+                    guard !Task.isCancelled, let self, !self.released,
+                          self.isOwnerLive(), !self.hasLiveSnapshot,
+                          !self.attemptedFallbackSnapshot else { return }
+                    self.attemptedFallbackSnapshot = true
+                    if await self.fetchSnapshot() {
+                        await self.runFlush()
+                    }
+                }
+            }
+            defer { firstFrameWatchdog?.cancel() }
             do {
-                for try await event in openFeedConnection() {
+                let (connectionGeneration, stream) = openFeedConnection()
+                for try await event in stream {
+                    firstFrameWatchdog?.cancel()
+                    firstFrameWatchdog = nil
+                    currentFeedDeliveredFrame = true
+                    if let required = resumeCursorRequiresGeneration, connectionGeneration >= required {
+                        resumeCursorRequiresGeneration = nil
+                    }
+                    attemptedFallbackSnapshot = false
                     failures = 0
                     isStreamDown = false
+                    foregroundWakeGraceUntil = nil
                     if await apply(event) == .closed { break }
                 }
+                firstFrameWatchdog?.cancel()
+                firstFrameWatchdog = nil
             } catch is CancellationError {
+                firstFrameWatchdog?.cancel()
+                firstFrameWatchdog = nil
                 endFeedConnection = nil
                 return
             } catch {
+                firstFrameWatchdog?.cancel()
+                firstFrameWatchdog = nil
                 failures += 1
-                if Self.isAccessLoss(error) { purgeForAccessLoss() }
+                if Self.isAccessLoss(error) {
+                    purgeForAccessLoss()
+                } else if !hasLiveSnapshot, !attemptedFallbackSnapshot, !Task.isCancelled, isOwnerLive() {
+                    // SSE failed before an initial snapshot arrived (e.g., transient
+                    // stream refusal or a host without `/session/events`): fall back
+                    // at most once during the outage to `GET /session`.
+                    attemptedFallbackSnapshot = true
+                    if await fetchSnapshot() {
+                        await runFlush()
+                    }
+                }
             }
             endFeedConnection = nil
             guard !Task.isCancelled else { return }
             if feedReopenRequested {
-                // Opened again for new grants: the next connection starts now, with its own snapshot.
+                // Opened again for new grants or foreground/interface wake:
+                // the next connection starts immediately with zero backoff.
                 feedReopenRequested = false
+                failures = 0
                 continue
             }
+            let inGraceWindow = foregroundWakeGraceUntil.map { ContinuousClock.now < $0 } ?? false
             // A dropped connection says "Reconnecting to your computer" until the next one's first
-            // frame. A clean close reconnects at once, so it doesn't flash the word.
-            if failures > 0 { isStreamDown = true }
-            let delay = min(30.0, 0.5 * pow(2.0, Double(min(failures, 6))))
-            try? await Task.sleep(for: .seconds(failures == 0 ? 0.2 : delay))
+            // frame, except during the brief foreground-wake grace window while a suspended socket
+            // is silently replaced. A clean close reconnects at once, so it doesn't flash the word.
+            if failures > 0, !inGraceWindow { isStreamDown = true }
+            let delay: Double
+            if failures == 0 {
+                delay = 0.2
+            } else if inGraceWindow {
+                delay = 0.25
+            } else {
+                delay = min(30.0, 0.5 * pow(2.0, Double(min(failures, 6))))
+            }
+            let sleep: Task<Void, Never> = Task { _ = try? await Task.sleep(for: .seconds(delay)) }
+            backoffSleepTask = sleep
+            await withTaskCancellationHandler {
+                await sleep.value
+            } onCancel: {
+                sleep.cancel()
+            }
+            if backoffSleepTask == sleep { backoffSleepTask = nil }
         }
     }
 
@@ -1798,6 +1964,10 @@ final class AidenBotSessionModel {
     /// as they are. Between connections it does nothing: the next one opens
     /// with the grants held then.
     func reopenFeed() {
+        // Fence by generation so buffered events draining from the ending stream
+        // can never clear suppression before the replacement connection delivers
+        // a fresh snapshot under the updated grants.
+        resumeCursorRequiresGeneration = feedConnectionGeneration &+ 1
         approvalGeneration += 1
         inFlight.remove(.answerApproval)
         approvalSuccessNotice = nil
@@ -1808,9 +1978,16 @@ final class AidenBotSessionModel {
     }
 
     /// One connection of the feed, which `reopenFeed()` can end.
-    private func openFeedConnection() -> AsyncThrowingStream<AidenBotSessionEvent, Error> {
-        let feed = transport.botSessionEvents(botId: botID)
-        return AsyncThrowingStream { continuation in
+    private func openFeedConnection() -> (generation: UInt64, stream: AsyncThrowingStream<AidenBotSessionEvent, Error>) {
+        feedConnectionGeneration &+= 1
+        let generation = feedConnectionGeneration
+        let lastEventId: String? = if hasLiveSnapshot, resumeCursorRequiresGeneration == nil, let epoch, !epoch.isEmpty, seq > 0 {
+            "\(epoch):\(seq)"
+        } else {
+            nil
+        }
+        let feed = transport.botSessionEvents(botId: botID, lastEventId: lastEventId)
+        let stream = AsyncThrowingStream<AidenBotSessionEvent, Error> { continuation in
             let forwarding = Task {
                 do {
                     for try await event in feed { continuation.yield(event) }
@@ -1823,6 +2000,7 @@ final class AidenBotSessionModel {
             continuation.onTermination = { _ in forwarding.cancel() }
             endFeedConnection = { continuation.finish() }
         }
+        return (generation, stream)
     }
 
     enum EventOutcome: Equatable {
@@ -2014,7 +2192,8 @@ final class AidenBotSessionModel {
         activity = session.activity
         queued = session.queued
         hasLoaded = true
-        storeTranscript()
+        hasLiveSnapshot = true
+        storeTranscript(immediate: true)
         reconcileOutbox(snapshot: true)
         // A passive control reconciliation does not flush pending messages.
         if wakesOutbox { wakeOutbox() }
@@ -2025,7 +2204,8 @@ final class AidenBotSessionModel {
     /// what waited to go to it.
     private func setStateView(_ view: AidenBotSessionStateView?) {
         let wasBlocked = stateView?.blocked == .accessChanged
-        if view?.state == .running, stateView?.state != .running { stopRequestedThisTurn = false }
+        let wasRunning = stateView?.state == .running
+        if view?.state == .running, !wasRunning { stopRequestedThisTurn = false }
         stateView = view
         stateWrites += 1
         // A finished or interrupted turn retires the last approval's answered line.
@@ -2034,7 +2214,13 @@ final class AidenBotSessionModel {
             stopIntent = .none
             resumeIntent = .none
         }
-        if view?.blocked == .accessChanged, !wasBlocked { purgeForAccessLoss() }
+        if view?.blocked == .accessChanged, !wasBlocked {
+            purgeForAccessLoss()
+            return
+        }
+        if view?.state != .running, wasRunning || sessionPersistTask != nil {
+            flushPendingSessionSnapshot()
+        }
     }
 
     // MARK: Reconciling the outbox
@@ -2118,9 +2304,49 @@ final class AidenBotSessionModel {
         return byText
     }
 
-    private func storeTranscript() {
+    private func storeTranscript(immediate: Bool = false) {
         guard let cacheKey, isOwnerLive() else { return }
         cache.store(entries, for: cacheKey, hasOlder: hasOlderEntries)
+        guard !isAccessBlocked, let epoch, !epoch.isEmpty else { return }
+        if immediate {
+            sessionPersistTask?.cancel()
+            sessionPersistTask = nil
+            persistSessionSnapshotNow(cacheKey: cacheKey, epoch: epoch)
+            return
+        }
+        sessionPersistTask?.cancel()
+        sessionPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, !self.released else { return }
+            self.sessionPersistTask = nil
+            self.flushPendingSessionSnapshot()
+        }
+    }
+
+    private func flushPendingSessionSnapshot() {
+        sessionPersistTask?.cancel()
+        sessionPersistTask = nil
+        guard let cacheKey, isOwnerLive(), !isAccessBlocked, let epoch, !epoch.isEmpty else { return }
+        persistSessionSnapshotNow(cacheKey: cacheKey, epoch: epoch)
+    }
+
+    private func persistSessionSnapshotNow(cacheKey: AidenBotSessionKey, epoch: String) {
+        guard let botCache, !isAccessBlocked else { return }
+        let snapshot = AidenBotSessionDiskSnapshot(
+            botId: cacheKey.botID,
+            epoch: epoch,
+            seq: seq,
+            hasOlder: hasOlderEntries,
+            entries: entries
+        )
+        let signature = PersistedSessionSignature(snapshot: snapshot)
+        guard signature != lastPersistedSessionSignature else { return }
+        lastPersistedSessionSignature = signature
+        botCache.enqueueSaveSession(
+            snapshot,
+            instanceId: cacheKey.instanceId,
+            deviceId: cacheKey.deviceId
+        )
     }
 
     // MARK: The outbox
@@ -2388,6 +2614,9 @@ final class AidenBotSessionModel {
     private func purgeForAccessLoss() {
         let hadUnsent = outbox.contains { $0.submissionId == nil }
         backoffTask?.cancel()
+        sessionPersistTask?.cancel()
+        sessionPersistTask = nil
+        lastPersistedSessionSignature = nil
         purgeGeneration += 1
         approvalGeneration += 1
         inFlight.remove(.answerApproval)
@@ -2403,6 +2632,20 @@ final class AidenBotSessionModel {
         if let cacheKey {
             cache.purge(cacheKey)
             outboxStore?.submit(.remove, for: cacheKey)
+            if let botCache {
+                botCache.invalidateSessionFence(
+                    instanceId: cacheKey.instanceId,
+                    deviceId: cacheKey.deviceId,
+                    botId: cacheKey.botID
+                )
+                Task {
+                    await botCache.removeSession(
+                        instanceId: cacheKey.instanceId,
+                        deviceId: cacheKey.deviceId,
+                        botId: cacheKey.botID
+                    )
+                }
+            }
         }
         // Nothing is left on disk to wait for: later messages are written as usual.
         outboxRestored = true

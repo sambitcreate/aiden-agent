@@ -57,8 +57,13 @@ export interface VisibleChatMessage {
  * link instead of its base64 bytes; an image only held inline (an older chat
  * not saved since) keeps its bytes.
  */
-function attachmentsForRenderer(chatId: string, attachments: Attachment[] | undefined): Attachment[] | undefined {
-  if (!attachments?.some((attachment) => attachment.kind === "image" && storedImageHashOf(attachment))) {
+function attachmentsForRenderer(
+  chatId: string,
+  attachments: Attachment[] | undefined,
+): Attachment[] | undefined {
+  if (
+    !attachments?.some((attachment) => attachment.kind === "image" && storedImageHashOf(attachment))
+  ) {
     return attachments;
   }
   return attachments.map((attachment) => {
@@ -66,7 +71,9 @@ function attachmentsForRenderer(chatId: string, attachments: Attachment[] | unde
     if (!sha256) return attachment;
     const { data, ...reference } = attachment;
     const pixels =
-      reference.width === undefined && data !== undefined ? imagePixelSize(attachment.mimeType, data) : undefined;
+      reference.width === undefined && data !== undefined
+        ? imagePixelSize(attachment.mimeType, data)
+        : undefined;
     return { ...reference, sha256, ...(pixels ?? {}), url: chatImageUrl(chatId, sha256) };
   });
 }
@@ -137,13 +144,7 @@ export function projectVisibleChatMetadata(input: {
       MAX_WORKSPACE_ID_BYTES,
       true,
     ),
-    botId: boundedString(
-      input.botId,
-      "bot identifier",
-      MAX_CHAT_ID_CHARS,
-      MAX_CHAT_ID_BYTES,
-      true,
-    ),
+    botId: boundedString(input.botId, "bot identifier", MAX_CHAT_ID_CHARS, MAX_CHAT_ID_BYTES, true),
     providerId: boundedString(
       input.providerId,
       "provider identifier",
@@ -167,12 +168,7 @@ export function projectVisibleChatMessage(value: unknown): VisibleChatMessage | 
   }
   const message = value as Record<string, unknown>;
   if (message.role !== "user" && message.role !== "assistant") return undefined;
-  const id = boundedString(
-    message.id,
-    "message identifier",
-    MAX_CHAT_ID_CHARS,
-    MAX_CHAT_ID_BYTES,
-  )!;
+  const id = boundedString(message.id, "message identifier", MAX_CHAT_ID_CHARS, MAX_CHAT_ID_BYTES)!;
   if (
     typeof message.content !== "string" ||
     message.content.length > MAX_VISIBLE_MESSAGE_CONTENT_CHARS
@@ -198,9 +194,7 @@ export function projectVisibleChatMessage(value: unknown): VisibleChatMessage | 
     ...parseStoredMessageFields(message),
     ...hookBlockedField(message),
     providerFailure:
-      message.role === "assistant"
-        ? parseProviderFailureV1(message.providerFailure)
-        : undefined,
+      message.role === "assistant" ? parseProviderFailureV1(message.providerFailure) : undefined,
   };
 }
 

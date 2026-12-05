@@ -214,7 +214,8 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     tagline: "Work with Jira and Confluence from the conversation.",
     vendor: "By Atlassian",
     category: "Productivity",
-    docsUrl: "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
+    docsUrl:
+      "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
     url: "https://mcp.atlassian.com/v1/mcp/authv2",
     auth: oauth,
     searchAliases: ["Jira", "Confluence"],
@@ -260,7 +261,8 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
   {
     id: "imcp",
     name: "iMCP",
-    tagline: "Calendar, Contacts, Messages, Reminders and more from this Mac, through the free iMCP app.",
+    tagline:
+      "Calendar, Contacts, Messages, Reminders and more from this Mac, through the free iMCP app.",
     vendor: "By Mattt",
     category: "Productivity",
     docsUrl: "https://github.com/mattt/iMCP#readme",
@@ -345,7 +347,8 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     tagline: "Workers, Wrangler and the Cloudflare API.",
     vendor: "By Cloudflare",
     category: "Developer Tools",
-    docsUrl: "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
+    docsUrl:
+      "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
     url: "https://mcp.cloudflare.com/mcp",
     auth: oauth,
   },
@@ -422,7 +425,8 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
   {
     id: "umami",
     name: "Umami Analytics",
-    tagline: "Query website traffic, events, funnels, retention and Core Web Vitals on Umami Cloud or self-hosted.",
+    tagline:
+      "Query website traffic, events, funnels, retention and Core Web Vitals on Umami Cloud or self-hosted.",
     vendor: "By Umami",
     category: "Data & Analytics",
     docsUrl: "https://docs.umami.is/docs/mcp",
@@ -436,11 +440,14 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     },
     selfHosted: {
       cloudLabel: "Umami Cloud",
-      cloudDescription: "Hosted at cloud.umami.is/mcp. Uses a Cloud API key (Pro, Business or Enterprise).",
+      cloudDescription:
+        "Hosted at cloud.umami.is/mcp. Uses a Cloud API key (Pro, Business or Enterprise).",
       selfHostedLabel: "Self-hosted",
-      selfHostedDescription: "Your own Umami v3.4.0+ server with MCP_ENABLED=1 and a self-hosted API key.",
+      selfHostedDescription:
+        "Your own Umami v3.4.0+ server with MCP_ENABLED=1 and a self-hosted API key.",
       urlPlaceholder: "https://analytics.example.com/mcp",
-      urlDescription: "Your Umami instance’s /mcp endpoint (HTTPS, or HTTP on localhost). Include any base path, e.g. /umami/mcp.",
+      urlDescription:
+        "Your Umami instance’s /mcp endpoint (HTTPS, or HTTP on localhost). Include any base path, e.g. /umami/mcp.",
       defaultPath: "/mcp",
       cloudKeyLabel: "Umami Cloud API key",
       cloudKeyPlaceholder: "api_…",
@@ -589,7 +596,9 @@ export function filterConnectorCatalog(
     const alias = entry.searchAliases?.find((name) => name.toLowerCase().includes(needle));
     if (alias) return [{ entry, matchedAlias: alias }];
     const where = entry.macApp ? entry.macApp.bundleName : entry.url;
-    const card = [entry.name, entry.tagline, entry.vendor, entry.category, where].join(" ").toLowerCase();
+    const card = [entry.name, entry.tagline, entry.vendor, entry.category, where]
+      .join(" ")
+      .toLowerCase();
     return card.includes(needle) ? [{ entry }] : [];
   });
 }

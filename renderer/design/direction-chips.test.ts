@@ -8,10 +8,25 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 
 import { toast } from "../components/ui";
-import { attachedDesignElementCount, designChipDetail, designChipLabel, designElementsBlock, type DesignChip } from "../shared/design-canvas/element-chips";
-import { DESIGN_FIRST_PAGE_ID, emptyDesignCanvas, type DesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
+import {
+  attachedDesignElementCount,
+  designChipDetail,
+  designChipLabel,
+  designElementsBlock,
+  type DesignChip,
+} from "../shared/design-canvas/element-chips";
+import {
+  DESIGN_FIRST_PAGE_ID,
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignFrame,
+} from "../shared/design-canvas/schema";
 import { addAdoptChip, addExploreChip } from "./direction-chips";
-import { addDesignElementChip, clearDesignElementChips, peekDesignElementChips } from "./element-chip-store";
+import {
+  addDesignElementChip,
+  clearDesignElementChips,
+  peekDesignElementChips,
+} from "./element-chip-store";
 
 let nextChat = 0;
 let chatId = "";
@@ -79,14 +94,33 @@ const element = (id: string): DesignChip => ({
 });
 
 test("addExploreChip on a direction adds the chip for its original, with the document's title", () => {
-  assert.equal(addExploreChip({ chatId, workspaceId: "ws", doc: SET, frameId: "v3", announce }), "added");
+  assert.equal(
+    addExploreChip({ chatId, workspaceId: "ws", doc: SET, frameId: "v3", announce }),
+    "added",
+  );
   const [chip] = chips();
-  assert.deepEqual({ ...chip, id: "" }, { kind: "directions", id: "", appRoot: "web", frameId: "o", route: "/pricing", title: "Pricing" });
+  assert.deepEqual(
+    { ...chip, id: "" },
+    {
+      kind: "directions",
+      id: "",
+      appRoot: "web",
+      frameId: "o",
+      route: "/pricing",
+      title: "Pricing",
+    },
+  );
   assert.deepEqual(said, ["Added Explore directions: /pricing to your message"]);
 
   // The original itself, and its view at phone width, are the same page: already.
-  assert.equal(addExploreChip({ chatId, workspaceId: "ws", doc: SET, frameId: "o", announce }), "already");
-  assert.equal(addExploreChip({ chatId, workspaceId: "ws", doc: SET, frameId: "phone", announce }), "already");
+  assert.equal(
+    addExploreChip({ chatId, workspaceId: "ws", doc: SET, frameId: "o", announce }),
+    "already",
+  );
+  assert.equal(
+    addExploreChip({ chatId, workspaceId: "ws", doc: SET, frameId: "phone", announce }),
+    "already",
+  );
   assert.equal(chips().length, 1);
 });
 
@@ -104,7 +138,10 @@ test("addExploreChip takes its ticket before returning, so a clear in between is
       return Reflect.get(target, key, receiver);
     },
   });
-  assert.equal(addExploreChip({ chatId, workspaceId: "ws", doc: { ...doc, frames }, frameId: "o", announce }), "stale");
+  assert.equal(
+    addExploreChip({ chatId, workspaceId: "ws", doc: { ...doc, frames }, frameId: "o", announce }),
+    "stale",
+  );
   assert.equal(cleared, true);
   assert.deepEqual(chips(), [], "nothing was added");
   assert.deepEqual(said, [], "and nothing announced");
@@ -113,30 +150,76 @@ test("addExploreChip takes its ticket before returning, so a clear in between is
 test("addExploreChip refuses a frame that isn't a live app page, or whose route or app root isn't valid", () => {
   const doc = canvas(
     app("o", "/pricing"),
-    { id: "n", kind: "note", title: "n", text: "n", pageId: DESIGN_FIRST_PAGE_ID, x: 0, y: 0, w: 10, h: 10, createdBy: "person" },
+    {
+      id: "n",
+      kind: "note",
+      title: "n",
+      text: "n",
+      pageId: DESIGN_FIRST_PAGE_ID,
+      x: 0,
+      y: 0,
+      w: 10,
+      h: 10,
+      createdBy: "person",
+    },
     app("bad-route", "pricing"),
     app("bad-root", "/about", { appRoot: "../outside" }),
   );
   for (const frameId of ["gone", "n", "bad-route", "bad-root"]) {
-    assert.equal(addExploreChip({ chatId, workspaceId: "ws", doc, frameId, announce }), "not-found", frameId);
+    assert.equal(
+      addExploreChip({ chatId, workspaceId: "ws", doc, frameId, announce }),
+      "not-found",
+      frameId,
+    );
   }
   assert.deepEqual(chips(), []);
   assert.deepEqual(said, []);
 });
 
 test("addAdoptChip carries main's reason; a frame that isn't a direction is not-found", () => {
-  assert.equal(addAdoptChip({ chatId, workspaceId: "ws", doc: SET, frameId: "v2", reason: "relative-imports", announce }), "added");
+  assert.equal(
+    addAdoptChip({
+      chatId,
+      workspaceId: "ws",
+      doc: SET,
+      frameId: "v2",
+      reason: "relative-imports",
+      announce,
+    }),
+    "added",
+  );
   const [chip] = chips();
   assert.deepEqual(
     { ...chip, id: "" },
-    { kind: "adopt", id: "", appRoot: "web", original: { frameId: "o", route: "/pricing" }, direction: { frameId: "v2", route: "/pricing-v2", n: 2 }, reason: "relative-imports" },
+    {
+      kind: "adopt",
+      id: "",
+      appRoot: "web",
+      original: { frameId: "o", route: "/pricing" },
+      direction: { frameId: "v2", route: "/pricing-v2", n: 2 },
+      reason: "relative-imports",
+    },
   );
   for (const frameId of ["o", "phone", "gone"]) {
-    assert.equal(addAdoptChip({ chatId, workspaceId: "ws", doc: SET, frameId, reason: "dynamic", announce }), "not-found", frameId);
+    assert.equal(
+      addAdoptChip({ chatId, workspaceId: "ws", doc: SET, frameId, reason: "dynamic", announce }),
+      "not-found",
+      frameId,
+    );
   }
   // A /pricing-v2 placed by hand, without variantOf, is no direction (S245).
   const byHand = canvas(app("o", "/pricing"), app("v2", "/pricing-v2"));
-  assert.equal(addAdoptChip({ chatId, workspaceId: "ws", doc: byHand, frameId: "v2", reason: "dynamic", announce }), "not-found");
+  assert.equal(
+    addAdoptChip({
+      chatId,
+      workspaceId: "ws",
+      doc: byHand,
+      frameId: "v2",
+      reason: "dynamic",
+      announce,
+    }),
+    "not-found",
+  );
   assert.equal(chips().length, 1);
 });
 
@@ -144,7 +227,17 @@ test("each answer announces once: added, already, replaced and full", () => {
   addExploreChip({ chatId, workspaceId: "ws", doc: SET, frameId: "o", announce });
   addExploreChip({ chatId, workspaceId: "ws", doc: SET, frameId: "v2", announce });
   addAdoptChip({ chatId, workspaceId: "ws", doc: SET, frameId: "v2", reason: "layout", announce });
-  assert.equal(addAdoptChip({ chatId, workspaceId: "ws", doc: SET, frameId: "v3", reason: "special-files", announce }), "replaced");
+  assert.equal(
+    addAdoptChip({
+      chatId,
+      workspaceId: "ws",
+      doc: SET,
+      frameId: "v3",
+      reason: "special-files",
+      announce,
+    }),
+    "replaced",
+  );
   assert.deepEqual(said, [
     "Added Explore directions: /pricing to your message",
     "Explore directions: /pricing is already in your message",
@@ -158,16 +251,43 @@ test("each answer announces once: added, already, replaced and full", () => {
   );
   assert.deepEqual(toasts, []);
 
-  for (let index = chips().length; index < 8; index += 1) addDesignElementChip(chatId, "ws", element(`e${index}`));
+  for (let index = chips().length; index < 8; index += 1)
+    addDesignElementChip(chatId, "ws", element(`e${index}`));
   said = [];
   const other = canvas(app("o2", "/about"), app("o2v2", "/about-v2", { variantOf: "o2" }));
-  assert.equal(addExploreChip({ chatId, workspaceId: "ws", doc: other, frameId: "o2", announce }), "full");
-  assert.equal(addAdoptChip({ chatId, workspaceId: "ws", doc: other, frameId: "o2v2", reason: "layout", announce }), "full");
-  assert.deepEqual(said, ["Your message already has 8 elements. Remove one to add another.", "Your message already has 8 elements. Remove one to add another."]);
+  assert.equal(
+    addExploreChip({ chatId, workspaceId: "ws", doc: other, frameId: "o2", announce }),
+    "full",
+  );
+  assert.equal(
+    addAdoptChip({
+      chatId,
+      workspaceId: "ws",
+      doc: other,
+      frameId: "o2v2",
+      reason: "layout",
+      announce,
+    }),
+    "full",
+  );
+  assert.deepEqual(said, [
+    "Your message already has 8 elements. Remove one to add another.",
+    "Your message already has 8 elements. Remove one to add another.",
+  ]);
   assert.equal(toasts.length, 2, "a full message is shown as well as said");
   // At the cap, another direction of a queued set still replaces.
   said = [];
-  assert.equal(addAdoptChip({ chatId, workspaceId: "ws", doc: SET, frameId: "v2", reason: "dynamic", announce }), "replaced");
+  assert.equal(
+    addAdoptChip({
+      chatId,
+      workspaceId: "ws",
+      doc: SET,
+      frameId: "v2",
+      reason: "dynamic",
+      announce,
+    }),
+    "replaced",
+  );
   assert.equal(said.length, 1);
 });
 
@@ -179,7 +299,9 @@ test("a 5 000-character title is cut to its limit in the detail and the entry, a
   assert.ok(chip);
   const block = designElementsBlock([chip]);
   assert.equal(attachedDesignElementCount(block), 1);
-  const entry = JSON.parse(block.slice(block.indexOf("\n[") + 1, block.lastIndexOf("\n</attached-design-elements>")))[0] as { title: string };
+  const entry = JSON.parse(
+    block.slice(block.indexOf("\n[") + 1, block.lastIndexOf("\n</attached-design-elements>")),
+  )[0] as { title: string };
   assert.equal(entry.title, "T".repeat(200));
   assert.equal(designChipDetail(chip).length, 200 + " · web".length);
   assert.ok(!designChipDetail(chip).includes("\n"));

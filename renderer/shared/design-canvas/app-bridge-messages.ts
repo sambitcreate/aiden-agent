@@ -7,8 +7,19 @@
 import { isAppSourcePath } from "./app-frame.js";
 import { parseDesignBridgeMessage } from "./bridge-messages.js";
 import type { DesignPageElement, DesignLocateResult } from "./comments.js";
-import { parseInspectReply, parseInspectSource, type DesignInspectSource, type InspectCommand, type InspectReply } from "./inspect-values.js";
-import { parseAppTokensReply, parseScanReply, type AppScanReply, type AppTokensReply } from "./app-scan-messages.js";
+import {
+  parseInspectReply,
+  parseInspectSource,
+  type DesignInspectSource,
+  type InspectCommand,
+  type InspectReply,
+} from "./inspect-values.js";
+import {
+  parseAppTokensReply,
+  parseScanReply,
+  type AppScanReply,
+  type AppTokensReply,
+} from "./app-scan-messages.js";
 import { pageText } from "./page-text.js";
 import { DESIGN_TEXT_EDIT_LIMITS, type DesignTextChange } from "./text-edit.js";
 
@@ -42,7 +53,15 @@ export type AppBridgeMessage =
   | { type: "hmr" }
   | { type: "escape" }
   | { type: "breakpoints"; widths: number[] }
-  | { type: "source"; requestId: string; component?: string; owners: string[]; path?: string; line?: number; base?: "workspace" }
+  | {
+      type: "source";
+      requestId: string;
+      component?: string;
+      owners: string[];
+      path?: string;
+      line?: number;
+      base?: "workspace";
+    }
   /** Document scroll, once per animation frame and once right after `ready` (Phase 4a, S142). */
   | { type: "scroll"; x: number; y: number }
   /**
@@ -50,7 +69,13 @@ export type AppBridgeMessage =
    * source walk on that element (S125): only main's resolution of it reaches
    * an anchor.
    */
-  | { type: "picked"; requestId: string; element: Omit<DesignPageElement, "sourcePath"> | null; point: [number, number]; source?: DesignInspectSource }
+  | {
+      type: "picked";
+      requestId: string;
+      element: Omit<DesignPageElement, "sourcePath"> | null;
+      point: [number, number];
+      source?: DesignInspectSource;
+    }
   /** Located anchors, with no `sourcePath` on `byId` or any candidate (S142). */
   | { type: "anchors"; requestId: string; results: Record<string, DesignLocateResult> }
   /** The answer to `expect-update` (Phase 4b, S153): did the page change and settle. */
@@ -81,7 +106,11 @@ export type AppBridgeCommand =
   | { type: "hover-at"; x: number; y: number; wide?: boolean }
   | { type: "hover-at"; clear: true }
   | { type: "pick-at"; requestId: string; x: number; y: number; wide?: boolean }
-  | { type: "locate"; requestId: string; items: { commentId: string; selector: string; text: string; tag: string }[] }
+  | {
+      type: "locate";
+      requestId: string;
+      items: { commentId: string; selector: string; text: string; tag: string }[];
+    }
   | { type: "highlight"; commentId: string; selector?: string }
   | { type: "highlight"; clear: true }
   /** Phase 4b (S153): answer `settled` once the page changed and went quiet, or at 5 s. */
@@ -101,7 +130,9 @@ const ERROR_KINDS = new Set<string>(["error", "rejection", "overlay", "module"])
 const APP_ORIGIN = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/u;
 
 function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 function bounded(value: unknown, max: number): string | null {
@@ -109,7 +140,12 @@ function bounded(value: unknown, max: number): string | null {
 }
 
 function lineNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= APP_BRIDGE_LIMITS.line ? value : null;
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value > 0 &&
+    value <= APP_BRIDGE_LIMITS.line
+    ? value
+    : null;
 }
 
 function sourceAt(value: unknown): AppBridgeSourceAt | null {
@@ -127,7 +163,12 @@ function editText(value: unknown): string | null {
 }
 
 function editEnd(raw: Record<string, unknown>, requestId: string): AppBridgeMessage | null {
-  if (typeof raw.cancelled !== "boolean" || typeof raw.plain !== "boolean" || !Array.isArray(raw.changes)) return null;
+  if (
+    typeof raw.cancelled !== "boolean" ||
+    typeof raw.plain !== "boolean" ||
+    !Array.isArray(raw.changes)
+  )
+    return null;
   if (raw.changes.length > DESIGN_TEXT_EDIT_LIMITS.changes) return null;
   const changes: DesignTextChange[] = [];
   for (const entry of raw.changes) {
@@ -139,10 +180,20 @@ function editEnd(raw: Record<string, unknown>, requestId: string): AppBridgeMess
   }
   let element: Omit<DesignPageElement, "sourcePath"> | null = null;
   if (raw.element !== null && raw.element !== undefined) {
-    const parsed = parseDesignBridgeMessage({ type: "aiden-design:edit-start", element: raw.element });
+    const parsed = parseDesignBridgeMessage({
+      type: "aiden-design:edit-start",
+      element: raw.element,
+    });
     element = parsed && parsed.type === "edit-start" ? withoutSourcePath(parsed.element) : null;
   }
-  const message: Extract<AppBridgeMessage, { type: "edit-end" }> = { type: "edit-end", requestId, cancelled: raw.cancelled, plain: raw.plain, changes, element };
+  const message: Extract<AppBridgeMessage, { type: "edit-end" }> = {
+    type: "edit-end",
+    requestId,
+    cancelled: raw.cancelled,
+    plain: raw.plain,
+    changes,
+    element,
+  };
   if (raw.text !== undefined) {
     const text = editText(raw.text);
     if (text === null) return null;
@@ -179,9 +230,14 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
   }
   if (type === "error") {
     if (typeof raw.kind !== "string" || !ERROR_KINDS.has(raw.kind)) return null;
-    if (typeof raw.message !== "string" || raw.message.length > APP_BRIDGE_LIMITS.message) return null;
+    if (typeof raw.message !== "string" || raw.message.length > APP_BRIDGE_LIMITS.message)
+      return null;
     // One clean line (4b): it shows on a card and travels in a chip and canvas_read.
-    const message: AppBridgeMessage = { type, kind: raw.kind as AppBridgeErrorKind, message: pageText(raw.message, APP_BRIDGE_LIMITS.message) ?? "" };
+    const message: AppBridgeMessage = {
+      type,
+      kind: raw.kind as AppBridgeErrorKind,
+      message: pageText(raw.message, APP_BRIDGE_LIMITS.message) ?? "",
+    };
     // A frame outside the app's own files is left out; the error still shows.
     const at = raw.at === undefined ? null : sourceAt(raw.at);
     if (at) message.at = at;
@@ -193,7 +249,8 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
   }
   if (type === "source") {
     const requestId = bounded(raw.requestId, APP_BRIDGE_LIMITS.requestId);
-    if (!requestId || !Array.isArray(raw.owners) || raw.owners.length > APP_BRIDGE_LIMITS.owners) return null;
+    if (!requestId || !Array.isArray(raw.owners) || raw.owners.length > APP_BRIDGE_LIMITS.owners)
+      return null;
     // The raw length checks come first and drop the whole message; then the
     // names are cleaned to one line, and a name left empty is left out (S149).
     const owners: string[] = [];
@@ -222,14 +279,21 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
   }
   if (type === "settled") {
     const requestId = bounded(raw.requestId, APP_BRIDGE_LIMITS.requestId);
-    return requestId && typeof raw.changed === "boolean" ? { type, requestId, changed: raw.changed } : null;
+    return requestId && typeof raw.changed === "boolean"
+      ? { type, requestId, changed: raw.changed }
+      : null;
   }
   if (type === "edit-start" || type === "edit-end") {
     const requestId = bounded(raw.requestId, APP_BRIDGE_LIMITS.requestId);
     if (!requestId) return null;
     if (type === "edit-end") return editEnd(raw, requestId);
-    const parsed = parseDesignBridgeMessage({ type: "aiden-design:edit-start", element: raw.element });
-    return parsed && parsed.type === "edit-start" ? { type, requestId, element: withoutSourcePath(parsed.element) } : null;
+    const parsed = parseDesignBridgeMessage({
+      type: "aiden-design:edit-start",
+      element: raw.element,
+    });
+    return parsed && parsed.type === "edit-start"
+      ? { type, requestId, element: withoutSourcePath(parsed.element) }
+      : null;
   }
   if (type === "scroll") {
     const parsed = parseDesignBridgeMessage({ ...raw, type: "aiden-design:scroll" });
@@ -253,7 +317,9 @@ export function parseAppBridgeMessage(data: unknown, origin: string): AppBridgeM
     if (!parsed || parsed.type !== "anchors") return null;
     const results: Record<string, DesignLocateResult> = {};
     for (const [commentId, result] of Object.entries(parsed.results)) {
-      const clean: DesignLocateResult = { candidates: result.candidates.map((candidate) => withoutSourcePath(candidate)) };
+      const clean: DesignLocateResult = {
+        candidates: result.candidates.map((candidate) => withoutSourcePath(candidate)),
+      };
       if (result.byId) clean.byId = withoutSourcePath(result.byId);
       results[commentId] = clean;
     }
@@ -277,9 +343,11 @@ function withoutSourcePath<T extends DesignPageElement>(element: T): T {
  */
 function pickedSource(value: unknown): DesignInspectSource | null {
   const raw = record(value);
-  if (!raw || !Array.isArray(raw.owners) || raw.owners.length > APP_BRIDGE_LIMITS.owners) return null;
+  if (!raw || !Array.isArray(raw.owners) || raw.owners.length > APP_BRIDGE_LIMITS.owners)
+    return null;
   if (raw.owners.some((owner) => !bounded(owner, APP_BRIDGE_LIMITS.component))) return null;
-  if (raw.component !== undefined && !bounded(raw.component, APP_BRIDGE_LIMITS.component)) return null;
+  if (raw.component !== undefined && !bounded(raw.component, APP_BRIDGE_LIMITS.component))
+    return null;
   return parseInspectSource(raw);
 }
 
@@ -288,7 +356,11 @@ function pickedSource(value: unknown): DesignInspectSource | null {
  * message is addressed to it: if the frame has navigated elsewhere, nothing
  * is delivered.
  */
-export function postToAppPage(target: Window | null | undefined, origin: string, command: AppBridgeCommand): void {
+export function postToAppPage(
+  target: Window | null | undefined,
+  origin: string,
+  command: AppBridgeCommand,
+): void {
   if (!target || !APP_ORIGIN.test(origin)) return;
   try {
     target.postMessage({ ...command, type: `${PREFIX}${command.type}` }, origin);

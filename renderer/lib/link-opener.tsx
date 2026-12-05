@@ -4,7 +4,13 @@ import { resolveLinkOpen, type LinkRoute } from "./browser-link-routing";
 import { returnFocus } from "./focus-return";
 import type { BrowserLinkOpening } from "../shared/browser";
 import { LinkOpenDialog, type LinkOpenChoice } from "../components/link-open-dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, toast } from "../components/ui";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  toast,
+} from "../components/ui";
 
 export interface OpenLinkOptions {
   modifiers?: { metaKey: boolean; ctrlKey: boolean };
@@ -28,12 +34,13 @@ const copy = (text: string, done: string, failed: string) =>
     () => toast.success(done),
     () => toast.error(failed),
   );
-const message = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
+const message = (error: unknown, fallback: string) =>
+  error instanceof Error ? error.message : fallback;
 
 function previewFile(target: string, path: string, presentationChatId?: string | null): void {
-  void browserApi.command(target, { action: "open_file", path }, presentationChatId).catch((error: unknown) =>
-    toast.error(message(error, "Couldn't open this file.")),
-  );
+  void browserApi
+    .command(target, { action: "open_file", path }, presentationChatId)
+    .catch((error: unknown) => toast.error(message(error, "Couldn't open this file.")));
 }
 
 /** A workspace HTML or PDF file handed to the system's default browser or app. */
@@ -42,25 +49,38 @@ function openFileExternally(route: FileRoute, target: string): void {
     toast.error("Aiden can only open files inside this workspace.");
     return;
   }
-  void browserApi.openFileExternal(target, route.workspacePath).catch((error: unknown) =>
-    toast.error(message(error, "Couldn't open this file.")),
-  );
+  void browserApi
+    .openFileExternal(target, route.workspacePath)
+    .catch((error: unknown) => toast.error(message(error, "Couldn't open this file.")));
 }
 
 function openExternal(url: string): void {
-  void browserApi.openExternal(url).catch((error: unknown) => toast.error(message(error, "Couldn't open this link.")));
+  void browserApi
+    .openExternal(url)
+    .catch((error: unknown) => toast.error(message(error, "Couldn't open this link.")));
 }
 
 const FALLBACK: LinkOpener = {
   // Only for components rendered outside the app-wide provider (isolated tests, detached windows).
   // forcePrompt callers are always inside the provider, so it is ignored here.
   openLink: (href, options) => {
-    const route = resolveLinkOpen({ href, modifiers: options?.modifiers ?? NO_MODIFIERS, preference: "external", browserAvailable: false });
+    const route = resolveLinkOpen({
+      href,
+      modifiers: options?.modifiers ?? NO_MODIFIERS,
+      preference: "external",
+      browserAvailable: false,
+    });
     if (route?.kind !== "external") return false;
     openExternal(route.url);
     return true;
   },
-  canOpen: (href) => resolveLinkOpen({ href, modifiers: NO_MODIFIERS, preference: "external", browserAvailable: false }) !== null,
+  canOpen: (href) =>
+    resolveLinkOpen({
+      href,
+      modifiers: NO_MODIFIERS,
+      preference: "external",
+      browserAvailable: false,
+    }) !== null,
   preference: "external",
   registerSurface: () => () => undefined,
   registerBlocker: () => () => undefined,
@@ -110,7 +130,13 @@ export function useBrowserSurfaceBlocker(active: boolean): void {
   React.useEffect(() => (active ? registerBlocker() : undefined), [active, registerBlocker]);
 }
 
-type Pending = { chatId: string | null; url: string; workspaceId: string | null; remember: boolean; inApp: boolean };
+type Pending = {
+  chatId: string | null;
+  url: string;
+  workspaceId: string | null;
+  remember: boolean;
+  inApp: boolean;
+};
 type Menu = { chatId: string | null; x: number; y: number; workspaceId: string | null } & (
   | { kind: "link"; url: string; web: boolean }
   | { kind: "file"; route: FileRoute }
@@ -134,13 +160,37 @@ export function LinkOpenerProvider({
   const [blockers, setBlockers] = React.useState(0);
   const [pending, setPending] = React.useState<Pending | null>(null);
   const [menu, setMenu] = React.useState<Menu | null>(null);
-  const state = React.useRef({ preference, surfaces, blockers, workspaceId, workspaceFolder, presentationChatId, onOpenWorkspaceFile });
+  const state = React.useRef({
+    preference,
+    surfaces,
+    blockers,
+    workspaceId,
+    workspaceFolder,
+    presentationChatId,
+    onOpenWorkspaceFile,
+  });
   // Keep the latest render's values available to stable callbacks without
   // writing a ref during render (a discarded concurrent render would corrupt
   // it); the layout effect runs only for a render that actually committed.
   React.useLayoutEffect(() => {
-    state.current = { preference, surfaces, blockers, workspaceId, workspaceFolder, presentationChatId, onOpenWorkspaceFile };
-  }, [preference, surfaces, blockers, workspaceId, workspaceFolder, presentationChatId, onOpenWorkspaceFile]);
+    state.current = {
+      preference,
+      surfaces,
+      blockers,
+      workspaceId,
+      workspaceFolder,
+      presentationChatId,
+      onOpenWorkspaceFile,
+    };
+  }, [
+    preference,
+    surfaces,
+    blockers,
+    workspaceId,
+    workspaceFolder,
+    presentationChatId,
+    onOpenWorkspaceFile,
+  ]);
 
   // True once the saved preference has loaded (or failed to). A click that
   // arrives first must not show the ask dialog based on the "ask" default
@@ -163,11 +213,12 @@ export function LinkOpenerProvider({
       .linkPreference()
       .then(settle)
       .catch((error: unknown) => {
-        console.warn("Couldn't load the link-opening preference; treating it as \"ask\".", error);
+        console.warn('Couldn\'t load the link-opening preference; treating it as "ask".', error);
         settle("ask");
       });
     const off = browserApi.onEvent((event) => {
-      if (event.type === "state" && event.state.defaults) setPreference(event.state.defaults.linkOpening);
+      if (event.type === "state" && event.state.defaults)
+        setPreference(event.state.defaults.linkOpening);
       else if (event.type === "link-preference") setPreference(event.linkOpening);
     });
     return () => {
@@ -177,13 +228,15 @@ export function LinkOpenerProvider({
   }, []);
 
   const openInBrowser = React.useCallback((target: string, url: string, chatId: string | null) => {
-    void browserApi.command(target, { action: "open_link", url }, chatId).catch((error: unknown) => {
-      const reason = message(error, "The Aiden browser couldn't open this link.");
-      void browserApi.openExternal(url).then(
-        () => toast.message(`${reason} Opened it in your system browser.`),
-        (fallbackError: unknown) => toast.error(message(fallbackError, reason)),
-      );
-    });
+    void browserApi
+      .command(target, { action: "open_link", url }, chatId)
+      .catch((error: unknown) => {
+        const reason = message(error, "The Aiden browser couldn't open this link.");
+        void browserApi.openExternal(url).then(
+          () => toast.message(`${reason} Opened it in your system browser.`),
+          (fallbackError: unknown) => toast.error(message(fallbackError, reason)),
+        );
+      });
   }, []);
 
   const openInFiles = React.useCallback((route: FileRoute, target: string) => {
@@ -196,7 +249,13 @@ export function LinkOpenerProvider({
     (route: LinkRoute, target: string | null, chatId: string | null) => {
       if (route.kind === "external") openExternal(route.url);
       else if (route.kind === "ask")
-        setPending({ chatId, url: route.url, workspaceId: target, remember: route.remember, inApp: route.inApp && Boolean(target) });
+        setPending({
+          chatId,
+          url: route.url,
+          workspaceId: target,
+          remember: route.remember,
+          inApp: route.inApp && Boolean(target),
+        });
       else if (route.kind === "browser" && target) openInBrowser(target, route.url, chatId);
       else if (route.kind === "file" && target) {
         // HTML and PDF preview in the Aiden browser; other files and folders open in Files.
@@ -208,7 +267,13 @@ export function LinkOpenerProvider({
   );
 
   const route = React.useCallback((href: string, options: OpenLinkOptions = {}) => {
-    const { preference: current, surfaces: count, blockers: blocked, workspaceId: active, workspaceFolder: folder } = state.current;
+    const {
+      preference: current,
+      surfaces: count,
+      blockers: blocked,
+      workspaceId: active,
+      workspaceFolder: folder,
+    } = state.current;
     const target = options.workspaceId === undefined ? active : options.workspaceId;
     const resolved = resolveLinkOpen({
       href,
@@ -219,7 +284,11 @@ export function LinkOpenerProvider({
       forceExternal: options.forceExternal,
       workspaceFolder: target === active ? folder : null,
     });
-    return { resolved, target: target ?? null, chatId: target === active ? state.current.presentationChatId : null };
+    return {
+      resolved,
+      target: target ?? null,
+      chatId: target === active ? state.current.presentationChatId : null,
+    };
   }, []);
 
   const openLink = React.useCallback(
@@ -245,7 +314,9 @@ export function LinkOpenerProvider({
   React.useEffect(() => {
     const anchorOf = (event: MouseEvent) => {
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      return anchor instanceof HTMLAnchorElement && !anchor.hasAttribute("download") ? anchor : null;
+      return anchor instanceof HTMLAnchorElement && !anchor.hasAttribute("download")
+        ? anchor
+        : null;
     };
     const onClick = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0 || event.altKey || event.shiftKey) return;
@@ -262,7 +333,9 @@ export function LinkOpenerProvider({
       const selection = window.getSelection();
       if (!selection || selection.isCollapsed) return false;
       const { anchorNode, focusNode } = selection;
-      return Boolean((anchorNode && anchor.contains(anchorNode)) || (focusNode && anchor.contains(focusNode)));
+      return Boolean(
+        (anchorNode && anchor.contains(anchorNode)) || (focusNode && anchor.contains(focusNode)),
+      );
     };
     const onContextMenu = (event: MouseEvent) => {
       if (event.defaultPrevented) return;
@@ -275,7 +348,14 @@ export function LinkOpenerProvider({
       event.preventDefault();
       lastAnchor.current = anchor;
       if (resolved.kind === "file") {
-        setMenu({ chatId, kind: "file", route: resolved, x: event.clientX, y: event.clientY, workspaceId: target });
+        setMenu({
+          chatId,
+          kind: "file",
+          route: resolved,
+          x: event.clientX,
+          y: event.clientY,
+          workspaceId: target,
+        });
         return;
       }
       setMenu({
@@ -285,7 +365,8 @@ export function LinkOpenerProvider({
         x: event.clientX,
         y: event.clientY,
         web: !forceExternal && !resolved.url.startsWith("mailto:"),
-        workspaceId: target && state.current.surfaces > 0 && state.current.blockers === 0 ? target : null,
+        workspaceId:
+          target && state.current.surfaces > 0 && state.current.blockers === 0 ? target : null,
       });
     };
     document.addEventListener("click", onClick);
@@ -321,7 +402,8 @@ export function LinkOpenerProvider({
           toast.error(message(error, "Couldn't save your link preference."));
         });
       }
-      if (choice.target === "browser" && current.workspaceId) openInBrowser(current.workspaceId, current.url, current.chatId);
+      if (choice.target === "browser" && current.workspaceId)
+        openInBrowser(current.workspaceId, current.url, current.chatId);
       else openExternal(current.url);
     },
     [openInBrowser, pending, preference],
@@ -357,29 +439,50 @@ export function LinkOpenerProvider({
       />
       <DropdownMenu open={menu !== null} onOpenChange={closeMenu}>
         <DropdownMenuTrigger asChild>
-          <span aria-hidden="true" style={{ position: "fixed", left: menu?.x ?? 0, top: menu?.y ?? 0, width: 0, height: 0 }} />
+          <span
+            aria-hidden="true"
+            style={{
+              position: "fixed",
+              left: menu?.x ?? 0,
+              top: menu?.y ?? 0,
+              width: 0,
+              height: 0,
+            }}
+          />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           {menu?.kind === "file" ? (
             <>
               {menu.route.preview ? (
-                <DropdownMenuItem onSelect={() => menu.workspaceId && previewFile(menu.workspaceId, menu.route.path, menu.chatId)}>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    menu.workspaceId && previewFile(menu.workspaceId, menu.route.path, menu.chatId)
+                  }
+                >
                   Open in Aiden browser
                 </DropdownMenuItem>
               ) : (
-                <DropdownMenuItem onSelect={() => menu.workspaceId && openInFiles(menu.route, menu.workspaceId)}>
+                <DropdownMenuItem
+                  onSelect={() => menu.workspaceId && openInFiles(menu.route, menu.workspaceId)}
+                >
                   Open in Files
                 </DropdownMenuItem>
               )}
               {menu.route.preview ? (
                 <DropdownMenuItem
                   disabled={menu.route.workspacePath === null}
-                  onSelect={() => menu.workspaceId && openFileExternally(menu.route, menu.workspaceId)}
+                  onSelect={() =>
+                    menu.workspaceId && openFileExternally(menu.route, menu.workspaceId)
+                  }
                 >
-                  {/\.pdf$/i.test(menu.route.path) ? "Open in default app" : "Open in system browser"}
+                  {/\.pdf$/i.test(menu.route.path)
+                    ? "Open in default app"
+                    : "Open in system browser"}
                 </DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem onSelect={() => copy(menu.route.path, "Path copied.", "Couldn't copy the path.")}>
+              <DropdownMenuItem
+                onSelect={() => copy(menu.route.path, "Path copied.", "Couldn't copy the path.")}
+              >
                 Copy path
               </DropdownMenuItem>
             </>
@@ -388,13 +491,19 @@ export function LinkOpenerProvider({
               {menu.web ? (
                 <DropdownMenuItem
                   disabled={!menu.workspaceId}
-                  onSelect={() => menu.workspaceId && openInBrowser(menu.workspaceId, menu.url, menu.chatId)}
+                  onSelect={() =>
+                    menu.workspaceId && openInBrowser(menu.workspaceId, menu.url, menu.chatId)
+                  }
                 >
                   Open in Aiden browser
                 </DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem onSelect={() => openExternal(menu.url)}>Open in system browser</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => copy(menu.url, "Link copied.", "Couldn't copy the link.")}>
+              <DropdownMenuItem onSelect={() => openExternal(menu.url)}>
+                Open in system browser
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => copy(menu.url, "Link copied.", "Couldn't copy the link.")}
+              >
                 Copy link
               </DropdownMenuItem>
             </>

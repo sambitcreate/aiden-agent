@@ -66,7 +66,10 @@ function invalidAuthority(): never {
 
 function assertExactKeys(value: Record<string, unknown>, expected: readonly string[]): void {
   const keys = Object.keys(value);
-  if (keys.length !== expected.length || !expected.every((key) => Object.prototype.hasOwnProperty.call(value, key))) {
+  if (
+    keys.length !== expected.length ||
+    !expected.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+  ) {
     invalidAuthority();
   }
 }
@@ -175,7 +178,12 @@ export function createBotUrlWatchAuthority(options: {
         if (Buffer.byteLength(next) > BOT_URL_WATCH_AUTHORITY_MAX_BYTES) {
           throw new Error("Protected URL watch authority storage is full.");
         }
-        await options.persistence.write(previous, next, async () => {}, () => true);
+        await options.persistence.write(
+          previous,
+          next,
+          async () => {},
+          () => true,
+        );
       });
     },
 
@@ -187,8 +195,16 @@ export function createBotUrlWatchAuthority(options: {
           (entry) => !(entry.botId === botId && entry.routineId === routineId),
         );
         if (kept.length === state.ownerSources.length) return;
-        const next = JSON.stringify({ version: 1, ownerSources: kept } satisfies BotUrlWatchAuthorityState);
-        await options.persistence.write(previous, next, async () => {}, () => true);
+        const next = JSON.stringify({
+          version: 1,
+          ownerSources: kept,
+        } satisfies BotUrlWatchAuthorityState);
+        await options.persistence.write(
+          previous,
+          next,
+          async () => {},
+          () => true,
+        );
       });
     },
 
@@ -198,8 +214,16 @@ export function createBotUrlWatchAuthority(options: {
         const state = parseAuthorityState(previous);
         const kept = state.ownerSources.filter((entry) => entry.botId !== botId);
         if (kept.length === state.ownerSources.length) return;
-        const next = JSON.stringify({ version: 1, ownerSources: kept } satisfies BotUrlWatchAuthorityState);
-        await options.persistence.write(previous, next, async () => {}, () => true);
+        const next = JSON.stringify({
+          version: 1,
+          ownerSources: kept,
+        } satisfies BotUrlWatchAuthorityState);
+        await options.persistence.write(
+          previous,
+          next,
+          async () => {},
+          () => true,
+        );
       });
     },
   };

@@ -15,23 +15,43 @@ import { onDesignCanvasFocus } from "../lib/ipc";
  * after the fit and focuses the canvas; it may cross to another page (S203).
  */
 /** `keepFocus`: select without moving keyboard focus to the canvas (Checks' Show, whose panel stays open). */
-export type CanvasFocusRequest = { ids: string[]; pageId?: string; focusId?: number; own?: true; select?: true; keepFocus?: true; at: number };
+export type CanvasFocusRequest = {
+  ids: string[];
+  pageId?: string;
+  focusId?: number;
+  own?: true;
+  select?: true;
+  keepFocus?: true;
+  at: number;
+};
 
 const latest = new Map<string, CanvasFocusRequest>();
 let installed = false;
 
 /** Parses a `designCanvas:focus` payload; null for another shape. */
-export function canvasFocusFrom(payload: unknown): { chatId: string; request: CanvasFocusRequest } | null {
+export function canvasFocusFrom(
+  payload: unknown,
+): { chatId: string; request: CanvasFocusRequest } | null {
   if (!payload || typeof payload !== "object") return null;
-  const { chatId, frameIds, pageId, focusId, own } = payload as { chatId?: unknown; frameIds?: unknown; pageId?: unknown; focusId?: unknown; own?: unknown };
+  const { chatId, frameIds, pageId, focusId, own } = payload as {
+    chatId?: unknown;
+    frameIds?: unknown;
+    pageId?: unknown;
+    focusId?: unknown;
+    own?: unknown;
+  };
   if (typeof chatId !== "string") return null;
-  const ids = Array.isArray(frameIds) ? frameIds.filter((id): id is string => typeof id === "string") : [];
+  const ids = Array.isArray(frameIds)
+    ? frameIds.filter((id): id is string => typeof id === "string")
+    : [];
   return {
     chatId,
     request: {
       ids,
       ...(typeof pageId === "string" && pageId.length > 0 ? { pageId } : {}),
-      ...(typeof focusId === "number" && Number.isSafeInteger(focusId) && focusId >= 0 ? { focusId } : {}),
+      ...(typeof focusId === "number" && Number.isSafeInteger(focusId) && focusId >= 0
+        ? { focusId }
+        : {}),
       ...(own === true ? { own: true as const } : {}),
       at: Date.now(),
     },

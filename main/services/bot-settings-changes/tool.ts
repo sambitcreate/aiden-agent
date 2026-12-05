@@ -3,10 +3,7 @@
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { JsonValue } from "@earendil-works/chord/json";
-import {
-  BOT_AVATAR_COLORS,
-  BOT_AVATAR_SHAPES,
-} from "../../../renderer/shared/bots.js";
+import { BOT_AVATAR_COLORS, BOT_AVATAR_SHAPES } from "../../../renderer/shared/bots.js";
 import { UPDATE_BOT_TOOL_NAME } from "../../../renderer/shared/bot-settings-changes.js";
 import type { BotToolCandidate } from "../bot-runtime/bot-tool-assembly.js";
 import type { BotToolCall } from "../bot-runtime/tool-adapter.js";
@@ -23,7 +20,10 @@ export function updateBotOwnerStarted(
   scopeRequestIds: readonly (string | undefined)[] | undefined,
   runRequestIds: readonly (string | undefined)[] | undefined,
 ): boolean {
-  return botRunStartedByOwner(scopeRequestIds) && (runRequestIds === undefined || botRunStartedByOwner(runRequestIds));
+  return (
+    botRunStartedByOwner(scopeRequestIds) &&
+    (runRequestIds === undefined || botRunStartedByOwner(runRequestIds))
+  );
 }
 
 /**
@@ -36,7 +36,12 @@ export async function updateBotReadOutside(call: Pick<BotToolCall, "entries">): 
   try {
     for (const entry of await call.entries()) {
       for (const message of entry.model ?? []) {
-        if (message.role === "toolResult" && typeof message.toolName === "string" && botHistoryToolTaints(message.toolName)) return true;
+        if (
+          message.role === "toolResult" &&
+          typeof message.toolName === "string" &&
+          botHistoryToolTaints(message.toolName)
+        )
+          return true;
       }
     }
     return false;
@@ -48,9 +53,9 @@ export async function updateBotReadOutside(call: Pick<BotToolCall, "entries">): 
 const DESCRIPTION = [
   "Read or change your own settings. Call with no fields to read them, with the models you can switch to.",
   "Change a setting only when the person asked for it in this chat, or when you have no job yet and the person just told you what to do (then write yourself a short description and first instructions).",
-  "You can change: name, description, look (color, shape), instructions, dailyCheckIns, notifications (perDay, quietHours) and model (only one of the connected models this tool lists).",
-  "You can't change access, tools, connections, other Bots, Bot messaging, the computer, approvals, hooks or spending: the person changes those in your settings.",
-  "The change waits on a card for the person to apply when they didn't start this run, when this chat has read content from outside it (a page, a search, an app's data), or when it turns daily check-ins on or raises notifications a day.",
+  'You can change: name, description, look (color, shape), instructions, dailyCheckIns, notifications (perDay, quietHours), model (only one of the connected models this tool lists), and computer ("shared", "new", or { kind: "shared" | "existing" | "new", ... } for a Linux Bot computer).',
+  "You can't change access, tools, connections, other Bots, Bot messaging, Mac Computer Use (computerMode), approvals, hooks or spending: the person changes those in your settings.",
+  "The change waits on a card for the person to apply when they didn't start this run, when this chat has read content from outside it (a page, a search, an app's data), when it requests or switches a Linux computer, or when it turns daily check-ins on or raises notifications a day.",
 ].join(" ");
 
 export function updateBotCandidate(
@@ -71,21 +76,60 @@ export function updateBotCandidate(
       {
         name: Type.Optional(Type.String()),
         description: Type.Optional(Type.String()),
-        look: Type.Optional(Type.Object({
-          color: Type.Optional(Type.Union(BOT_AVATAR_COLORS.map((color) => Type.Literal(color)))),
-          shape: Type.Optional(Type.Union(BOT_AVATAR_SHAPES.map((shape) => Type.Literal(shape)))),
-        }, { additionalProperties: false })),
+        look: Type.Optional(
+          Type.Object(
+            {
+              color: Type.Optional(
+                Type.Union(BOT_AVATAR_COLORS.map((color) => Type.Literal(color))),
+              ),
+              shape: Type.Optional(
+                Type.Union(BOT_AVATAR_SHAPES.map((shape) => Type.Literal(shape))),
+              ),
+            },
+            { additionalProperties: false },
+          ),
+        ),
         instructions: Type.Optional(Type.String()),
         dailyCheckIns: Type.Optional(Type.Boolean()),
-        notifications: Type.Optional(Type.Object({
-          perDay: Type.Optional(Type.Integer({ minimum: 0, maximum: 20 })),
-          quietHours: Type.Optional(Type.Object({
-            enabled: Type.Optional(Type.Boolean()),
-            start: Type.Optional(Type.String()),
-            end: Type.Optional(Type.String()),
-          }, { additionalProperties: false })),
-        }, { additionalProperties: false })),
-        model: Type.Optional(Type.Object({ providerId: Type.String(), modelId: Type.String() }, { additionalProperties: false })),
+        notifications: Type.Optional(
+          Type.Object(
+            {
+              perDay: Type.Optional(Type.Integer({ minimum: 0, maximum: 20 })),
+              quietHours: Type.Optional(
+                Type.Object(
+                  {
+                    enabled: Type.Optional(Type.Boolean()),
+                    start: Type.Optional(Type.String()),
+                    end: Type.Optional(Type.String()),
+                  },
+                  { additionalProperties: false },
+                ),
+              ),
+            },
+            { additionalProperties: false },
+          ),
+        ),
+        model: Type.Optional(
+          Type.Object(
+            { providerId: Type.String(), modelId: Type.String() },
+            { additionalProperties: false },
+          ),
+        ),
+        computer: Type.Optional(
+          Type.Union([
+            Type.Literal("shared"),
+            Type.Literal("new"),
+            Type.Object({ kind: Type.Literal("shared") }, { additionalProperties: false }),
+            Type.Object(
+              { kind: Type.Literal("existing"), computerId: Type.String() },
+              { additionalProperties: false },
+            ),
+            Type.Object(
+              { kind: Type.Literal("new"), name: Type.Optional(Type.String()) },
+              { additionalProperties: false },
+            ),
+          ]),
+        ),
       },
       { additionalProperties: false },
     ),

@@ -14,6 +14,106 @@ protocol AidenNetworkPathSource: AnyObject {
     func waitUntil(available: Bool) async throws
 }
 
+/// Primary network route identity derived from `NWPath`: the highest-priority
+/// available interface (name + type) and the sorted gateway endpoint
+/// descriptions. Secondary interface blips (such as cellular or VPN interfaces
+/// appearing behind an unchanged primary Wi-Fi route) leave this signature
+/// unchanged, while primary interface handovers and Wi-Fi gateway changes
+/// produce a distinct value.
+struct AidenNetworkRouteSignature: Equatable, Sendable {
+    struct InterfaceDescriptor: Equatable, Sendable {
+        let name: String
+        let type: String
+    }
+
+    let primaryInterfaceName: String
+    let primaryInterfaceType: String
+    let gateways: [String]
+
+    init(primaryInterfaceName: String, primaryInterfaceType: String, gateways: [String] = []) {
+        self.primaryInterfaceName = primaryInterfaceName
+        self.primaryInterfaceType = primaryInterfaceType
+        self.gateways = Array(Set(gateways)).sorted()
+    }
+
+    init?(availableInterfaces: [InterfaceDescriptor], gateways: [String] = []) {
+        guard let primary = availableInterfaces.first, !primary.name.isEmpty else {
+            return nil
+        }
+        self.init(
+            primaryInterfaceName: primary.name,
+            primaryInterfaceType: primary.type,
+            gateways: gateways
+        )
+    }
+
+    init?(path: NWPath) {
+        guard path.status != .unsatisfied else { return nil }
+        let descriptors = path.availableInterfaces.map {
+            InterfaceDescriptor(name: $0.name, type: Self.typeName($0.type))
+        }
+        self.init(
+            availableInterfaces: descriptors,
+            gateways: path.gateways.map { String(describing: $0) }
+        )
+    }
+
+    private static func typeName(_ type: NWInterface.InterfaceType) -> String {
+        switch type {
+        case .wifi: return "wifi"
+        case .cellular: return "cellular"
+        case .wiredEthernet: return "wiredEthernet"
+        case .loopback: return "loopback"
+        case .other: return "other"
+        @unknown default: return "unknown"
+        }
+    }
+}
+
+/// Coalesces rapid primary-route flaps on the main actor before notifying
+/// listeners.
+@MainActor
+final class AidenInterfaceSwitchDebouncer {
+    static let defaultDelay: Duration = .milliseconds(500)
+
+    private let delay: Duration
+    private let sleep: @MainActor (Duration) async throws -> Void
+    private var pendingTask: Task<Void, Never>?
+
+    init(
+        delay: Duration = AidenInterfaceSwitchDebouncer.defaultDelay,
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.delay = delay
+        self.sleep = sleep
+    }
+
+    deinit {
+        pendingTask?.cancel()
+    }
+
+    func schedule(_ action: @escaping @MainActor () -> Void) {
+        pendingTask?.cancel()
+        let delay = delay
+        let sleep = sleep
+        pendingTask = Task { @MainActor [weak self] in
+            do {
+                try await sleep(delay)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.pendingTask = nil
+            action()
+        }
+    }
+
+    func cancel() {
+        pendingTask?.cancel()
+        pendingTask = nil
+    }
+}
+
 /// Main-actor availability state plus its waiters. The production path
 /// monitor feeds it; tests drive it directly through `setAvailable(_:)`.
 @MainActor
@@ -22,6 +122,10 @@ final class AidenNetworkAvailability: AidenNetworkPathSource {
     /// Low Data Mode: optional background reads such as transcript prefetch
     /// stay off while the system asks apps to save data.
     private(set) var isConstrained = false
+    /// Primary network interface and sorted gateways used to detect
+    /// Wi-Fi ↔ cellular / VPN handovers and Wi-Fi gateway changes while
+    /// `isNetworkAvailable` stays true.
+    private(set) var routeSignature: AidenNetworkRouteSignature?
     private var waiters: [UUID: (available: Bool, continuation: CheckedContinuation<Void, Error>)] = [:]
 
     init(isNetworkAvailable: Bool = true) {
@@ -41,6 +145,21 @@ final class AidenNetworkAvailability: AidenNetworkPathSource {
 
     func setConstrained(_ constrained: Bool) {
         isConstrained = constrained
+    }
+
+    /// Records the currently satisfied primary route signature. Returns `true`
+    /// only when a previously known route switches to a different non-nil
+    /// primary interface or gateway set.
+    @discardableResult
+    func setRouteSignature(_ signature: AidenNetworkRouteSignature?) -> Bool {
+        guard let signature else { return false }
+        guard let previous = routeSignature else {
+            routeSignature = signature
+            return false
+        }
+        guard signature != previous else { return false }
+        routeSignature = signature
+        return true
     }
 
     func waitUntil(available: Bool) async throws {
@@ -77,7 +196,9 @@ final class AidenNetworkPathMonitor {
 
     let availability = AidenNetworkAvailability()
     private let monitor = NWPathMonitor()
+    private let interfaceSwitchDebouncer = AidenInterfaceSwitchDebouncer()
     private var pathChangeListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
+    private var interfaceSwitchListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     private init() {
         // Deliver on the main queue and apply synchronously: hopping through
@@ -86,15 +207,37 @@ final class AidenNetworkPathMonitor {
         monitor.pathUpdateHandler = { [weak self] path in
             let available = path.status != .unsatisfied
             let constrained = path.isConstrained
+            let signature = AidenNetworkRouteSignature(path: path)
             MainActor.assumeIsolated {
-                self?.availability.setAvailable(available)
-                self?.availability.setConstrained(constrained)
-                if available {
-                    self?.pathChangeListeners.values.forEach { $0.yield() }
-                }
+                self?.handlePathUpdate(
+                    available: available,
+                    constrained: constrained,
+                    signature: signature
+                )
             }
         }
         monitor.start(queue: .main)
+    }
+
+    private func handlePathUpdate(
+        available: Bool,
+        constrained: Bool,
+        signature: AidenNetworkRouteSignature?
+    ) {
+        availability.setAvailable(available)
+        availability.setConstrained(constrained)
+        let switched = available && availability.setRouteSignature(signature)
+        if available {
+            pathChangeListeners.values.forEach { $0.yield() }
+        } else {
+            interfaceSwitchDebouncer.cancel()
+        }
+        if switched {
+            interfaceSwitchDebouncer.schedule { [weak self] in
+                guard let self, self.availability.isNetworkAvailable else { return }
+                self.interfaceSwitchListeners.values.forEach { $0.yield() }
+            }
+        }
     }
 
     /// Yields each time the path changes to one that may reach somewhere new:
@@ -106,6 +249,20 @@ final class AidenNetworkPathMonitor {
         pathChangeListeners[id] = continuation
         continuation.onTermination = { [weak self] _ in
             Task { @MainActor in self?.pathChangeListeners[id] = nil }
+        }
+        return stream
+    }
+
+    /// Yields only when the active satisfied interface signature changes
+    /// (for example Wi-Fi ↔ cellular or Tailscale tunnel handover), so
+    /// already-connected hosts can silently revalidate and active SSE streams
+    /// can wake immediately without waiting for TCP timeouts.
+    func interfaceSwitches() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        interfaceSwitchListeners[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { @MainActor in self?.interfaceSwitchListeners[id] = nil }
         }
         return stream
     }

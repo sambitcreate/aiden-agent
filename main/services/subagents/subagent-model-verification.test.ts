@@ -255,9 +255,7 @@ test("runSubagentChild aborts synchronously on mismatched response model BEFORE 
               const wrongMsg = assistantMessage({
                 model: "gpt-4o-mini-spoofed",
                 stopReason: "toolUse",
-                content: [
-                  { type: "toolCall", id: "tc-1", name: "read_file", arguments: {} },
-                ],
+                content: [{ type: "toolCall", id: "tc-1", name: "read_file", arguments: {} }],
               });
               for (const fn of listeners) {
                 fn({ type: "message_end", message: wrongMsg } as AgentEvent);
@@ -306,7 +304,7 @@ test("runSubagentChild accumulates numeric usage when response model matches or 
     ) =>
       runSubagentChild({
         authority: { generationId: "gen-1", chatId: "chat-1", workspaceId: "ws-1" },
-      groupId: "group-1",
+        groupId: "group-1",
         runtime: makeRuntime("anthropic", "claude-sonnet-4"),
         thinkingLevel: "off",
         workspaceRoot: dir,
@@ -556,7 +554,11 @@ test("parseSubagentModelSettingsStrict validates C3 schema strictly", () => {
     allowCostlierModels: true,
     roles: { scout: { model: "anthropic/claude-haiku-4", locked: true } },
     customAgents: { "security-auditor": { model: "openai/gpt-4.1-mini", effort: "high" } },
-    modelScope: { mode: "selected", patterns: ["anthropic/claude-*", "inherit", "slider"], strict: true },
+    modelScope: {
+      mode: "selected",
+      patterns: ["anthropic/claude-*", "inherit", "slider"],
+      strict: true,
+    },
     verifyResponseModel: false,
     modelResponseAliases: { "anthropic/claude-sonnet-4": ["claude-sonnet-4-20250514"] },
   });
@@ -580,22 +582,68 @@ test("parseSubagentModelSettingsStrict validates C3 schema strictly", () => {
 });
 
 test("SubagentRunUsageSummaryV2 rejects malformed numbers/extra keys, progresses monotonically, and strips on V1 adaptation", () => {
-  assert.equal(parseSubagentRunUsageSummaryV2({
-    inputTokens: 100,
-    outputTokens: 50,
-    cacheReadTokens: 20,
-    cacheWriteTokens: 10,
-    turns: 1,
-    estimatedCostUsd: 0.004,
-  })?.turns, 1);
+  assert.equal(
+    parseSubagentRunUsageSummaryV2({
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 20,
+      cacheWriteTokens: 10,
+      turns: 1,
+      estimatedCostUsd: 0.004,
+    })?.turns,
+    1,
+  );
 
   for (const bad of [
-    { inputTokens: -1, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 0, estimatedCostUsd: 0 },
-    { inputTokens: 1.5, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 0, estimatedCostUsd: 0 },
-    { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 0, estimatedCostUsd: Number.NaN },
-    { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 0, estimatedCostUsd: Number.POSITIVE_INFINITY },
-    { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 0, estimatedCostUsd: -0 },
-    { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, turns: 0, estimatedCostUsd: 0, extra: 1 },
+    {
+      inputTokens: -1,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      turns: 0,
+      estimatedCostUsd: 0,
+    },
+    {
+      inputTokens: 1.5,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      turns: 0,
+      estimatedCostUsd: 0,
+    },
+    {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      turns: 0,
+      estimatedCostUsd: Number.NaN,
+    },
+    {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      turns: 0,
+      estimatedCostUsd: Number.POSITIVE_INFINITY,
+    },
+    {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      turns: 0,
+      estimatedCostUsd: -0,
+    },
+    {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      turns: 0,
+      estimatedCostUsd: 0,
+      extra: 1,
+    },
   ]) {
     assert.equal(parseSubagentRunUsageSummaryV2(bad), undefined);
   }
@@ -693,7 +741,11 @@ test("BackgroundSubagentLifecycleV2.complete merges usage monotonically over pri
     },
     async put(run, expectedRevision) {
       const existing = runs.get(run.snapshot.runId);
-      if (expectedRevision === null ? existing !== undefined : existing?.snapshot.revision !== expectedRevision) {
+      if (
+        expectedRevision === null
+          ? existing !== undefined
+          : existing?.snapshot.revision !== expectedRevision
+      ) {
         return false;
       }
       runs.set(run.snapshot.runId, structuredClone(run));
@@ -777,7 +829,11 @@ test("BackgroundSubagentLifecycleV2.complete merges usage monotonically over pri
       estimatedCostUsd: 0.05,
     },
   })!;
-  await lifecycle.accept({ authority, snapshot: initialSnapshot, task: "Check usage monotonicity" });
+  await lifecycle.accept({
+    authority,
+    snapshot: initialSnapshot,
+    task: "Check usage monotonicity",
+  });
   const proof = (rev: number) => ({
     version: 2,
     action: "status",
@@ -788,7 +844,11 @@ test("BackgroundSubagentLifecycleV2.complete merges usage monotonically over pri
     expectedRevision: rev,
   });
   const starting = await lifecycle.transition(proof(1), "starting", "Starting");
-  const running = await lifecycle.transition(proof(starting.snapshot.revision), "running", "Running");
+  const running = await lifecycle.transition(
+    proof(starting.snapshot.revision),
+    "running",
+    "Running",
+  );
   // Terminal usage reports smaller inputTokens and omits estimatedCostUsd -> must merge monotonically.
   const completed = await lifecycle.complete(proof(running.snapshot.revision), "completed", {
     usage: {
@@ -838,7 +898,9 @@ test("background retry/resume and foreground retry propagate responseModelVerifi
     };
 
     // 1. Background retry propagates responseModelVerification + snapshot providerId/thinkingLevel.
-    let capturedLaunch: Parameters<Parameters<typeof createBackgroundRetryResumeAdapter>[0]["launch"]>[0] | undefined;
+    let capturedLaunch:
+      | Parameters<Parameters<typeof createBackgroundRetryResumeAdapter>[0]["launch"]>[0]
+      | undefined;
     const bgAdapter = createBackgroundRetryResumeAdapter({
       getChat: async () => ({
         id: "chat-1",
@@ -999,7 +1061,12 @@ test("background retry/resume and foreground retry propagate responseModelVerifi
     const prepared = await fgAdapter({
       source: fgSource,
       retryOfRunId: fgSource.runId,
-      owner: { chatId: "chat-1", workspaceId: "ws-1", ownerDocumentId: "doc-1", authorityRevision: 1 },
+      owner: {
+        chatId: "chat-1",
+        workspaceId: "ws-1",
+        ownerDocumentId: "doc-1",
+        authorityRevision: 1,
+      },
       runId: "run-fg-retry-1",
       childId: "child-fg-retry-1",
       groupId: "group-fg-retry-1",

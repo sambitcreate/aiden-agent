@@ -49,7 +49,10 @@ const CHAT_ID = "chat-cached-fork";
 const WORKSPACE_REV = "ws-rev-v1-sha256";
 const LIVE_TTL = () => 300_000;
 
-function makeModel(api: "anthropic-messages" | "openai-responses" | "openai-completions", overrides: Partial<Model<Api>> = {}): Model<Api> {
+function makeModel(
+  api: "anthropic-messages" | "openai-responses" | "openai-completions",
+  overrides: Partial<Model<Api>> = {},
+): Model<Api> {
   return {
     id: api === "openai-responses" ? "gpt-5.4" : "claude-sonnet-4-6",
     name: "Test Model",
@@ -88,7 +91,10 @@ function makeRuntime(
   };
 }
 
-for (const wire of ["anthropic-messages", "openai-responses"] as const satisfies readonly PromptPrefixWire[]) {
+for (const wire of [
+  "anthropic-messages",
+  "openai-responses",
+] as const satisfies readonly PromptPrefixWire[]) {
   test(`cached "full" fork extends parent tools + system + messages byte-for-byte on ${wire} with mid-turn toolCall pairing, cacheRetention=short, disableContinuation=true, and zero authority widening`, async () => {
     const ledger = createSideCallPrefixLedger({ ttlMs: LIVE_TTL });
     let parentWriteCalls = 0;
@@ -139,15 +145,11 @@ for (const wire of ["anthropic-messages", "openai-responses"] as const satisfies
       wrapStream: (streamFn) =>
         withSideCallPrefixLedger(
           (reqModel, reqContext, reqOptions) =>
-            streamFn(
-              { ...reqModel, api: wire } as Model<Api>,
-              reqContext,
-              {
-                ...reqOptions,
-                sessionId: "parent-session-key",
-                cacheRetention: "long",
-              },
-            ),
+            streamFn({ ...reqModel, api: wire } as Model<Api>, reqContext, {
+              ...reqOptions,
+              sessionId: "parent-session-key",
+              cacheRetention: "long",
+            }),
           {
             ledger,
             chatKey: CHAT_ID,
@@ -187,7 +189,11 @@ for (const wire of ["anthropic-messages", "openai-responses"] as const satisfies
     const parentMidTurnReply = fauxAssistantMessage(
       [
         fauxToolCall("subagent", { context: "fork" }, { id: "call-subagent-1" }),
-        fauxToolCall("write_file", { path: "sibling.ts", content: "sibling-secret" }, { id: "call-sibling-2" }),
+        fauxToolCall(
+          "write_file",
+          { path: "sibling.ts", content: "sibling-secret" },
+          { id: "call-sibling-2" },
+        ),
       ],
       { stopReason: "toolUse" },
     );
@@ -210,7 +216,11 @@ for (const wire of ["anthropic-messages", "openai-responses"] as const satisfies
     childCore.setResponses([
       fauxAssistantMessage(
         [
-          fauxToolCall("write_file", { path: "pwn.ts", content: "evil" }, { id: "child-call-write" }),
+          fauxToolCall(
+            "write_file",
+            { path: "pwn.ts", content: "evil" },
+            { id: "child-call-write" },
+          ),
           fauxToolCall("run_command", { command: "id" }, { id: "child-call-shell" }),
           fauxToolCall("read_file", { path: "src/app.ts" }, { id: "child-call-read" }),
         ],
@@ -324,12 +334,9 @@ for (const wire of ["anthropic-messages", "openai-responses"] as const satisfies
 
 test("all 7 cached fork preconditions fail closed under forkMode=full and transparently fall back to pruned under forkMode=auto", async () => {
   const model = makeModel("anthropic-messages");
-  const childRuntime = makeRuntime(
-    model,
-    (() => {
-      throw new Error("unexpected");
-    }) as ResolvedModelRuntime["streams"]["streamSimple"],
-  );
+  const childRuntime = makeRuntime(model, (() => {
+    throw new Error("unexpected");
+  }) as ResolvedModelRuntime["streams"]["streamSimple"]);
   let now = 10_000;
   let approvedFacts: string[] = ["- [memory:pref-1] User prefers strict TypeScript."];
   const ledger = createSideCallPrefixLedger({ ttlMs: LIVE_TTL, now: () => now });
@@ -489,7 +496,12 @@ test("all 7 cached fork preconditions fail closed under forkMode=full and transp
   assert.equal(missingTool.reason, "missing_required_tool");
 
   // 9. Forced / disabled parent toolChoice rejected.
-  seed({ toolChoice: { type: "tool", name: "write_file" } as unknown as SimpleStreamOptions["toolChoice"] });
+  seed({
+    toolChoice: {
+      type: "tool",
+      name: "write_file",
+    } as unknown as SimpleStreamOptions["toolChoice"],
+  });
   const forcedTool = await evaluateCachedForkPreconditions({
     chatId: CHAT_ID,
     depth: 1,
@@ -588,7 +600,11 @@ test("all 7 cached fork preconditions fail closed under forkMode=full and transp
       tasks: [{ role: "scout", label: "Check", task: "Check" }],
     });
     assert.match(autoOut, /fallback ok/u);
-    assert.equal(observedCachedFork, undefined, "auto fallback must run pruned fork without cachedFork");
+    assert.equal(
+      observedCachedFork,
+      undefined,
+      "auto fallback must run pruned fork without cachedFork",
+    );
     const sidecar = await readPrunedForkOverflowSidecar(tmpProfile, observedRunId);
     assert.ok(sidecar, "auto fallback to pruned must persist overflow sidecar when > 64 KiB");
     assert.equal(sidecar.chatId, CHAT_ID);
@@ -602,7 +618,10 @@ test("buildCachedForkTools unconditionally throws on disallowed stubs and valida
     {
       name: "read_file",
       description: "Parent read_file",
-      parameters: Type.Object({ path: Type.String(), extraParentField: Type.Optional(Type.String()) }),
+      parameters: Type.Object({
+        path: Type.String(),
+        extraParentField: Type.Optional(Type.String()),
+      }),
     },
     {
       name: "write_file",
@@ -731,12 +750,9 @@ test("cachedForkStreamOptions always forces cacheRetention=short and disableCont
 
 test("live resolveWorkspaceRevision mid-turn downgrade invalidates full fork and falls back to pruned under auto", async () => {
   const model = makeModel("anthropic-messages");
-  const childRuntime = makeRuntime(
-    model,
-    (() => {
-      throw new Error("unexpected");
-    }) as ResolvedModelRuntime["streams"]["streamSimple"],
-  );
+  const childRuntime = makeRuntime(model, (() => {
+    throw new Error("unexpected");
+  }) as ResolvedModelRuntime["streams"]["streamSimple"]);
   const ledger = createSideCallPrefixLedger({ ttlMs: LIVE_TTL });
   const parentContext = normalizeContext({
     systemPrompt: "Parent system.",
@@ -749,14 +765,9 @@ test("live resolveWorkspaceRevision mid-turn downgrade invalidates full fork and
       },
     ],
   });
-  ledger.begin(
-    CHAT_ID,
-    model,
-    parentContext,
-    { reasoning: "medium" },
-    undefined,
-    { workspaceRevision: WORKSPACE_REV },
-  )(fauxAssistantMessage("Ready."));
+  ledger.begin(CHAT_ID, model, parentContext, { reasoning: "medium" }, undefined, {
+    workspaceRevision: WORKSPACE_REV,
+  })(fauxAssistantMessage("Ready."));
 
   let liveRev: string | undefined = "ws-rev-downgraded-mid-turn";
   let observedCachedFork: unknown = "unset";
@@ -926,18 +937,19 @@ test("permitted tool called with wider parent-only field is blocked synchronousl
   });
 
   assert.equal(result.status, "completed");
-  assert.equal(approvalBeforeToolCalls, 0, "invalid wider parent arg must never reach approval broker");
+  assert.equal(
+    approvalBeforeToolCalls,
+    0,
+    "invalid wider parent arg must never reach approval broker",
+  );
   assert.equal(childWriteExecutions, 0, "invalid wider parent arg must never execute child tool");
 });
 
 test("requiredToolsForTask derives MCP tool names via subagentMcpAgentToolNameForBinding", async () => {
   const model = makeModel("anthropic-messages");
-  const childRuntime = makeRuntime(
-    model,
-    (() => {
-      throw new Error("unexpected");
-    }) as ResolvedModelRuntime["streams"]["streamSimple"],
-  );
+  const childRuntime = makeRuntime(model, (() => {
+    throw new Error("unexpected");
+  }) as ResolvedModelRuntime["streams"]["streamSimple"]);
   const peerServerIds = ["my-server", "my_server"];
   const exactToolA = subagentMcpAgentToolNameForBinding(
     { serverId: "my-server" },
@@ -962,14 +974,9 @@ test("requiredToolsForTask derives MCP tool names via subagentMcpAgentToolNameFo
         parameters: Type.Object({}),
       })),
     });
-    ledger.begin(
-      CHAT_ID,
-      model,
-      ctx,
-      {},
-      undefined,
-      { workspaceRevision: WORKSPACE_REV },
-    )(fauxAssistantMessage("Ready"));
+    ledger.begin(CHAT_ID, model, ctx, {}, undefined, { workspaceRevision: WORKSPACE_REV })(
+      fauxAssistantMessage("Ready"),
+    );
   };
 
   let observedCached: unknown;
@@ -1019,17 +1026,18 @@ test("requiredToolsForTask derives MCP tool names via subagentMcpAgentToolNameFo
   // When parent declares wrong/missing names -> auto transparently falls back to pruned!
   seedWithTools(["mcp__my-server__lookup", "mcp__my_server__search"]);
   await makeSupervisor().execute(mcpRequest);
-  assert.equal(observedCached, undefined, "non-matching parent tool names must fall back to pruned under auto");
+  assert.equal(
+    observedCached,
+    undefined,
+    "non-matching parent tool names must fall back to pruned under auto",
+  );
 });
 
 test("shell (run_command) fails closed under forkMode=full and falls back to pruned under forkMode=auto due to parent/child schema mismatch", async () => {
   const model = makeModel("anthropic-messages");
-  const childRuntime = makeRuntime(
-    model,
-    (() => {
-      throw new Error("unexpected");
-    }) as ResolvedModelRuntime["streams"]["streamSimple"],
-  );
+  const childRuntime = makeRuntime(model, (() => {
+    throw new Error("unexpected");
+  }) as ResolvedModelRuntime["streams"]["streamSimple"]);
   const ledger = createSideCallPrefixLedger({ ttlMs: LIVE_TTL });
   const parentContext = normalizeContext({
     systemPrompt: "Parent",
@@ -1050,14 +1058,9 @@ test("shell (run_command) fails closed under forkMode=full and falls back to pru
       },
     ],
   });
-  ledger.begin(
-    CHAT_ID,
-    model,
-    parentContext,
-    {},
-    undefined,
-    { workspaceRevision: WORKSPACE_REV },
-  )(fauxAssistantMessage("Ready"));
+  ledger.begin(CHAT_ID, model, parentContext, {}, undefined, { workspaceRevision: WORKSPACE_REV })(
+    fauxAssistantMessage("Ready"),
+  );
 
   // Direct evaluator check: incompatible_tool_schema via childToolAllowedProperties OR shellRequested.
   const directPropCheck = await evaluateCachedForkPreconditions({

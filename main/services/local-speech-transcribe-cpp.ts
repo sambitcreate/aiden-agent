@@ -50,7 +50,10 @@ export interface TranscribeCppStream {
   reset(): void;
 }
 export interface TranscribeCppSession {
-  run(pcm: Float32Array, options: TranscribeCppDecodeOptions): Promise<{ text: string; language?: string }>;
+  run(
+    pcm: Float32Array,
+    options: TranscribeCppDecodeOptions,
+  ): Promise<{ text: string; language?: string }>;
   stream(options?: Omit<TranscribeCppDecodeOptions, "timestamps">): Promise<TranscribeCppStream>;
   dispose(): void;
 }
@@ -63,7 +66,9 @@ export interface TranscribeCppModel {
 }
 export interface TranscribeCppModule {
   initialize(): Promise<void>;
-  TranscribeModel: { load(file: string, options?: { backend?: Backend }): Promise<TranscribeCppModel> };
+  TranscribeModel: {
+    load(file: string, options?: { backend?: Backend }): Promise<TranscribeCppModel>;
+  };
 }
 
 /** The model needs transcribe.cpp, which this host or build cannot load. */
@@ -97,17 +102,34 @@ export interface EngineStreamRequest {
   language: string | null;
   vocabulary?: readonly string[];
 }
-export interface EngineStreamSnapshot { committed: string; tentative: string }
+export interface EngineStreamSnapshot {
+  committed: string;
+  tentative: string;
+}
 
-interface Slot { id: string; directory: string; backend: Backend; model: TranscribeCppModel; session: TranscribeCppSession }
-interface ActiveStream { id: string; slot: Slot; stream: TranscribeCppStream }
+interface Slot {
+  id: string;
+  directory: string;
+  backend: Backend;
+  model: TranscribeCppModel;
+  session: TranscribeCppSession;
+}
+interface ActiveStream {
+  id: string;
+  slot: Slot;
+  stream: TranscribeCppStream;
+}
 
 const LANGUAGE = /^[a-z]{2,3}$/;
 
 /** A language the model reported (`en`, `en-US`, `<lang-en>`), as a base code. */
 function baseLanguage(language: string | undefined): string | null {
   if (!language) return null;
-  const base = language.trim().replace(/^<lang-|>$/gu, "").split(/[-_]/u)[0]!.toLowerCase();
+  const base = language
+    .trim()
+    .replace(/^<lang-|>$/gu, "")
+    .split(/[-_]/u)[0]!
+    .toLowerCase();
   return LANGUAGE.test(base) ? base : null;
 }
 
@@ -134,8 +156,12 @@ function errorText(error: unknown): string {
 }
 
 /** The native package for this host, and its library's file name. Null where transcribe.cpp does not ship. */
-export function transcribeCppPackage(platform: NodeJS.Platform, arch: string): { name: string; library: string } | null {
-  if (platform === "darwin" && arch === "arm64") return { name: "@transcribe-cpp/darwin-arm64-metal", library: "libtranscribe.dylib" };
+export function transcribeCppPackage(
+  platform: NodeJS.Platform,
+  arch: string,
+): { name: string; library: string } | null {
+  if (platform === "darwin" && arch === "arm64")
+    return { name: "@transcribe-cpp/darwin-arm64-metal", library: "libtranscribe.dylib" };
   if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
     return { name: `@transcribe-cpp/linux-${arch}-cpu-vulkan`, library: "libtranscribe.so" };
   }
@@ -240,7 +266,12 @@ export function createTranscribeCppEngine(deps: TranscribeCppEngineDeps) {
     dropSlot();
   }
 
-  async function loadSlot(spec: SpeechModelSpec, dir: string, modelPath: string, on: Backend): Promise<Slot> {
+  async function loadSlot(
+    spec: SpeechModelSpec,
+    dir: string,
+    modelPath: string,
+    on: Backend,
+  ): Promise<Slot> {
     const engine = await engineModule();
     const model = await engine.TranscribeModel.load(modelPath, { backend: on });
     let session: TranscribeCppSession | null = null;
@@ -286,7 +317,8 @@ export function createTranscribeCppEngine(deps: TranscribeCppEngineDeps) {
     vocabulary: readonly string[] | undefined,
   ): Omit<TranscribeCppDecodeOptions, "timestamps"> {
     const options: Omit<TranscribeCppDecodeOptions, "timestamps"> = {};
-    if (language && spec.capabilities.languageHint) options.language = engineLanguageCode(spec, language);
+    if (language && spec.capabilities.languageHint)
+      options.language = engineLanguageCode(spec, language);
     const words = vocabulary?.filter((word) => word.trim().length > 0) ?? [];
     if (words.length > 0) {
       if (held.model.supports?.("vocabulary")) options.vocabulary = words;
@@ -295,18 +327,31 @@ export function createTranscribeCppEngine(deps: TranscribeCppEngineDeps) {
     return options;
   }
 
-  async function decode(request: EngineTranscribeRequest, held: Slot): Promise<EngineTranscribeResult> {
+  async function decode(
+    request: EngineTranscribeRequest,
+    held: Slot,
+  ): Promise<EngineTranscribeResult> {
     const started = performance.now();
     const samples = atLeastOneSecond(request.samples);
-    const options = { timestamps: "none" as const, ...decodeOptions(held, request.spec, request.language, request.vocabulary) };
+    const options = {
+      timestamps: "none" as const,
+      ...decodeOptions(held, request.spec, request.language, request.vocabulary),
+    };
     const texts: string[] = [];
     let detected: string | null = null;
     for (const range of decodeRanges(samples, request.spec, request, deps.detectRegions)) {
-      const result = await held.session.run(atLeastOneSecond(samples.subarray(range.start, range.end)), options);
+      const result = await held.session.run(
+        atLeastOneSecond(samples.subarray(range.start, range.end)),
+        options,
+      );
       texts.push(result.text);
       detected ??= baseLanguage(result.language);
     }
-    return { text: joinSegmentTexts(texts), language: detected, decodeMs: performance.now() - started };
+    return {
+      text: joinSegmentTexts(texts),
+      language: detected,
+      decodeMs: performance.now() - started,
+    };
   }
 
   function heldStream(streamId: string): ActiveStream {
@@ -362,7 +407,9 @@ export function createTranscribeCppEngine(deps: TranscribeCppEngineDeps) {
       endStream();
       const open = async () => {
         const held = await ensure(request.spec, request.modelDirectory);
-        const stream = await held.session.stream(decodeOptions(held, request.spec, request.language, request.vocabulary));
+        const stream = await held.session.stream(
+          decodeOptions(held, request.spec, request.language, request.vocabulary),
+        );
         active = { id: request.streamId, slot: held, stream };
       };
       try {
@@ -379,7 +426,8 @@ export function createTranscribeCppEngine(deps: TranscribeCppEngineDeps) {
       try {
         // transcribe.cpp reads the chunk on a worker thread; `samples` is this call's own copy.
         await held.stream.feed(samples);
-        if (held.stream.state === "failed") throw held.stream.lastStatus ?? new Error("The stream failed.");
+        if (held.stream.state === "failed")
+          throw held.stream.lastStatus ?? new Error("The stream failed.");
       } catch (error) {
         failStream(held, "a stream decode", error);
       }
@@ -392,7 +440,8 @@ export function createTranscribeCppEngine(deps: TranscribeCppEngineDeps) {
       const started = performance.now();
       try {
         await held.stream.finalize();
-        if (held.stream.state === "failed") throw held.stream.lastStatus ?? new Error("The stream failed.");
+        if (held.stream.state === "failed")
+          throw held.stream.lastStatus ?? new Error("The stream failed.");
       } catch (error) {
         failStream(held, "finishing a stream", error);
       }
@@ -426,5 +475,3 @@ export function createTranscribeCppEngine(deps: TranscribeCppEngineDeps) {
     },
   };
 }
-
-export type TranscribeCppEngine = ReturnType<typeof createTranscribeCppEngine>;

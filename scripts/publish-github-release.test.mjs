@@ -197,7 +197,9 @@ test("the workflow's relative invocation reads the release's checked-in notes", 
     env,
   });
   const state = JSON.parse(await readFile(setup.statePath, "utf8"));
-  const checkedIn = (await readFile(new URL("../docs/release-notes/v0.62.0.md", import.meta.url), "utf8")).trim();
+  const checkedIn = (
+    await readFile(new URL("../docs/release-notes/v0.62.0.md", import.meta.url), "utf8")
+  ).trim();
   assert.equal(state.createCalls, 1);
   assert.equal(
     state.notes,
@@ -255,7 +257,10 @@ test("fails closed when an ambiguous create resolves to a foreign release", asyn
 test("rejects mismatched Linux update feeds before creating a release", async () => {
   const setup = await fixture({});
   await writeFile(path.join(setup.distribution, "latest-linux-arm64.yml"), "version: 0.30.1\n");
-  await assert.rejects(execFileAsync("bash", [publisher.pathname, setup.distribution], { env: setup.env }), /does not match/u);
+  await assert.rejects(
+    execFileAsync("bash", [publisher.pathname, setup.distribution], { env: setup.env }),
+    /does not match/u,
+  );
   const state = JSON.parse(await readFile(setup.statePath, "utf8"));
   assert.equal(state.createCalls, 0);
   assert.equal(state.uploadCalls, 0);
@@ -292,9 +297,7 @@ test("split --prepare and --publish stages SHA256SUMS and byte-identical DMGs be
   const versionedDmgBytes = await readFile(
     path.join(setup.distribution, "Aiden-Agent-Beta-0.30.1-arm64.dmg"),
   );
-  const websiteDmgBytes = await readFile(
-    path.join(setup.runnerTemp, "Aiden-Agent-Beta-arm64.dmg"),
-  );
+  const websiteDmgBytes = await readFile(path.join(setup.runnerTemp, "Aiden-Agent-Beta-arm64.dmg"));
   const versionedDmgDigest = createHash("sha256").update(versionedDmgBytes).digest("hex");
   const websiteDmgDigest = createHash("sha256").update(websiteDmgBytes).digest("hex");
   assert.equal(websiteDmgDigest, versionedDmgDigest);
@@ -315,7 +318,9 @@ test("split --prepare and --publish stages SHA256SUMS and byte-identical DMGs be
       name === "Aiden-Agent-Beta-arm64.dmg"
         ? path.join(setup.runnerTemp, name)
         : path.join(setup.distribution, name);
-    const actualDigest = createHash("sha256").update(await readFile(filePath)).digest("hex");
+    const actualDigest = createHash("sha256")
+      .update(await readFile(filePath))
+      .digest("hex");
     assert.equal(recordedDigest, actualDigest, `Digest mismatch for ${name}`);
   }
 

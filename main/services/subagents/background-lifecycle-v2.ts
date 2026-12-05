@@ -64,23 +64,11 @@ const TERMINAL_STATES = new Set<BackgroundSubagentTerminalStateV2>([
   "unknown",
 ]);
 
-const ACTIVE = new Set<SubagentRunStateV2>([
-  "queued",
-  "starting",
-  "running",
-  "needs_attention",
-]);
+const ACTIVE = new Set<SubagentRunStateV2>(["queued", "starting", "running", "needs_attention"]);
 const TRANSITIONS: Readonly<Record<string, ReadonlySet<SubagentRunStateV2>>> = {
   // A queued run whose child could not be created fails without starting.
   queued: new Set(["starting", "failed", "stopped", "interrupted"]),
-  starting: new Set([
-    "running",
-    "failed",
-    "timed_out",
-    "stopped",
-    "interrupted",
-    "unknown",
-  ]),
+  starting: new Set(["running", "failed", "timed_out", "stopped", "interrupted", "unknown"]),
   running: new Set([
     "needs_attention",
     "completed",
@@ -90,26 +78,13 @@ const TRANSITIONS: Readonly<Record<string, ReadonlySet<SubagentRunStateV2>>> = {
     "interrupted",
     "unknown",
   ]),
-  needs_attention: new Set([
-    "running",
-    "failed",
-    "timed_out",
-    "stopped",
-    "interrupted",
-    "unknown",
-  ]),
+  needs_attention: new Set(["running", "failed", "timed_out", "stopped", "interrupted", "unknown"]),
 };
 
 export interface BackgroundSubagentEventV2 {
   sequence: number;
   at: number;
-  kind:
-    | "accepted"
-    | "transition"
-    | "wait"
-    | "steer"
-    | "stop_requested"
-    | "reconciled";
+  kind: "accepted" | "transition" | "wait" | "steer" | "stop_requested" | "reconciled";
   state: SubagentRunStateV2;
 }
 
@@ -176,30 +151,65 @@ export interface BackgroundSubagentCompleteOptionsV2 {
 
 export interface BackgroundSubagentStoreV2 {
   get(runId: string): Promise<BackgroundSubagentRunV2 | null>;
-  put(
-    run: BackgroundSubagentRunV2,
-    expectedRevision: number | null,
-  ): Promise<boolean>;
+  put(run: BackgroundSubagentRunV2, expectedRevision: number | null): Promise<boolean>;
   list(): Promise<BackgroundSubagentRunV2[]>;
 }
 
 const AUTHORITY_KEYS = [
-  "version", "grantId", "treeRootId", "runId", "depth", "authorityRevision",
-  "generationId", "chatId", "workspaceId", "workspaceRevision", "ownerDocumentId",
-  "providerFingerprint", "modelFingerprint", "contextRevision", "execution", "context",
-  "thinkingLevel", "capabilities", "budgets", "expiresAt",
+  "version",
+  "grantId",
+  "treeRootId",
+  "runId",
+  "depth",
+  "authorityRevision",
+  "generationId",
+  "chatId",
+  "workspaceId",
+  "workspaceRevision",
+  "ownerDocumentId",
+  "providerFingerprint",
+  "modelFingerprint",
+  "contextRevision",
+  "execution",
+  "context",
+  "thinkingLevel",
+  "capabilities",
+  "budgets",
+  "expiresAt",
 ] as const;
 const EVENT_KINDS = new Set<BackgroundSubagentEventV2["kind"]>([
-  "accepted", "transition", "wait", "steer", "stop_requested", "reconciled",
+  "accepted",
+  "transition",
+  "wait",
+  "steer",
+  "stop_requested",
+  "reconciled",
 ]);
 const RUN_STATES = new Set<SubagentRunStateV2>([
-  "queued", "starting", "running", "needs_attention", "completed", "failed",
-  "timed_out", "stopped", "interrupted", "unknown",
+  "queued",
+  "starting",
+  "running",
+  "needs_attention",
+  "completed",
+  "failed",
+  "timed_out",
+  "stopped",
+  "interrupted",
+  "unknown",
 ]);
 
-function exact(value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean {
+function exact(
+  value: Record<string, unknown>,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): boolean {
   const keys = Object.keys(value);
-  return required.every((key) => key in value) && keys.every((key) => required.includes(key) || optional.includes(key)) && keys.length >= required.length && keys.length <= required.length + optional.length;
+  return (
+    required.every((key) => key in value) &&
+    keys.every((key) => required.includes(key) || optional.includes(key)) &&
+    keys.length >= required.length &&
+    keys.length <= required.length + optional.length
+  );
 }
 
 function parseBackgroundAuthority(value: unknown): SubagentAuthorityV2 | undefined {
@@ -238,30 +248,54 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
       ["version", "execution", "context", "reusableAuthority", "acceptedAt", "task", "authority"],
       ["outputSchemaDigest", "acceptancePolicyDigest", "customAgentName", "customAgentDigest"],
     ) ||
-    value.manifest.version !== 2 || value.manifest.execution !== "background" ||
-    value.manifest.context !== "fresh" || value.manifest.reusableAuthority !== false ||
-    typeof value.manifest.acceptedAt !== "number" || !Number.isFinite(value.manifest.acceptedAt) || value.manifest.acceptedAt < 0 ||
-    !bounded(value.manifest.task, MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2) || sanitizeSubagentText(value.manifest.task) !== value.manifest.task ||
-    (value.manifest.outputSchemaDigest !== undefined && !isSubagentOutputSchemaDigest(value.manifest.outputSchemaDigest)) ||
-    (value.manifest.acceptancePolicyDigest !== undefined && !isSubagentAcceptanceDigest(value.manifest.acceptancePolicyDigest)) ||
+    value.manifest.version !== 2 ||
+    value.manifest.execution !== "background" ||
+    value.manifest.context !== "fresh" ||
+    value.manifest.reusableAuthority !== false ||
+    typeof value.manifest.acceptedAt !== "number" ||
+    !Number.isFinite(value.manifest.acceptedAt) ||
+    value.manifest.acceptedAt < 0 ||
+    !bounded(value.manifest.task, MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2) ||
+    sanitizeSubagentText(value.manifest.task) !== value.manifest.task ||
+    (value.manifest.outputSchemaDigest !== undefined &&
+      !isSubagentOutputSchemaDigest(value.manifest.outputSchemaDigest)) ||
+    (value.manifest.acceptancePolicyDigest !== undefined &&
+      !isSubagentAcceptanceDigest(value.manifest.acceptancePolicyDigest)) ||
     (value.manifest.customAgentName !== undefined &&
       (typeof value.manifest.customAgentName !== "string" ||
         !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(value.manifest.customAgentName))) ||
-    (value.manifest.customAgentDigest !== undefined && !isSubagentAcceptanceDigest(value.manifest.customAgentDigest)) ||
-    ((value.manifest.customAgentName === undefined) !== (value.manifest.customAgentDigest === undefined)) ||
-    !Array.isArray(value.events) || value.events.length < 1 || value.events.length > MAX_BACKGROUND_EVENTS_V2 ||
-    !Array.isArray(value.steering) || value.steering.length > MAX_BACKGROUND_STEERS_V2 ||
-    !Number.isSafeInteger(value.waitCount) || (value.waitCount as number) < 0 || (value.waitCount as number) > MAX_BACKGROUND_WAITS_V2 ||
-    !Number.isSafeInteger(value.waitedMs) || (value.waitedMs as number) < 0 || (value.waitedMs as number) > MAX_BACKGROUND_WAITS_V2 * MAX_BACKGROUND_WAIT_MS_V2
-  ) return undefined;
+    (value.manifest.customAgentDigest !== undefined &&
+      !isSubagentAcceptanceDigest(value.manifest.customAgentDigest)) ||
+    (value.manifest.customAgentName === undefined) !==
+      (value.manifest.customAgentDigest === undefined) ||
+    !Array.isArray(value.events) ||
+    value.events.length < 1 ||
+    value.events.length > MAX_BACKGROUND_EVENTS_V2 ||
+    !Array.isArray(value.steering) ||
+    value.steering.length > MAX_BACKGROUND_STEERS_V2 ||
+    !Number.isSafeInteger(value.waitCount) ||
+    (value.waitCount as number) < 0 ||
+    (value.waitCount as number) > MAX_BACKGROUND_WAITS_V2 ||
+    !Number.isSafeInteger(value.waitedMs) ||
+    (value.waitedMs as number) < 0 ||
+    (value.waitedMs as number) > MAX_BACKGROUND_WAITS_V2 * MAX_BACKGROUND_WAIT_MS_V2
+  )
+    return undefined;
   const authority = parseBackgroundAuthority(value.manifest.authority);
   const snapshot = parseSubagentRunSnapshotV2(value.snapshot);
   if (
-    !authority || !snapshot || snapshot.execution !== "background" || snapshot.context !== "fresh" ||
-    snapshot.runId !== authority.runId || snapshot.generationId !== authority.generationId ||
-    snapshot.chatId !== authority.chatId || snapshot.workspaceId !== authority.workspaceId ||
-    snapshot.authorityRevision !== authority.authorityRevision || snapshot.taskPreview !== value.manifest.task
-  ) return undefined;
+    !authority ||
+    !snapshot ||
+    snapshot.execution !== "background" ||
+    snapshot.context !== "fresh" ||
+    snapshot.runId !== authority.runId ||
+    snapshot.generationId !== authority.generationId ||
+    snapshot.chatId !== authority.chatId ||
+    snapshot.workspaceId !== authority.workspaceId ||
+    snapshot.authorityRevision !== authority.authorityRevision ||
+    snapshot.taskPreview !== value.manifest.task
+  )
+    return undefined;
   const isTerminal = !ACTIVE.has(snapshot.state);
   if (
     (value.terminalReport !== undefined &&
@@ -285,8 +319,7 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
         (value.manifest.outputSchemaDigest === undefined &&
           value.manifest.acceptancePolicyDigest === undefined) ||
         !isSubagentStructuredOutputStatus(value.structuredOutputStatus))) ||
-    (value.acceptanceStatus !== undefined &&
-      !isSubagentAcceptanceStatus(value.acceptanceStatus))
+    (value.acceptanceStatus !== undefined && !isSubagentAcceptanceStatus(value.acceptanceStatus))
   ) {
     return undefined;
   }
@@ -294,23 +327,48 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
   let previousEventSequence = 0;
   for (let index = 0; index < value.events.length; index += 1) {
     const item = value.events[index];
-    if (!record(item) || !exact(item, ["sequence", "at", "kind", "state"]) ||
-      !Number.isSafeInteger(item.sequence) || (item.sequence as number) < 1 ||
+    if (
+      !record(item) ||
+      !exact(item, ["sequence", "at", "kind", "state"]) ||
+      !Number.isSafeInteger(item.sequence) ||
+      (item.sequence as number) < 1 ||
       (index > 0 && item.sequence !== previousEventSequence + 1) ||
-      typeof item.at !== "number" || !Number.isFinite(item.at) || item.at < 0 ||
-      !EVENT_KINDS.has(item.kind as BackgroundSubagentEventV2["kind"]) || !RUN_STATES.has(item.state as SubagentRunStateV2)
-    ) return undefined;
+      typeof item.at !== "number" ||
+      !Number.isFinite(item.at) ||
+      item.at < 0 ||
+      !EVENT_KINDS.has(item.kind as BackgroundSubagentEventV2["kind"]) ||
+      !RUN_STATES.has(item.state as SubagentRunStateV2)
+    )
+      return undefined;
     previousEventSequence = item.sequence as number;
-    events.push({ sequence: item.sequence as number, at: item.at, kind: item.kind as BackgroundSubagentEventV2["kind"], state: item.state as SubagentRunStateV2 });
+    events.push({
+      sequence: item.sequence as number,
+      at: item.at,
+      kind: item.kind as BackgroundSubagentEventV2["kind"],
+      state: item.state as SubagentRunStateV2,
+    });
   }
   const steering: BackgroundSubagentSteerV2[] = [];
   for (let index = 0; index < value.steering.length; index += 1) {
     const item = value.steering[index];
-    if (!record(item) || !exact(item, ["sequence", "at", "instruction", "consumed"]) ||
-      item.sequence !== index + 1 || typeof item.at !== "number" || !Number.isFinite(item.at) || item.at < 0 ||
-      !bounded(item.instruction, MAX_BACKGROUND_STEER_CHARS_V2) || sanitizeSubagentText(item.instruction) !== item.instruction || typeof item.consumed !== "boolean"
-    ) return undefined;
-    steering.push({ sequence: item.sequence, at: item.at, instruction: item.instruction, consumed: item.consumed });
+    if (
+      !record(item) ||
+      !exact(item, ["sequence", "at", "instruction", "consumed"]) ||
+      item.sequence !== index + 1 ||
+      typeof item.at !== "number" ||
+      !Number.isFinite(item.at) ||
+      item.at < 0 ||
+      !bounded(item.instruction, MAX_BACKGROUND_STEER_CHARS_V2) ||
+      sanitizeSubagentText(item.instruction) !== item.instruction ||
+      typeof item.consumed !== "boolean"
+    )
+      return undefined;
+    steering.push({
+      sequence: item.sequence,
+      at: item.at,
+      instruction: item.instruction,
+      consumed: item.consumed,
+    });
   }
   return {
     version: 2,
@@ -351,9 +409,7 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
     ...(value.structuredOutputStatus === undefined
       ? {}
       : { structuredOutputStatus: value.structuredOutputStatus }),
-    ...(value.acceptanceStatus === undefined
-      ? {}
-      : { acceptanceStatus: value.acceptanceStatus }),
+    ...(value.acceptanceStatus === undefined ? {} : { acceptanceStatus: value.acceptanceStatus }),
   };
 }
 
@@ -395,8 +451,7 @@ function bounded(value: unknown, maximum = 256): value is string {
 export function parseBackgroundSubagentManagementRequestV2(
   value: unknown,
 ): BackgroundSubagentManagementRequestV2 {
-  if (!record(value))
-    throw new Error("Invalid background subagent management request.");
+  if (!record(value)) throw new Error("Invalid background subagent management request.");
   const required = [
     "version",
     "action",
@@ -405,19 +460,13 @@ export function parseBackgroundSubagentManagementRequestV2(
     "workspaceId",
     "authorityRevision",
     "expectedRevision",
-    ...(value.action === "wait"
-      ? ["timeoutMs"]
-      : value.action === "steer"
-        ? ["instruction"]
-        : []),
+    ...(value.action === "wait" ? ["timeoutMs"] : value.action === "steer" ? ["instruction"] : []),
   ];
   if (
     value.version !== SUBAGENT_AUTHORITY_VERSION ||
     !["status", "wait", "stop", "steer"].includes(String(value.action)) ||
     !exact(value, required, ["ownerDocumentId"]) ||
-    ![value.runId, value.chatId, value.workspaceId].every(
-      isSafeSubagentIdentifier,
-    ) ||
+    ![value.runId, value.chatId, value.workspaceId].every(isSafeSubagentIdentifier) ||
     (value.ownerDocumentId !== undefined && !bounded(value.ownerDocumentId)) ||
     !Number.isSafeInteger(value.authorityRevision) ||
     (value.authorityRevision as number) < 1 ||
@@ -446,18 +495,12 @@ function assertBackgroundAuthority(authority: SubagentAuthorityV2): void {
     authority.treeRootId !== authority.runId ||
     capabilities.delegation
   ) {
-    throw new Error(
-      "Background subagent authority must be fresh, depth-1, and non-delegating.",
-    );
+    throw new Error("Background subagent authority must be fresh, depth-1, and non-delegating.");
   }
 }
 
 function safeVisible(value: unknown, maximum: number, field: string): string {
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value.length > maximum
-  ) {
+  if (typeof value !== "string" || value.length === 0 || value.length > maximum) {
     throw new Error(`Invalid background ${field}.`);
   }
   const safe = sanitizeSubagentText(value);
@@ -536,9 +579,7 @@ export function sanitizeBackgroundTaskV2(value: unknown): string {
 /** Project a sanitized background task into a <=240-char snapshot/manifest preview. */
 export function projectBackgroundTaskPreviewV2(fullTask: string): string {
   const marker = "...";
-  let safe = sanitizeSubagentSnapshotText(
-    collapseSubagentTextToSingleLine(fullTask),
-  ).trim();
+  let safe = sanitizeSubagentSnapshotText(collapseSubagentTextToSingleLine(fullTask)).trim();
   for (
     let attempt = 0;
     attempt < 8 && safe.length > MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2;
@@ -666,7 +707,7 @@ export class BackgroundSubagentLifecycleV2 {
         !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(input.customAgentName)) ||
       (input.customAgentDigest !== undefined &&
         !isSubagentAcceptanceDigest(input.customAgentDigest)) ||
-      ((input.customAgentName === undefined) !== (input.customAgentDigest === undefined))
+      (input.customAgentName === undefined) !== (input.customAgentDigest === undefined)
     ) {
       throw new Error("Invalid background launch metadata.");
     }
@@ -710,9 +751,7 @@ export class BackgroundSubagentLifecycleV2 {
         ...(input.acceptancePolicyDigest === undefined
           ? {}
           : { acceptancePolicyDigest: input.acceptancePolicyDigest }),
-        ...(input.customAgentName === undefined
-          ? {}
-          : { customAgentName: input.customAgentName }),
+        ...(input.customAgentName === undefined ? {} : { customAgentName: input.customAgentName }),
         ...(input.customAgentDigest === undefined
           ? {}
           : { customAgentDigest: input.customAgentDigest }),
@@ -723,9 +762,7 @@ export class BackgroundSubagentLifecycleV2 {
       waitCount: 0,
       waitedMs: 0,
       ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
-      ...(input.resumedFromRunId === undefined
-        ? {}
-        : { resumedFromRunId: input.resumedFromRunId }),
+      ...(input.resumedFromRunId === undefined ? {} : { resumedFromRunId: input.resumedFromRunId }),
       ...(input.worktreeOwnerRunId === undefined
         ? {}
         : { worktreeOwnerRunId: input.worktreeOwnerRunId }),
@@ -782,13 +819,8 @@ export class BackgroundSubagentLifecycleV2 {
       };
       run.events = event(run, "wait", at);
     } else if (request.action === "steer") {
-      if (
-        run.snapshot.state !== "running" &&
-        run.snapshot.state !== "needs_attention"
-      )
-        throw new Error(
-          "Background run cannot be steered in its current state.",
-        );
+      if (run.snapshot.state !== "running" && run.snapshot.state !== "needs_attention")
+        throw new Error("Background run cannot be steered in its current state.");
       if (run.steering.length >= MAX_BACKGROUND_STEERS_V2)
         throw new Error("Background steering ledger is full.");
       run.steering.push({
@@ -812,9 +844,7 @@ export class BackgroundSubagentLifecycleV2 {
       this.setState(run, "stopped", "Stopped by owner.", at);
     }
     if (!(await this.store.put(copy(run), request.expectedRevision))) {
-      throw new Error(
-        "Background subagent revision changed before persistence.",
-      );
+      throw new Error("Background subagent revision changed before persistence.");
     }
     if (!ACTIVE.has(run.snapshot.state)) {
       this.fullTasks.delete(run.snapshot.runId);
@@ -842,13 +872,8 @@ export class BackgroundSubagentLifecycleV2 {
     if (!TRANSITIONS[run.snapshot.state]?.has(next))
       throw new Error("Invalid background subagent state transition.");
     const at = this.now();
-    if (
-      (next === "starting" || next === "running") &&
-      run.manifest.authority.expiresAt <= at
-    ) {
-      throw new Error(
-        "Background subagent authority expired before execution transition.",
-      );
+    if ((next === "starting" || next === "running") && run.manifest.authority.expiresAt <= at) {
+      throw new Error("Background subagent authority expired before execution transition.");
     }
     this.setState(
       run,
@@ -861,9 +886,7 @@ export class BackgroundSubagentLifecycleV2 {
       at,
     );
     if (!(await this.store.put(copy(run), request.expectedRevision))) {
-      throw new Error(
-        "Background subagent revision changed before persistence.",
-      );
+      throw new Error("Background subagent revision changed before persistence.");
     }
     if (!ACTIVE.has(run.snapshot.state)) {
       this.fullTasks.delete(run.snapshot.runId);
@@ -876,10 +899,7 @@ export class BackgroundSubagentLifecycleV2 {
    * subagent without rewriting its state transition table or consuming event
    * ledger slots.
    */
-  async updateActivity(
-    value: unknown,
-    activity: string,
-  ): Promise<BackgroundSubagentRunV2> {
+  async updateActivity(value: unknown, activity: string): Promise<BackgroundSubagentRunV2> {
     const request = parseBackgroundSubagentManagementRequestV2(value);
     if (request.action !== "status") {
       throw new Error("A status ownership proof is required to update activity.");
@@ -903,9 +923,7 @@ export class BackgroundSubagentLifecycleV2 {
       updatedAt: at,
     };
     if (!(await this.store.put(copy(run), request.expectedRevision))) {
-      throw new Error(
-        "Background subagent revision changed before persistence.",
-      );
+      throw new Error("Background subagent revision changed before persistence.");
     }
     return run;
   }
@@ -971,18 +989,14 @@ export class BackgroundSubagentLifecycleV2 {
       ...(update.acceptanceStatus === undefined
         ? {}
         : { acceptanceStatus: update.acceptanceStatus }),
-      ...(update.watchdogStatus === undefined
-        ? {}
-        : { watchdogStatus: update.watchdogStatus }),
+      ...(update.watchdogStatus === undefined ? {} : { watchdogStatus: update.watchdogStatus }),
       updatedAt: at,
     };
     if (update.acceptanceStatus !== undefined) {
       run.acceptanceStatus = update.acceptanceStatus;
     }
     if (!(await this.store.put(copy(run), request.expectedRevision))) {
-      throw new Error(
-        "Background subagent revision changed before persistence.",
-      );
+      throw new Error("Background subagent revision changed before persistence.");
     }
     return run;
   }
@@ -1099,9 +1113,7 @@ export class BackgroundSubagentLifecycleV2 {
       at,
     );
     if (!(await this.store.put(copy(run), request.expectedRevision))) {
-      throw new Error(
-        "Background subagent revision changed before persistence.",
-      );
+      throw new Error("Background subagent revision changed before persistence.");
     }
     this.fullTasks.delete(run.snapshot.runId);
     return run;
@@ -1131,9 +1143,7 @@ export class BackgroundSubagentLifecycleV2 {
       revision: run.snapshot.revision + 1,
     };
     if (!(await this.store.put(copy(run), request.expectedRevision))) {
-      throw new Error(
-        "Background subagent revision changed before persistence.",
-      );
+      throw new Error("Background subagent revision changed before persistence.");
     }
     return { run, changed: true };
   }
@@ -1164,9 +1174,7 @@ export class BackgroundSubagentLifecycleV2 {
       worktreeSummary: parsedSummary,
     };
     if (!(await this.store.put(copy(run), request.expectedRevision))) {
-      throw new Error(
-        "Background subagent revision changed before persistence.",
-      );
+      throw new Error("Background subagent revision changed before persistence.");
     }
     return run;
   }
@@ -1214,33 +1222,19 @@ export class BackgroundSubagentLifecycleV2 {
   private async recordHookFailure(run: BackgroundSubagentRunV2): Promise<void> {
     this.fullTasks.delete(run.snapshot.runId);
     const expectedRevision = run.snapshot.revision;
-    this.setState(
-      run,
-      "unknown",
-      "Lifecycle hook outcome could not be proven.",
-      this.now(),
-    );
+    this.setState(run, "unknown", "Lifecycle hook outcome could not be proven.", this.now());
     if (await this.store.put(copy(run), expectedRevision)) return;
     const current = await this.store.get(run.snapshot.runId);
     if (!current || !ACTIVE.has(current.snapshot.state)) return;
     const retryRevision = current.snapshot.revision;
-    this.setState(
-      current,
-      "unknown",
-      "Lifecycle hook outcome could not be proven.",
-      this.now(),
-    );
+    this.setState(current, "unknown", "Lifecycle hook outcome could not be proven.", this.now());
     if (!(await this.store.put(copy(current), retryRevision))) {
       throw new Error("Background hook ambiguity could not be persisted.");
     }
   }
 
   async reconcileStartup(): Promise<number> {
-    return this.terminate(
-      "shutdown",
-      "interrupted",
-      "Interrupted after Aiden restarted.",
-    );
+    return this.terminate("shutdown", "interrupted", "Interrupted after Aiden restarted.");
   }
   async chatDeleted(chatId: string): Promise<number> {
     return this.terminate(
@@ -1259,11 +1253,7 @@ export class BackgroundSubagentLifecycleV2 {
     );
   }
   async shutdown(): Promise<number> {
-    return this.terminate(
-      "shutdown",
-      "interrupted",
-      "Interrupted during Aiden shutdown.",
-    );
+    return this.terminate("shutdown", "interrupted", "Interrupted during Aiden shutdown.");
   }
 
   private async terminate(

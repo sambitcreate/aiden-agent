@@ -9,7 +9,17 @@
 // uses, anything malformed is dropped, and a reply carries no frame id —
 // which frame answered is the canvas's own knowledge (S223).
 
-import { alwaysOnScanValue, SCAN_PROPERTIES, scanPx, tokenColorToHex, SCAN_PROPERTY_CLASS, type AppCssVar, type ScanExample, type ScanGroup, type ScanProperty } from "./design-tokens.js";
+import {
+  alwaysOnScanValue,
+  SCAN_PROPERTIES,
+  scanPx,
+  tokenColorToHex,
+  SCAN_PROPERTY_CLASS,
+  type AppCssVar,
+  type ScanExample,
+  type ScanGroup,
+  type ScanProperty,
+} from "./design-tokens.js";
 import { parseInspectRect } from "./inspect-values.js";
 import { pageText } from "./page-text.js";
 
@@ -29,18 +39,34 @@ export const APP_SCAN_LIMITS = {
   rawEntries: 2000,
 } as const;
 
-export type AppTokensReply = { type: "tokens"; requestId: string; rootFontSize: number; vars: AppCssVar[]; truncated: boolean };
-export type AppScanReply = { type: "scanned"; requestId: string; groups: ScanGroup[]; elements: number; truncated: boolean };
+export type AppTokensReply = {
+  type: "tokens";
+  requestId: string;
+  rootFontSize: number;
+  vars: AppCssVar[];
+  truncated: boolean;
+};
+export type AppScanReply = {
+  type: "scanned";
+  requestId: string;
+  groups: ScanGroup[];
+  elements: number;
+  truncated: boolean;
+};
 
 const VAR_NAME = /^--[A-Za-z0-9_-]{1,98}$/u;
 const PROPERTIES = new Set<string>(SCAN_PROPERTIES);
 
 function requestIdOf(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 && value.length <= APP_SCAN_LIMITS.requestId ? value : null;
+  return typeof value === "string" && value.length > 0 && value.length <= APP_SCAN_LIMITS.requestId
+    ? value
+    : null;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 /** `tokens` {requestId, rootFontSize, vars, truncated}: null without a request id or a vars list. */
@@ -54,7 +80,13 @@ export function parseAppTokensReply(raw: Record<string, unknown>): AppTokensRepl
   if (raw.vars.length > length) truncated = true;
   for (let index = 0; index < length; index += 1) {
     const entry = record(raw.vars[index]);
-    if (!entry || typeof entry.name !== "string" || !VAR_NAME.test(entry.name) || seen.has(entry.name)) continue;
+    if (
+      !entry ||
+      typeof entry.name !== "string" ||
+      !VAR_NAME.test(entry.name) ||
+      seen.has(entry.name)
+    )
+      continue;
     const value = pageText(entry.value, APP_SCAN_LIMITS.varValue);
     if (!value) continue;
     if (vars.length >= APP_SCAN_LIMITS.vars) {
@@ -65,7 +97,8 @@ export function parseAppTokensReply(raw: Record<string, unknown>): AppTokensRepl
     vars.push({ name: entry.name, value });
   }
   const size = raw.rootFontSize;
-  const rootFontSize = typeof size === "number" && Number.isFinite(size) && size >= 1 && size <= 200 ? size : 16;
+  const rootFontSize =
+    typeof size === "number" && Number.isFinite(size) && size >= 1 && size <= 200 ? size : 16;
   return { type: "tokens", requestId, rootFontSize, vars, truncated };
 }
 
@@ -122,6 +155,9 @@ export function parseScanReply(raw: Record<string, unknown>): AppScanReply | nul
       }
     }
   }
-  const elements = typeof raw.elements === "number" && Number.isFinite(raw.elements) ? Math.max(0, Math.min(APP_SCAN_LIMITS.elements, Math.floor(raw.elements))) : 0;
+  const elements =
+    typeof raw.elements === "number" && Number.isFinite(raw.elements)
+      ? Math.max(0, Math.min(APP_SCAN_LIMITS.elements, Math.floor(raw.elements)))
+      : 0;
   return { type: "scanned", requestId, groups: [...merged.values()], elements, truncated };
 }

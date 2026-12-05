@@ -52,12 +52,28 @@ export type StudioCanvasProps<N extends Node = Node, E extends Edge = Edge> = Om
   overlay?: React.ReactNode;
 };
 
-const PRESSABLE_ROLES = new Set(["button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "radio", "switch", "tab", "option"]);
+const PRESSABLE_ROLES = new Set([
+  "button",
+  "link",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "checkbox",
+  "radio",
+  "switch",
+  "tab",
+  "option",
+]);
 
 /** A control that Enter or Space presses (a node itself is a `group`, not a control). */
 function isPressableTarget(target: EventTarget | null, region: EventTarget): boolean {
   if (!(target instanceof HTMLElement) || target === region) return false;
-  if (target.tagName === "BUTTON" || target.tagName === "SUMMARY" || (target.tagName === "A" && target.hasAttribute("href"))) return true;
+  if (
+    target.tagName === "BUTTON" ||
+    target.tagName === "SUMMARY" ||
+    (target.tagName === "A" && target.hasAttribute("href"))
+  )
+    return true;
   const role = target.getAttribute("role");
   return role !== null && PRESSABLE_ROLES.has(role);
 }
@@ -111,7 +127,11 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
     // which reach here through React's portal bubbling, never run a canvas command.
     if (hasOpenLayer(isOverlayLayer)) return;
     // Enter or Space on a focused button (Reload, a frame's actions) is that button's press.
-    if ((event.key === "Enter" || event.key === " ") && isPressableTarget(event.target, event.currentTarget)) return;
+    if (
+      (event.key === "Enter" || event.key === " ") &&
+      isPressableTarget(event.target, event.currentTarget)
+    )
+      return;
     const key: CanvasKeyEvent = {
       key: event.key,
       code: event.code,
@@ -163,7 +183,14 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1} />
-        {minimap && !presenting ? <MiniMap pannable zoomable ariaLabel="Canvas overview" {...(minimapNodeClassName ? { nodeClassName: minimapNodeClassName } : {})} /> : null}
+        {minimap && !presenting ? (
+          <MiniMap
+            pannable
+            zoomable
+            ariaLabel="Canvas overview"
+            {...(minimapNodeClassName ? { nodeClassName: minimapNodeClassName } : {})}
+          />
+        ) : null}
         {children}
       </ReactFlow>
       {(nodes?.length ?? 0) === 0 && emptyState ? (
@@ -182,7 +209,11 @@ function StudioCanvasInner<N extends Node, E extends Edge>({
           style={trailingClearance ? { right: trailingClearance } : undefined}
         >
           <div className="pointer-events-auto min-w-0">{toolbar}</div>
-          {actions ? <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1">{actions}</div> : null}
+          {actions ? (
+            <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1">
+              {actions}
+            </div>
+          ) : null}
         </div>
       )}
       {presenting ? null : (

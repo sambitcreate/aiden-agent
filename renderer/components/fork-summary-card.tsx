@@ -40,7 +40,12 @@ export function ForkSummaryCard({
       <Callout data-fork-summary="pending" aria-busy="true">
         <div className="flex items-center justify-between gap-3">
           <span className="flex min-w-0 items-center gap-2">
-            <AidenActivityMark mark="helix-twist" size={14} active className="shrink-0 text-tertiary" />
+            <AidenActivityMark
+              mark="helix-twist"
+              size={14}
+              active
+              className="shrink-0 text-tertiary"
+            />
             <span className="min-w-0">
               <Text as="p" variant="small-strong">
                 {title}
@@ -137,7 +142,11 @@ function FileList({ label, paths }: { label: string; paths: readonly string[] })
       </Text>
       <ul aria-label={`${label} files`} className="mt-0.5 flex min-w-0 flex-col gap-0.5">
         {paths.map((item) => (
-          <li key={item} className="select-text truncate font-mono text-mini text-secondary" title={item}>
+          <li
+            key={item}
+            className="select-text truncate font-mono text-mini text-secondary"
+            title={item}
+          >
             {item}
           </li>
         ))}

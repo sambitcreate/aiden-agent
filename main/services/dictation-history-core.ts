@@ -127,14 +127,20 @@ export function parseDictationCapture(value: unknown): ParsedDictationCapture | 
   if (!isRecord(value)) return undefined;
   const duration = value.durationSeconds;
   if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) return undefined;
-  const parsed: ParsedDictationCapture = { durationSeconds: Math.min(duration, MAX_DURATION_SECONDS) };
+  const parsed: ParsedDictationCapture = {
+    durationSeconds: Math.min(duration, MAX_DURATION_SECONDS),
+  };
   if (typeof value.modelId === "string" && value.modelId.trim()) {
     parsed.modelId = value.modelId.trim().slice(0, MAX_MODEL_ID_LENGTH);
   }
   const raw = value.audio;
   const bytes =
     raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw instanceof Uint8Array ? raw : null;
-  if (bytes && bytes.byteLength > 0 && bytes.byteLength <= DICTATION_HISTORY_MAX_AUDIO_UPLOAD_BYTES) {
+  if (
+    bytes &&
+    bytes.byteLength > 0 &&
+    bytes.byteLength <= DICTATION_HISTORY_MAX_AUDIO_UPLOAD_BYTES
+  ) {
     const mimeType = sniffDictationAudio(bytes);
     if (mimeType) parsed.audio = { bytes: new Uint8Array(bytes), mimeType };
   }
@@ -146,7 +152,8 @@ export function parseDictationCapture(value: unknown): ParsedDictationCapture | 
  * layout is refused, because on-device models take exactly that format.
  */
 export function pcm16FromDictationWav(bytes: Uint8Array): Int16Array {
-  if (sniffDictationAudio(bytes) !== "audio/wav") throw new Error("The saved recording isn't a WAV file.");
+  if (sniffDictationAudio(bytes) !== "audio/wav")
+    throw new Error("The saved recording isn't a WAV file.");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 12;
   let format: { channels: number; sampleRate: number; bits: number; codec: number } | null = null;
@@ -162,7 +169,13 @@ export function pcm16FromDictationWav(bytes: Uint8Array): Int16Array {
         bits: view.getUint16(body + 14, true),
       };
     } else if (id === "data") {
-      if (!format || format.codec !== 1 || format.channels !== 1 || format.sampleRate !== 16_000 || format.bits !== 16) {
+      if (
+        !format ||
+        format.codec !== 1 ||
+        format.channels !== 1 ||
+        format.sampleRate !== 16_000 ||
+        format.bits !== 16
+      ) {
         throw new Error("The saved recording isn't 16 kHz mono audio.");
       }
       const length = Math.min(size, bytes.byteLength - body) & ~1;
@@ -194,7 +207,8 @@ function parseEntry(value: unknown): DictationHistoryEntry | null {
   const { id } = value;
   if (typeof value.createdAt !== "number" || !Number.isFinite(value.createdAt)) return null;
   if (value.status !== "completed" && value.status !== "failed") return null;
-  if (value.provider !== "local" && value.provider !== "openai" && value.provider !== "gemini") return null;
+  if (value.provider !== "local" && value.provider !== "openai" && value.provider !== "gemini")
+    return null;
   const duration = value.durationSeconds;
   if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) return null;
   const entry: DictationHistoryEntry = {
@@ -258,7 +272,10 @@ export function planDictationHistoryPrune(
     }
     // "None" keeps no recordings at all. "Failed" keeps a finished dictation's
     // recording only while it is starred.
-    if (policy.audio === "none" || (policy.audio === "failed" && entry.status === "completed" && !entry.starred)) {
+    if (
+      policy.audio === "none" ||
+      (policy.audio === "failed" && entry.status === "completed" && !entry.starred)
+    ) {
       kept.push(dropAudio(entry));
     } else {
       kept.push(entry);
@@ -384,10 +401,14 @@ export class DictationHistoryStore {
       entries.map(async (entry) => {
         if (!entry.audio) return entry;
         if (present.has(entry.audio.file)) {
-          const stat = await fs.stat(path.join(this.audioDirectory, entry.audio.file)).catch(() => null);
+          const stat = await fs
+            .stat(path.join(this.audioDirectory, entry.audio.file))
+            .catch(() => null);
           if (stat?.isFile() && stat.size > 0) {
             referenced.add(entry.audio.file);
-            return stat.size === entry.audio.bytes ? entry : { ...entry, audio: { ...entry.audio, bytes: stat.size } };
+            return stat.size === entry.audio.bytes
+              ? entry
+              : { ...entry, audio: { ...entry.audio, bytes: stat.size } };
           }
         }
         const { audio: _audio, ...rest } = entry;
@@ -397,7 +418,11 @@ export class DictationHistoryStore {
     await Promise.all(
       names
         .filter((name) => !referenced.has(name))
-        .map((name) => fs.rm(path.join(this.audioDirectory, name), { force: true, recursive: true }).catch(() => undefined)),
+        .map((name) =>
+          fs
+            .rm(path.join(this.audioDirectory, name), { force: true, recursive: true })
+            .catch(() => undefined),
+        ),
     );
     return result;
   }
@@ -407,7 +432,10 @@ export class DictationHistoryStore {
   }
 
   /** Load on first use, then prune, so a lapsed window is applied before anything is shown. */
-  private async open(): Promise<{ entries: DictationHistoryEntry[]; policy: DictationHistoryPolicy }> {
+  private async open(): Promise<{
+    entries: DictationHistoryEntry[];
+    policy: DictationHistoryPolicy;
+  }> {
     const policy = await this.deps.policy();
     if (this.entries) return { entries: this.entries, policy };
     if (policy.retention === "off") {
@@ -435,9 +463,15 @@ export class DictationHistoryStore {
     }
     const plan = planDictationHistoryPrune(next, policy, this.deps.now(), this.limits());
     await this.ensureDirectories();
-    await writeJsonAtomic(this.indexPath, { version: INDEX_VERSION, entries: plan.entries }, { mode: FILE_MODE });
+    await writeJsonAtomic(
+      this.indexPath,
+      { version: INDEX_VERSION, entries: plan.entries },
+      { mode: FILE_MODE },
+    );
     this.entries = plan.entries;
-    const stillReferenced = new Set(plan.entries.flatMap((entry) => (entry.audio ? [entry.audio.file] : [])));
+    const stillReferenced = new Set(
+      plan.entries.flatMap((entry) => (entry.audio ? [entry.audio.file] : [])),
+    );
     for (const file of new Set([...removedFiles, ...plan.removedFiles])) {
       if (stillReferenced.has(file)) continue;
       await fs.rm(path.join(this.audioDirectory, file), { force: true }).catch((error: unknown) => {
@@ -501,7 +535,8 @@ export class DictationHistoryStore {
       };
       const rawText = input.rawText?.slice(0, MAX_TEXT_LENGTH);
       if (rawText && rawText !== text) entry.rawText = rawText;
-      if (input.status === "failed") entry.error = (input.error ?? "Dictation failed.").slice(0, MAX_ERROR_LENGTH);
+      if (input.status === "failed")
+        entry.error = (input.error ?? "Dictation failed.").slice(0, MAX_ERROR_LENGTH);
       if (input.status === "completed" && input.outcome) entry.outcome = input.outcome;
       const modelId = input.modelId?.slice(0, MAX_MODEL_ID_LENGTH);
       if (modelId) entry.modelId = modelId;
@@ -512,7 +547,9 @@ export class DictationHistoryStore {
       if (wantsAudio && input.audio) {
         const file = `${input.id}.${audioExtension(input.audio.mimeType)}`;
         await this.ensureDirectories();
-        await writeFileAtomic(path.join(this.audioDirectory, file), input.audio.bytes, { mode: FILE_MODE });
+        await writeFileAtomic(path.join(this.audioDirectory, file), input.audio.bytes, {
+          mode: FILE_MODE,
+        });
         entry.audio = { file, mimeType: input.audio.mimeType, bytes: input.audio.bytes.byteLength };
         if (existing?.audio && existing.audio.file !== file) removedFiles.push(existing.audio.file);
       } else if (existing?.audio) {
@@ -531,15 +568,27 @@ export class DictationHistoryStore {
   /** History's own retry finished: the entry becomes a completed, copied dictation. */
   async completeRetry(
     id: string,
-    result: { text: string; rawText?: string; provider: DictationHistoryProvider; modelId?: string },
+    result: {
+      text: string;
+      rawText?: string;
+      provider: DictationHistoryProvider;
+      modelId?: string;
+    },
   ): Promise<void> {
     await this.update(id, (entry) => {
       const text = result.text.slice(0, MAX_TEXT_LENGTH);
-      const next: DictationHistoryEntry = { ...entry, status: "completed", text, outcome: "copied", provider: result.provider };
+      const next: DictationHistoryEntry = {
+        ...entry,
+        status: "completed",
+        text,
+        outcome: "copied",
+        provider: result.provider,
+      };
       delete next.error;
       delete next.rawText;
       delete next.modelId;
-      if (result.rawText && result.rawText !== result.text) next.rawText = result.rawText.slice(0, MAX_TEXT_LENGTH);
+      if (result.rawText && result.rawText !== result.text)
+        next.rawText = result.rawText.slice(0, MAX_TEXT_LENGTH);
       if (result.modelId) next.modelId = result.modelId.slice(0, MAX_MODEL_ID_LENGTH);
       return next;
     });
@@ -591,7 +640,11 @@ export class DictationHistoryStore {
   async clear(): Promise<void> {
     await this.exclusive(async () => {
       const { entries, policy } = await this.open();
-      await this.commit([], policy, entries.flatMap((entry) => (entry.audio ? [entry.audio.file] : [])));
+      await this.commit(
+        [],
+        policy,
+        entries.flatMap((entry) => (entry.audio ? [entry.audio.file] : [])),
+      );
       this.changed();
     });
   }
@@ -625,7 +678,9 @@ export interface DictationHistoryRetryDeps {
   /** The user dictionary only; History's retry never runs LLM cleanup. */
   applyDictionary: (text: string) => string | Promise<string>;
   writeClipboard: (text: string) => void;
-  cloudModelId?: (provider: "openai" | "gemini") => Promise<string | undefined> | string | undefined;
+  cloudModelId?: (
+    provider: "openai" | "gemini",
+  ) => Promise<string | undefined> | string | undefined;
 }
 
 /** Length of a 16 kHz mono PCM16 WAV from its size (header aside), without parsing it. */
@@ -644,7 +699,9 @@ async function transcribeLongCloudRecording(
   transcribeCloud: DictationHistoryRetryDeps["transcribeCloud"],
 ): Promise<string> {
   const chunks = planCloudChunks(pcm, CLOUD_CHUNK_SAMPLE_RATE);
-  const budget = AbortSignal.timeout(cloudTranscriptionBudgetMs(pcm.length / CLOUD_CHUNK_SAMPLE_RATE));
+  const budget = AbortSignal.timeout(
+    cloudTranscriptionBudgetMs(pcm.length / CLOUD_CHUNK_SAMPLE_RATE),
+  );
   return transcribeCloudChunks(
     chunks.length,
     (index, _attempt, signal) => {
@@ -703,14 +760,25 @@ export function createDictationHistoryRetry(deps: DictationHistoryRetryDeps) {
           if (!wav) throw new Error(NEEDS_DECODED_AUDIO_MESSAGE);
           raw = await deps.transcribeLocal(pcm16FromDictationWav(wav), voice.modelId);
         } else if (wav && wavSeconds(wav) > CLOUD_CHUNK_THRESHOLD_SECONDS) {
-          raw = await transcribeLongCloudRecording(pcm16FromDictationWav(wav), voice.provider, deps.transcribeCloud);
+          raw = await transcribeLongCloudRecording(
+            pcm16FromDictationWav(wav),
+            voice.provider,
+            deps.transcribeCloud,
+          );
         } else {
           // OpenAI takes the WebM as recorded; Gemini's one-shot model takes WAV.
           const upload =
-            voice.provider === "openai" ? audio : wav ? { bytes: wav, mimeType: "audio/wav" } : null;
+            voice.provider === "openai"
+              ? audio
+              : wav
+                ? { bytes: wav, mimeType: "audio/wav" }
+                : null;
           if (!upload) throw new Error(NEEDS_DECODED_AUDIO_MESSAGE);
           raw = await deps.transcribeCloud(
-            { audioBase64: Buffer.from(upload.bytes).toString("base64"), mimeType: upload.mimeType },
+            {
+              audioBase64: Buffer.from(upload.bytes).toString("base64"),
+              mimeType: upload.mimeType,
+            },
             voice.provider,
           );
         }
@@ -726,7 +794,12 @@ export function createDictationHistoryRetry(deps: DictationHistoryRetryDeps) {
         deps.writeClipboard(text);
         const modelId =
           voice.provider === "local" ? voice.modelId : await deps.cloudModelId?.(voice.provider);
-        await deps.store.completeRetry(id, { text, rawText: raw, provider: voice.provider, modelId });
+        await deps.store.completeRetry(id, {
+          text,
+          rawText: raw,
+          provider: voice.provider,
+          modelId,
+        });
         return text;
       } catch (error) {
         const message =

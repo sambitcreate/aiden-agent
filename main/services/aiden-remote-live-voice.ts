@@ -98,8 +98,10 @@ const DEFAULT_IDLE_MS = 60_000;
 const AVAILABILITY_RECHECK_MS = 5_000;
 const UNAVAILABLE_MESSAGES: Record<AidenRemoteLiveVoiceUnavailableReason, string> = {
   disabled: "Aiden Live is turned off on your computer.",
-  missing_google_credential: "Connect Google with an API key in Aiden Agent on your computer first.",
-  google_oauth_unsupported: "Live needs a Google API key on your computer; a Google sign-in cannot start Live.",
+  missing_google_credential:
+    "Connect Google with an API key in Aiden Agent on your computer first.",
+  google_oauth_unsupported:
+    "Live needs a Google API key on your computer; a Google sign-in cannot start Live.",
   google_api_key_invalid: "The Google API key on your computer is not valid for Live.",
   unavailable: "Live is unavailable on your computer right now.",
 };
@@ -156,8 +158,14 @@ function boundCaption(text: string): string {
 }
 
 function validJpeg(bytes: Uint8Array): boolean {
-  return bytes.byteLength >= 4 && bytes.byteLength <= AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES
-    && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[bytes.byteLength - 2] === 0xff && bytes[bytes.byteLength - 1] === 0xd9;
+  return (
+    bytes.byteLength >= 4 &&
+    bytes.byteLength <= AIDEN_REMOTE_LIVE_VOICE_MAX_FRAME_BYTES &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[bytes.byteLength - 2] === 0xff &&
+    bytes[bytes.byteLength - 1] === 0xd9
+  );
 }
 
 function sessionGone(): AidenRemoteServiceError {
@@ -188,35 +196,77 @@ export class AidenRemoteLiveVoiceService {
     this.now = options.now ?? Date.now;
     this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
     this.idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
-    this.maxDurationMs = options.maxDurationMs ?? AIDEN_REMOTE_LIVE_VOICE_MAX_DURATION_SECONDS * 1_000;
+    this.maxDurationMs =
+      options.maxDurationMs ?? AIDEN_REMOTE_LIVE_VOICE_MAX_DURATION_SECONDS * 1_000;
   }
 
   async status(): Promise<AidenRemoteLiveVoiceStatus> {
     const credential = await this.availability();
     if ("reason" in credential) {
-      return { available: false, reason: credential.reason, message: UNAVAILABLE_MESSAGES[credential.reason] };
+      return {
+        available: false,
+        reason: credential.reason,
+        message: UNAVAILABLE_MESSAGES[credential.reason],
+      };
     }
-    return { available: true, camera: this.cameraAllowed(), maxDurationSeconds: Math.floor(this.maxDurationMs / 1_000) };
+    return {
+      available: true,
+      camera: this.cameraAllowed(),
+      maxDurationSeconds: Math.floor(this.maxDurationMs / 1_000),
+    };
   }
 
   /** Admits a call and connects in the background; `ready` or `ended` follows on the event stream. */
-  async start(authority: AidenRemoteLiveVoiceAuthority, body: unknown): Promise<AidenRemoteLiveVoiceStartResponse> {
+  async start(
+    authority: AidenRemoteLiveVoiceAuthority,
+    body: unknown,
+  ): Promise<AidenRemoteLiveVoiceStartResponse> {
     try {
       parseAidenRemoteLiveVoiceStartRequest(body);
     } catch {
-      throw new AidenRemoteServiceError("invalid_request", "A Live call starts with an empty request.", 400);
+      throw new AidenRemoteServiceError(
+        "invalid_request",
+        "A Live call starts with an empty request.",
+        400,
+      );
     }
-    if (this.closed) throw new AidenRemoteServiceError("server_interrupted", "Aiden is stopping on your computer.", 503, true);
-    if (!authority.current()) throw new AidenRemoteServiceError("credential_revoked", "This device is no longer paired.", 403);
+    if (this.closed)
+      throw new AidenRemoteServiceError(
+        "server_interrupted",
+        "Aiden is stopping on your computer.",
+        503,
+        true,
+      );
+    if (!authority.current())
+      throw new AidenRemoteServiceError(
+        "credential_revoked",
+        "This device is no longer paired.",
+        403,
+      );
     const credential = await this.availability();
     if ("reason" in credential) {
-      throw new AidenRemoteServiceError("capability_denied", UNAVAILABLE_MESSAGES[credential.reason], 403);
+      throw new AidenRemoteServiceError(
+        "capability_denied",
+        UNAVAILABLE_MESSAGES[credential.reason],
+        403,
+      );
     }
-    if (this.closed || !authority.current()) throw new AidenRemoteServiceError("credential_revoked", "This device is no longer paired.", 403);
+    if (this.closed || !authority.current())
+      throw new AidenRemoteServiceError(
+        "credential_revoked",
+        "This device is no longer paired.",
+        403,
+      );
     const previous = this.byDevice.get(authority.deviceId);
     if (previous) this.end(previous, "replaced");
     if (this.byDevice.size >= this.maxSessions) {
-      throw new AidenRemoteServiceError("rate_limited", "Your computer is already holding as many Live calls as it can.", 429, true, { retryAfterSeconds: 30 });
+      throw new AidenRemoteServiceError(
+        "rate_limited",
+        "Your computer is already holding as many Live calls as it can.",
+        429,
+        true,
+        { retryAfterSeconds: 30 },
+      );
     }
     const now = this.now();
     const session: Session = {
@@ -252,7 +302,11 @@ export class AidenRemoteLiveVoiceService {
         chunkMs: AIDEN_REMOTE_LIVE_VOICE_CHUNK_MS,
         maxBytesPerPost: AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES,
       },
-      output: { encoding: "pcm_s16le", sampleRate: AIDEN_REMOTE_LIVE_VOICE_OUTPUT_SAMPLE_RATE, channels: 1 },
+      output: {
+        encoding: "pcm_s16le",
+        sampleRate: AIDEN_REMOTE_LIVE_VOICE_OUTPUT_SAMPLE_RATE,
+        channels: 1,
+      },
       camera: this.cameraAllowed(),
       maxDurationSeconds: Math.floor(this.maxDurationMs / 1_000),
     };
@@ -266,20 +320,35 @@ export class AidenRemoteLiveVoiceService {
       pcm.byteLength > AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_POST_BYTES ||
       pcm.byteLength % AIDEN_REMOTE_LIVE_VOICE_CHUNK_BYTES !== 0
     ) {
-      throw new AidenRemoteServiceError("invalid_request", "Live audio is posted in whole 40 ms chunks of 16 kHz mono PCM.", 400);
+      throw new AidenRemoteServiceError(
+        "invalid_request",
+        "Live audio is posted in whole 40 ms chunks of 16 kHz mono PCM.",
+        400,
+      );
     }
     session.lastAudioAt = this.now();
     for (let offset = 0; offset < pcm.byteLength; offset += AIDEN_REMOTE_LIVE_VOICE_CHUNK_BYTES) {
       session.backlog.push(pcm.slice(offset, offset + AIDEN_REMOTE_LIVE_VOICE_CHUNK_BYTES));
     }
-    if (session.backlog.length > MAX_BACKLOG_CHUNKS) session.backlog.splice(0, session.backlog.length - MAX_BACKLOG_CHUNKS);
+    if (session.backlog.length > MAX_BACKLOG_CHUNKS)
+      session.backlog.splice(0, session.backlog.length - MAX_BACKLOG_CHUNKS);
   }
 
   /** Hands one camera still to the session. Stills sent faster than once a second replace each other. */
   sendFrame(authority: AidenRemoteLiveVoiceAuthority, sessionId: string, jpeg: Uint8Array): void {
     const session = this.activeSession(authority, sessionId);
-    if (!this.cameraAllowed()) throw new AidenRemoteServiceError("capability_denied", "The camera is not available for Live on your computer.", 403);
-    if (!validJpeg(jpeg)) throw new AidenRemoteServiceError("invalid_request", "A Live camera still is one JPEG image.", 400);
+    if (!this.cameraAllowed())
+      throw new AidenRemoteServiceError(
+        "capability_denied",
+        "The camera is not available for Live on your computer.",
+        403,
+      );
+    if (!validJpeg(jpeg))
+      throw new AidenRemoteServiceError(
+        "invalid_request",
+        "A Live camera still is one JPEG image.",
+        400,
+      );
     if (!session.open || !session.protocol) return;
     try {
       session.protocol.sendJpeg(jpeg);
@@ -290,17 +359,34 @@ export class AidenRemoteLiveVoiceService {
 
   /** Ends the call. Ending a call that already ended is not an error. */
   stop(authority: AidenRemoteLiveVoiceAuthority, sessionId: string): void {
-    if (!authority.current()) throw new AidenRemoteServiceError("credential_revoked", "This device is no longer paired.", 403);
+    if (!authority.current())
+      throw new AidenRemoteServiceError(
+        "credential_revoked",
+        "This device is no longer paired.",
+        403,
+      );
     const session = this.sessions.get(sessionId);
     if (!session || session.authority.deviceId !== authority.deviceId) return;
     this.end(session, "user");
   }
 
   /** The single reader of a call's events. A new reader takes over from the last one. */
-  subscribe(authority: AidenRemoteLiveVoiceAuthority, sessionId: string, wake: () => void): AidenRemoteLiveVoiceSubscription {
-    if (!authority.current()) throw new AidenRemoteServiceError("credential_revoked", "This device is no longer paired.", 403);
-    const session = isAidenRemoteLiveVoiceSessionId(sessionId) ? this.sessions.get(sessionId) : undefined;
-    if (!session || session.authority.deviceId !== authority.deviceId || session.delivered) throw sessionGone();
+  subscribe(
+    authority: AidenRemoteLiveVoiceAuthority,
+    sessionId: string,
+    wake: () => void,
+  ): AidenRemoteLiveVoiceSubscription {
+    if (!authority.current())
+      throw new AidenRemoteServiceError(
+        "credential_revoked",
+        "This device is no longer paired.",
+        403,
+      );
+    const session = isAidenRemoteLiveVoiceSessionId(sessionId)
+      ? this.sessions.get(sessionId)
+      : undefined;
+    if (!session || session.authority.deviceId !== authority.deviceId || session.delivered)
+      throw sessionGone();
     const previous = session.wake;
     session.wake = wake;
     previous?.();
@@ -327,7 +413,11 @@ export class AidenRemoteLiveVoiceService {
    * Serves a call's events over SSE: one `data` frame per event, finishing
    * after `ended`. The connection drops when the device loses its pairing.
    */
-  serveEvents(authority: AidenRemoteLiveVoiceAuthority, sessionId: string, response: ServerResponse): void {
+  serveEvents(
+    authority: AidenRemoteLiveVoiceAuthority,
+    sessionId: string,
+    response: ServerResponse,
+  ): void {
     let handle: CursorSseHandle | null = null;
     const subscription = this.subscribe(authority, sessionId, () => handle?.wake());
     handle = openCursorSse(response, {
@@ -367,7 +457,8 @@ export class AidenRemoteLiveVoiceService {
       if (!("reason" in credential)) return;
       // Only the calls that were running when the check began: a call admitted
       // since passed its own, newer check.
-      for (const session of running) this.end(session, "host_stopped", UNAVAILABLE_MESSAGES[credential.reason]);
+      for (const session of running)
+        this.end(session, "host_stopped", UNAVAILABLE_MESSAGES[credential.reason]);
     })().finally(() => {
       this.recheckInFlight = null;
     });
@@ -406,9 +497,15 @@ export class AidenRemoteLiveVoiceService {
   }
 
   private activeSession(authority: AidenRemoteLiveVoiceAuthority, sessionId: string): Session {
-    if (!authority.current()) throw new AidenRemoteServiceError("credential_revoked", "This device is no longer paired.", 403);
+    if (!authority.current())
+      throw new AidenRemoteServiceError(
+        "credential_revoked",
+        "This device is no longer paired.",
+        403,
+      );
     const session = this.sessions.get(sessionId);
-    if (!session || session.authority.deviceId !== authority.deviceId || session.ended) throw sessionGone();
+    if (!session || session.authority.deviceId !== authority.deviceId || session.ended)
+      throw sessionGone();
     return session;
   }
 
@@ -444,8 +541,15 @@ export class AidenRemoteLiveVoiceService {
         this.push(session, { type: "ready" });
         return;
       case "audio":
-        for (let offset = 0; offset < event.pcm.byteLength; offset += AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_EVENT_BYTES) {
-          const part = event.pcm.subarray(offset, Math.min(event.pcm.byteLength, offset + AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_EVENT_BYTES));
+        for (
+          let offset = 0;
+          offset < event.pcm.byteLength;
+          offset += AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_EVENT_BYTES
+        ) {
+          const part = event.pcm.subarray(
+            offset,
+            Math.min(event.pcm.byteLength, offset + AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_EVENT_BYTES),
+          );
           this.push(session, { type: "audio", data: Buffer.from(part).toString("base64") });
         }
         return;
@@ -455,7 +559,12 @@ export class AidenRemoteLiveVoiceService {
         this.push(session, { type: "interrupted" });
         return;
       case "caption":
-        this.caption(session, event.direction === "input" ? "user" : "model", event.text, event.final);
+        this.caption(
+          session,
+          event.direction === "input" ? "user" : "model",
+          event.text,
+          event.final,
+        );
         return;
       case "turn":
         if (event.state === "turn_complete") {
@@ -471,7 +580,11 @@ export class AidenRemoteLiveVoiceService {
         this.end(session, "failed", "The Live connection closed.");
         return;
       case "state":
-        if (event.state === "failed" || event.state === "disconnected" || event.state === "closed") {
+        if (
+          event.state === "failed" ||
+          event.state === "disconnected" ||
+          event.state === "closed"
+        ) {
           this.end(session, "failed", "The Live connection closed.");
         }
         return;
@@ -483,16 +596,29 @@ export class AidenRemoteLiveVoiceService {
   private caption(session: Session, role: "user" | "model", text: string, final: boolean): void {
     const current = session.caption;
     if (current && current.role === role) {
-      current.text = boundCaption(current.settled ? joinFragments(current.text, text) : text.trim());
+      current.text = boundCaption(
+        current.settled ? joinFragments(current.text, text) : text.trim(),
+      );
       current.settled = final;
     } else {
       this.sealCaption(session);
       session.lines += 1;
-      session.caption = { line: session.lines, role, text: boundCaption(text.trim()), settled: final };
+      session.caption = {
+        line: session.lines,
+        role,
+        text: boundCaption(text.trim()),
+        settled: final,
+      };
     }
     const line = session.caption!;
     if (line.text.length === 0) return;
-    this.push(session, { type: "caption", line: line.line, role: line.role, text: line.text, final: false });
+    this.push(session, {
+      type: "caption",
+      line: line.line,
+      role: line.role,
+      text: line.text,
+      final: false,
+    });
   }
 
   private sealCaption(session: Session, role?: "user" | "model"): void {
@@ -500,7 +626,13 @@ export class AidenRemoteLiveVoiceService {
     if (!current || (role !== undefined && current.role !== role)) return;
     session.caption = null;
     if (current.text.length === 0) return;
-    this.push(session, { type: "caption", line: current.line, role: current.role, text: current.text, final: true });
+    this.push(session, {
+      type: "caption",
+      line: current.line,
+      role: current.role,
+      text: current.text,
+      final: true,
+    });
   }
 
   private dropQueuedAudio(session: Session): void {
@@ -530,10 +662,14 @@ export class AidenRemoteLiveVoiceService {
       // Local close is best-effort; authority is already gone.
     }
     session.protocol = null;
-    if (this.byDevice.get(session.authority.deviceId) === session) this.byDevice.delete(session.authority.deviceId);
+    if (this.byDevice.get(session.authority.deviceId) === session)
+      this.byDevice.delete(session.authority.deviceId);
     this.sealCaption(session);
     if (reason === "revoked") session.events = [];
-    this.push(session, message === undefined ? { type: "ended", reason } : { type: "ended", reason, message });
+    this.push(
+      session,
+      message === undefined ? { type: "ended", reason } : { type: "ended", reason, message },
+    );
   }
 
   private ensureTimer(): void {
@@ -548,7 +684,8 @@ export class AidenRemoteLiveVoiceService {
     if (now - this.recheckedAt >= AVAILABILITY_RECHECK_MS) void this.recheckAvailability();
     for (const session of [...this.sessions.values()]) {
       if (session.ended) {
-        if (now - session.endedAt > ENDED_RETENTION_MS || session.delivered) this.sessions.delete(session.id);
+        if (now - session.endedAt > ENDED_RETENTION_MS || session.delivered)
+          this.sessions.delete(session.id);
         continue;
       }
       if (!session.authority.current()) {
@@ -566,7 +703,11 @@ export class AidenRemoteLiveVoiceService {
       if (!session.open || !session.protocol || session.backlog.length === 0) continue;
       session.sentAt = session.sentAt.filter((time) => time > now - 1_000);
       const quota = session.backlog.length > CATCH_UP_BACKLOG_CHUNKS ? 2 : 1;
-      for (let sent = 0; sent < quota && session.backlog.length > 0 && session.sentAt.length < MAX_CHUNKS_PER_SECOND; sent += 1) {
+      for (
+        let sent = 0;
+        sent < quota && session.backlog.length > 0 && session.sentAt.length < MAX_CHUNKS_PER_SECOND;
+        sent += 1
+      ) {
         const chunk = session.backlog.shift()!;
         try {
           session.protocol.sendAudio(chunk);

@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 
 export const STATIC_VERIFICATION_GATES = [
   "test:ci-policy",
+  "format:check",
   "type-check",
   "type-check:e2e",
   "lint",
@@ -24,6 +25,7 @@ const DEFAULT_SCHEDULE_PRIORITY = new Map([
   ["type-check:e2e", 2],
   ["test:ci-policy", 3],
   ["check:aiden-rules", 4],
+  ["format:check", 5],
 ]);
 
 export function resolveConcurrency({
@@ -84,7 +86,10 @@ function hasLiveProcessGroupMember(pgid) {
         const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
         const closeParen = stat.lastIndexOf(")");
         if (closeParen < 0) continue;
-        const fields = stat.slice(closeParen + 2).trim().split(" ");
+        const fields = stat
+          .slice(closeParen + 2)
+          .trim()
+          .split(" ");
         const state = fields[0] ?? "";
         const entryPgid = Number(fields[2]);
         if (entryPgid === pgid && state !== "Z" && state !== "X" && state !== "x") {
@@ -260,11 +265,7 @@ export async function runVerifyStatic({
         if (exitCode === 0) {
           stdout(`[verify:static] ok   ${gate} (${durationSeconds}s)`);
         } else {
-          const reason = error
-            ? error.message
-            : signal
-              ? `signal ${signal}`
-              : `exit ${exitCode}`;
+          const reason = error ? error.message : signal ? `signal ${signal}` : `exit ${exitCode}`;
           stderr(`[verify:static] FAIL ${gate} (${reason}, ${durationSeconds}s)`);
           if (outText) stderr(outText);
           if (errText) stderr(errText);

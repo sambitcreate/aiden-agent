@@ -5,7 +5,17 @@
 // disclosure shows exactly what the agent was told, output included.
 
 import * as React from "react";
-import { AlarmClock, CalendarClock, ChevronDown, GitPullRequest, Layers, ListChecks, MessagesSquare, Repeat, TerminalSquare } from "lucide-react";
+import {
+  AlarmClock,
+  CalendarClock,
+  ChevronDown,
+  GitPullRequest,
+  Layers,
+  ListChecks,
+  MessagesSquare,
+  Repeat,
+  TerminalSquare,
+} from "lucide-react";
 import type { AgentNoticeV1 } from "../shared/agent-notices";
 import { Markdown } from "./markdown";
 import { Button, Text } from "./ui";
@@ -33,7 +43,15 @@ const SOURCE_LABELS = {
   subagent: "Helper",
 } as const;
 
-export function AgentNoticeCard({ notice, content, imageScope }: { notice: AgentNoticeV1; content: string; imageScope?: string }) {
+export function AgentNoticeCard({
+  notice,
+  content,
+  imageScope,
+}: {
+  notice: AgentNoticeV1;
+  content: string;
+  imageScope?: string;
+}) {
   const [open, setOpen] = React.useState(false);
   const detailsId = React.useId();
   const Icon = SOURCE_ICONS[notice.source];
@@ -84,7 +102,10 @@ export function AgentNoticeCard({ notice, content, imageScope }: { notice: Agent
             Details
             <ChevronDown
               aria-hidden="true"
-              className={cn("size-3.5 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none", open && "rotate-180")}
+              className={cn(
+                "size-3.5 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
+                open && "rotate-180",
+              )}
             />
           </Button>
         </div>

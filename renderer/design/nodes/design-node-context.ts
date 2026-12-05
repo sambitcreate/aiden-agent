@@ -4,7 +4,10 @@
 
 import * as React from "react";
 import type { DesignPoint } from "../../shared/design-canvas/connectors";
-import type { DesignBridgeMessage, DesignTextCommand } from "../../shared/design-canvas/bridge-messages";
+import type {
+  DesignBridgeMessage,
+  DesignTextCommand,
+} from "../../shared/design-canvas/bridge-messages";
 import type { AppResizeMode } from "../../shared/design-canvas/app-frame";
 import type { AppDirectionInfo, AppMoreAdopt, AppViewSize } from "../app-frame-menus";
 import type { AdoptOpener } from "../app-adopt";
@@ -94,7 +97,10 @@ export type DesignNodeContextValue = {
   /** The page whose words are being edited, and the element. */
   pageEditing: { frameId: string; element: DesignPageElement } | null;
   /** What a page's bridge reported about editing its words. */
-  onPageEdit(frameId: string, message: Extract<DesignBridgeMessage, { type: "edit-start" | "edit-end" }>): void;
+  onPageEdit(
+    frameId: string,
+    message: Extract<DesignBridgeMessage, { type: "edit-start" | "edit-end" }>,
+  ): void;
   /** A command from the page text bar, for the element being edited. */
   pageEditCommand(command: DesignTextCommand, value?: string): void;
   /** Keeps (or throws away) the edit in progress. */
@@ -120,7 +126,11 @@ export type DesignNodeContextValue = {
   /** 6b (S397, m4): Component card frame IDs currently on the shown page matching appRoot + componentFile (+ optional exportName). */
   componentCardFrameIds?(appRoot: string, componentFile: string, exportName?: string): string[];
   /** 6b (S397, m4): Unified place-or-focus action for DESIGN.md component card links. */
-  activateComponentCards?(appRoot: string, componentFile: string, exportName?: string): Promise<void>;
+  activateComponentCards?(
+    appRoot: string,
+    componentFile: string,
+    exportName?: string,
+  ): Promise<void>;
   /** 6a (UI m6): single workspace-level board snapshot shared across all mounted component cards. */
   boardSnapshot?: DesignBoardSnapshot | null;
   /** 6c (S445): monotonic save generation per appRoot for component snapshot cache keys. */

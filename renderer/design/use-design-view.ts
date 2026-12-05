@@ -64,7 +64,10 @@ const MAX_EARLIER = 16;
 /** `state` showing `pageId`, the page it showed before kept as the first to go back to. */
 function showing(state: State, pageId: string): State {
   if (state.pageId === pageId) return state;
-  const earlier = state.pageId === undefined ? state.earlier : [state.pageId, ...state.earlier.filter((id) => id !== state.pageId)];
+  const earlier =
+    state.pageId === undefined
+      ? state.earlier
+      : [state.pageId, ...state.earlier.filter((id) => id !== state.pageId)];
   return { ...state, pageId, earlier: earlier.filter((id) => id !== pageId).slice(0, MAX_EARLIER) };
 }
 
@@ -74,14 +77,21 @@ function showing(state: State, pageId: string): State {
  * first. Main resolves a turn's page in the same order (`designTurnPages`).
  */
 function shownPageId(doc: DesignCanvas, state: State, chatId: string): string {
-  const exists = (id: string | undefined): id is string => id !== undefined && doc.pages.some((page) => page.id === id);
+  const exists = (id: string | undefined): id is string =>
+    id !== undefined && doc.pages.some((page) => page.id === id);
   if (exists(state.pageId)) return state.pageId;
-  const claim = Object.prototype.hasOwnProperty.call(doc.chatPages, chatId) ? doc.chatPages[chatId] : undefined;
+  const claim = Object.prototype.hasOwnProperty.call(doc.chatPages, chatId)
+    ? doc.chatPages[chatId]
+    : undefined;
   if (exists(claim)) return claim;
   return state.earlier.find(exists) ?? doc.pages[0]!.id;
 }
 
-export function useDesignView(workspaceId: string, chatId: string, doc: DesignCanvas | undefined): DesignViewHandle {
+export function useDesignView(
+  workspaceId: string,
+  chatId: string,
+  doc: DesignCanvas | undefined,
+): DesignViewHandle {
   const [state, setState] = React.useState<State>(EMPTY);
   const stateRef = React.useRef(state);
   stateRef.current = state;
@@ -109,7 +119,12 @@ export function useDesignView(workspaceId: string, chatId: string, doc: DesignCa
       ...(size.current ? { size: size.current } : {}),
     };
     void designCanvasApi
-      .reportDesignCanvasView(chatId, { workspaceId, view, focusId: focusId.current, visible: visibleRef.current })
+      .reportDesignCanvasView(chatId, {
+        workspaceId,
+        view,
+        focusId: focusId.current,
+        visible: visibleRef.current,
+      })
       .catch(() => undefined);
   }, [chatId, workspaceId]);
   const schedule = React.useCallback(() => {
@@ -132,8 +147,10 @@ export function useDesignView(workspaceId: string, chatId: string, doc: DesignCa
         focusId.current = Math.max(applied, kept?.focusId ?? 0);
         setState((current) => {
           const viewports = { ...(kept?.viewports ?? {}), ...current.viewports };
-          const keptWins = kept !== null && (current.pageId === undefined || kept.focusId > applied);
-          if (kept && keptWins && viewports[kept.pageId] === undefined) viewports[kept.pageId] = kept.viewport;
+          const keptWins =
+            kept !== null && (current.pageId === undefined || kept.focusId > applied);
+          if (kept && keptWins && viewports[kept.pageId] === undefined)
+            viewports[kept.pageId] = kept.viewport;
           const next = { ...current, loaded: true, viewports };
           return keptWins ? showing(next, kept.pageId) : next;
         });
@@ -151,7 +168,9 @@ export function useDesignView(workspaceId: string, chatId: string, doc: DesignCa
         timer.current = null;
         send();
       }
-      void designCanvasApi.reportDesignCanvasView(chatId, { mounted: false }).catch(() => undefined);
+      void designCanvasApi
+        .reportDesignCanvasView(chatId, { mounted: false })
+        .catch(() => undefined);
     };
   }, [chatId, workspaceId, send]);
 
@@ -171,8 +190,20 @@ export function useDesignView(workspaceId: string, chatId: string, doc: DesignCa
       setState((current) => {
         const pageId = shownPageId(shown, current, chatId);
         const before = current.viewports[pageId];
-        if (before && before.x === viewport.x && before.y === viewport.y && before.zoom === viewport.zoom) return current;
-        return { ...current, viewports: { ...current.viewports, [pageId]: { x: viewport.x, y: viewport.y, zoom: viewport.zoom } } };
+        if (
+          before &&
+          before.x === viewport.x &&
+          before.y === viewport.y &&
+          before.zoom === viewport.zoom
+        )
+          return current;
+        return {
+          ...current,
+          viewports: {
+            ...current.viewports,
+            [pageId]: { x: viewport.x, y: viewport.y, zoom: viewport.zoom },
+          },
+        };
       });
       schedule();
     },
