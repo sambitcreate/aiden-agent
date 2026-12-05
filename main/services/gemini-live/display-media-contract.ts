@@ -5,6 +5,17 @@ export const GEMINI_LIVE_SYSTEM_PICKER_OPTIONS: Electron.DisplayMediaRequestHand
   useSystemPicker: true,
 };
 
+/**
+ * Electron's `useSystemPicker: true` option activates the macOS ScreenCaptureKit
+ * system picker (`SCContentSharingPicker`) and is macOS-only; passing it on Linux
+ * interferes with Wayland/PipeWire and X11 `setDisplayMediaRequestHandler` flows.
+ */
+export function geminiLiveDisplayMediaHandlerOptions(
+  platform: NodeJS.Platform = process.platform,
+): Electron.DisplayMediaRequestHandlerOpts | undefined {
+  return platform === "darwin" ? GEMINI_LIVE_SYSTEM_PICKER_OPTIONS : undefined;
+}
+
 interface DisplayPermissionDetails {
   isMainFrame: boolean;
   requestingUrl: string;
@@ -83,13 +94,16 @@ export function bindGeminiLiveDisplayMediaDocument(
     owner,
     sourceId,
     allowsDisplayRequest: (request) =>
+      // The person's click (Choose…, or a source in Aiden's own picker) is the
+      // user gesture; binding, document, frame token, and URL must all match.
       current() &&
       request.userGesture === true &&
       request.videoRequested === true &&
       request.audioRequested === false &&
       request.frame !== null &&
       liveFrame(request.frame) &&
-      sameFrame(request.frame, frame),
+      sameFrame(request.frame, frame) &&
+      request.frame.url === requestingUrl,
     allowsPermissionRequest: (webContents, permission, details) => {
       const audioOnly =
         details.mediaType === "audio" ||
@@ -168,6 +182,7 @@ export function installGeminiLiveDisplayMediaGuards(
   electronSession: DisplayMediaGuardSession,
   getBindings: () => readonly GeminiLiveDisplayMediaBinding[],
   resolveSource?: GeminiLiveDisplaySourceResolver,
+  platform: NodeJS.Platform = process.platform,
 ): () => void {
   const installed = guardedSessions.get(electronSession);
   if (installed) return installed;
@@ -205,7 +220,10 @@ export function installGeminiLiveDisplayMediaGuards(
       ),
     );
   });
-  electronSession.setDisplayMediaRequestHandler((request, callback) => {
+  const displayHandler = (
+    request: Electron.DisplayMediaRequestHandlerHandlerRequest,
+    callback: (streams: Electron.Streams) => void,
+  ) => {
     // macOS shows its system picker and never dispatches here. Elsewhere a
     // resolver may supply the source, but only for a bound Live document's
     // own request, still bound once the source is known.
@@ -224,6 +242,12 @@ export function installGeminiLiveDisplayMediaGuards(
       },
       () => callback({}),
     );
-  }, GEMINI_LIVE_SYSTEM_PICKER_OPTIONS);
+  };
+  const handlerOptions = geminiLiveDisplayMediaHandlerOptions(platform);
+  if (handlerOptions) {
+    electronSession.setDisplayMediaRequestHandler(displayHandler, handlerOptions);
+  } else {
+    electronSession.setDisplayMediaRequestHandler(displayHandler);
+  }
   return dispose;
 }

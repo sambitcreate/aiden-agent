@@ -13,6 +13,7 @@ export interface QuickChatPreloadTransport {
   invoke: <T>(channel: string, ...args: unknown[]) => Promise<T>;
   onNotification: (channel: string, callback: (payload: unknown) => void) => () => void;
   getPathForFile: (file: File) => string;
+  compactStage?: boolean;
 }
 
 function assertMicrophoneMediaType(mediaType: unknown): "microphone" {
@@ -38,6 +39,7 @@ export function createQuickChatPreloadApi(transport: QuickChatPreloadTransport) 
   }
 
   return {
+    window: { compactStage: transport.compactStage === true },
     ipc: { invoke, onNotification },
     attachments: createAttachmentPreloadBridge({
       invoke: transport.invoke,

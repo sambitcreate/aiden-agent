@@ -2076,3 +2076,123 @@ test("Settings → Providers offers connector key sharing only for a saved API k
     [["openai", true]],
   );
 });
+
+test("Umami Analytics sets up on Umami Cloud or Self-hosted and normalizes bare self-hosted URLs", async () => {
+  const umamiState = catalogPresetStates().find((entry) => entry.preset.id === "umami")!;
+  const { calls, openChanges } = renderPreset(umamiState, undefined, {
+    "mcp:testDraft": (server: unknown) => {
+      assertMcpPresetServer(server as McpServer);
+      return { connected: true, toolCount: 23, tools: [], serverCapabilities: {} };
+    },
+    "mcp:save": (server: unknown) => {
+      assertMcpPresetServer(server as McpServer);
+      return server;
+    },
+    "mcp:setPresetKey": () => ({ hasKey: true }),
+    "mcp:status": () => ({ connected: true, toolCount: 23 }),
+  });
+
+  const dialog = await screen.findByRole("dialog", { name: /Set up Umami Analytics/u });
+  const cloudRadio = within(dialog).getByRole("radio", { name: "Umami Cloud" });
+  const selfHostedRadio = within(dialog).getByRole("radio", { name: "Self-hosted" });
+  assert.equal(cloudRadio.getAttribute("aria-checked"), "true");
+  assert.equal(
+    within(dialog)
+      .getByRole("link", { name: /Get a key from Umami Analytics/u })
+      .getAttribute("href"),
+    "https://cloud.umami.is/settings/api-keys",
+  );
+
+  // Switch to Self-hosted: Server address appears directly and help links update.
+  fireEvent.click(selfHostedRadio);
+  await waitFor(() => assert.equal(selfHostedRadio.getAttribute("aria-checked"), "true"));
+  const urlInput = within(dialog).getByPlaceholderText(
+    "https://analytics.example.com/mcp",
+  ) as HTMLInputElement;
+  assert.equal(
+    within(dialog)
+      .getByRole("link", { name: /How to create a self-hosted API key/u })
+      .getAttribute("href"),
+    "https://docs.umami.is/docs/mcp#step-2-create-an-api-key",
+  );
+
+  const connect = within(dialog).getByRole("button", { name: "Connect" }) as HTMLButtonElement;
+  assert.equal(connect.disabled, true, "requires both a self-hosted URL and an API key");
+
+  fireEvent.change(urlInput, { target: { value: "https://analytics.example.com" } });
+  const keyInput = within(dialog).getByPlaceholderText("umami_…") as HTMLInputElement;
+  fireEvent.change(keyInput, { target: { value: "umami_test_key" } });
+  await waitFor(() => assert.equal(connect.disabled, false));
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Test connection" }));
+  await waitFor(() => assert.equal(channelCalls(calls, "mcp:testDraft").length, 1));
+  assert.equal(
+    (channelCalls(calls, "mcp:testDraft")[0]!.args[0] as McpServer).url,
+    "https://analytics.example.com/mcp",
+  );
+  assert.equal(channelCalls(calls, "mcp:testDraft")[0]!.args[1], "umami_test_key");
+
+  fireEvent.click(connect);
+  await waitFor(() => assert.deepEqual(openChanges, [false]));
+  assert.equal(savedServers(calls)[0]?.url, "https://analytics.example.com/mcp");
+  assert.deepEqual(channelCalls(calls, "mcp:setPresetKey")[0]?.args, [
+    "preset-umami",
+    "umami_test_key",
+  ]);
+});
+
+test("switching a saved Umami Cloud connector to Self-hosted requires a key for the new endpoint", async () => {
+  const umamiState = catalogPresetStates({ umami: { configured: true, ready: true } }).find(
+    (entry) => entry.preset.id === "umami",
+  )!;
+  const savedCloud: McpServer = serverFromPreset(umamiState.preset);
+  const { calls } = renderPreset(umamiState, savedCloud, {
+    "mcp:save": (server: unknown) => server,
+  });
+
+  const dialog = await screen.findByRole("dialog", { name: /Manage Umami Analytics/u });
+  const save = within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+  assert.equal(save.disabled, false, "Cloud key is already saved for the Cloud URL");
+
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Self-hosted" }));
+  const urlInput = await within(dialog).findByPlaceholderText("https://analytics.example.com/mcp");
+  fireEvent.change(urlInput, { target: { value: "https://analytics.example.com/umami/mcp" } });
+  assert.equal(save.disabled, true, "old Cloud key cannot be reused for a self-hosted URL");
+  assert.ok(within(dialog).getByText(/Enter the API key for this server address/u));
+
+  // The Status switch saves only itself: the unsaved self-hosted address waits
+  // for Save, so the key bound to the saved Cloud address is not dropped.
+  fireEvent.click(within(dialog).getByRole("switch", { name: "Enable Umami Analytics" }));
+  await waitFor(() => assert.equal(savedServers(calls).length, 1));
+  assert.equal(savedServers(calls)[0]?.url, "https://cloud.umami.is/mcp");
+  assert.equal(savedServers(calls)[0]?.enabled, false);
+
+  // Switching back to Umami Cloud restores readiness for the saved Cloud key.
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Umami Cloud" }));
+  await waitFor(() => assert.equal(save.disabled, false));
+});
+
+test("managing a saved self-hosted Umami connector opens directly in Self-hosted mode", async () => {
+  const umamiState = catalogPresetStates({ umami: { configured: true, ready: true } }).find(
+    (entry) => entry.preset.id === "umami",
+  )!;
+  const savedSelfHosted = serverFromPreset(
+    umamiState.preset,
+    "https://analytics.example.com/umami/mcp",
+  );
+  renderPreset(umamiState, savedSelfHosted, {});
+
+  const dialog = await screen.findByRole("dialog", { name: /Manage Umami Analytics/u });
+  assert.equal(
+    within(dialog).getByRole("radio", { name: "Self-hosted" }).getAttribute("aria-checked"),
+    "true",
+  );
+  const urlInput = within(dialog).getByPlaceholderText(
+    "https://analytics.example.com/mcp",
+  ) as HTMLInputElement;
+  assert.equal(urlInput.value, "https://analytics.example.com/umami/mcp");
+  assert.equal(
+    (within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
+    false,
+  );
+});

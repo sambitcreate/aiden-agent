@@ -43,6 +43,7 @@ import {
   type BoundBotProviderModel,
   type BoundBotCustomSelection,
 } from "./bot-capability-bindings.js";
+import type { BotSecretServiceFailureReason } from "../../renderer/shared/bot-secret-service-errors.js";
 import type { BotCapabilityCatalogSnapshot } from "./bot-capability-catalog-core.js";
 import { inspectBotRoutineModelGrant, type BotRoutineModelGrant } from "./bot-routine-models.js";
 
@@ -178,9 +179,15 @@ export interface BotCapabilityCoreDependencies {
 }
 
 export class BotCapabilityUnavailableError extends Error {
-  constructor(message = "Bot access is unavailable and must be repaired.") {
+  readonly reason?: BotSecretServiceFailureReason;
+
+  constructor(
+    message = "Bot access is unavailable and must be repaired.",
+    reason?: BotSecretServiceFailureReason,
+  ) {
     super(message);
     this.name = "BotCapabilityUnavailableError";
+    if (reason) this.reason = reason;
   }
 }
 

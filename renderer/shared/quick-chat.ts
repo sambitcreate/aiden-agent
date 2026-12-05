@@ -6,6 +6,19 @@ import type { HandoffQueuedMessage } from "./chat-handoff.js";
 
 export type QuickChatWindowMode = "starter" | "starter-popover" | "modal";
 
+export const QUICK_CHAT_COMPACT_STAGE_ARGUMENT = "--aiden-quick-chat-compact-stage";
+
+/**
+ * The compact (gutter-free) starter window on Wayland tiling compositors. The
+ * starter card fills it exactly, so the compositor's border sits on the card;
+ * the height leaves room for attachments and a few lines of text.
+ */
+export const QUICK_CHAT_COMPACT_STARTER_SIZE = { width: 512, height: 132 } as const;
+
+export function isQuickChatCompactStageFromArgv(argv: readonly string[]): boolean {
+  return argv.includes(QUICK_CHAT_COMPACT_STAGE_ARGUMENT);
+}
+
 export const QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES = [
   "ephemeral",
   "noWorkspace",

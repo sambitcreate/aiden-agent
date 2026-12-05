@@ -145,7 +145,7 @@ export function AboutSettings() {
       } else if (result.outcome === "unavailable") {
         toast.info(
           capabilities.platform === "linux"
-            ? "Automatic updates need the Aiden .deb or .rpm package, or a writable Aiden AppImage."
+            ? "In-app updates are supported on Aiden .deb or .rpm packages and writable AppImages. For pacman, AUR, or other package-manager installs, update through your package manager."
             : "Automatic updates are available in signed production builds.",
         );
       }

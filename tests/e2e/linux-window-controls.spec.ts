@@ -217,11 +217,19 @@ test.describe("Aiden title bar during setup", () => {
 test.describe("tiling window managers", () => {
   test.use({ appEnvironment: { XDG_CURRENT_DESKTOP: "sway" } });
 
-  test("default to the system title bar", async ({ aiden }) => {
+  test("default to system chrome with an auto-hidden menu bar and in-bar Main menu button", async ({
+    aiden,
+  }) => {
     const { app, page } = aiden;
     await finishLmStudioOnboarding(page);
     await expect(page.locator("html")).toHaveAttribute("data-window-chrome", "system");
     await expect(windowControls(page)).toHaveCount(0);
-    expect(await menuBarVisible(app)).toBe(true);
+    await expect(page.getByRole("button", { name: "Main menu" })).toBeVisible();
+    expect(await menuBarVisible(app)).toBe(false);
+    expect(
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].isMenuBarAutoHide(),
+      ),
+    ).toBe(true);
   });
 });

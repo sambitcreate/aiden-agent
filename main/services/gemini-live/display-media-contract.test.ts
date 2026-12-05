@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   GEMINI_LIVE_SYSTEM_PICKER_OPTIONS,
   bindGeminiLiveDisplayMediaDocument,
+  geminiLiveDisplayMediaHandlerOptions,
   installGeminiLiveDisplayMediaGuards,
   type GeminiLiveDisplayMediaBinding,
 } from "./display-media-contract.js";
@@ -68,8 +69,11 @@ function displayRequest(
   };
 }
 
-test("Electron 43 system picker option is explicitly enabled for its available macOS path", () => {
+test("Electron 43 system picker option is strictly gated to macOS and omitted on Linux", () => {
   assert.deepEqual(GEMINI_LIVE_SYSTEM_PICKER_OPTIONS, { useSystemPicker: true });
+  assert.deepEqual(geminiLiveDisplayMediaHandlerOptions("darwin"), { useSystemPicker: true });
+  assert.equal(geminiLiveDisplayMediaHandlerOptions("linux"), undefined);
+  assert.equal(geminiLiveDisplayMediaHandlerOptions("win32"), undefined);
 });
 
 test("binds both custom-picker and system-picker permission admission to one exact document", () => {
@@ -88,6 +92,18 @@ test("binds both custom-picker and system-picker permission admission to one exa
   assert.match(binding.documentId, /^10:20:document-one$/u);
 
   assert.equal(binding.allowsDisplayRequest(displayRequest(frame, { userGesture: false })), false);
+  assert.equal(
+    binding.allowsDisplayRequest(displayRequest(frame, { videoRequested: false })),
+    false,
+  );
+  assert.equal(binding.allowsDisplayRequest(displayRequest(frame, { frame: null })), false);
+  const differentUrlSameToken = new FakeFrame(
+    10,
+    20,
+    "document-one",
+    "https://evil.example/spoof.html",
+  );
+  assert.equal(binding.allowsDisplayRequest(displayRequest(differentUrlSameToken)), false);
   assert.equal(
     binding.allowsDisplayRequest(displayRequest(frame, { audioRequested: true })),
     false,
@@ -167,9 +183,14 @@ test("session guards gate display-capture only and install exactly once", () => 
   const frame = new FakeFrame(10, 20, "document-one", "file:///Aiden/main-window.html");
   const sender = new FakeWebContents(7, frame);
   const bindings: GeminiLiveDisplayMediaBinding[] = [];
-  const dispose = installGeminiLiveDisplayMediaGuards(electronSession, () => bindings);
+  const dispose = installGeminiLiveDisplayMediaGuards(
+    electronSession,
+    () => bindings,
+    undefined,
+    "darwin",
+  );
   assert.equal(
-    installGeminiLiveDisplayMediaGuards(electronSession, () => bindings),
+    installGeminiLiveDisplayMediaGuards(electronSession, () => bindings, undefined, "darwin"),
     dispose,
   );
   assert.equal(installed.checks, 1, "re-installation must not stack handlers");
@@ -324,18 +345,23 @@ test("session guards gate display-capture only and install exactly once", () => 
   assert.equal(installed.display, null);
 });
 
-test("with a source resolver (Linux) only a still-bound document's request gets a source", async () => {
+test("with a source resolver (Linux) omits useSystemPicker, requires a user gesture, and drops unbound requests", async () => {
   let display:
     | ((
         request: Electron.DisplayMediaRequestHandlerHandlerRequest,
         callback: (streams: Electron.Streams) => void,
       ) => void)
     | null = null;
+  let capturedOpts: Electron.DisplayMediaRequestHandlerOpts | undefined = { useSystemPicker: true };
   const electronSession = {
     setPermissionCheckHandler() {},
     setPermissionRequestHandler() {},
-    setDisplayMediaRequestHandler(handler: typeof display) {
+    setDisplayMediaRequestHandler(
+      handler: typeof display,
+      opts?: Electron.DisplayMediaRequestHandlerOpts,
+    ) {
       display = handler;
+      capturedOpts = opts;
     },
   };
   const frame = new FakeFrame(10, 20, "document-one", "file:///Aiden/main-window.html");
@@ -355,9 +381,13 @@ test("with a source resolver (Linux) only a still-bound document's request gets 
       });
       return chosen;
     },
+    "linux",
   );
-  const ask = () =>
-    new Promise<Electron.Streams>((resolve) => display?.(displayRequest(frame), resolve));
+  assert.equal(capturedOpts, undefined, "Linux must never enable macOS useSystemPicker");
+  const ask = (overrides?: Partial<Electron.DisplayMediaRequestHandlerHandlerRequest>) =>
+    new Promise<Electron.Streams>((resolve) =>
+      display?.(displayRequest(frame, overrides), resolve),
+    );
 
   // No binding: denied without consulting the resolver.
   assert.deepEqual(await ask(), {});
@@ -366,6 +396,9 @@ test("with a source resolver (Linux) only a still-bound document's request gets 
   const binding = bindGeminiLiveDisplayMediaDocument(invokeEvent(sender, frame), "window:9:0");
   assert.equal(binding.sourceId, "window:9:0");
   bindings.push(binding);
+  // A request without a user gesture never reaches the resolver.
+  assert.deepEqual(await ask({ userGesture: false }), {});
+  assert.deepEqual(resolved, []);
   let pending = ask();
   await Promise.resolve();
   releaseResolve!();

@@ -9,6 +9,7 @@ import {
   type Session,
 } from "electron";
 import { BrowserPrivateSession } from "./private-session.js";
+import { showItemInFolderWithFallback } from "../reveal-in-folder.js";
 import { BrowserBackgroundThrottling } from "./background-throttling.js";
 import { PIP_FRAME_INTERVAL_MS, PIP_SCREENCAST, PipFeed, PipSchedulingLease } from "./pip-feed.js";
 import { randomUUID } from "node:crypto";
@@ -73,7 +74,9 @@ import {
 } from "./core.js";
 import {
   advanceBrowserPresentationIntent,
+  BROWSER_POPUP_WINDOW_TITLE,
   canAdmitRestoreSelection,
+  keepBrowserPopupWindowTitle,
   findReusableBrowserTab,
   planBrowserTabActivation,
   pruneRememberedBrowserTab,
@@ -1343,6 +1346,7 @@ export class BrowserService {
         return {
           action: "allow",
           overrideBrowserWindowOptions: {
+            title: BROWSER_POPUP_WINDOW_TITLE,
             width: 640,
             height: 720,
             autoHideMenuBar: true,
@@ -1395,6 +1399,7 @@ export class BrowserService {
         workspaceId: tab.state.workspaceId,
         ownerDocumentId: owner.documentId,
       });
+      keepBrowserPopupWindowTitle(window);
       const popupId = window.webContents.id;
       window.once("closed", () => {
         this.popupOwners.delete(popupId);
@@ -3633,7 +3638,7 @@ export class BrowserService {
         // Every finished recording is on disk under its id, from this launch or an earlier one.
         const recording = await findBrowserRecording(app.getPath("userData"), command.recordingId);
         if (!recording) throw new Error("This recording is no longer available.");
-        shell.showItemInFolder(recording.path);
+        await showItemInFolderWithFallback(recording.path);
         break;
       }
       default: {

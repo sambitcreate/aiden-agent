@@ -78,8 +78,9 @@ export function createAuthorityItem(
     try {
       const value = await transport.read(accountValue);
       return value === null ? null : validateValue(value);
-    } catch {
-      throw new BotCapabilityUnavailableError(`${label} is unavailable.`);
+    } catch (error) {
+      const reason = error instanceof BotCapabilityUnavailableError ? error.reason : undefined;
+      throw new BotCapabilityUnavailableError(`${label} is unavailable.`, reason);
     }
   };
 
@@ -94,8 +95,9 @@ export function createAuthorityItem(
       }
       try {
         await transport.write(accountValue, safeValue);
-      } catch {
-        throw new BotCapabilityUnavailableError(`${label} could not be updated.`);
+      } catch (error) {
+        const reason = error instanceof BotCapabilityUnavailableError ? error.reason : undefined;
+        throw new BotCapabilityUnavailableError(`${label} could not be updated.`, reason);
       }
       if ((await read()) !== safeValue) {
         throw new BotCapabilityUnavailableError(`${label} could not be verified.`);

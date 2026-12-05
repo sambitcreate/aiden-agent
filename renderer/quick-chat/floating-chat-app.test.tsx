@@ -1108,3 +1108,42 @@ test("an Agent Slider stop picked in Quick Chat sends its effort with the first 
     qc.clear();
   }
 });
+
+test("compactStage omits the outer transparent shadow gutter on Wayland tiling WMs", async () => {
+  const { qc } = mountFloatingApp();
+  try {
+    const defaultStage = await screen.findByTestId("quick-chat-stage-starter");
+    assert.equal(defaultStage.getAttribute("data-compact-stage"), null);
+    assert.match(defaultStage.className, /\bpx-14\b/u);
+    assert.match(defaultStage.className, /\bpb-\[68px\]/u);
+    cleanup();
+
+    const compactQc = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const aidenApi = (window as unknown as { aidenAPI: { window?: { compactStage?: boolean } } })
+      .aidenAPI;
+    aidenApi.window = { compactStage: true };
+    render(
+      <QueryClientProvider client={compactQc}>
+        <AppCapabilitiesProvider capabilities={DISABLED_APP_CAPABILITIES}>
+          <TooltipProvider delayDuration={0}>
+            <FloatingChatApp />
+          </TooltipProvider>
+        </AppCapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    try {
+      const compactStage = await screen.findByTestId("quick-chat-stage-starter");
+      assert.equal(compactStage.getAttribute("data-compact-stage"), "true");
+      assert.doesNotMatch(compactStage.className, /\bpx-14\b/u);
+      assert.doesNotMatch(compactStage.className, /\bpb-\[68px\]/u);
+      assert.match(screen.getByTestId("quick-chat-starter-bar").className, /\bshadow-none\b/u);
+    } finally {
+      delete aidenApi.window;
+      compactQc.clear();
+    }
+  } finally {
+    qc.clear();
+  }
+});

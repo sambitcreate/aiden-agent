@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { GoalView } from "../shared/goal";
-import { goalSettleNotification, windowShowsChat } from "./goal-notification";
+import { settledGoalNotification } from "./goal-notification";
 
 const active: GoalView = {
   id: "goal-1",
@@ -17,9 +17,9 @@ const active: GoalView = {
   revision: 5,
 };
 
-test("a goal that settles on its own is announced once, with its reason", () => {
+test("a goal that settles on its own is announced with its reason", () => {
   assert.deepEqual(
-    goalSettleNotification(active, {
+    settledGoalNotification({
       ...active,
       status: "done",
       cause: "done",
@@ -31,7 +31,7 @@ test("a goal that settles on its own is announced once, with its reason", () => 
     },
   );
   assert.deepEqual(
-    goalSettleNotification(active, {
+    settledGoalNotification({
       ...active,
       status: "needs-you",
       cause: "blocked",
@@ -43,7 +43,7 @@ test("a goal that settles on its own is announced once, with its reason", () => 
     },
   );
   assert.equal(
-    goalSettleNotification(active, {
+    settledGoalNotification({
       ...active,
       status: "paused",
       cause: "stalled",
@@ -51,22 +51,22 @@ test("a goal that settles on its own is announced once, with its reason", () => 
     })?.title,
     "Goal paused",
   );
-  const done = { ...active, status: "done" as const, reason: "Done" };
   assert.equal(
-    goalSettleNotification(active, done)?.body,
+    settledGoalNotification({ ...active, status: "paused", cause: "chat-closed" })?.title,
+    "Goal paused",
+  );
+  assert.equal(
+    settledGoalNotification({ ...active, status: "done", reason: "Done" })?.body,
     "Make the test suite pass",
     "a bare status word falls back to the objective",
   );
-  assert.equal(
-    goalSettleNotification(done, done),
-    undefined,
-    "the same settled goal again says nothing",
-  );
 });
 
-test("the person's own pause or clear, a new round, an unknown earlier state and a replaced goal say nothing", () => {
+test("an active goal and the person's own pause say nothing", () => {
+  assert.equal(settledGoalNotification(active), undefined);
+  assert.equal(settledGoalNotification({ ...active, rounds: 5 }), undefined);
   assert.equal(
-    goalSettleNotification(active, {
+    settledGoalNotification({
       ...active,
       status: "paused",
       cause: "person",
@@ -74,18 +74,11 @@ test("the person's own pause or clear, a new round, an unknown earlier state and
     }),
     undefined,
   );
-  assert.equal(goalSettleNotification(active, null), undefined);
-  assert.equal(goalSettleNotification(active, { ...active, rounds: 5 }), undefined);
-  assert.equal(goalSettleNotification(undefined, { ...active, status: "done" }), undefined);
-  assert.equal(
-    goalSettleNotification(active, { ...active, id: "goal-2", status: "done" }),
-    undefined,
-  );
 });
 
 test("a long reason is cut to one short line", () => {
   const body =
-    goalSettleNotification(active, {
+    settledGoalNotification({
       ...active,
       status: "needs-you",
       reason: `Blocked:\n${"x".repeat(300)}`,
@@ -93,11 +86,4 @@ test("a long reason is cut to one short line", () => {
   assert.equal([...body].length, 120);
   assert.ok(body.endsWith("…"));
   assert.doesNotMatch(body, /\n/u);
-});
-
-test("only a focused window on that chat counts as showing it", () => {
-  assert.equal(windowShowsChat({ focused: true, pathname: "/chat/chat-1" }, "chat-1"), true);
-  assert.equal(windowShowsChat({ focused: false, pathname: "/chat/chat-1" }, "chat-1"), false);
-  assert.equal(windowShowsChat({ focused: true, pathname: "/chat/chat-2" }, "chat-1"), false);
-  assert.equal(windowShowsChat({ focused: true, pathname: "/settings" }, "chat-1"), false);
 });

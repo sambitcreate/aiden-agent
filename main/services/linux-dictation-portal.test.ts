@@ -5,6 +5,7 @@ import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import {
   LinuxDictationPortal,
+  acceleratorToXdgPortalTrigger,
   linuxDictationDesktopEntryAvailable,
 } from "./linux-dictation-portal.js";
 
@@ -24,13 +25,15 @@ function child() {
 function setup(timeout = 1000) {
   const events: string[] = [];
   const children: ReturnType<typeof child>[] = [];
+  const triggers: Array<string | undefined> = [];
   const portal = new LinuxDictationPortal(
     {
       activated: () => events.push("down"),
       deactivated: () => events.push("up"),
       lost: () => events.push("lost"),
     },
-    () => {
+    (preferredTrigger) => {
+      triggers.push(preferredTrigger);
       const process = child();
       children.push(process);
       return process as unknown as ChildProcess;
@@ -39,7 +42,7 @@ function setup(timeout = 1000) {
   );
   const send = (type: string, index = children.length - 1) =>
     children[index].stdout.write(JSON.stringify({ type, triggerDescription: "Ctrl+Space" }) + "\n");
-  return { portal, events, children, send };
+  return { portal, events, children, triggers, send };
 }
 test("portal binds explicitly and deduplicates down/up edges", async () => {
   const h = setup();
@@ -166,4 +169,40 @@ test("closing a helper that ignores graceful shutdown escalates to SIGKILL", asy
   h.portal.close();
   await new Promise((resolve) => setTimeout(resolve, 1_050));
   assert.deepEqual(signals, [undefined, "SIGKILL"]);
+});
+
+test("acceleratorToXdgPortalTrigger converts Aiden canonical bindings to XDG GlobalShortcuts syntax", () => {
+  // Default dictation shortcut: Command -> CTRL on Linux, D -> lowercase d.
+  assert.equal(acceleratorToXdgPortalTrigger("Command+Shift+D"), "CTRL+SHIFT+d");
+  // Secondary modifier Control maps to Super/LOGO on Linux.
+  assert.equal(acceleratorToXdgPortalTrigger("Control+Alt+Space"), "ALT+LOGO+space");
+  assert.equal(
+    acceleratorToXdgPortalTrigger("Command+Control+Alt+Shift+F9"),
+    "CTRL+ALT+SHIFT+LOGO+F9",
+  );
+  assert.equal(acceleratorToXdgPortalTrigger("Alt+;"), "ALT+semicolon");
+  assert.equal(acceleratorToXdgPortalTrigger("Command+["), "CTRL+bracketleft");
+  assert.equal(acceleratorToXdgPortalTrigger("Shift+Return"), "SHIFT+Return");
+  assert.equal(acceleratorToXdgPortalTrigger(null), null);
+  assert.equal(acceleratorToXdgPortalTrigger(""), null);
+  assert.equal(acceleratorToXdgPortalTrigger("D"), null);
+});
+
+test("portal forwards valid preferred_trigger to helper and drops unsafe or empty triggers", async () => {
+  const h = setup();
+  const first = h.portal.bind("CTRL+SHIFT+d");
+  h.send("bound");
+  await first;
+  assert.deepEqual(h.triggers, ["CTRL+SHIFT+d"]);
+
+  const second = h.portal.bind("bad\nnewline");
+  h.send("bound");
+  await second;
+  assert.deepEqual(h.triggers, ["CTRL+SHIFT+d", undefined]);
+
+  const third = h.portal.bind(null);
+  h.send("bound");
+  await third;
+  assert.deepEqual(h.triggers, ["CTRL+SHIFT+d", undefined, undefined]);
+  h.portal.close();
 });

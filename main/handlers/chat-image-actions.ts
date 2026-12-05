@@ -1,9 +1,10 @@
 // Wires the chat image actions (save to Downloads, copy, reveal) to Electron.
 // The behaviour lives in ../services/chat-image-actions.ts.
 
-import { app, clipboard, ipcMain, nativeImage, shell } from "../platform.js";
+import { app, clipboard, ipcMain, nativeImage } from "../platform.js";
 import { chatStore } from "../services/chat-store.js";
 import { registerChatImageActionHandlers as register } from "../services/chat-image-actions.js";
+import { showItemInFolderWithFallback } from "../services/reveal-in-folder.js";
 
 export function registerChatImageActionHandlers(): void {
   register(ipcMain as never, {
@@ -16,6 +17,8 @@ export function registerChatImageActionHandlers(): void {
       if (image.isEmpty()) throw new Error("Unreadable image.");
       clipboard.writeImage(image);
     },
-    showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+    showItemInFolder: (filePath) => {
+      void showItemInFolderWithFallback(filePath).catch(() => undefined);
+    },
   });
 }

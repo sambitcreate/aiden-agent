@@ -80,8 +80,10 @@ without a usable FUSE mount can still use AppImage's extraction fallback:
 - A Secret Service or KWallet credential backend when saving provider, MCP,
   ChatGPT, or model-data credentials. GNOME Keyring, KDE Wallet, and compatible
   desktop keyrings provide this on common desktop installations.
-- `tar` for on-device speech-model installation and `openssl` only when the
-  optional nearby Aiden On The Go listener creates its local TLS identity.
+- `tar` (plus `bzip2` for `.tar.bz2` sherpa-onnx archives) for on-device
+  speech-model installation, and `openssl` (`/usr/bin/openssl` or on `PATH`)
+  only when the optional nearby Aiden On The Go listener creates its local TLS
+  identity.
 - Tailscale only when the optional private-tailnet remote route is selected.
 - `gio` (GLib's `libglib2.0-bin` on Debian and Ubuntu, `glib2` on Fedora and
   RHEL) only for design mode's live apps, whose Adopt, Move page file to
@@ -148,15 +150,29 @@ native subagents and [hooks](hooks.md) use the same contracts as macOS. Linux-sp
   **Settings → Appearance → Window → Use system title bar** to get the
   desktop's own title bar and the classic menu bar back after a restart. Tiling
   window managers (sway, Hyprland, i3, niri and similar) use the system title
-  bar unless you turn that switch off. Aiden's buttons always sit on the right
-  and do not follow the desktop's button-layout setting;
+  bar unless you turn that switch off; there the classic menu bar stays hidden
+  until you press Alt, and the ☰ main menu button sits at the left of Aiden's
+  top bar instead. Aiden's buttons always sit on the right and do not follow
+  the desktop's button-layout setting;
 - Ctrl-based app and global shortcuts, including the Wayland Global Shortcuts
   portal on desktops that implement it;
 - Vulkan disabled on Wayland sessions to avoid Chromium's Ozone incompatibility
   warning (pass `--ozone-platform=x11` to keep the default feature set);
-- editor discovery through `PATH`, Snap command locations, JetBrains Toolbox
-  scripts, and common Flatpak application IDs;
-- opening folders with the default desktop file manager;
+- editor and terminal discovery through `PATH`, Snap command locations,
+  JetBrains Toolbox scripts, and common Flatpak application IDs — including
+  Antigravity, T3 Code, Linux terminals (`xdg-terminal-exec` preferred on
+  Omarchy, plus `foot`, `ghostty`, `alacritty`, `kitty`, and `wezterm`), and
+  terminal-backed TUI launchers (`nvim` and `yazi`) launched via the detected
+  terminal with direct argv (no shell interpolation);
+- opening folders with the default desktop file manager, and revealing files
+  via `org.freedesktop.FileManager1` with an automatic fallback to opening the
+  parent folder when no D-Bus file manager service is available;
+- browser cookie import for Chrome, upstream Chromium (`~/.config/chromium`,
+  `Chromium Safe Storage`), Brave, Edge, Vivaldi, Opera, Helium, and Firefox;
+- a minimal `StatusNotifierItem` tray icon (`Open Aiden` / `Quit Aiden`) shown
+  when Aiden Remote keeps the app running after all desktop windows are closed;
+- desktop notifications (including keep-going goal settle notices) routed
+  through Electron's main-process `Notification` API;
 - profile snapshot export through a Save dialog;
 - bundled Node mDNS publication for nearby Aiden On The Go discovery, without
   requiring Apple's `dns-sd` utility;
@@ -214,11 +230,18 @@ in Settings → Voice & Speech and assign a shortcut in your desktop’s Global 
 portal. Hold setup requires the package's desktop entry to be installed under a
 system or user applications directory; development runs and non-integrated
 AppImages retain toggle dictation. Setup is explicit for each app session; startup never opens a permission
-dialog. The desktop may assign a different trigger, which Aiden displays. If
+dialog. Aiden suggests its own dictation shortcut (for example `CTRL+SHIFT+d`)
+as the preferred trigger when the portal can express it. The desktop may assign
+a different trigger, which Aiden displays. If
 the session ends, or shortcuts are edited, Aiden returns to toggle behavior.
 Desktops without this portal keep toggle dictation. Wayland compositors own final
 placement of floating auxiliary windows (the dictation pill and the Floating Quick
-Chat window), so exact screen coordinates may vary under Wayland. Floating Quick
+Chat window), so exact screen coordinates may vary under Wayland. These windows
+have fixed titles for window rules: `Aiden Dictation`, `Aiden Quick Chat`,
+`Aiden Browser Popup` (sign-in and other web popups) and
+`Browser Picture in Picture`. On Wayland tiling window managers the Quick Chat
+window is sized to its card, with no transparent shadow margin for the
+compositor to border or blur. Floating Quick
 Chat (`Ctrl+Shift+Space` by default) registers through Aiden's standard global
 shortcut mechanism (`globalShortcut`, like toggle dictation — not the
 hold-to-dictate Global Shortcuts portal) and can be rebound or disabled in
@@ -236,11 +259,11 @@ After a dictation, Aiden puts the transcript on the clipboard and sends the
 paste keys with the first keystroke tool that works. It looks for the tools in
 the directories on `PATH` (never through a shell) and tries them in this order:
 
-| Session                                 | Tools, in order                        | Install                       |
-| --------------------------------------- | -------------------------------------- | ----------------------------- |
-| X11                                     | `xdotool`, then `ydotool`              | `sudo apt install xdotool`    |
-| Wayland (Sway, Hyprland, other wlroots) | `wtype`, then `dotool`, then `ydotool` | `sudo apt install wtype`      |
-| GNOME or KDE on Wayland                 | `dotool`, then `ydotool`               | `dotool` or `ydotool` (below) |
+| Session                                 | Tools, in order                        | Install                                              |
+| --------------------------------------- | -------------------------------------- | ---------------------------------------------------- |
+| X11                                     | `xdotool`, then `ydotool`              | `sudo apt install xdotool`                           |
+| Wayland (Sway, Hyprland, other wlroots) | `wtype`, then `dotool`, then `ydotool` | `sudo apt install wtype` (or `sudo pacman -S wtype`) |
+| GNOME or KDE on Wayland                 | `dotool`, then `ydotool`               | `dotool` or `ydotool` (below)                        |
 
 GNOME (Mutter) and KDE (KWin) on Wayland do not offer the virtual-keyboard
 protocol `wtype` needs, so only the tools that type through the kernel's
@@ -273,16 +296,168 @@ Aiden found under **Paste tool**.
 - **Ctrl+Shift+V** is the same for terminals that paste with those keys.
 - **Shift+Insert** also puts the transcript on the primary selection, which
   many terminals paste from, and restores that too.
+- **Super+V** is the same as Ctrl+V with the Super key, for setups such as
+  Omarchy that bind Super+V to a universal paste.
 - **Type the text** types the transcript key by key with the same tools and
   leaves the clipboard alone. It is slower, and some characters may not type.
   `kwtype` is not used, because it accepts the text only as a command-line
   argument.
 - **Copy only** never sends keys.
 
-The transcript is never passed as a command-line argument, where other
-programs could read it from the process list. Typing sends it on the tool's
+On Wayland, Aiden writes the clipboard with `wl-copy` when it is on `PATH`
+(`sudo apt install wl-clipboard`), so the copy still lands while another app
+has focus, and falls back to its own clipboard otherwise. The transcript is
+never passed as a command-line argument, where other programs could read it
+from the process list; `wl-copy` gets it on standard input. Typing sends it on the tool's
 standard input. `xdotool` clears modifiers a hold-to-dictate shortcut may still
 hold, and Aiden waits 60 ms before sending the paste keys.
+
+## Arch Linux & Omarchy
+
+Arch Linux and [Omarchy](https://omarchy.org/) (`quattro` and standard Hyprland
+setups) are supported through either the AUR package or the portable AppImage.
+
+### Install on Arch Linux & Omarchy
+
+**AUR (`aiden-agent-bin`) — recommended:**
+
+```sh
+yay -S aiden-agent-bin
+# or: paru -S aiden-agent-bin
+```
+
+`aiden-agent-bin` installs the verified release build under `/opt/Aiden Agent/`,
+records `pacman` package ownership (`resources/package-type` set to `pacman`),
+and omits the `.deb`/`.rpm` `pkexec` updater helper. Update Aiden normally with
+your AUR helper (`yay -Syu` / `paru -Syu`) instead of in-app self-update.
+
+**AppImage fallback (`fuse3`):**
+
+Arch Linux ships FUSE 3 rather than legacy FUSE 2. Install `fuse3` to run the
+AppImage directly:
+
+```sh
+sudo pacman -S fuse3
+chmod +x Aiden-Agent-*-linux.AppImage
+./Aiden-Agent-*-linux.AppImage
+```
+
+If FUSE mounts are unavailable (for example in a container or restricted
+namespace), use `./Aiden-Agent-*-linux.AppImage --appimage-extract-and-run`.
+
+### Arch & Omarchy runtime dependencies
+
+Install the packages that match the Aiden features you use:
+
+```sh
+# Core keyring, Bot Secret Service authority (libsecret-1.so.0), and speech-model extraction
+sudo pacman -S gnome-keyring libsecret tar bzip2
+
+# Wayland dictation paste (Hyprland / wlroots), GPU speech decoding, and screen-share / global-shortcuts portal
+sudo pacman -S wtype vulkan-icd-loader xdg-desktop-portal-hyprland pipewire wireplumber
+
+# Optional: nearby LAN `.local` resolution for headless `aiden serve`
+sudo pacman -S avahi nss-mdns && sudo systemctl enable --now avahi-daemon
+```
+
+- **`gnome-keyring` and `libsecret`:** Aiden refuses Electron's plaintext
+  `basic_text` credential store and Bot authority storage links directly
+  against `libsecret-1.so.0`. Ensure GNOME Keyring is unlocked for your session
+  (for example via PAM `pam_gnome_keyring.so` or
+  `gnome-keyring-daemon --start --components=secrets`). If a minimal Wayland
+  launcher leaves `DBUS_SESSION_BUS_ADDRESS` unset while `XDG_RUNTIME_DIR` is
+  set, Aiden derives `unix:path=$XDG_RUNTIME_DIR/bus` when that socket exists.
+  If your keyring is locked, not running, or `libsecret-1.so.0` is missing,
+  Bots fail closed and show the specific recovery step in the Bots view.
+- **`wtype` and Omarchy `Super+V`:** `wtype` provides zero-daemon Wayland
+  paste on Hyprland. Omarchy uses `Super+V` for its universal paste shortcut in
+  many setups while individual apps and terminals accept `Ctrl+V` or
+  `Ctrl+Shift+V`. Choose **Super+V**, **Ctrl+V**, **Ctrl+Shift+V**,
+  **Shift+Insert**, **Type the text**, or **Copy only** under **Settings →
+  Voice & Speech → Voice → Paste method** to match your workflow.
+- **`vulkan-icd-loader`:** Enables GPU-accelerated streaming dictation through
+  `transcribe.cpp` (install your GPU's ICD alongside it, such as
+  `vulkan-radeon`, `vulkan-intel`, or `nvidia-utils`). Without it, Aiden falls
+  back automatically to CPU decoding.
+- **`bzip2` (with `tar`):** Required to unpack downloaded sherpa-onnx
+  `.tar.bz2` speech-model archives.
+- **`xdg-desktop-portal-hyprland`:** Required for Wayland screen sharing in
+  Aiden Live and for hold-to-dictate via the Global Shortcuts portal.
+- **Omarchy defaults:** Aiden automatically discovers `xdg-terminal-exec` (plus
+  `foot`, `ghostty`, `alacritty`, `kitty`, and `wezterm`), launches `nvim` and
+  `yazi` inside the detected terminal (`xdg-terminal-exec` preferred), imports
+  cookies from upstream Chromium (`~/.config/chromium`, `Chromium Safe Storage`),
+  falls back to opening the parent folder if `org.freedesktop.FileManager1` is
+  not installed, and shows a minimal `StatusNotifierItem` tray icon when Aiden
+  Remote keeps the app running after closing all windows.
+
+### Hyprland & Omarchy window rules
+
+Aiden uses the desktop class `com.sambitcreate.aiden-agent`. Add the rules
+below so the floating auxiliary windows (`Aiden Dictation`, `Aiden Quick Chat`,
+and `Browser Picture in Picture`) float cleanly without tiling borders, and so
+the dictation pill never steals focus from the window you are dictating into.
+
+**Omarchy `quattro` (Lua):** add these `o.window` calls below the "personal
+Hyprland configuration" line at the end of `~/.config/hypr/hyprland.lua`, which
+Omarchy loads after its defaults. Omarchy's built-in picture-in-picture rule
+already floats and pins `Browser Picture in Picture`, so it needs no rule here.
+
+```lua
+-- Aiden Agent floating auxiliary windows
+o.window({ class = "^com\\.sambitcreate\\.aiden-agent$", title = "^Aiden Dictation$" }, {
+  float = true,
+  pin = true,
+  no_initial_focus = true,
+  no_focus = true,
+  border_size = 0,
+})
+o.window({ class = "^com\\.sambitcreate\\.aiden-agent$", title = "^Aiden Quick Chat$" }, {
+  float = true,
+  center = true,
+  border_size = 0,
+})
+```
+
+**Standard Hyprland (`~/.config/hypr/hyprland.conf`):**
+
+```ini
+# Aiden Agent floating auxiliary windows
+windowrule {
+  name = aiden-dictation
+  match:class = ^(com\.sambitcreate\.aiden-agent)$
+  match:title = ^(Aiden Dictation)$
+  float = on
+  pin = on
+  no_initial_focus = on
+  no_focus = on
+  border_size = 0
+}
+
+windowrule {
+  name = aiden-quick-chat
+  match:class = ^(com\.sambitcreate\.aiden-agent)$
+  match:title = ^(Aiden Quick Chat)$
+  float = on
+  center = on
+  border_size = 0
+}
+
+windowrule {
+  name = aiden-browser-pip
+  match:class = ^(com\.sambitcreate\.aiden-agent)$
+  match:title = ^(Browser Picture in Picture)$
+  float = on
+  pin = on
+  no_initial_focus = on
+  border_size = 0
+}
+```
+
+If you also load the `hyprbars` plugin on standard Hyprland, add
+`hyprbars:no_bar = on` inside each `windowrule` block above (or use the legacy
+`windowrulev2 = plugin:hyprbars:nobar, class:^(com\.sambitcreate\.aiden-agent)$, title:^(Aiden Dictation|Aiden Quick Chat|Browser Picture in Picture)$`
+form on older Hyprland releases).
 
 ## Updates and troubleshooting
 
@@ -335,10 +510,11 @@ unchanged and reports the mutation as unavailable. Restore a normal workspace
 label or apply denied privileged metadata outside the subagent transaction
 before retrying.
 
-Installations Aiden cannot update itself, such as a `.deb` or `.rpm` without
-`pkexec`, a read-only AppImage or an extraction-mode launch, use manual
-replacement: install the newer package through the package manager that owns
-the installation. Settings → About links to GitHub Releases for these installations.
+Installations Aiden cannot update itself, such as `pacman`/AUR installs, a
+`.deb` or `.rpm` without `pkexec`, a read-only AppImage, or an extraction-mode
+launch, use manual replacement: install the newer package through the package
+manager that owns the installation. Settings → About links to GitHub Releases
+for these installations.
 
 If a global shortcut is unavailable, check the desktop's shortcut portal or
 conflicts with another application and assign another chord under Settings →
