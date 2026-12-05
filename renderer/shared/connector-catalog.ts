@@ -425,8 +425,7 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
   {
     id: "umami",
     name: "Umami Analytics",
-    tagline:
-      "Query website traffic, events, funnels, retention and Core Web Vitals on Umami Cloud or self-hosted.",
+    tagline: "Website traffic, events, funnels and retention from Umami Cloud or your own server.",
     vendor: "By Umami",
     category: "Data & Analytics",
     docsUrl: "https://docs.umami.is/docs/mcp",
