@@ -3,7 +3,11 @@ import test from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { LinuxDictationPortal, linuxDictationDesktopEntryAvailable } from "./linux-dictation-portal.js";
+import {
+  LinuxDictationPortal,
+  linuxDictationDesktopEntryAvailable,
+  linuxDictationDesktopEntryCandidates,
+} from "./linux-dictation-portal.js";
 
 function child() {
   const result = Object.assign(new EventEmitter(), {
@@ -42,6 +46,49 @@ test("portal setup availability requires discoverable installed desktop metadata
   assert.equal(linuxDictationDesktopEntryAvailable("/home/aiden", exists), true);
   assert.equal(visited[visited.length - 1], "/home/aiden/.local/share/applications/com.sambitcreate.aiden-agent.desktop");
   assert.equal(linuxDictationDesktopEntryAvailable(undefined, () => false), false);
+});
+test("portal desktop entry lookup honors XDG_DATA_HOME and XDG_DATA_DIRS", () => {
+  assert.deepEqual(
+    linuxDictationDesktopEntryCandidates({
+      HOME: "/home/aiden",
+      XDG_DATA_HOME: "/home/aiden/custom-data",
+      XDG_DATA_DIRS: "/opt/omarchy/share:/var/lib/flatpak/exports/share:/usr/share",
+    }),
+    [
+      "/home/aiden/custom-data/applications/com.sambitcreate.aiden-agent.desktop",
+      "/opt/omarchy/share/applications/com.sambitcreate.aiden-agent.desktop",
+      "/var/lib/flatpak/exports/share/applications/com.sambitcreate.aiden-agent.desktop",
+      "/usr/share/applications/com.sambitcreate.aiden-agent.desktop",
+    ],
+  );
+  // Relative XDG paths are ignored per the XDG Base Directory specification.
+  assert.deepEqual(
+    linuxDictationDesktopEntryCandidates({
+      HOME: "/home/aiden",
+      XDG_DATA_HOME: "relative/share",
+      XDG_DATA_DIRS: "relative/dir::/usr/share",
+    }),
+    [
+      "/home/aiden/.local/share/applications/com.sambitcreate.aiden-agent.desktop",
+      "/usr/share/applications/com.sambitcreate.aiden-agent.desktop",
+    ],
+  );
+  assert.equal(
+    linuxDictationDesktopEntryAvailable(
+      "/home/aiden",
+      (candidate) => candidate === "/opt/omarchy/share/applications/com.sambitcreate.aiden-agent.desktop",
+      { HOME: "/home/aiden", XDG_DATA_DIRS: "/opt/omarchy/share:/usr/share" },
+    ),
+    true,
+  );
+  assert.equal(
+    linuxDictationDesktopEntryAvailable(
+      "/home/aiden",
+      (candidate) => candidate === "/home/aiden/custom-data/applications/com.sambitcreate.aiden-agent.desktop",
+      { HOME: "/home/aiden", XDG_DATA_HOME: "/home/aiden/custom-data" },
+    ),
+    true,
+  );
 });
 test("cancelled setup cannot activate from delayed stale process messages", async () => {
   const h = setup(); const first = h.portal.bind();

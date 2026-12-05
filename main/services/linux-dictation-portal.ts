@@ -16,19 +16,37 @@ export interface DictationPortalCallbacks {
 }
 
 const DESKTOP_ENTRY = "com.sambitcreate.aiden-agent.desktop";
+const DEFAULT_XDG_DATA_DIRS = ["/usr/local/share", "/usr/share"] as const;
+
+export function linuxDictationDesktopEntryCandidates(
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const dataDirs: string[] = [];
+  const xdgDataHome = env.XDG_DATA_HOME?.trim();
+  if (xdgDataHome && path.isAbsolute(xdgDataHome)) {
+    dataDirs.push(xdgDataHome);
+  } else if (env.HOME && path.isAbsolute(env.HOME)) {
+    dataDirs.push(path.join(env.HOME, ".local", "share"));
+  }
+  const configuredDirs = (env.XDG_DATA_DIRS ?? "")
+    .split(":")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && path.isAbsolute(entry));
+  dataDirs.push(...(configuredDirs.length > 0 ? configuredDirs : DEFAULT_XDG_DATA_DIRS));
+  return [...new Set(dataDirs.map((dir) => path.join(dir, "applications", DESKTOP_ENTRY)))];
+}
 
 export function linuxDictationDesktopEntryAvailable(
   home = process.env.HOME,
   exists: (candidate: string) => boolean = existsSync,
+  env?: NodeJS.ProcessEnv,
 ): boolean {
-  const candidates = [
-    `/usr/local/share/applications/${DESKTOP_ENTRY}`,
-    `/usr/share/applications/${DESKTOP_ENTRY}`,
-  ];
-  if (home && path.isAbsolute(home)) {
-    candidates.push(path.join(home, ".local", "share", "applications", DESKTOP_ENTRY));
-  }
-  return candidates.some(exists);
+  const effectiveEnv: NodeJS.ProcessEnv =
+    env ??
+    (home === process.env.HOME
+      ? process.env
+      : { ...process.env, HOME: home, XDG_DATA_HOME: undefined });
+  return linuxDictationDesktopEntryCandidates(effectiveEnv).some(exists);
 }
 
 /** A fresh process owns one explicit desktop permission request and session. */

@@ -107,6 +107,7 @@ import {
   withDeadline,
 } from "./services/quit-barrier.js";
 import { isPackagedRuntime } from "./runtime-mode.js";
+import { configureLinuxMainStartup } from "./linux-wayland-vulkan-core.js";
 import { currentRuntimeProfile } from "./runtime-profile.js";
 import { appUpdateService } from "./services/app-updater.js";
 import type {
@@ -309,11 +310,10 @@ async function shouldRestoreTelegramAtStartup(
   return hasBindings || hasRuntime;
 }
 
-if (process.platform === "linux") {
-  // Supporting Wayland compositors can register Electron global shortcuts
-  // through the desktop portal instead of relying on X11 key grabs.
-  app.commandLine.appendSwitch("enable-features", "GlobalShortcutsPortal");
-}
+// Supporting Wayland compositors can register Electron global shortcuts
+// through the desktop portal instead of relying on X11 key grabs, and
+// packaged Linux builds pin their runtime desktop entry identity.
+configureLinuxMainStartup(app, { isPackaged: isPackagedRuntime() });
 
 // A page's <link rel="dns-prefetch"> asks the network service to resolve its
 // host directly, ignoring the session's proxy, so a design page drawn in the

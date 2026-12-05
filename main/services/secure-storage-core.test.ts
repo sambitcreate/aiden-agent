@@ -24,4 +24,6 @@ test("non-Linux platforms retain the operating-system encryption decision", () =
   assert.equal(secureStorageIsSafe("darwin", true), true);
   assert.equal(secureStorageIsSafe("darwin", false), false);
   assert.match(secureStorageUnavailableMessage("linux"), /GNOME Keyring.*KWallet/u);
+  assert.match(secureStorageUnavailableMessage("linux"), /Hyprland.*gnome-keyring-daemon/u);
+  assert.match(secureStorageUnavailableMessage("linux"), /--password-store=gnome-libsecret/u);
 });
