@@ -32,20 +32,14 @@ function pluralMessages(count: number): string {
 }
 
 /** Aiden's own prompt and tools no longer fit, so compaction cannot help and requests will fail. */
-export function contextWindowTooSmall(
-  pressure: Pick<ChatContextPressureV1, "staticTokens" | "inputBudgetTokens">,
-): boolean {
+export function contextWindowTooSmall(pressure: Pick<ChatContextPressureV1, "staticTokens" | "inputBudgetTokens">): boolean {
   return pressure.staticTokens > pressure.inputBudgetTokens;
 }
 
 export const CONTEXT_WINDOW_TOO_SMALL_NOTE =
   "This model's context window is too small for Aiden's prompt and tools. Choose a larger-context model or turn off integrations that add tools.";
 
-export function compactionNote(
-  pressure: ChatContextPressureV1,
-  approaching: boolean,
-  compacting: boolean,
-): string {
+export function compactionNote(pressure: ChatContextPressureV1, approaching: boolean, compacting: boolean): string {
   if (compacting) return "Compacting context…";
   if (contextWindowTooSmall(pressure)) return CONTEXT_WINDOW_TOO_SMALL_NOTE;
   if (pressure.shouldCompact) return "Aiden will compact context before the next request.";
@@ -73,13 +67,11 @@ export function ContextStatus({
       role={role}
       className={cn(
         "m-0 inline-flex max-w-full items-start gap-1.5 rounded-control px-2.5 py-1 text-small leading-snug",
-        warning
-          ? "bg-status-warning-surface text-status-warning"
-          : "bg-status-green-surface text-status-green",
+        warning ? "bg-status-warning-surface text-status-warning" : "bg-status-green-surface text-status-green",
         className,
       )}
     >
-      <span aria-hidden="true" className="mt-[0.45em] size-1.5 shrink-0 rounded-full bg-current" />
+      <span aria-hidden="true" className="mt-[0.45em] size-1.5 shrink-0 rounded-pill bg-current" />
       <span className="min-w-0">{children}</span>
     </p>
   );
@@ -103,24 +95,18 @@ function CategoryRow({
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-regular text-primary">
       <span className="flex min-w-0 items-center gap-2">
-        <span
-          aria-hidden="true"
-          className="size-2 shrink-0 rounded-full"
-          style={{ background: fill }}
-        />
+        <span aria-hidden="true" className="size-2 shrink-0 rounded-pill" style={{ background: fill }} />
         <span data-legend-label="" className="min-w-0 truncate">
           {label}
         </span>
       </span>
       <span className="text-small text-tertiary tabular-nums">
         {formatContextTokenCount(tokens)}
-        <span className="ml-2 inline-block min-w-[3.2em] text-right text-secondary">
-          {ofWindow}
-        </span>
+        <span className="ml-2 inline-block min-w-[3.2em] text-right text-secondary">{ofWindow}</span>
       </span>
-      <span aria-hidden="true" className="col-span-2 h-1 overflow-hidden rounded-full bg-control">
+      <span aria-hidden="true" className="col-span-2 h-1 overflow-hidden rounded-pill bg-control">
         <span
-          className="block h-full rounded-full transition-[width] duration-(--motion-large-duration) ease-standard motion-reduce:transition-none"
+          className="block h-full rounded-pill transition-[width] duration-(--motion-large-duration) ease-standard motion-reduce:transition-none"
           style={{ width: `${Math.max(1.5, share * 100)}%`, background: fill }}
         />
       </span>
@@ -141,13 +127,11 @@ function QuietRow({
 }) {
   return (
     <li className="flex items-center gap-2 text-small text-tertiary">
-      <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={swatch} />
+      <span aria-hidden="true" className="size-2 shrink-0 rounded-pill" style={swatch} />
       <span data-legend-label="" className="min-w-0 truncate">
         {label}
       </span>
-      {notCounted ? (
-        <span className="shrink-0 whitespace-nowrap text-mini">not counted</span>
-      ) : null}
+      {notCounted ? <span className="shrink-0 whitespace-nowrap text-mini">not counted</span> : null}
       <span className="ml-auto tabular-nums">{formatContextTokenCount(tokens)}</span>
     </li>
   );
@@ -214,17 +198,14 @@ export function PromptCacheTimer({
         <Timer aria-hidden="true" className="size-3.5 shrink-0 text-tertiary" />
         <span className="text-secondary">Prompt cache</span>
         <span
-          className={cn(
-            "ml-auto tabular-nums",
-            lapsed ? "text-tertiary" : low ? "text-support-warning" : "text-primary",
-          )}
+          className={cn("ml-auto tabular-nums", lapsed ? "text-tertiary" : low ? "text-support-warning" : "text-primary")}
         >
           {lapsed ? "Likely expired" : `${cacheTimeLeft(remaining)} left`}
         </span>
       </div>
-      <span aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-control">
+      <span aria-hidden="true" className="h-1 overflow-hidden rounded-pill bg-control">
         <span
-          className={cn("block h-full rounded-full", low ? "bg-support-warning" : "bg-accent")}
+          className={cn("block h-full rounded-pill", low ? "bg-support-warning" : "bg-fill-accent")}
           style={{ width: `${(remaining / cache.ttlMs) * 100}%` }}
         />
       </span>
@@ -248,7 +229,7 @@ function DeferredFold({ deferred }: { deferred: DeferredContextCategory }) {
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         onClick={() => setOpen((value) => !value)}
-        className="-mx-2.5 mt-1.5 flex min-h-8 w-[calc(100%+1.25rem)] items-center gap-2 rounded-control px-2.5 text-left text-regular text-secondary outline-none transition-colors duration-150 ease-out hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary motion-reduce:transition-none"
+        className="-mx-2.5 mt-1.5 flex min-h-8 w-[calc(100%+1.25rem)] items-center gap-2 rounded-control px-2.5 text-left text-regular text-secondary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary motion-reduce:transition-none"
       >
         <ChevronRight
           aria-hidden="true"
@@ -270,9 +251,7 @@ function DeferredFold({ deferred }: { deferred: DeferredContextCategory }) {
             <li key={server.name} className="col-span-3 grid grid-cols-subgrid">
               <span className="min-w-0 truncate text-secondary">{server.name}</span>
               <span className="text-right tabular-nums">{`${server.count} ${server.count === 1 ? "tool" : "tools"}`}</span>
-              <span className="text-right tabular-nums">
-                {formatContextTokenCount(server.tokens)}
-              </span>
+              <span className="text-right tabular-nums">{formatContextTokenCount(server.tokens)}</span>
             </li>
           ))}
         </ul>
@@ -339,11 +318,7 @@ export function ContextBreakdown({
         />
       ))}
       <li aria-hidden="true" className="h-px bg-separator" />
-      <QuietRow
-        label="Reserved for response"
-        tokens={pressure.reservedTokens}
-        swatch={{ background: RESERVED_FILL }}
-      />
+      <QuietRow label="Reserved for response" tokens={pressure.reservedTokens} swatch={{ background: RESERVED_FILL }} />
       <QuietRow label="Free space" tokens={free} swatch={{ background: FREE_COLOR }} />
       {deferred.map((entry) => (
         <QuietRow
@@ -376,15 +351,11 @@ export function ContextBreakdown({
         <DeferredFold key={`fold-${entry.id}`} deferred={entry} />
       ))}
 
-      {pressure.promptCache ? (
-        <PromptCacheTimer cache={pressure.promptCache} initialNow={now} active={active} />
-      ) : null}
+      {pressure.promptCache ? <PromptCacheTimer cache={pressure.promptCache} initialNow={now} active={active} /> : null}
 
       <ContextStatus role="note" warning={approaching} className="mt-3">
         {compactionNote(pressure, approaching, compacting)}
-        {deferred.length > 0
-          ? " Deferred tools load through tool search and aren't counted until used."
-          : null}
+        {deferred.length > 0 ? " Deferred tools load through tool search and aren't counted until used." : null}
       </ContextStatus>
     </div>
   );

@@ -7,6 +7,7 @@
 import * as React from "react";
 import { useRouter } from "@tanstack/react-router";
 import { botChatRouteBotId } from "../../lib/bot-routes";
+import { returnFocus as restoreFocus } from "../../lib/focus-return";
 
 export const BOT_PANEL_ID = "bot-panel";
 /**
@@ -175,12 +176,12 @@ export function BotPanelProvider({
     const active = document.activeElement;
     if (active instanceof HTMLElement && active.closest(`#${BOT_PANEL_ID}`)) {
       const stored = returnFocus.current;
-      const target =
-        stored?.isConnected && !stored.closest("[inert]")
-          ? stored
-          : (document.querySelector<HTMLElement>("[data-bot-panel-toggle]") ??
-            document.querySelector<HTMLElement>("[data-app-focus-root]"));
-      requestAnimationFrame(() => target?.focus());
+      requestAnimationFrame(() => {
+        restoreFocus([
+          stored,
+          () => document.querySelector<HTMLElement>("[data-bot-panel-toggle]"),
+        ]);
+      });
     }
     pendingFocus.current = false;
     setState((current) => (current.open ? { ...current, open: false } : current));

@@ -3,7 +3,7 @@ import { providersApi } from "../lib/ipc";
 import { discoveredDefaultModel, localProviderDraft } from "../lib/onboarding-provider";
 import type { Provider } from "../lib/types";
 import { mergeDiscoveredModelMetadata } from "../shared/custom-model-options";
-import { Button, Dialog, Text, type DialogLayer } from "./ui";
+import { Button, Callout, Dialog, SettingsDisclosure, type DialogLayer } from "./ui";
 
 type Runtime = "lmstudio" | "ollama";
 export function LocalProviderDialog({
@@ -85,18 +85,21 @@ export function LocalProviderDialog({
       onConfirm={check}
     >
       {error && (
-        <Text as="p" variant="small" color="red" role="alert">
+        <Callout color="red" role="alert" className="text-small">
           {error}
-        </Text>
+        </Callout>
       )}
-      <details className="settings-card">
-        <summary className="cursor-pointer px-4 py-3 text-small-strong">Advanced</summary>
-        <div className="px-4 pb-3">
+      <SettingsDisclosure
+        title="Advanced"
+        summary="Edit the server address and connection options"
+        className="mb-0"
+      >
+        <div className="px-4 py-3">
           <Button variant="filled" size="small" disabled={busy} onClick={onEdit}>
             Edit server address and options
           </Button>
         </div>
-      </details>
+      </SettingsDisclosure>
     </Dialog>
   );
 }

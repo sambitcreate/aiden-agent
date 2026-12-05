@@ -14,6 +14,7 @@ import {
   Text,
   Textarea,
 } from "../../components/ui";
+import { Segmented } from "../../components/ui-primitives";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
@@ -52,13 +53,7 @@ function localDateString(now: Date): string {
 }
 
 /** The schedule a new routine starts with: every day at 9:00. */
-function defaultSchedule(): {
-  kind: BotRoutineScheduleKind;
-  time: string;
-  date: string;
-  days: number[];
-  day: number;
-} {
+function defaultSchedule(): { kind: BotRoutineScheduleKind; time: string; date: string; days: number[]; day: number } {
   return { kind: "daily", time: "09:00", date: localDateString(new Date()), days: [1], day: 1 };
 }
 
@@ -80,18 +75,14 @@ export function routineScheduleFromForm(form: {
       return { schedule: { kind: form.kind, time: form.time } };
     case "weekly":
       if (form.days.length === 0) return { error: "Choose at least one day." };
-      return {
-        schedule: { kind: "weekly", days: [...form.days].sort((a, b) => a - b), time: form.time },
-      };
+      return { schedule: { kind: "weekly", days: [...form.days].sort((a, b) => a - b), time: form.time } };
     case "monthly":
       return { schedule: { kind: "monthly", day: form.day, time: form.time } };
   }
 }
 
 /** A routine to start the form from: a saved routine or a suggestion. */
-type RoutineFormSource = Pick<BotRoutine, "name" | "prompt"> & {
-  schedule?: BotRoutineSchedule | null;
-};
+type RoutineFormSource = Pick<BotRoutine, "name" | "prompt"> & { schedule?: BotRoutineSchedule | null };
 
 function formFromRoutine(routine: RoutineFormSource) {
   const base = defaultSchedule();
@@ -150,11 +141,7 @@ export function BotRoutineEditor({
     if (!routine || busy) return;
     setBusy(true);
     try {
-      await botsApi.routines.delete({
-        botId: bot.id,
-        id: routine.id,
-        expectedUpdatedAt: routine.updatedAt,
-      });
+      await botsApi.routines.delete({ botId: bot.id, id: routine.id, expectedUpdatedAt: routine.updatedAt });
       onDeleted?.(routine.id);
       onOpenChange(false);
     } catch (caught) {
@@ -212,7 +199,7 @@ export function BotRoutineEditor({
       returnFocus={returnFocus}
       submitOnEnter={false}
     >
-      <div className="space-y-4">
+      <div className="@container space-y-4">
         {error ? (
           <Callout color="red" role="alert">
             <Text variant="small-strong" color="red">
@@ -237,29 +224,14 @@ export function BotRoutineEditor({
           <Text id={`${formId}-often`} variant="small-strong">
             How often
           </Text>
-          <div
-            className="flex flex-wrap gap-1.5"
-            role="radiogroup"
+          <Segmented
             aria-labelledby={`${formId}-often`}
-          >
-            {FREQUENCIES.map((option) => {
-              const selected = kind === option.kind;
-              return (
-                <Button
-                  key={option.kind}
-                  role="radio"
-                  aria-checked={selected}
-                  size="small"
-                  variant="transparent"
-                  disabled={busy}
-                  className={selected ? "bg-list-selection text-primary" : "text-secondary"}
-                  onClick={() => setKind(option.kind)}
-                >
-                  {option.label}
-                </Button>
-              );
-            })}
-          </div>
+            value={kind}
+            onValueChange={setKind}
+            disabled={busy}
+            className="flex-wrap"
+            options={FREQUENCIES.map((option) => ({ value: option.kind, label: option.label }))}
+          />
         </div>
         {kind === "weekly" ? (
           <div className="flex flex-col gap-1.5">
@@ -294,7 +266,7 @@ export function BotRoutineEditor({
             </div>
           </div>
         ) : null}
-        <div className="grid grid-cols-2 gap-3 max-[420px]:grid-cols-1">
+        <div className="grid grid-cols-2 gap-3 @max-[420px]:grid-cols-1">
           {kind === "once" ? (
             <div className="flex min-w-0 flex-col gap-1.5">
               <FieldLabel htmlFor={`${formId}-date`} className="text-small-strong">
@@ -314,22 +286,16 @@ export function BotRoutineEditor({
               <Text id={`${formId}-day`} variant="small-strong">
                 Day of the month
               </Text>
-              <Select
-                value={String(day)}
-                disabled={busy}
-                onValueChange={(value) => setDay(Number(value))}
-              >
+              <Select value={String(day)} disabled={busy} onValueChange={(value) => setDay(Number(value))}>
                 <SelectTrigger aria-labelledby={`${formId}-day`} className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {Array.from({ length: BOT_ROUTINE_MAX_MONTH_DAY }, (_, index) => index + 1).map(
-                    (value) => (
-                      <SelectItem key={value} value={String(value)}>
-                        {value}
-                      </SelectItem>
-                    ),
-                  )}
+                  {Array.from({ length: BOT_ROUTINE_MAX_MONTH_DAY }, (_, index) => index + 1).map((value) => (
+                    <SelectItem key={value} value={String(value)}>
+                      {value}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -372,6 +338,7 @@ export function BotRoutineEditor({
               variant="transparent"
               size="small"
               className="text-status-red"
+              data-live-guard="confirm"
               disabled={busy}
               onClick={() => void remove()}
             >

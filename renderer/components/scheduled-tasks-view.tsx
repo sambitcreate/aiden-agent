@@ -14,7 +14,6 @@ import {
   MessageSquare,
   MoreHorizontal,
   Play,
-  Search,
   ShieldCheck,
   Trash2,
   X,
@@ -30,7 +29,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
-  Input,
   ScrollArea,
   Separator,
   Switch,
@@ -38,6 +36,7 @@ import {
   toast,
   type BadgeColor,
 } from "./ui";
+import { ListSearchField } from "./list-search-field";
 import { Segmented } from "./ui-primitives";
 import { ScheduledTaskEditor } from "./scheduled-task-editor";
 import { requestAssistantAutomationComposer } from "../lib/assistant-dock";
@@ -575,35 +574,17 @@ export function ScheduledTasksView() {
           >
             <div className="min-w-0">
               <div className="mb-4 flex flex-wrap items-center gap-3">
-                <div className="relative min-w-[220px] flex-1">
-                  <Search
-                    className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-tertiary"
-                    aria-hidden="true"
-                  />
-                  <Input
-                    ref={searchInputRef}
-                    type="search"
+                <div className="min-w-[220px] flex-1">
+                  <ListSearchField
+                    noun="scheduled tasks"
                     value={query}
-                    onChange={(event) => setQuery(event.target.value)}
+                    onChange={setQuery}
                     placeholder="Search scheduled tasks"
-                    aria-label="Search scheduled tasks"
-                    className="pl-9 pr-9"
+                    fullWidth
+                    clearable
+                    clearLabel="Clear scheduled task search"
+                    inputRef={searchInputRef}
                   />
-                  {query ? (
-                    <Button
-                      iconOnly
-                      size="small"
-                      variant="transparent"
-                      className="absolute right-0.5 top-1/2 size-7 -translate-y-1/2 text-secondary"
-                      aria-label="Clear scheduled task search"
-                      onClick={() => {
-                        setQuery("");
-                        searchInputRef.current?.focus();
-                      }}
-                    >
-                      <X className="size-3.5" />
-                    </Button>
-                  ) : null}
                 </div>
                 <Segmented
                   aria-label="Scheduled task status"
@@ -652,12 +633,12 @@ export function ScheduledTasksView() {
                       <React.Fragment key={task.id}>
                         {index > 0 ? <Separator /> : null}
                         <div
-                          className={`flex min-h-20 items-center gap-3 px-4 py-3 transition-colors duration-150 motion-reduce:transition-none ${
+                          className={`flex min-h-20 items-center gap-3 px-4 py-3 transition-colors duration-(--motion-duration) ease-standard motion-reduce:transition-none ${
                             selectedTaskId === task.id ? "bg-list-selection" : "hover:bg-list-hover"
                           }`}
                         >
                           <span
-                            className={`size-2 shrink-0 rounded-full ${status.dot}`}
+                            className={`size-2 shrink-0 rounded-pill ${status.dot}`}
                             aria-hidden="true"
                           />
                           <button
@@ -766,7 +747,7 @@ export function ScheduledTasksView() {
                                 `Create an automation named "${template.name}". ${template.prompt} Schedule: ${formatSchedule(template.cron, settings.data?.defaultTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC")}.`,
                               );
                             }}
-                            className="flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors duration-150 hover:bg-list-hover focus-visible:bg-list-selection focus-visible:outline focus-visible:outline-2 [--keyboard-focus-offset:-2px] focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none"
+                            className="flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-selection [--keyboard-focus-offset:-2px] disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none"
                           >
                             <span className="grid size-9 shrink-0 place-items-center rounded-control bg-control text-secondary">
                               <Icon className="size-4" />

@@ -470,7 +470,7 @@ export function OnboardingFeatureGallery({
               <Text id={headingId} as="h3" variant="small-strong" color="secondary">
                 {group.title}
               </Text>
-              <Text variant="small" color="tertiary" className="text-mini">
+              <Text variant="mini" color="tertiary">
                 {groupFeatures.length} features
               </Text>
             </div>
@@ -485,11 +485,11 @@ export function OnboardingFeatureGallery({
                     aria-label={`${feature.title}. ${onboardingFeatureDescription(feature, platform)}`}
                     data-onboarding-feature={feature.id}
                     style={featureArtTintStyle(feature.id)}
-                    className={`oa-tile group relative overflow-hidden rounded-card shadow-control outline-none transition-[background-color,box-shadow] duration-150 hover:shadow-control-hover focus-visible:shadow-control-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring motion-reduce:transition-none ${FEATURE_LAYOUTS[feature.size]}`}
+                    className={`oa-tile group relative overflow-hidden rounded-card shadow-control outline-none transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:shadow-control-hover focus-visible:shadow-control-hover motion-reduce:transition-none ${FEATURE_LAYOUTS[feature.size]}`}
                   >
                     <div
                       aria-hidden="true"
-                      className="absolute inset-0 transition-opacity duration-150 group-hover:opacity-0 group-focus:opacity-0 motion-reduce:transition-none"
+                      className="absolute inset-0 transition-opacity duration-(--motion-duration) ease-standard group-hover:opacity-0 group-focus:opacity-0 motion-reduce:transition-none"
                     >
                       <FeatureArt id={feature.id} size={feature.size} platform={platform} />
                       <Text
@@ -501,7 +501,7 @@ export function OnboardingFeatureGallery({
                     </div>
                     <div
                       aria-hidden="true"
-                      className="relative flex min-h-full flex-col justify-end bg-popover p-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100 motion-reduce:transition-none"
+                      className="relative flex min-h-full flex-col justify-end bg-popover p-3 opacity-0 transition-opacity duration-(--motion-duration) ease-standard group-hover:opacity-100 group-focus:opacity-100 motion-reduce:transition-none"
                     >
                       <Icon
                         aria-hidden="true"

@@ -339,7 +339,7 @@ export function AssistantDockPresentation({
       ) : null}
       <div
         ref={dockRef}
-        className="aiden-live-dock pointer-events-none absolute z-40 flex flex-col items-end gap-2 transition-[right,bottom] duration-300 ease-out motion-reduce:transition-none"
+        className="aiden-live-dock pointer-events-none absolute z-40 flex flex-col items-end gap-2 transition-[right,bottom] duration-(--motion-large-duration) ease-emphasized motion-reduce:transition-none"
         style={{
           right: `calc(var(--aiden-live-edge-inset) + ${Math.max(0, rightInset)}px)`,
           bottom:

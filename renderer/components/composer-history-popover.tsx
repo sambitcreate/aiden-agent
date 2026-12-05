@@ -150,14 +150,14 @@ export function ComposerHistoryPopover({
               data-selected={selected || undefined}
               onClick={() => onSelect(entry)}
               className={cn(
-                "flex min-h-9 cursor-default items-center gap-2 rounded-menu px-2.5 py-1.5 outline-none transition-colors duration-100",
+                "flex min-h-9 cursor-default items-center gap-2 rounded-menu px-2.5 py-1.5 outline-none transition-colors duration-(--motion-duration) ease-standard",
                 selected ? "bg-control" : "hover:bg-list-hover",
               )}
             >
               <History
                 aria-hidden="true"
                 className={cn(
-                  "size-3.5 shrink-0 text-tertiary transition-colors duration-100",
+                  "size-3.5 shrink-0 text-tertiary transition-colors duration-(--motion-duration) ease-standard",
                   selected && "text-secondary",
                 )}
               />

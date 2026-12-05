@@ -174,7 +174,7 @@ export function FloatingPlayerFrame({
   return (
     <section
       className={cn(
-        "device-mini-player fixed z-[48] flex min-h-0 min-w-0 flex-col rounded-sheet bg-popover text-primary shadow-dialog",
+        "device-mini-player fixed z-(--z-overlay) flex min-h-0 min-w-0 flex-col rounded-sheet bg-popover text-primary shadow-dialog",
         live ? "transition-none" : "device-mini-player-settle",
       )}
       {...data}
@@ -203,7 +203,7 @@ export function FloatingPlayerFrame({
         Escape to put it back in its tab.
       </span>
       <div
-        className="flex h-9 shrink-0 cursor-grab touch-none select-none items-center gap-1 rounded-t-sheet pl-2 pr-1 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring active:cursor-grabbing"
+        className="flex h-9 shrink-0 cursor-grab touch-none select-none items-center gap-1 rounded-t-sheet pl-2 pr-1 outline-none [--keyboard-focus-offset:-2px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring active:cursor-grabbing"
         role="group"
         aria-label={`Move ${title}`}
         tabIndex={0}

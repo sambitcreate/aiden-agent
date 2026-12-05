@@ -148,8 +148,8 @@ function DictationHistorySkeleton() {
     <div role="status" aria-label="Loading dictation history" className="flex flex-col gap-1">
       {[0, 1, 2].map((row) => (
         <div key={row} className="flex flex-col gap-2 px-3 py-3">
-          <span className="h-2.5 w-48 max-w-full rounded-full bg-control motion-safe:animate-pulse" />
-          <span className="h-3 w-full max-w-md rounded-full bg-control motion-safe:animate-pulse" />
+          <span className="h-2.5 w-48 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
+          <span className="h-3 w-full max-w-md rounded-pill bg-control motion-safe:animate-pulse" />
         </div>
       ))}
     </div>

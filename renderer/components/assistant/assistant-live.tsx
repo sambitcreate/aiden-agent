@@ -4,6 +4,7 @@ import {
   Check,
   ChevronRight,
   CircleAlert,
+  Info,
   Mic,
   Monitor,
   MousePointer2,
@@ -14,6 +15,7 @@ import {
 import {
   Badge,
   Button,
+  Callout,
   Dialog,
   HoverCard,
   HoverCardContent,
@@ -21,12 +23,10 @@ import {
   Label,
   RadioGroup,
   RadioGroupItem,
+  Text,
 } from "../ui";
 import { AidenLiveMark, type AidenLiveMarkState } from "./aiden-live-mark";
 import type { AssistantLiveCaption, AssistantLiveController } from "./use-assistant-live";
-
-export const ASSISTANT_LIVE_FOCUS_CLASS =
-  "focus-visible:ring-[3px] focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover";
 
 const STATE_LABEL: Record<AssistantLiveController["state"], string> = {
   idle: "Ready",
@@ -47,7 +47,9 @@ export function assistantLiveTranscriptFollowsLatest(
   return scrollHeight - scrollTop - clientHeight <= 24;
 }
 
-export function assistantLiveMarkState(live: AssistantLiveController): AidenLiveMarkState {
+export function assistantLiveMarkState(
+  live: AssistantLiveController,
+): AidenLiveMarkState {
   if (!live.available && !live.setupComplete) return "unavailable";
   if (live.error || ["failed", "disconnected"].includes(live.state)) return "error";
   if (live.state === "closing") return "ready";
@@ -86,8 +88,12 @@ function ReadinessRow({
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium text-primary">{title}</span>
-        <span className="mt-0.5 block text-xs leading-4 text-secondary">{detail}</span>
+        <Text variant="strong" className="block">
+          {title}
+        </Text>
+        <Text variant="small" color="secondary" className="mt-0.5 block">
+          {detail}
+        </Text>
       </span>
       {ready ? (
         <span className="gemini-live-ready-mark" aria-label="Ready">
@@ -97,7 +103,6 @@ function ReadinessRow({
         <Button
           size="small"
           variant="transparent"
-          className={ASSISTANT_LIVE_FOCUS_CLASS}
           onClick={onAction}
           disabled={busy}
         >
@@ -129,12 +134,9 @@ export function AssistantLiveSetupDialog({
       title="Set up Aiden Live"
       description="Give Aiden only the access it needs. Nothing is captured until you start a Live session."
       confirmLabel={live.busy ? "Starting…" : "Start Live"}
-      confirmDisabled={
-        !live.setupComplete || live.busy || live.screenBusy || Boolean(live.startBlockedReason)
-      }
+      confirmDisabled={!live.setupComplete || live.busy || live.screenBusy || Boolean(live.startBlockedReason)}
       cancelLabel={live.busy ? "Stop" : "Not now"}
       allowCancelWhileBusy
-      actionClassName={ASSISTANT_LIVE_FOCUS_CLASS}
       busy={live.busy}
       onConfirm={onStart}
     >
@@ -142,20 +144,22 @@ export function AssistantLiveSetupDialog({
         <AidenLiveMark state={live.setupComplete ? "ready" : "connecting"} />
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm font-medium text-primary">Aiden, ready to listen and act</p>
+            <Text as="p" variant="strong">
+              Aiden, ready to listen and act
+            </Text>
             <Badge color="blue">Beta</Badge>
           </div>
-          <p className="mt-0.5 text-xs leading-4 text-secondary">
+          <Text as="p" variant="small" color="secondary" className="mt-0.5">
             {live.computerUseOffered || live.screenShareAvailable
               ? "Voice, screen context, and accessibility actions stay visible and stoppable."
               : "Voice, chats, and actions inside Aiden stay visible and stoppable."}
-          </p>
+          </Text>
         </div>
       </div>
       {live.error ? (
-        <p role="alert" className="gemini-live-setup-error">
+        <Callout color="red" role="alert" className="text-small">
           {live.error}
-        </p>
+        </Callout>
       ) : null}
       <div className="gemini-live-readiness-list">
         <ReadinessRow
@@ -193,7 +197,6 @@ export function AssistantLiveSetupDialog({
                   <Button
                     size="small"
                     variant="transparent"
-                    className={ASSISTANT_LIVE_FOCUS_CLASS}
                     onClick={() => void live.chooseScreenSource()}
                     disabled={live.screenBusy || live.busy}
                   >
@@ -202,7 +205,6 @@ export function AssistantLiveSetupDialog({
                   <Button
                     size="small"
                     variant="transparent"
-                    className={ASSISTANT_LIVE_FOCUS_CLASS}
                     onClick={live.releaseScreen}
                     disabled={live.busy}
                   >
@@ -214,9 +216,9 @@ export function AssistantLiveSetupDialog({
           />
         ) : null}
         {live.screenError ? (
-          <p role="alert" className="gemini-live-setup-error">
+          <Callout color="red" role="alert" className="text-small">
             {live.screenError}
-          </p>
+          </Callout>
         ) : null}
         {live.computerUseOffered ? (
           <ReadinessRow
@@ -243,15 +245,17 @@ export function AssistantLiveSetupDialog({
         />
       </div>
       {live.computerUseError ? (
-        <button
-          type="button"
-          className="gemini-live-inline-error"
-          onClick={() => onOpenSettings("computerUse")}
-        >
-          <CircleAlert className="size-4 shrink-0" aria-hidden="true" />
-          <span>{live.computerUseError}</span>
-          <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
-        </button>
+        <Callout color="red" role="alert" className="p-0">
+          <Button
+            variant="transparent"
+            className="h-auto w-full justify-between gap-2 px-3 py-2 text-left text-small text-status-red hover:bg-transparent"
+            onClick={() => onOpenSettings("computerUse")}
+          >
+            <CircleAlert className="size-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 whitespace-normal">{live.computerUseError}</span>
+            <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
+          </Button>
+        </Callout>
       ) : null}
       <div className="flex justify-end">
         <HoverCard openDelay={250} closeDelay={100}>
@@ -260,23 +264,22 @@ export function AssistantLiveSetupDialog({
               iconOnly
               size="small"
               variant="transparent"
-              className={`size-7 text-tertiary ${ASSISTANT_LIVE_FOCUS_CLASS}`}
+              className="text-tertiary"
               aria-label="About Aiden Live privacy"
             >
-              <span aria-hidden className="text-xs font-semibold leading-none">
-                i
-              </span>
+              <Info className="size-3.5" aria-hidden="true" />
             </Button>
           </HoverCardTrigger>
           <HoverCardContent align="end" className="w-80">
-            <p className="text-xs font-medium text-primary">Live session privacy</p>
-            <p className="mt-1 text-xs leading-5 text-secondary">
+            <Text as="p" variant="small-strong">
+              Live session privacy
+            </Text>
+            <Text as="p" variant="small" color="secondary" className="mt-1">
               {live.computerUseReady && live.computerUseEnabled
                 ? "Starting Live enables screen actions without per-action prompts until you stop. "
                 : null}
-              Audio and captions remain in memory for this Live session and are not added to chat
-              history.
-            </p>
+              Audio and captions remain in memory for this Live session and are not added to chat history.
+            </Text>
           </HoverCardContent>
         </HoverCard>
       </div>
@@ -312,7 +315,6 @@ export function LiveScreenSourcePicker({
       confirmLabel="Share"
       confirmDisabled={!selected}
       cancelLabel="Cancel"
-      actionClassName={ASSISTANT_LIVE_FOCUS_CLASS}
       onConfirm={() => live.pickScreenSource(selected)}
     >
       <RadioGroup
@@ -324,39 +326,26 @@ export function LiveScreenSourcePicker({
         {choices.map((source) => (
           <Label
             key={source.id}
-            className="flex-col items-stretch gap-2 rounded-control bg-well p-2 transition-colors duration-150 hover:bg-list-hover has-[[data-state=checked]]:bg-list-selection motion-reduce:transition-none"
+            className="flex-col items-stretch gap-2 rounded-control bg-well p-2 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover has-[[data-state=checked]]:bg-list-selection motion-reduce:transition-none"
           >
-            <span className="block aspect-[16/10] overflow-hidden rounded-control bg-secondary">
+            <span className="block aspect-[16/10] overflow-hidden rounded-control bg-control">
               {source.thumbnail ? (
-                <img
-                  src={source.thumbnail}
-                  alt=""
-                  className="size-full object-contain"
-                  draggable={false}
-                />
+                <img src={source.thumbnail} alt="" className="size-full object-contain" draggable={false} />
               ) : (
-                <span
-                  className="grid size-full place-items-center text-tertiary"
-                  aria-hidden="true"
-                >
-                  {source.kind === "screen" ? (
-                    <Monitor className="size-6" />
-                  ) : (
-                    <AppWindow className="size-6" />
-                  )}
+                <span className="grid size-full place-items-center text-tertiary" aria-hidden="true">
+                  {source.kind === "screen" ? <Monitor className="size-6" /> : <AppWindow className="size-6" />}
                 </span>
               )}
             </span>
             <span className="flex min-w-0 items-center gap-2">
-              <RadioGroupItem
-                value={source.id}
-                className={`shrink-0 ${ASSISTANT_LIVE_FOCUS_CLASS}`}
-              />
+              <RadioGroupItem value={source.id} className="shrink-0" />
               <span className="min-w-0">
-                <span className="block truncate text-sm text-primary">{source.name}</span>
-                <span className="block text-xs text-secondary">
+                <Text variant="regular" truncate className="block">
+                  {source.name}
+                </Text>
+                <Text variant="small" color="secondary" className="block">
                   {source.kind === "screen" ? "Screen" : "Window"}
-                </span>
+                </Text>
               </span>
             </span>
           </Label>
@@ -418,9 +407,9 @@ export function AssistantLiveHud({
         <AidenLiveMark state={markState} level={live.microphoneLevel} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <p role="status" aria-live="polite" className="text-sm font-medium text-primary">
+            <Text as="p" variant="strong" role="status" aria-live="polite">
               {STATE_LABEL[live.state]}
-            </p>
+            </Text>
             {live.screenActive ? (
               <Badge color="blue">
                 <Monitor className="size-3" aria-hidden="true" />
@@ -428,15 +417,14 @@ export function AssistantLiveHud({
               </Badge>
             ) : null}
           </div>
-          <p className="truncate text-xs text-tertiary" title={live.model ?? "Google Gemini"}>
+          <Text as="p" variant="small" color="tertiary" truncate title={live.model ?? "Google Gemini"}>
             Google Gemini{live.model ? ` · ${live.model}` : ""}
-          </p>
+          </Text>
         </div>
         <Button
           variant="filled"
           size="small"
           iconOnly
-          className={ASSISTANT_LIVE_FOCUS_CLASS}
           aria-label="Stop Live"
           title="Stop Live"
           onClick={() => void live.stop()}
@@ -447,9 +435,9 @@ export function AssistantLiveHud({
       </div>
       <Transcript captions={live.captions} />
       {live.error ? (
-        <p role="alert" className="gemini-live-hud-error">
+        <Callout color="red" role="alert" className="text-small">
           {live.error}
-        </p>
+        </Callout>
       ) : null}
     </section>
   );

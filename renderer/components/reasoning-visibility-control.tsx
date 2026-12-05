@@ -22,7 +22,7 @@ export function ReasoningVisibilityControl({
       disabled={disabled}
       onClick={() => onChange(!visible)}
       className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-pill bg-control/50 px-2 text-small outline-none transition-[background-color,box-shadow,color,opacity] duration-150 ease-out focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45",
+        "squircle-control flex min-h-7 shrink-0 items-center gap-1.5 rounded-button bg-control/50 px-2 py-0.5 text-small outline-none transition-[background-color,box-shadow,color,opacity] duration-(--motion-duration) ease-standard focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45",
         visible
           ? "text-secondary hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection"
           : "text-tertiary hover:bg-list-hover hover:text-secondary focus-visible:bg-list-selection",

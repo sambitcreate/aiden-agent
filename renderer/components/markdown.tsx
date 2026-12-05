@@ -230,7 +230,7 @@ function RestrictedLink({ href, children }: { href?: string; children?: React.Re
       type="button"
       disabled={policy.inert}
       onClick={() => policy.openLink(href)}
-      className="m-0 cursor-pointer appearance-none border-0 bg-transparent p-0 [font:inherit] text-accent-text underline underline-offset-2 disabled:cursor-default disabled:text-secondary disabled:no-underline"
+      className="m-0 appearance-none border-0 bg-transparent p-0 [font:inherit] text-accent-text underline underline-offset-2 disabled:cursor-default disabled:text-secondary disabled:no-underline"
     >
       {children}
     </button>

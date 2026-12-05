@@ -164,7 +164,7 @@ function RichLinkPreview({
           href={href}
           {...anchorProps}
           className={cn(
-            "rounded-[2px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+            "rounded-xs",
             className,
           )}
           aria-describedby={open ? descriptionId : undefined}

@@ -11,7 +11,7 @@ import {
   FileText,
   Folder,
   FolderPlus,
-  Loader2,
+  ImageOff,
   Maximize2,
   MessageCircle,
   Mic,
@@ -19,6 +19,7 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { AidenActivityMark } from "../components/aiden-activity-mark";
 import {
   Button,
   DropdownMenu,
@@ -29,6 +30,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   Text,
+  Textarea,
   toast,
 } from "../components/ui";
 import { AgentModelPopover } from "../components/agent-model-popover";
@@ -50,6 +52,31 @@ export type QuickChatTargetMode =
   | { kind: "ephemeral" }
   | { kind: "noWorkspace" }
   | { kind: "workspace"; workspaceId: string };
+
+function AttachmentThumbnail({ att }: { att: Attachment }) {
+  const [failed, setFailed] = React.useState(false);
+  if (att.kind !== "image" || !att.data) {
+    return <FileText className="size-3.5 shrink-0 text-secondary" aria-hidden="true" />;
+  }
+  if (failed) {
+    return (
+      <span
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm bg-well text-tertiary"
+        aria-hidden="true"
+      >
+        <ImageOff className="size-3" />
+      </span>
+    );
+  }
+  return (
+    <img
+      src={`data:${att.mimeType};base64,${att.data}`}
+      alt={att.name}
+      onError={() => setFailed(true)}
+      className="size-4 shrink-0 rounded-sm object-cover"
+    />
+  );
+}
 
 export interface FloatingComposerProps {
   variant: "starter" | "modal";
@@ -98,10 +125,8 @@ function targetChipLabel(mode: QuickChatTargetMode, workspaces: readonly Workspa
 }
 
 function targetChipIcon(mode: QuickChatTargetMode) {
-  if (mode.kind === "ephemeral")
-    return <Clock className="size-3.5 text-status-warning" aria-hidden="true" />;
-  if (mode.kind === "noWorkspace")
-    return <MessageCircle className="size-3.5 text-secondary" aria-hidden="true" />;
+  if (mode.kind === "ephemeral") return <Clock className="size-3.5 text-status-warning" aria-hidden="true" />;
+  if (mode.kind === "noWorkspace") return <MessageCircle className="size-3.5 text-secondary" aria-hidden="true" />;
   return <Folder className="size-3.5 text-secondary" aria-hidden="true" />;
 }
 
@@ -152,12 +177,9 @@ export function FloatingComposer({
   const targetOpenReqRef = React.useRef(0);
   const prevPopoverResetSeqRef = React.useRef(popoverResetSeq);
 
-  React.useEffect(
-    () => () => {
-      targetOpenReqRef.current += 1;
-    },
-    [],
-  );
+  React.useEffect(() => () => {
+    targetOpenReqRef.current += 1;
+  }, []);
 
   React.useEffect(() => {
     if (popoverResetSeq === prevPopoverResetSeqRef.current) return;
@@ -293,12 +315,7 @@ export function FloatingComposer({
       return;
     }
     try {
-      const result = await attachmentsApi.readDroppedFiles(
-        files,
-        remainingSlots,
-        true,
-        remainingInlineBytes,
-      );
+      const result = await attachmentsApi.readDroppedFiles(files, remainingSlots, true, remainingInlineBytes);
       appendAttachments(result, 0);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not read dropped files.");
@@ -321,12 +338,15 @@ export function FloatingComposer({
     }
   };
 
-  const voice = useVoiceRecorder((transcript) => {
-    const trimmed = transcript.trim();
-    if (!trimmed) return;
-    onTextChange(text.trim() ? `${text.trimEnd()} ${trimmed}` : trimmed);
-    requestAnimationFrame(() => inputRef.current?.focus());
-  }, {});
+  const voice = useVoiceRecorder(
+    (transcript) => {
+      const trimmed = transcript.trim();
+      if (!trimmed) return;
+      onTextChange(text.trim() ? `${text.trimEnd()} ${trimmed}` : trimmed);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    },
+    {},
+  );
 
   const canSend =
     !sending &&
@@ -350,7 +370,7 @@ export function FloatingComposer({
   return (
     <div
       className={cn(
-        "composer-shell flex flex-col gap-2 px-3.5 py-3 transition-colors",
+        "composer-shell flex flex-col gap-2 p-2.5",
         variant === "starter"
           ? "qc-starter-card bg-popover shadow-dialog"
           : "bg-popover shadow-composer",
@@ -370,28 +390,24 @@ export function FloatingComposer({
           {attachments.map((att) => (
             <span
               key={att.id}
-              className="inline-flex max-w-[180px] items-center gap-1.5 rounded-lg bg-control px-2 py-1 text-xs text-primary"
+              className="inline-flex max-w-[180px] items-center gap-1.5 rounded-control bg-control py-0.5 pr-1 pl-2 text-small text-primary"
             >
-              {att.kind === "image" && att.data ? (
-                <img
-                  src={`data:${att.mimeType};base64,${att.data}`}
-                  alt={att.name}
-                  className="size-4 rounded object-cover"
-                />
-              ) : (
-                <FileText className="size-3.5 shrink-0 text-secondary" aria-hidden="true" />
-              )}
-              <span className="truncate">{att.name}</span>
-              <button
-                type="button"
-                className="rounded p-0.5 text-tertiary hover:text-primary"
+              <AttachmentThumbnail att={att} />
+              <span className="min-w-0 truncate" title={att.name}>
+                {att.name}
+              </span>
+              <Button
+                variant="transparent"
+                size="small"
+                iconOnly
+                className="size-6 shrink-0 text-tertiary hover:text-primary"
                 aria-label={`Remove ${att.name}`}
                 onClick={() =>
                   onAttachmentsChange((prev) => prev.filter((item) => item.id !== att.id))
                 }
               >
-                <X className="size-3" />
-              </button>
+                <X className="size-3" aria-hidden="true" />
+              </Button>
             </span>
           ))}
         </div>
@@ -399,8 +415,9 @@ export function FloatingComposer({
 
       {/* Top row: textarea + (State 1 only) Expand button */}
       <div className="flex items-start gap-2">
-        <textarea
+        <Textarea
           ref={inputRef}
+          density="compact"
           rows={1}
           value={liveTranscript ? `${text}${text ? " " : ""}${liveTranscript}` : text}
           onChange={(event) => onTextChange(event.target.value)}
@@ -408,7 +425,7 @@ export function FloatingComposer({
           onPaste={(event) => void handlePaste(event)}
           placeholder={variant === "starter" ? "Ask Aiden anything…" : "Follow up…"}
           aria-label={variant === "starter" ? "Ask Aiden anything" : "Reply in Quick Chat"}
-          className="qc-textarea min-h-[28px] max-h-[140px] flex-1 py-0.5 text-sm leading-6 text-primary placeholder:text-tertiary"
+          className="qc-textarea max-h-[140px] flex-1 border-0 bg-transparent px-1.5 py-0.5 outline-none hover:border-transparent focus:bg-transparent"
           data-testid="quick-chat-input"
         />
         {variant === "starter" && onExpand ? (
@@ -442,7 +459,7 @@ export function FloatingComposer({
             data-testid="quick-chat-attach-btn"
           >
             {pickingFiles ? (
-              <Loader2 className="size-4 animate-spin" />
+              <AidenActivityMark mark="helix-calm" size={16} />
             ) : (
               <Plus className="size-4" />
             )}
@@ -454,12 +471,15 @@ export function FloatingComposer({
                 <Button
                   variant="transparent"
                   size="small"
-                  className="min-w-0 max-w-[152px] shrink gap-1.5 px-2 text-xs text-secondary hover:text-primary"
+                  className="min-w-0 max-w-[152px] shrink gap-1.5 px-2 text-small text-secondary hover:text-primary"
                   aria-label={`Chat mode: ${targetChipLabel(targetMode, workspaces)}`}
                   data-testid="quick-chat-target-chip"
                 >
                   {targetChipIcon(targetMode)}
-                  <span className="min-w-0 truncate">
+                  <span
+                    className="min-w-0 truncate"
+                    title={targetChipLabel(targetMode, workspaces)}
+                  >
                     {targetChipLabel(targetMode, workspaces)}
                   </span>
                   <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden="true" />
@@ -488,32 +508,26 @@ export function FloatingComposer({
                   }}
                 >
                   <DropdownMenuRadioItem value="ephemeral" className="items-start py-2">
-                    <Clock
-                      className="mt-0.5 size-3.5 shrink-0 text-status-warning"
-                      aria-hidden="true"
-                    />
+                    <Clock className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
                     <div className="min-w-0 flex-1">
                       <Text variant="small-strong" className="block">
                         Temporary
                       </Text>
-                      <Text variant="small" color="secondary" className="block text-mini">
+                      <span className="block text-mini text-secondary">
                         Hidden from sidebar until saved or attached
-                      </Text>
+                      </span>
                     </div>
                   </DropdownMenuRadioItem>
 
                   <DropdownMenuRadioItem value="noWorkspace" className="items-start py-2">
-                    <MessageCircle
-                      className="mt-0.5 size-3.5 shrink-0 text-secondary"
-                      aria-hidden="true"
-                    />
+                    <MessageCircle className="mt-0.5 size-3.5 shrink-0 text-secondary" aria-hidden="true" />
                     <div className="min-w-0 flex-1">
                       <Text variant="small-strong" className="block">
                         No workspace
                       </Text>
-                      <Text variant="small" color="secondary" className="block text-mini">
+                      <span className="block text-mini text-secondary">
                         Saved to Chats without a project folder
-                      </Text>
+                      </span>
                     </div>
                   </DropdownMenuRadioItem>
 
@@ -523,10 +537,7 @@ export function FloatingComposer({
                       <div className="max-h-36 overflow-y-auto">
                         {realWorkspaces.map((ws) => (
                           <DropdownMenuRadioItem key={ws.id} value={`workspace:${ws.id}`}>
-                            <Folder
-                              className="size-3.5 shrink-0 text-secondary"
-                              aria-hidden="true"
-                            />
+                            <Folder className="size-3.5 shrink-0 text-secondary" aria-hidden="true" />
                             <span className="min-w-0 flex-1 truncate">{ws.name}</span>
                           </DropdownMenuRadioItem>
                         ))}
@@ -570,12 +581,12 @@ export function FloatingComposer({
           />
 
           <Button
-            variant={voice.recording ? "filled" : "transparent"}
+            variant={voice.recording ? "destructive" : "transparent"}
             size="small"
             iconOnly
             className={cn(
               "shrink-0",
-              voice.recording ? "text-status-red" : "text-secondary hover:text-primary",
+              !voice.recording && "text-secondary hover:text-primary",
             )}
             aria-label={voice.recording ? "Stop voice input" : "Voice input"}
             title={voice.recording ? "Stop voice input" : "Voice input"}
@@ -587,9 +598,9 @@ export function FloatingComposer({
             data-testid="quick-chat-mic-btn"
           >
             {voice.transcribing ? (
-              <Loader2 className="size-3.5 animate-spin" />
+              <AidenActivityMark mark="helix-calm" size={14} />
             ) : voice.recording ? (
-              <Square className="size-3 fill-current" />
+              <Square className="size-3 fill-current motion-safe:animate-pulse" />
             ) : (
               <Mic className="size-3.5" />
             )}

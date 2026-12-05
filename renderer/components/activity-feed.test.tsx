@@ -154,7 +154,7 @@ test("activity typography keeps summaries above compact details", () => {
   assert.match(markup, /activity-feed-detail-label[^"]*text-mini text-secondary/u);
   assert.match(markup, /text-secondary font-medium">Read/u);
   assert.match(markup, /font-normal text-tertiary"> package\.json/u);
-  assert.match(markup, /text-red font-medium">run_command failed/u);
+  assert.match(markup, /text-status-red font-medium">run_command failed/u);
 });
 
 test("completed file mutations show accessible inline line totals", () => {

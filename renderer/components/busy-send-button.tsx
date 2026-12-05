@@ -78,7 +78,7 @@ export function BusySendButton({ mode, canSubmit, steerAvailable, onSubmit, onMo
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <div
         className={cn(
-          "busy-send-button squircle-action-group squircle-control flex shrink-0 items-center shadow-control transition-opacity duration-150",
+          "busy-send-button squircle-action-group squircle-control flex shrink-0 items-center shadow-control transition-opacity duration-(--motion-duration) ease-standard",
           !canSubmit && "opacity-60",
         )}
       >

@@ -18,6 +18,7 @@ import type { WorkflowSummary } from "../shared/images/schema";
 import { ImageLibrary } from "./image-library";
 import { ImagesHome } from "./images-home";
 import { summarizeWorkflowImages } from "./library-core";
+import { ResilientImage } from "./resilient-image";
 import type { ImageActions } from "./viewer/use-image-actions";
 import { WorkflowGrid, type WorkflowCardActions } from "./workflow-grid";
 
@@ -330,6 +331,80 @@ test("the grid is one Tab stop that the arrow keys, Home and End move across sec
   assert.equal(document.activeElement, tiles()[0]);
   fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
   assert.equal(document.activeElement, tiles()[0]);
+});
+
+test("ArrowDown and ArrowUp fall back to clientWidth columns when gridTemplateColumns is none", () => {
+  const sameDay = Array.from({ length: 6 }, (_, index) => item(`c${index}-`, { createdAt: NOW - index * 1000 }));
+  render(<Library items={sameDay} />);
+  const list = document.querySelector<HTMLUListElement>("ul.image-library-grid")!;
+  assert.ok(list);
+  Object.defineProperty(list, "clientWidth", { configurable: true, value: 420 });
+  const originalGetComputedStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = ((element: Element, pseudo?: string | null) => {
+    const style = originalGetComputedStyle(element, pseudo);
+    if (element === list) {
+      return new Proxy(style, {
+        get(target, prop) {
+          if (prop === "gridTemplateColumns") return "none";
+          return Reflect.get(target, prop);
+        },
+      });
+    }
+    return style;
+  }) as typeof getComputedStyle;
+  try {
+    tiles()[0]!.focus();
+    fireEvent.keyDown(tiles()[0]!, { key: "ArrowDown" });
+    assert.equal(document.activeElement, tiles()[3]);
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    assert.equal(document.activeElement, tiles()[0]);
+  } finally {
+    globalThis.getComputedStyle = originalGetComputedStyle;
+  }
+});
+
+test("broken thumbnails fall back to a semantic placeholder, and large libraries page incrementally with full section counts", async () => {
+  const { unmount } = render(<Library />);
+  const firstImg = tiles()[0]!.querySelector("img")!;
+  assert.ok(firstImg);
+  fireEvent.error(firstImg);
+  assert.equal(tiles()[0]!.querySelector("img"), null);
+  assert.ok(tiles()[0]!.querySelector("[data-image-broken]"));
+  unmount();
+
+  const many = Array.from({ length: 105 }, (_, index) => item(`i${index}-`, { createdAt: NOW - index * 1000 }));
+  render(<Library items={many} />);
+  assert.equal(tiles().length, 80);
+  const todayHeading = screen.getByRole("heading", { level: 3, name: "Today" });
+  assert.equal(todayHeading.parentElement?.textContent, "Today105 images");
+  fireEvent.click(screen.getByRole("button", { name: "Show 25 more (25 remaining)" }));
+  assert.equal(tiles().length, 105);
+
+  await choose("Sort", "Oldest First");
+  assert.equal(tiles().length, 80);
+  assert.ok(screen.getByRole("button", { name: "Show 25 more (25 remaining)" }));
+});
+
+test("ResilientImage recovers when src changes and sets accessible fallback roles from alt", () => {
+  const { container, rerender } = render(<ResilientImage src="broken://one.png" alt="Sunset poster" />);
+  fireEvent.error(screen.getByRole("img", { name: "Sunset poster" }));
+  const namedFallback = container.querySelector<HTMLElement>("[data-image-broken]")!;
+  assert.ok(namedFallback);
+  assert.equal(container.querySelector("img"), null);
+  assert.equal(namedFallback.getAttribute("role"), "img");
+  assert.equal(namedFallback.getAttribute("aria-label"), "Sunset poster");
+  assert.equal(namedFallback.getAttribute("aria-hidden"), null);
+
+  rerender(<ResilientImage src="valid://two.png" alt="Sunset poster" />);
+  assert.equal(container.querySelector("[data-image-broken]"), null);
+  assert.equal(container.querySelector("img")?.getAttribute("src"), "valid://two.png");
+
+  rerender(<ResilientImage src="broken://decorative.png" alt="" />);
+  fireEvent.error(container.querySelector("img")!);
+  const decorativeFallback = container.querySelector<HTMLElement>("[data-image-broken]")!;
+  assert.equal(decorativeFallback.getAttribute("aria-hidden"), "true");
+  assert.equal(decorativeFallback.getAttribute("role"), null);
+  assert.equal(decorativeFallback.getAttribute("aria-label"), null);
 });
 
 test("before any image, while loading and after a failed read, the library says what is happening", () => {

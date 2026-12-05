@@ -416,7 +416,7 @@ export function BotComputersSettings() {
               disabled={acting === "settings"}
               onValueChange={(value) => changeSettings({ maxRunning: Number(value) === 1 ? 1 : 2 })}
             >
-              <SelectTrigger aria-label="Computers running at once" className="max-w-40">
+              <SelectTrigger size="small" aria-label="Computers running at once" className="max-w-40">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -437,7 +437,7 @@ export function BotComputersSettings() {
               disabled={acting === "settings"}
               onValueChange={(value) => changeSettings({ idleStopMinutes: Number(value) })}
             >
-              <SelectTrigger aria-label="Stop when idle" className="max-w-40">
+              <SelectTrigger size="small" aria-label="Stop when idle" className="max-w-40">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

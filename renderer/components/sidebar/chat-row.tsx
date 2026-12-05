@@ -1,17 +1,6 @@
 import * as React from "react";
-import {
-  BellDot,
-  Check,
-  CheckCheck,
-  CircleAlert,
-  GitFork,
-  Loader2,
-  MessageCircleQuestion,
-  MessagesSquare,
-  ShieldAlert,
-  Unplug,
-  type LucideIcon,
-} from "lucide-react";
+import { BellDot, Check, CheckCheck, CircleAlert, GitFork, MessageCircleQuestion, MessagesSquare, ShieldAlert, Unplug, type LucideIcon } from "lucide-react";
+import { AidenActivityMark } from "../aiden-activity-mark";
 import {
   Button,
   ContextMenu,
@@ -34,7 +23,6 @@ import { RemoteHostMarker } from "../sidebar-remote";
 import { Tooltip } from "../ui-primitives";
 import { SidebarOverflowMenu } from "./sidebar-overflow-menu";
 import { openContextMenuFromKeyboard } from "../../lib/keyboard-context-menu";
-import { pauseWhenUnseen } from "../../lib/offscreen-pause";
 import { cn } from "../../lib/ui-utils";
 import type { ChatRowState } from "../../shared/chat-row-state";
 
@@ -230,11 +218,7 @@ export function ChatRow({
       )}
       icon={icon}
       aria-busy={busy || status.state === "working"}
-      aria-description={
-        [startedByChat, forkedFrom, inSelection ? "Selected" : undefined]
-          .filter(Boolean)
-          .join(". ") || undefined
-      }
+      aria-description={[startedByChat, forkedFrom, inSelection ? "Selected" : undefined].filter(Boolean).join(". ") || undefined}
       data-forked={forkedFrom ? "true" : undefined}
       data-started-by-chat={startedByChat ? "true" : undefined}
       title={
@@ -265,7 +249,7 @@ export function ChatRow({
             <kbd
               aria-hidden="true"
               data-chat-shortcut-hint="true"
-              className="inline-flex h-5 min-w-8 items-center justify-center rounded-pill bg-control px-1.5 font-sans text-mini font-medium tabular-nums text-tertiary"
+              className="inline-flex min-h-5 min-w-8 items-center justify-center rounded-pill bg-control px-1.5 font-sans text-mini font-medium tabular-nums text-tertiary"
             >
               {shortcutHint}
             </kbd>
@@ -294,9 +278,7 @@ export function ChatRow({
           <ContextMenuTrigger asChild onKeyDown={openContextMenuFromKeyboard}>
             {item}
           </ContextMenuTrigger>
-          <ContextMenuContent>
-            {menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB)}
-          </ContextMenuContent>
+          <ContextMenuContent>{menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB)}</ContextMenuContent>
         </ContextMenu>
       ) : (
         item
@@ -329,14 +311,8 @@ export const CHAT_ROW_INBOX_ACTIONS: Readonly<
 function InboxStatusIcon({ status }: { status: ChatRowInbox["status"] }) {
   const className = "size-3 shrink-0";
   if (status.tone === "working") {
-    // Only the icon dims; the text keeps its contrast.
-    return (
-      <Loader2
-        ref={pauseWhenUnseen}
-        aria-hidden="true"
-        className={cn(className, "animate-[spin_1.5s_linear_infinite] opacity-60")}
-      />
-    );
+    // Only the mark dims; the text keeps its contrast.
+    return <AidenActivityMark mark="quad-shuffle" size={12} className="shrink-0 opacity-75" />;
   }
   switch (status.needsYou) {
     case "approval":
@@ -388,13 +364,7 @@ function InboxRowStatus({ status }: { status: ChatRowInbox["status"] }) {
  * row is before where it lives: "Fix the build, aiden, 2h, Unread".
  */
 function inboxAccessibleName(title: string, inbox: ChatRowInbox): string {
-  return [
-    title,
-    inbox.meta,
-    inbox.status.spoken ?? inbox.status.label,
-    inbox.status.wait,
-    inbox.unread ? "Unread" : undefined,
-  ]
+  return [title, inbox.meta, inbox.status.spoken ?? inbox.status.label, inbox.status.wait, inbox.unread ? "Unread" : undefined]
     .filter((part): part is string => Boolean(part?.trim()))
     .join(", ");
 }
@@ -460,11 +430,7 @@ function InboxChatRow({
           <span className="flex min-h-(--text-small--line-height) min-w-0 items-center gap-1.5 text-small text-quaternary">
             {inbox.metaIcon ? (
               <span className="flex min-w-0 flex-1 items-center gap-1">
-                <span
-                  aria-hidden="true"
-                  className="grid size-3.5 shrink-0 place-items-center [&>svg]:size-full"
-                  data-inbox-meta-icon=""
-                >
+                <span aria-hidden="true" className="grid size-3.5 shrink-0 place-items-center [&>svg]:size-full" data-inbox-meta-icon="">
                   {inbox.metaIcon}
                 </span>
                 <span className="min-w-0 truncate">{inbox.meta}</span>
@@ -510,9 +476,7 @@ function InboxChatRow({
           {item}
         </ContextMenuTrigger>,
       )}
-      <ContextMenuContent>
-        {menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB)}
-      </ContextMenuContent>
+      <ContextMenuContent>{menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB)}</ContextMenuContent>
     </ContextMenu>
   ) : (
     withTooltip(item)

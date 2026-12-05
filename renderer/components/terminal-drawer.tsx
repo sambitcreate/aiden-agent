@@ -33,6 +33,7 @@ import { onNotification, terminalApi, type TerminalSession } from "../lib/ipc";
 import { useTerminalCloseRequest } from "../lib/terminal-close-request";
 import { useLinkOpener } from "../lib/link-opener";
 import { APPEARANCE_CHANGE_EVENT } from "../lib/appearance-runtime";
+import { getPresetVariant, resolveThemeTokens } from "../shared/appearance";
 import { useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { ariaKeyShortcut } from "../shared/keybindings";
 import { useResizeHandle } from "../lib/use-resize-handle";
@@ -58,7 +59,8 @@ const MIN_CHAT_HEIGHT = 320;
 const DEFAULT_DRAWER_HEIGHT = 232;
 const MAX_PANES = MAX_TERMINAL_PANES;
 const HEIGHT_STORAGE_KEY = "aiden-agent.terminal-height-v2";
-const TERMINAL_DRAWER_MOTION_MS = 300;
+const TERMINAL_DRAWER_ENTER_MS = 200;
+const TERMINAL_DRAWER_EXIT_MS = 120;
 const SELECTION_ACTION_WIDTH = 112;
 const SELECTION_ACTION_HEIGHT = 28;
 const SELECTION_ACTION_GAP = 6;
@@ -99,24 +101,23 @@ function terminalFontFamily(): string {
 }
 
 function terminalTheme() {
-  const dark = document.documentElement.dataset.appearanceScheme === "dark";
-  const foreground = appearanceValue("--terminal-foreground", dark ? "#e6e9ee" : "#1c1e21");
-  const background = appearanceValue("--terminal-background", dark ? "#1d232d" : "#ffffff");
-  const red = appearanceValue("--terminal-red", dark ? "#ff5e57" : "#ff453a");
-  const green = appearanceValue("--terminal-green", dark ? "#32d17a" : "#30d158");
-  const yellow = appearanceValue("--terminal-yellow", dark ? "#ffb020" : "#d48a00");
-  const blue = appearanceValue("--terminal-blue", dark ? "#8ebcff" : "#3866ad");
-  const magenta = appearanceValue("--terminal-magenta", dark ? "#dcbaff" : "#895a9d");
-  const cyan = appearanceValue("--terminal-cyan", dark ? "#91e9ee" : "#367d8c");
+  const scheme = document.documentElement.dataset.appearanceScheme === "dark" ? "dark" : "light";
+  const defaults = resolveThemeTokens(getPresetVariant("aiden", scheme), scheme);
+  const read = (name: string) => appearanceValue(name, defaults[name] ?? "");
+  const foreground = read("--terminal-foreground");
+  const background = read("--terminal-background");
+  const red = read("--terminal-red");
+  const green = read("--terminal-green");
+  const yellow = read("--terminal-yellow");
+  const blue = read("--terminal-blue");
+  const magenta = read("--terminal-magenta");
+  const cyan = read("--terminal-cyan");
   return {
     background,
     foreground,
-    cursor: appearanceValue("--terminal-cursor", "#0a84ff"),
-    selectionBackground: appearanceValue(
-      "--terminal-selection",
-      dark ? "rgb(10 132 255 / 0.3)" : "rgb(10 132 255 / 0.2)",
-    ),
-    black: appearanceValue("--terminal-black", dark ? "#252a31" : "#34373b"),
+    cursor: read("--terminal-cursor"),
+    selectionBackground: read("--terminal-selection"),
+    black: read("--terminal-black"),
     red,
     green,
     yellow,
@@ -124,7 +125,7 @@ function terminalTheme() {
     magenta,
     cyan,
     white: appearanceValue("--terminal-white", foreground),
-    brightBlack: appearanceValue("--text-tertiary", dark ? "#9aa3ae" : "#6b7280"),
+    brightBlack: read("--text-tertiary"),
     brightRed: red,
     brightGreen: green,
     brightYellow: yellow,
@@ -161,10 +162,7 @@ function TerminalViewport({
   onUnavailableRef.current = onUnavailable;
   activeRef.current = active;
   visibleRef.current = visible;
-  const [selectionAction, setSelectionAction] = React.useState<{
-    left: number;
-    top: number;
-  } | null>(null);
+  const [selectionAction, setSelectionAction] = React.useState<{ left: number; top: number } | null>(null);
   const [menuHasSelection, setMenuHasSelection] = React.useState(false);
   const focusLeftTerminalRef = React.useRef(false);
 
@@ -411,9 +409,7 @@ function TerminalViewport({
             Paste
           </ContextMenuItem>
           <ContextMenuSeparator />
-          <ContextMenuItem onSelect={() => surfaceRef.current?.selectAll()}>
-            Select all
-          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => surfaceRef.current?.selectAll()}>Select all</ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
       {selectionAction ? (
@@ -436,23 +432,8 @@ function TerminalViewport({
 const readForegroundCommand = (id: string) => terminalApi.foregroundCommand(id);
 
 export function TerminalDrawer() {
-  const {
-    open,
-    requestedOpen,
-    placement,
-    sideTarget,
-    moveTo,
-    sessions,
-    foregroundCommands,
-    activeId,
-    layout,
-    canOpen,
-    toggle,
-    newTerminal,
-    split,
-    select,
-    close,
-  } = useWorkspaceTerminal();
+  const { open, requestedOpen, placement, sideTarget, moveTo, sessions, foregroundCommands, activeId, layout, canOpen, toggle, newTerminal, split, select, close } =
+    useWorkspaceTerminal();
   // A program can finish while the question is open, and the shell with it.
   const {
     pending: pendingClose,
@@ -465,17 +446,11 @@ export function TerminalDrawer() {
     close,
   });
   const bottomTargetRef = React.useRef<HTMLDivElement>(null);
-  const [portalHost] = React.useState(() => {
-    const node = document.createElement("div");
-    node.className = "h-full min-h-0";
-    return node;
-  });
+  const [portalHost] = React.useState(() => { const node = document.createElement("div"); node.className = "h-full min-h-0"; return node; });
   React.useLayoutEffect(() => {
     const target = placement === "side" ? sideTarget : bottomTargetRef.current;
     target?.appendChild(portalHost);
-    return () => {
-      portalHost.remove();
-    };
+    return () => { portalHost.remove(); };
   }, [placement, sideTarget, portalHost]);
   const [height, setHeight] = React.useState(initialHeight);
   const toggleShortcut = useShortcutLabel("terminal.toggle");
@@ -511,7 +486,7 @@ export function TerminalDrawer() {
     const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
     const timeout = window.setTimeout(
       () => setPresent(false),
-      reduceMotion ? 0 : TERMINAL_DRAWER_MOTION_MS,
+      reduceMotion ? 0 : TERMINAL_DRAWER_EXIT_MS,
     );
     return () => window.clearTimeout(timeout);
   }, [open, present]);
@@ -519,8 +494,16 @@ export function TerminalDrawer() {
   React.useLayoutEffect(() => {
     if (settledOpenRef.current === open) return;
     settledOpenRef.current = open;
+    const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
+    if (reduceMotion) {
+      setMoving(false);
+      return;
+    }
     setMoving(true);
-    const timeout = window.setTimeout(() => setMoving(false), TERMINAL_DRAWER_MOTION_MS);
+    const timeout = window.setTimeout(
+      () => setMoving(false),
+      open ? TERMINAL_DRAWER_ENTER_MS : TERMINAL_DRAWER_EXIT_MS,
+    );
     return () => window.clearTimeout(timeout);
   }, [open]);
 
@@ -550,27 +533,16 @@ export function TerminalDrawer() {
       data-state={open ? "open" : "closed"}
       className="terminal-drawer relative shrink-0 overflow-hidden border-t border-separator bg-popover"
       data-placement={placement}
-      style={
-        {
-          "--terminal-drawer-height": placement === "side" ? "100%" : `${height}px`,
-          "--terminal-drawer-body-height": placement === "side" ? "100%" : `${height - 1}px`,
-          display: (placement === "side" ? !requestedOpen : !present) ? "none" : undefined,
-        } as React.CSSProperties
-      }
+      style={{ "--terminal-drawer-height": placement === "side" ? "100%" : `${height}px`, "--terminal-drawer-body-height": placement === "side" ? "100%" : `${height - 1}px`, display: (placement === "side" ? !requestedOpen : !present) ? "none" : undefined } as React.CSSProperties}
     >
       <div
         hidden={placement === "side"}
         {...resizeHandle}
         aria-label="Resize terminal drawer"
-        className="absolute inset-x-0 top-0 z-20 h-2 cursor-row-resize outline-none before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-separator hover:before:bg-accent focus-visible:before:h-0.5 focus-visible:before:bg-focus-ring"
+        className="absolute inset-x-0 top-0 z-20 h-2 cursor-row-resize outline-none before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-separator hover:before:bg-primary/20 focus-visible:before:h-0.5 focus-visible:before:bg-focus-ring"
       />
       {/* The settled body height is the drawer's less its 1px top border. */}
-      <div
-        className={cn(
-          "flex min-h-0 flex-col",
-          moving ? "h-(--terminal-drawer-body-height)" : "h-full",
-        )}
-      >
+      <div className={cn("flex min-h-0 flex-col", moving ? "h-(--terminal-drawer-body-height)" : "h-full")}>
         <header className="drag-region flex h-11 shrink-0 items-center gap-2 border-b border-separator px-3">
           <div
             className="no-drag flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-1"
@@ -584,37 +556,35 @@ export function TerminalDrawer() {
                 <div
                   key={session.id}
                   className={cn(
-                    "group flex h-7 shrink-0 items-center gap-1 rounded-menu border px-1.5 text-small transition-colors",
+                    "group flex min-h-7 shrink-0 items-center gap-1 rounded-menu px-1.5 py-0.5 text-small transition-colors duration-(--motion-duration) ease-standard",
                     selected
-                      ? "border-field bg-control text-primary"
-                      : "border-transparent text-secondary hover:border-field/70 hover:bg-list-hover hover:text-primary",
+                      ? "bg-list-selection text-primary"
+                      : "text-secondary hover:bg-list-hover hover:text-primary",
                   )}
                 >
                   <button
                     type="button"
                     onClick={() => select(session.id)}
                     aria-current={selected ? "page" : undefined}
-                    className="flex min-w-0 items-center gap-1.5 rounded-md outline-none transition-shadow focus-visible:bg-list-selection focus-visible:outline-none"
+                    className="flex min-w-0 items-center gap-1.5 rounded-sm outline-none transition-shadow focus-visible:bg-list-selection focus-visible:outline-none"
                   >
                     <TerminalSquare className="size-3.5 shrink-0" />
                     <span className="max-w-28 truncate">{label}</span>
                     {command ? (
-                      <span
-                        className="flex min-w-0 items-center gap-1 text-tertiary"
-                        title={`Running ${command}`}
-                      >
-                        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent" />
+                      <span className="flex min-w-0 items-center gap-1 text-tertiary" title={`Running ${command}`}>
+                        <span aria-hidden className="size-1.5 shrink-0 rounded-pill bg-accent" />
                         <span className="max-w-20 truncate">{command}</span>
                       </span>
                     ) : null}
                   </button>
                   <button
                     type="button"
+                    data-shape="circle"
                     onClick={(event) => {
                       event.stopPropagation();
                       void requestClose(session.id, label);
                     }}
-                    className="rounded-full p-0.5 text-tertiary opacity-70 outline-none transition-[background-color,box-shadow,color,opacity] duration-150 ease-out hover:bg-control-active hover:text-primary active:bg-list-selection group-hover:opacity-100 focus-visible:opacity-100 focus-visible:bg-list-selection focus-visible:outline-none"
+                    className="rounded-pill p-0.5 text-tertiary opacity-70 outline-none transition-[background-color,box-shadow,color,opacity] duration-(--motion-duration) ease-standard hover:bg-control-active hover:text-primary active:bg-list-selection group-hover:opacity-100 focus-visible:opacity-100 focus-visible:bg-list-selection focus-visible:outline-none"
                     aria-label={`Close ${label}`}
                   >
                     <X className="size-3" />
@@ -668,18 +638,7 @@ export function TerminalDrawer() {
             >
               <Minus />
             </Button>
-            <Button
-              variant="transparent"
-              size="small"
-              iconOnly
-              onClick={() => moveTo(placement === "side" ? "bottom" : "side")}
-              aria-label={
-                placement === "side" ? "Move terminal to bottom" : "Move terminal to side panel"
-              }
-              title={placement === "side" ? "Move to bottom" : "Move to side panel"}
-            >
-              <PanelRightOpen />
-            </Button>
+            <Button variant="transparent" size="small" iconOnly onClick={() => moveTo(placement === "side" ? "bottom" : "side")} aria-label={placement === "side" ? "Move terminal to bottom" : "Move terminal to side panel"} title={placement === "side" ? "Move to bottom" : "Move to side panel"}><PanelRightOpen /></Button>
             <Button
               variant="transparent"
               size="small"
@@ -712,8 +671,7 @@ export function TerminalDrawer() {
                   "relative min-h-0 min-w-0 bg-(--terminal-background)",
                   // The cue sits in the screen's padding, outside the canvas: dimming the
                   // canvas would take its text below the terminal contrast guarantees.
-                  visibleSessions.length > 1 &&
-                    activeId === session.id &&
+                  visibleSessions.length > 1 && activeId === session.id &&
                     "after:pointer-events-none after:absolute after:inset-x-0 after:top-0 after:h-0.5 after:bg-focus-ring",
                 )}
               >
@@ -747,21 +705,17 @@ export function TerminalDrawer() {
       </div>
     </section>
   );
-  return (
-    <>
-      <div ref={bottomTargetRef} className="shrink-0" hidden={placement !== "bottom" || !present} />
-      {createPortal(content, portalHost)}
-      <AlertDialog
-        open={pendingClose !== null}
-        onOpenChange={(next) => {
-          if (!next) dismissClose();
-        }}
-        title={`Close ${pendingClose?.label ?? "terminal"}?`}
-        description={`${pendingClose?.command ?? "A program"} is still running. Closing the terminal stops it.`}
-        confirmLabel="Close terminal"
-        confirmVariant="destructive"
-        onConfirm={confirmClose}
-      />
-    </>
-  );
+  return <>
+    <div ref={bottomTargetRef} className="shrink-0" hidden={placement !== "bottom" || !present} />
+    {createPortal(content, portalHost)}
+    <AlertDialog
+      open={pendingClose !== null}
+      onOpenChange={(next) => { if (!next) dismissClose(); }}
+      title={`Close ${pendingClose?.label ?? "terminal"}?`}
+      description={`${pendingClose?.command ?? "A program"} is still running. Closing the terminal stops it.`}
+      confirmLabel="Close terminal"
+      confirmVariant="destructive"
+      onConfirm={confirmClose}
+    />
+  </>;
 }

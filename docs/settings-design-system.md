@@ -1,13 +1,17 @@
 # Settings design system
 
-Settings adapts the Appearance page and the desktop UI references in `chatgpt-desktop-ui-inspiration.md` and `chatgpt-ui-element-specimen.html`.
+Settings adapts the Appearance page and follows [`DESIGN.md`](../DESIGN.md) and [`docs/design-guide.md`](design-guide.md), with historical interaction inspiration from `chatgpt-desktop-ui-inspiration.md` and `chatgpt-ui-element-specimen.html`.
 
 ## Composition
 
 - `SettingsPage` owns the page heading and description. Destinations with their own header/actions use `settings-page-heading` and suppress the wrapper heading. Keep one destination heading; group titles describe a distinct group rather than repeating the page title.
-- `FieldSet` supplies `settings-group`, `settings-group-title`, and `settings-group-card`. Existing custom connection lists use `settings-card` for the same surface.
-- `Field` supplies a label/description group, inset separator, and `settings-field-control`. Default rows put controls at the right; vertical rows suit editors, lists, previews, and complex forms. Direct switches retain a trailing column even on narrow windows.
-- Use the shared Button, Switch, Input, Select, and other control primitives. Inputs keep their resting border and use background/caret focus states. Non-text controls retain a neutral `--focus-ring` outline.
+- `FieldSet` supplies `settings-group`, `settings-group-title`, and `settings-group-card` inside an `@container` context with `overflow-visible` so focus rings never clip. Existing custom connection lists use `settings-card` for the same surface.
+- `Field` supplies a label/description group, inset separator, and `settings-field-control`. Default rows put controls at the right and stack via `@max-[540px]:` container queries (never viewport `sm:` / `max-[540px]:` breakpoints); vertical rows suit editors, lists, previews, and complex forms. Direct switches retain a trailing column even on narrow panes.
+- Use the shared `Button`, `Switch`, `Input`, `Select`, `RadioChoiceCard`, `FieldRowButton`, `ListSearchField`, and `Badge` primitives:
+  - **`RadioChoiceCard`** (`renderer/components/ui.tsx`) is the canonical borderless radio choice card (`bg-list-selection` fill, `RadioGroupItem`, zero decorative borders).
+  - **`FieldRowButton`** (`renderer/components/ui.tsx`) is the canonical full-width interactive card row with inset keyboard focus (`[--keyboard-focus-offset:-2px]`) and `hover:bg-list-hover`.
+  - **`ListSearchField`** (`renderer/components/list-search-field.tsx`) is the canonical Settings search bar (`bg-input focus-within:bg-control`, borderless filled polarity, `fullWidth`, `clearable`, `@max-[540px]:` stacking).
+- Inputs keep their resting border and use background/caret focus states. Non-text controls retain a neutral `--focus-ring` outline.
 
 ## Pages and tabs
 

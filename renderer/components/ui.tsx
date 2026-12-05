@@ -16,15 +16,7 @@ import {
 } from "radix-ui";
 import { Command as CommandPrimitive } from "cmdk";
 import { createPortal } from "react-dom";
-import {
-  ArrowDownToLine,
-  PanelLeft,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Menu,
-  Search,
-} from "lucide-react";
+import { ArrowDownToLine, PanelLeft, Check, ChevronDown, ChevronRight, Menu, Search } from "lucide-react";
 import { Toaster as SonnerToaster, toast } from "sonner";
 import { reportRendererDiagnostic } from "../lib/dev-log";
 import {
@@ -116,9 +108,9 @@ export function Button({
         "dimmable inline-flex shrink-0 cursor-default items-center justify-center whitespace-nowrap border-0 text-strong outline-none transition-[background-color,color,box-shadow,opacity,transform,scale,translate] duration-(--motion-duration) ease-standard focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45 motion-reduce:transform-none [&_svg:not([class*='size-'])]:size-4",
         pressFeedback && "button-press-feedback",
         "rounded-button",
-        size === "small" && "h-7 gap-1.5 px-3",
-        size === "medium" && "h-8 gap-1.5 px-4 [&_svg:not([class*='size-'])]:size-4.5",
-        size === "large" && "h-9 gap-2 px-5 [&_svg:not([class*='size-'])]:size-5",
+        size === "small" && (iconOnly ? "h-7 w-7 gap-1.5" : "min-h-7 gap-1.5 px-3 py-0.5"),
+        size === "medium" && (iconOnly ? "h-8 w-8 gap-1.5 [&_svg:not([class*='size-'])]:size-4.5" : "min-h-8 gap-1.5 px-4 py-0.5 [&_svg:not([class*='size-'])]:size-4.5"),
+        size === "large" && (iconOnly ? "h-9 w-9 gap-2 [&_svg:not([class*='size-'])]:size-5" : "min-h-9 gap-2 px-5 py-1 [&_svg:not([class*='size-'])]:size-5"),
         iconOnly && "aspect-square px-0",
         variant === "filled" &&
           "bg-control text-primary shadow-control hover:bg-control-hover hover:shadow-control-hover active:bg-control-active active:shadow-control-pressed focus-visible:bg-control-active",
@@ -134,9 +126,7 @@ export function Button({
         // list selection fill while its surface is open (aria-pressed/expanded).
         variant === "bar" &&
           "bg-transparent text-toolbar-icon hover:bg-list-hover hover:text-primary active:bg-list-selection aria-pressed:bg-list-selection aria-pressed:text-primary aria-expanded:bg-list-selection aria-expanded:text-primary focus-visible:bg-list-hover",
-        variant === "glassAccent" &&
-          "bg-fill-accent text-fill-accent-foreground shadow-control hover:bg-fill-accent-hover hover:shadow-control-hover active:bg-fill-accent-active active:shadow-control-pressed focus-visible:bg-fill-accent-hover",
-        variant === "accent" &&
+        (variant === "accent" || variant === "glassAccent") &&
           "bg-fill-accent text-fill-accent-foreground shadow-control hover:bg-fill-accent-hover hover:shadow-control-hover active:bg-fill-accent-active active:shadow-control-pressed focus-visible:bg-fill-accent-hover",
         variant === "destructive" &&
           "bg-fill-danger text-fill-danger-foreground shadow-control hover:bg-fill-danger-hover hover:shadow-control-hover active:bg-fill-danger-active active:shadow-control-pressed focus-visible:bg-fill-danger-hover",
@@ -186,7 +176,7 @@ export function Textarea({ className, density = "default", ref, ...props }: Text
 type TextProps = React.HTMLAttributes<HTMLElement> & {
   ref?: React.Ref<HTMLElement>;
   as?: keyof React.JSX.IntrinsicElements;
-  variant?: "heading1" | "strong" | "regular" | "small" | "small-strong";
+  variant?: "heading1" | "heading2" | "large-strong" | "strong" | "regular" | "small" | "small-strong" | "mini";
   color?: "primary" | "secondary" | "tertiary" | "quaternary" | "red" | "status-red";
   truncate?: boolean;
 };
@@ -204,16 +194,18 @@ export function Text({
     <Component
       className={cn(
         variant === "heading1" && "text-heading1 font-semibold",
+        variant === "heading2" && "text-heading2 font-semibold",
+        variant === "large-strong" && "text-large-strong font-medium",
         variant === "strong" && "text-strong font-medium",
         variant === "regular" && "text-regular",
         variant === "small" && "text-small",
         variant === "small-strong" && "text-small-strong font-medium",
+        variant === "mini" && "text-mini",
         color === "primary" && "text-primary",
         color === "secondary" && "text-secondary",
         color === "tertiary" && "text-tertiary",
         color === "quaternary" && "text-quaternary",
-        color === "red" && "text-red",
-        color === "status-red" && "text-status-red",
+        (color === "red" || color === "status-red") && "text-status-red",
         truncate && "truncate",
         className,
       )}
@@ -227,21 +219,27 @@ export function InlineMetadata({ className, ...props }: React.HTMLAttributes<HTM
 }
 
 export type BadgeColor = "gray" | "green" | "red" | "blue" | "warning";
+export type BadgeSize = "default" | "compact";
 
 export function Badge({
   color = "gray",
+  size = "default",
   icon,
   className,
   children,
   ...props
 }: Omit<React.HTMLAttributes<HTMLSpanElement>, "color"> & {
   color?: BadgeColor;
+  size?: BadgeSize;
   icon?: React.ReactNode;
 }) {
   return (
     <span
       className={cn(
-        "inline-flex h-6 items-center gap-1.5 rounded-pill border-0 bg-control px-2 text-small-strong",
+        "inline-flex shrink-0 items-center whitespace-nowrap rounded-pill border-0 bg-control",
+        size === "compact"
+          ? "min-h-4.5 gap-1 px-1.5 py-0.5 text-mini font-medium"
+          : "min-h-6 gap-1.5 px-2 py-0.5 text-small-strong",
         color === "green" && "bg-status-green-surface text-status-green",
         color === "red" && "bg-status-red-surface text-status-red",
         color === "blue" && "bg-status-accent-surface text-status-accent",
@@ -251,7 +249,10 @@ export function Badge({
       {...props}
     >
       {icon ? (
-        <span className="inline-flex shrink-0 [&_svg]:size-3.5" aria-hidden="true">
+        <span
+          className={cn("inline-flex shrink-0", size === "compact" ? "[&_svg]:size-3" : "[&_svg]:size-3.5")}
+          aria-hidden="true"
+        >
           {icon}
         </span>
       ) : null}
@@ -264,15 +265,12 @@ export function Callout({
   color,
   className,
   ...props
-}: React.HTMLAttributes<HTMLDivElement> & {
-  color?: "gray" | "green" | "red" | "blue" | "warning" | (string & {});
-}) {
+}: React.HTMLAttributes<HTMLDivElement> & { color?: "gray" | "green" | "red" | "blue" | "warning" | (string & {}) }) {
   return (
     <div
       className={cn(
         "flex min-w-0 flex-col gap-1 break-words rounded-card bg-well p-3",
-        color === "red" &&
-          "bg-status-red-surface text-status-red [&_.text-red]:text-status-red [&_.text-support-red]:text-status-red",
+        color === "red" && "bg-status-red-surface text-status-red [&_.text-red]:text-status-red [&_.text-support-red]:text-status-red",
         color === "green" && "bg-status-green-surface text-status-green",
         color === "blue" && "bg-status-accent-surface text-status-accent",
         color === "warning" && "bg-status-warning-surface text-status-warning",
@@ -328,8 +326,8 @@ export function Status({
   return (
     <span
       className={cn(
-        "rounded-pill bg-control px-2 py-1 text-small-strong",
-        variant === "error" && "text-red",
+        "inline-flex min-h-6 shrink-0 items-center whitespace-nowrap rounded-pill bg-control px-2 py-0.5 text-small-strong",
+        variant === "error" && "bg-status-red-surface text-status-red",
         className,
       )}
       {...props}
@@ -386,7 +384,7 @@ export function FieldSet({
   className?: string;
 }>) {
   return (
-    <section className={cn("settings-group mb-7", className)}>
+    <section className={cn("settings-group @container mb-7", className)}>
       {title ? (
         <div className="settings-group-header mb-3 flex items-center gap-1.5 px-4">
           <h2 className="settings-group-title text-large-strong text-primary">{title}</h2>
@@ -424,30 +422,84 @@ export function Field({
       className={cn(
         "settings-field relative p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
         orientation === "horizontal"
-          ? "settings-field-horizontal grid min-h-12 grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)] items-center gap-5 has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] max-[540px]:grid-cols-1 max-[540px]:items-start max-[540px]:has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] max-[540px]:has-[[role=switch]]:items-center max-[540px]:gap-2"
+          ? "settings-field-horizontal grid min-h-12 grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)] items-center gap-5 has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:grid-cols-1 @max-[540px]:items-start @max-[540px]:has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:has-[[role=switch]]:items-center @max-[540px]:gap-2"
           : "flex flex-col gap-3",
         className,
       )}
     >
       {label || description || orientation === "horizontal" ? (
-        <div className="min-w-0">
-          {label ? (
-            <div className="flex items-center gap-1.5">
-              <div id={labelId} className="min-w-0 text-strong text-primary">
-                {label}
-              </div>
-              {hint}
+      <div className="min-w-0">
+        {label ? (
+          <div className="flex items-center gap-1.5">
+            <div id={labelId} className="min-w-0 text-strong text-primary">
+              {label}
             </div>
-          ) : null}
-          {description ? (
-            <div id={descriptionId} className="mt-0.5 max-w-[34rem] text-small text-secondary">
-              {description}
-            </div>
-          ) : null}
-        </div>
+            {hint}
+          </div>
+        ) : null}
+        {description ? (
+          <div id={descriptionId} className="mt-0.5 max-w-[34rem] text-small text-secondary">
+            {description}
+          </div>
+        ) : null}
+      </div>
       ) : null}
       <div className="settings-field-control min-w-0">{children}</div>
     </div>
+  );
+}
+
+export type FieldRowButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "title"> & {
+  ref?: React.Ref<HTMLButtonElement>;
+  /** Optional leading icon or avatar. */
+  leading?: React.ReactNode;
+  /** Primary row label. */
+  title?: React.ReactNode;
+  /** Supporting copy below the title. */
+  description?: React.ReactNode;
+  /** Trailing metadata, badge, or chevron. */
+  trailing?: React.ReactNode;
+};
+
+/**
+ * Flush full-width clickable row inside a `FieldSet` card. Opts out of global
+ * button squircle rounding via `data-shape="flush"`, inherits the card radius
+ * on first/last rows, draws an inset bottom separator, and keeps keyboard focus
+ * cleanly inset (`--keyboard-focus-offset: -2px`).
+ */
+export function FieldRowButton({
+  leading,
+  title,
+  description,
+  trailing,
+  type = "button",
+  className,
+  children,
+  ref,
+  ...props
+}: FieldRowButtonProps) {
+  return (
+    <button
+      ref={ref}
+      type={type}
+      data-shape="flush"
+      className={cn(
+        "relative flex min-h-14 w-full min-w-0 cursor-default items-center gap-3 px-4 py-3 text-left text-regular text-primary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection disabled:pointer-events-none disabled:opacity-45 [--keyboard-focus-offset:-2px] first:rounded-t-[var(--settings-card-radius,var(--radius-card))]! last:rounded-b-[var(--settings-card-radius,var(--radius-card))]! after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
+        className,
+      )}
+      {...props}
+    >
+      {children ?? (
+        <>
+          {leading ? <span className="inline-flex shrink-0 items-center text-secondary">{leading}</span> : null}
+          <span className="min-w-0 flex-1">
+            {title ? <span className="block truncate text-strong font-medium text-primary">{title}</span> : null}
+            {description ? <span className="mt-0.5 block truncate text-small text-secondary">{description}</span> : null}
+          </span>
+          {trailing ? <span className="inline-flex shrink-0 items-center gap-1.5 text-small text-secondary">{trailing}</span> : null}
+        </>
+      )}
+    </button>
   );
 }
 
@@ -478,12 +530,9 @@ export function SettingsDisclosure({
   const [touched, setTouched] = React.useState(false);
   if (defaultOpen && !open && !touched) setOpen(true);
   return (
-    <details
-      open={open}
-      className={cn("settings-card group mb-7 overflow-hidden rounded-card bg-well", className)}
-    >
+    <details open={open} className={cn("settings-card @container group mb-7 overflow-visible rounded-card bg-well", className)}>
       <summary
-        className="flex min-h-14 cursor-default list-none items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-list-hover [--keyboard-focus-offset:-2px] [&::-webkit-details-marker]:hidden"
+        className="flex min-h-14 cursor-default list-none items-center gap-3 rounded-[var(--settings-card-radius,var(--radius-card))] px-4 py-3 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover group-open:rounded-b-none [--keyboard-focus-offset:-2px] [&::-webkit-details-marker]:hidden"
         onClick={(event) => {
           event.preventDefault();
           setTouched(true);
@@ -499,7 +548,7 @@ export function SettingsDisclosure({
         </span>
         <ChevronDown
           aria-hidden="true"
-          className="size-4 shrink-0 text-tertiary transition-transform duration-150 group-open:rotate-180"
+          className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180"
         />
       </summary>
       <div className="border-t border-separator">{children}</div>
@@ -527,9 +576,7 @@ const SplitContext = React.createContext<{
  */
 export function useSplitViewCollapsedHeaderInset(): number | undefined {
   const chrome = useWindowChrome();
-  return React.useContext(SplitContext)?.collapsed === true
-    ? collapsedHeaderInset(chrome)
-    : undefined;
+  return React.useContext(SplitContext)?.collapsed === true ? collapsedHeaderInset(chrome) : undefined;
 }
 
 /**
@@ -658,9 +705,7 @@ function SplitViewRoot({
       const divider = document.activeElement;
       toggle();
       requestAnimationFrame(() =>
-        restoreFocus([() => leadingAnchor?.querySelector<HTMLElement>("[data-sidebar-toggle]")], {
-          closing: divider,
-        }),
+        restoreFocus([() => leadingAnchor?.querySelector<HTMLElement>("[data-sidebar-toggle]")], { closing: divider }),
       );
     },
   });
@@ -696,8 +741,7 @@ function SplitViewRoot({
       compactSidebarFocusIntentRef.current === "first-control"
         ? requestAnimationFrame(() => {
             // A dialog that was already open keeps focus when the window narrows.
-            if (compactLayer.isTop() && !leadingAnchor?.contains(previousFocus))
-              getFocusable()[0]?.focus();
+            if (compactLayer.isTop() && !leadingAnchor?.contains(previousFocus)) getFocusable()[0]?.focus();
           })
         : null;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -750,9 +794,10 @@ function SplitViewRoot({
           <button
             type="button"
             aria-label="Close sidebar"
+            data-shape="flush"
             onClick={toggle}
             tabIndex={-1}
-            className="absolute inset-0 z-20 cursor-default bg-black/10 outline-none backdrop-blur-[1px] transition-opacity"
+            className="absolute inset-0 z-20 cursor-default bg-scrim outline-none backdrop-blur-[1px] transition-opacity duration-(--motion-duration) ease-standard"
           />
         ) : null}
         <aside
@@ -1049,21 +1094,13 @@ export function SidebarListItem({
  * Whether a vertical wheel over `target` would scroll some nested scroller
  * inside `viewport` rather than the viewport itself.
  */
-function nestedScrollerConsumesWheel(
-  target: EventTarget | null,
-  viewport: HTMLElement,
-  deltaY: number,
-): boolean {
+function nestedScrollerConsumesWheel(target: EventTarget | null, viewport: HTMLElement, deltaY: number): boolean {
   let node = target instanceof Element ? target : null;
   while (node && node !== viewport) {
     if (node instanceof HTMLElement && node.scrollHeight > node.clientHeight + 1) {
       const overflowY = getComputedStyle(node).overflowY;
       if (overflowY === "auto" || overflowY === "scroll") {
-        if (
-          deltaY < 0
-            ? node.scrollTop > 0
-            : node.scrollTop + node.clientHeight < node.scrollHeight - 1
-        ) {
+        if (deltaY < 0 ? node.scrollTop > 0 : node.scrollTop + node.clientHeight < node.scrollHeight - 1) {
           return true;
         }
       }
@@ -1191,8 +1228,7 @@ export function ScrollArea({
   scrollContentBottomOffset?: number;
   className?: string;
 }>) {
-  const replaced =
-    bodyReplacement !== undefined && bodyReplacement !== null && bodyReplacement !== false;
+  const replaced = bodyReplacement !== undefined && bodyReplacement !== null && bodyReplacement !== false;
   const bodyHidden = bodyHiddenProp || replaced;
   const viewport = React.useRef<HTMLDivElement>(null);
   const content = React.useRef<HTMLDivElement>(null);
@@ -1209,9 +1245,7 @@ export function ScrollArea({
   // The follow latch lives in a ref so scroll, wheel, and resize handlers read
   // the latest decision synchronously; React state only mirrors it for paint.
   const followRef = React.useRef<FollowState>(INITIAL_FOLLOW_STATE);
-  const scrollSampleRef = React.useRef<{ top: number; height: number; viewport: number } | null>(
-    null,
-  );
+  const scrollSampleRef = React.useRef<{ top: number; height: number; viewport: number } | null>(null);
   // Upward movement too small to count yet. Kept apart from the sample, which
   // content snaps overwrite, so fractional scrolls add up across a stream.
   const upwardDriftRef = React.useRef(0);
@@ -1242,16 +1276,13 @@ export function ScrollArea({
     }, JUMP_BUTTON_SHOW_DELAY_MS);
   }, []);
 
-  const dispatchFollow = React.useCallback(
-    (event: FollowEvent) => {
-      const next = followReducer(followRef.current, event);
-      followRef.current = next;
-      setFollowing(next.following);
-      syncJumpOffer();
-      return next;
-    },
-    [syncJumpOffer],
-  );
+  const dispatchFollow = React.useCallback((event: FollowEvent) => {
+    const next = followReducer(followRef.current, event);
+    followRef.current = next;
+    setFollowing(next.following);
+    syncJumpOffer();
+    return next;
+  }, [syncJumpOffer]);
 
   React.useEffect(() => syncJumpOffer(), [streaming, syncJumpOffer]);
   React.useEffect(
@@ -1274,74 +1305,56 @@ export function ScrollArea({
   }, []);
 
   /** Pins a following viewport to its true bottom and records where it landed. */
-  const snapIfFollowing = React.useCallback(
-    (element: HTMLElement) => {
-      const state = followRef.current;
-      if (autoScrollRef.current && state.following && !state.jumpPending && !state.scrollbarHeld) {
-        element.scrollTop = element.scrollHeight;
-      }
-      scrollSampleRef.current = {
-        top: element.scrollTop,
-        height: element.scrollHeight,
-        viewport: element.clientHeight,
-      };
-      dispatchFollow({
-        type: "contentResize",
-        distance: measureDistance(element),
-        scrollTop: element.scrollTop,
-      });
-    },
-    [dispatchFollow, measureDistance],
-  );
+  const snapIfFollowing = React.useCallback((element: HTMLElement) => {
+    const state = followRef.current;
+    if (autoScrollRef.current && state.following && !state.jumpPending && !state.scrollbarHeld) {
+      element.scrollTop = element.scrollHeight;
+    }
+    scrollSampleRef.current = { top: element.scrollTop, height: element.scrollHeight, viewport: element.clientHeight };
+    dispatchFollow({ type: "contentResize", distance: measureDistance(element), scrollTop: element.scrollTop });
+  }, [dispatchFollow, measureDistance]);
 
-  const scrollToBottom = React.useCallback(
-    (behavior: ScrollBehavior = "smooth") => {
-      const element = viewport.current;
-      if (!element) return;
-      const distance = distanceFromScrollBottom(
-        element.scrollHeight,
-        element.clientHeight,
-        element.scrollTop,
-      );
-      // Streaming ticks cut animated scrolls short, and a smooth scroll that
-      // has nowhere to go never fires scrollend, so both snap instead, as does
-      // Reduce Motion (CSS scroll-behavior does not reach a scripted scroll).
-      const smooth =
-        behavior === "smooth" &&
-        !streamingRef.current &&
-        distance > 1 &&
-        document.documentElement.dataset.reduceMotion !== "true";
-      // A jump starts any small upward movement over; an instant one lands
-      // without a scroll event that would otherwise reset it.
-      upwardDriftRef.current = 0;
-      dispatchFollow({ type: "jump", smooth });
-      window.clearTimeout(jumpSettleTimerRef.current);
-      if (smooth) {
-        element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
-        // scrollend normally lands the jump; this only covers an animation the
-        // engine dropped without one.
-        jumpSettleTimerRef.current = window.setTimeout(() => {
-          if (!followRef.current.jumpPending || !viewport.current) return;
-          dispatchFollow({
-            type: "settle",
-            distance: measureDistance(viewport.current),
-            scrollTop: viewport.current.scrollTop,
-            ended: true,
-          });
-          snapIfFollowing(viewport.current);
-        }, 1000);
-      } else {
-        snapIfFollowing(element);
-      }
-      // Re-check once layout settles: late images, fonts, and the jump button's
-      // own removal can all move the bottom after this frame.
-      requestAnimationFrame(() => {
-        const current = viewport.current;
-        if (current && followNeedsSnap(followRef.current)) snapIfFollowing(current);
-      });
-    },
-    [dispatchFollow, measureDistance, snapIfFollowing],
-  );
+  const scrollToBottom = React.useCallback((behavior: ScrollBehavior = "smooth") => {
+    const element = viewport.current;
+    if (!element) return;
+    const distance = distanceFromScrollBottom(element.scrollHeight, element.clientHeight, element.scrollTop);
+    // Streaming ticks cut animated scrolls short, and a smooth scroll that
+    // has nowhere to go never fires scrollend, so both snap instead, as does
+    // Reduce Motion (CSS scroll-behavior does not reach a scripted scroll).
+    const smooth =
+      behavior === "smooth" &&
+      !streamingRef.current &&
+      distance > 1 &&
+      document.documentElement.dataset.reduceMotion !== "true";
+    // A jump starts any small upward movement over; an instant one lands
+    // without a scroll event that would otherwise reset it.
+    upwardDriftRef.current = 0;
+    dispatchFollow({ type: "jump", smooth });
+    window.clearTimeout(jumpSettleTimerRef.current);
+    if (smooth) {
+      element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+      // scrollend normally lands the jump; this only covers an animation the
+      // engine dropped without one.
+      jumpSettleTimerRef.current = window.setTimeout(() => {
+        if (!followRef.current.jumpPending || !viewport.current) return;
+        dispatchFollow({
+          type: "settle",
+          distance: measureDistance(viewport.current),
+          scrollTop: viewport.current.scrollTop,
+          ended: true,
+        });
+        snapIfFollowing(viewport.current);
+      }, 1000);
+    } else {
+      snapIfFollowing(element);
+    }
+    // Re-check once layout settles: late images, fonts, and the jump button's
+    // own removal can all move the bottom after this frame.
+    requestAnimationFrame(() => {
+      const current = viewport.current;
+      if (current && followNeedsSnap(followRef.current)) snapIfFollowing(current);
+    });
+  }, [dispatchFollow, measureDistance, snapIfFollowing]);
 
   React.useEffect(() => {
     const element = viewport.current;
@@ -1372,28 +1385,14 @@ export function ScrollArea({
     };
     const onTouchStart = () => {
       // Touching the viewport ends a smooth jump without breaking follow.
-      dispatchFollow({
-        type: "userIntent",
-        intent: "drag",
-        at: performance.now(),
-        canScrollUp: false,
-      });
+      dispatchFollow({ type: "userIntent", intent: "drag", at: performance.now(), canScrollUp: false });
     };
     const onTouchMove = () => {
       // Touch direction is not observable here, so a drag breaks follow only
       // once it has carried the viewport out of the re-arm band.
-      const distance = distanceFromScrollBottom(
-        element.scrollHeight,
-        element.clientHeight,
-        element.scrollTop,
-      );
+      const distance = distanceFromScrollBottom(element.scrollHeight, element.clientHeight, element.scrollTop);
       if (distance > FOLLOW_REARM_DISTANCE_PX) {
-        dispatchFollow({
-          type: "userIntent",
-          intent: "drag",
-          at: performance.now(),
-          canScrollUp: true,
-        });
+        dispatchFollow({ type: "userIntent", intent: "drag", at: performance.now(), canScrollUp: true });
       }
     };
     const onPointerDown = (event: PointerEvent) => {
@@ -1401,11 +1400,7 @@ export function ScrollArea({
       // Only the viewport's own box (its scrollbar) starts a scrollbar hold.
       // The press itself keeps follow: only where the thumb settles counts.
       if (event.target !== element) return;
-      scrollSampleRef.current = {
-        top: element.scrollTop,
-        height: element.scrollHeight,
-        viewport: element.clientHeight,
-      };
+      scrollSampleRef.current = { top: element.scrollTop, height: element.scrollHeight, viewport: element.clientHeight };
       upwardDriftRef.current = 0;
       dispatchFollow({ type: "scrollbarHold" });
     };
@@ -1479,16 +1474,14 @@ export function ScrollArea({
   React.useLayoutEffect(() => {
     const measure = () => {
       const nextToolbarHeight = toolbarRef.current?.getBoundingClientRect().height ?? 0;
-      setToolbarHeight((current) => (current === nextToolbarHeight ? current : nextToolbarHeight));
+      setToolbarHeight((current) => current === nextToolbarHeight ? current : nextToolbarHeight);
       const nextFooterHeight = footerRef.current?.getBoundingClientRect().height ?? 0;
       if (alignFooterToScrollContent) {
         const scrollViewport = viewport.current;
         const nextScrollbarGutter = scrollViewport
           ? Math.max(0, scrollViewport.offsetWidth - scrollViewport.clientWidth)
           : 0;
-        setScrollbarGutter((current) =>
-          current === nextScrollbarGutter ? current : nextScrollbarGutter,
-        );
+        setScrollbarGutter((current) => current === nextScrollbarGutter ? current : nextScrollbarGutter);
       }
       if (nextFooterHeight !== footerHeightRef.current) {
         footerHeightRef.current = nextFooterHeight;
@@ -1552,12 +1545,7 @@ export function ScrollArea({
         <div className="no-drag flex shrink-0 items-center">{leading}</div>
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {/* With an accessory beside it, the title keeps a readable minimum. */}
-          <h1
-            className={cn(
-              "min-w-0 truncate text-strong text-primary",
-              titleAccessory && "min-w-24",
-            )}
-          >
+          <h1 className={cn("min-w-0 truncate text-strong text-primary", titleAccessory && "min-w-24")}>
             {title}
           </h1>
           {titleAccessory}
@@ -1617,25 +1605,15 @@ export function ScrollArea({
             }}
             onScroll={(event) => {
               const element = event.currentTarget;
-              const sample = {
-                top: element.scrollTop,
-                height: element.scrollHeight,
-                viewport: element.clientHeight,
-              };
+              const sample = { top: element.scrollTop, height: element.scrollHeight, viewport: element.clientHeight };
               const previous = scrollSampleRef.current;
-              const clamped =
-                previous !== null &&
+              const clamped = previous !== null &&
                 (sample.height < previous.height || sample.viewport !== previous.viewport);
               // Sandboxed frame input cannot reach our wheel/touch listeners. Its
               // chained host scroll can still reveal the reader moving upward.
               // Fractional upward movement adds up across events, including across
               // a streaming snap; a downward move or a jump starts over.
-              if (
-                !previous ||
-                clamped ||
-                followRef.current.jumpPending ||
-                sample.top > previous.top
-              ) {
+              if (!previous || clamped || followRef.current.jumpPending || sample.top > previous.top) {
                 upwardDriftRef.current = 0;
               } else {
                 upwardDriftRef.current += previous.top - sample.top;
@@ -1643,18 +1621,8 @@ export function ScrollArea({
               const movedUp = upwardDriftRef.current > 1;
               if (movedUp) upwardDriftRef.current = 0;
               scrollSampleRef.current = sample;
-              if (
-                autoScrollRef.current &&
-                movedUp &&
-                !followRef.current.jumpPending &&
-                !followRef.current.scrollbarHeld
-              ) {
-                dispatchFollow({
-                  type: "userIntent",
-                  intent: "drag",
-                  at: performance.now(),
-                  canScrollUp: true,
-                });
+              if (autoScrollRef.current && movedUp && !followRef.current.jumpPending && !followRef.current.scrollbarHeld) {
+                dispatchFollow({ type: "userIntent", intent: "drag", at: performance.now(), canScrollUp: true });
               }
               dispatchFollow({
                 type: clamped ? "contentResize" : "settle",
@@ -1669,11 +1637,7 @@ export function ScrollArea({
           </div>
           {focusRegion ? (
             // The conversation's keyboard focus ring, drawn below the overlaid toolbar.
-            <div
-              aria-hidden
-              className="conversation-focus-ring pointer-events-none absolute inset-x-0 bottom-0 z-20"
-              style={{ top: toolbarHeight }}
-            />
+            <div aria-hidden className="conversation-focus-ring pointer-events-none absolute inset-x-0 bottom-0 z-20" style={{ top: toolbarHeight }} />
           ) : null}
           {overlay && !replaced ? (
             <div
@@ -1744,10 +1708,7 @@ export function ScrollArea({
  * opts in with min-h-0 (a pending approval) shrinks first, and anything still
  * too tall leaves through the top so the last row (the composer) stays in view.
  */
-export function ScrollAreaFooterStack({
-  className,
-  ...props
-}: React.HTMLAttributes<HTMLDivElement>) {
+export function ScrollAreaFooterStack({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={cn("flex min-h-0 flex-col justify-end", className)} {...props} />;
 }
 
@@ -1773,10 +1734,7 @@ type OpenChangeProps = {
 };
 
 /** Tracks a Radix root's open state, controlled or not, and keeps it on the layer stack while open. */
-function useRootLayer(
-  { open: openProp, defaultOpen, onOpenChange }: OpenChangeProps,
-  kind: LayerKind,
-) {
+function useRootLayer({ open: openProp, defaultOpen, onOpenChange }: OpenChangeProps, kind: LayerKind) {
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen ?? false);
   const open = openProp ?? uncontrolledOpen;
   useLayer(open, kind);
@@ -1936,9 +1894,7 @@ export function Dialog({
                 <div className="mt-1.5 shrink-0 text-regular text-secondary">{description}</div>
               </DialogPrimitive.Description>
             ) : null}
-            <div className={cn("mt-4 min-h-0 overflow-y-auto px-0.5", size === "full" && "flex-1")}>
-              {children}
-            </div>
+            <div className={cn("mt-4 min-h-0 overflow-y-auto px-0.5", size === "full" && "flex-1")}>{children}</div>
             <div className="mt-5 flex shrink-0 justify-end gap-2">
               {cancelKeepsOpen ? (
                 <Button
@@ -2060,9 +2016,7 @@ export function AlertDialog({
               </AlertDialogPrimitive.Description>
             ) : null}
             {children ? (
-              <div className="mt-3 max-h-[46vh] min-h-0 overflow-y-auto text-small text-primary">
-                {children}
-              </div>
+              <div className="mt-3 max-h-[46vh] min-h-0 overflow-y-auto text-small text-primary">{children}</div>
             ) : null}
             <div className="mt-5 flex justify-end gap-2">
               <AlertDialogPrimitive.Cancel asChild>
@@ -2179,13 +2133,9 @@ export function DropdownMenuItem({
     <DropdownMenuPrimitive.Item
       ref={ref}
       data-live-guard={color === "red" || color === "status-red" ? "confirm" : undefined}
-      className={cn(
-        menuItemClass,
-        color === "red" && "text-red",
+      className={cn(menuItemClass, color === "red" && "text-red",
         color === "status-red" && "text-status-red",
-        (color === "red" || color === "status-red") && destructiveHighlightClass,
-        className,
-      )}
+        (color === "red" || color === "status-red") && destructiveHighlightClass, className)}
       {...props}
     />
   );
@@ -2196,9 +2146,7 @@ const menuSubTriggerClass = cn(
   menuItemClass,
   "data-[state=open]:bg-fill-accent data-[state=open]:text-fill-accent-foreground data-[state=open]:**:text-current",
 );
-const menuSubChevron = (
-  <ChevronRight aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-tertiary" />
-);
+const menuSubChevron = <ChevronRight aria-hidden="true" className="ml-auto size-3.5 shrink-0 text-tertiary" />;
 export const DropdownMenuSub = DropdownMenuPrimitive.Sub;
 export function DropdownMenuSubTrigger({
   className,
@@ -2208,11 +2156,7 @@ export function DropdownMenuSubTrigger({
   ...props
 }: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.SubTrigger> & { icon?: string }) {
   return (
-    <DropdownMenuPrimitive.SubTrigger
-      ref={ref}
-      className={cn(menuSubTriggerClass, className)}
-      {...props}
-    >
+    <DropdownMenuPrimitive.SubTrigger ref={ref} className={cn(menuSubTriggerClass, className)} {...props}>
       {children}
       {menuSubChevron}
     </DropdownMenuPrimitive.SubTrigger>
@@ -2262,7 +2206,11 @@ export function DropdownMenuCheckboxItem({
       </span>
       <span className="flex min-w-0 flex-col">
         <span>{children}</span>
-        {sublabel ? <span className="max-w-72 text-small text-tertiary">{sublabel}</span> : null}
+        {sublabel ? (
+          <span className="max-w-72 text-small text-tertiary">
+            {sublabel}
+          </span>
+        ) : null}
       </span>
     </DropdownMenuPrimitive.CheckboxItem>
   );
@@ -2340,19 +2288,9 @@ const SurfaceCoveredContext = React.createContext(false);
  * stays covered inside a nested one, but not inside a dialog or popover opened
  * from it, which is a new surface of its own.
  */
-export function SurfaceCovered({
-  covered,
-  children,
-}: {
-  covered: boolean;
-  children: React.ReactNode;
-}) {
+export function SurfaceCovered({ covered, children }: { covered: boolean; children: React.ReactNode }) {
   const parent = React.useContext(SurfaceCoveredContext);
-  return (
-    <SurfaceCoveredContext.Provider value={parent || covered}>
-      {children}
-    </SurfaceCoveredContext.Provider>
-  );
+  return <SurfaceCoveredContext.Provider value={parent || covered}>{children}</SurfaceCoveredContext.Provider>;
 }
 
 /** Starts a new, uncovered surface: dialog and popover content. */
@@ -2372,13 +2310,7 @@ const HoverSurfaceDismissalContext = React.createContext(0);
  * turns true: a side panel floating over the conversation would otherwise
  * leave a card open over it. They open again as usual afterwards.
  */
-export function DismissHoverSurfaces({
-  when,
-  children,
-}: {
-  when: boolean;
-  children: React.ReactNode;
-}) {
+export function DismissHoverSurfaces({ when, children }: { when: boolean; children: React.ReactNode }) {
   const parent = React.useContext(HoverSurfaceDismissalContext);
   const [state, setState] = React.useState({ when, count: 0 });
   let count = state.count;
@@ -2387,9 +2319,7 @@ export function DismissHoverSurfaces({
     setState({ when, count });
   }
   return (
-    <HoverSurfaceDismissalContext.Provider value={parent + count}>
-      {children}
-    </HoverSurfaceDismissalContext.Provider>
+    <HoverSurfaceDismissalContext.Provider value={parent + count}>{children}</HoverSurfaceDismissalContext.Provider>
   );
 }
 
@@ -2509,13 +2439,9 @@ export function ContextMenuItem({
     <ContextMenuPrimitive.Item
       ref={ref}
       data-live-guard={color === "red" || color === "status-red" ? "confirm" : undefined}
-      className={cn(
-        menuItemClass,
-        color === "red" && "text-red",
+      className={cn(menuItemClass, color === "red" && "text-red",
         color === "status-red" && "text-status-red",
-        (color === "red" || color === "status-red") && destructiveHighlightClass,
-        className,
-      )}
+        (color === "red" || color === "status-red") && destructiveHighlightClass, className)}
       {...props}
     />
   );
@@ -2530,11 +2456,7 @@ export function ContextMenuSubTrigger({
   ...props
 }: React.ComponentPropsWithRef<typeof ContextMenuPrimitive.SubTrigger> & { icon?: string }) {
   return (
-    <ContextMenuPrimitive.SubTrigger
-      ref={ref}
-      className={cn(menuSubTriggerClass, className)}
-      {...props}
-    >
+    <ContextMenuPrimitive.SubTrigger ref={ref} className={cn(menuSubTriggerClass, className)} {...props}>
       {children}
       {menuSubChevron}
     </ContextMenuPrimitive.SubTrigger>
@@ -2593,7 +2515,7 @@ export function SelectTrigger({
       ref={ref}
       className={cn(
         "flex w-full min-w-0 items-center justify-between gap-2 rounded-control border border-field bg-input px-3 text-regular outline-none transition-[background-color,border-color,box-shadow,opacity] duration-(--motion-duration) ease-standard hover:border-primary/30 focus:bg-control disabled:cursor-not-allowed disabled:opacity-45",
-        size === "small" ? "h-7 rounded-lg px-2" : "h-8",
+        size === "small" ? "min-h-7 rounded-menu px-2 py-0.5" : "min-h-8 py-1",
         className,
       )}
       {...props}
@@ -2664,7 +2586,8 @@ export function Switch({
       )}
       {...props}
     >
-      <SwitchPrimitive.Thumb className="pointer-events-none block size-5 shrink-0 translate-x-0.5 rounded-full bg-white shadow-control transition-[background-color,transform] duration-(--motion-duration) ease-standard data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-fill-accent-foreground" />
+      {/* check-aiden-rules: allow no-raw-color-literal the off thumb stays white in every theme, like the system switch; bg-popover vanished on the Dark track */}
+      <SwitchPrimitive.Thumb className="pointer-events-none block size-5 shrink-0 translate-x-0.5 rounded-pill bg-white shadow-control transition-[background-color,transform] duration-(--motion-duration) ease-standard data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-fill-accent-foreground" />
     </SwitchPrimitive.Root>
   );
 }
@@ -2700,6 +2623,65 @@ export function RadioGroupItem({
     >
       <RadioGroupPrimitive.Indicator className="size-1.5 rounded-full bg-fill-accent-foreground" />
     </RadioGroupPrimitive.Item>
+  );
+}
+
+export type RadioChoiceCardProps = Omit<React.LabelHTMLAttributes<HTMLLabelElement>, "title"> & {
+  ref?: React.Ref<HTMLLabelElement>;
+  value: string;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  /** Optional inline badge or status chip beside the title. */
+  badge?: React.ReactNode;
+  /** Optional trailing slot aligned to the end of the card. */
+  trailing?: React.ReactNode;
+  disabled?: boolean;
+  radioProps?: Omit<React.ComponentPropsWithRef<typeof RadioGroupPrimitive.Item>, "value" | "disabled">;
+};
+
+/**
+ * Borderless radio choice card for use inside `RadioGroup`. Communicates
+ * selection through `RadioGroupItem` and `bg-list-selection`, never decorative
+ * borders or stacked focus rings.
+ */
+export function RadioChoiceCard({
+  value,
+  title,
+  description,
+  badge,
+  trailing,
+  disabled,
+  radioProps,
+  className,
+  children,
+  ref,
+  ...props
+}: RadioChoiceCardProps) {
+  return (
+    <label
+      ref={ref}
+      className={cn(
+        "flex min-w-0 cursor-default items-start gap-3 rounded-card bg-well px-3.5 py-3 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover has-[>[data-state=checked]]:bg-list-selection has-[>[data-disabled]]:pointer-events-none has-[>[data-disabled]]:opacity-45",
+        className,
+      )}
+      {...props}
+    >
+      <RadioGroupItem
+        value={value}
+        disabled={disabled}
+        {...radioProps}
+        className={cn("mt-0.5 shrink-0", radioProps?.className)}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 text-strong font-medium text-primary">{title}</span>
+          {badge}
+        </span>
+        {description ? <span className="mt-0.5 block text-small text-secondary">{description}</span> : null}
+        {children}
+      </span>
+      {trailing ? <span className="inline-flex shrink-0 items-center">{trailing}</span> : null}
+    </label>
   );
 }
 

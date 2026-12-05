@@ -4,7 +4,6 @@ import {
   BellOff,
   CirclePause,
   Clock,
-  Cpu,
   Earth,
   FolderOpen,
   Folder,
@@ -16,6 +15,7 @@ import {
   SquareTerminal,
   TriangleAlert,
 } from "lucide-react";
+import { ProviderIcon } from "./provider-icon";
 import { Badge, Text } from "./ui";
 import { cn } from "../lib/ui-utils";
 import {
@@ -66,11 +66,13 @@ function runsOnItsOwn(details: ScheduleApprovalDetails): boolean {
 
 function Fact({
   icon: Icon,
+  iconNode,
   label,
   warning = false,
   children,
 }: {
-  icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }>;
+  icon?: React.ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }>;
+  iconNode?: React.ReactNode;
   label: string;
   warning?: boolean;
   children: React.ReactNode;
@@ -80,11 +82,11 @@ function Fact({
       <dt className="text-small text-tertiary">
         <span
           className={cn(
-            "absolute top-0.5 left-0 grid size-7 place-items-center rounded-full",
+            "absolute top-0.5 left-0 grid size-7 place-items-center rounded-pill",
             warning ? "bg-status-warning-surface text-status-warning" : "bg-control text-secondary",
           )}
         >
-          <Icon className="size-3.5" aria-hidden="true" />
+          {iconNode ?? (Icon ? <Icon className="size-3.5" aria-hidden="true" /> : null)}
         </span>
         {label}
       </dt>
@@ -239,7 +241,17 @@ export function ScheduledTaskApproval({
                   Script
                 </Fact>
               ) : (
-                <Fact icon={Cpu} label="Model">
+                <Fact
+                  iconNode={
+                    <ProviderIcon
+                      providerId={details.providerName ?? ""}
+                      providerLabel={details.providerName || "Model"}
+                      modelId={details.modelName ?? undefined}
+                      className="size-3.5"
+                    />
+                  }
+                  label="Model"
+                >
                   {[details.providerName, details.modelName].filter(Boolean).join(" · ")}
                 </Fact>
               )}

@@ -310,7 +310,7 @@ export function RemoteModelPicker({
           aria-label={`Model on ${hostLabel}: ${label}`}
         >
           {loading ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+            <Loader2 className="size-3.5 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
           ) : selectedProvider && model && selected ? (
             <ProviderIcon
               providerId={selectedProvider.id}

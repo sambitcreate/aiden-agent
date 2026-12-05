@@ -444,7 +444,7 @@ export function GrabbedElementChip({
               src={thumbnailSrc}
               alt={`${element.label} preview`}
               onError={() => setThumbnailFailed(true)}
-              className="block max-h-[136px] max-w-full rounded-[4px] object-contain"
+              className="block max-h-[136px] max-w-full rounded-xs object-contain"
             />
           </div>
         ) : null}

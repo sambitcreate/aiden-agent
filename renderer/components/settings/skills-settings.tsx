@@ -107,7 +107,7 @@ export function SkillsSettings() {
     : discoveredList;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div>
       <div className="settings-page-heading flex items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
           <Text as="h1" variant="heading1">
@@ -143,24 +143,24 @@ export function SkillsSettings() {
         </Field>
       </FieldSet>
       {!globallyEnabled ? (
-        <Text variant="small" color="secondary">
+        <Text as="p" variant="small" color="secondary" className="mb-7 px-1">
           Skills are off. Aiden won’t discover, attach, or load skills until you turn them on.
         </Text>
       ) : null}
 
       {list.length === 0 ? (
-        <Text variant="small" color="tertiary">
+        <Text as="p" variant="small" color="tertiary" className="mb-7 px-1">
           No skills yet. Create one — e.g. “Code Reviewer” with your review checklist as its
           instructions.
         </Text>
       ) : (
-        <div className="settings-card rounded-card">
+        <FieldSet>
           {list.map((s, i) => (
             <React.Fragment key={s.id}>
-              {i > 0 ? <Separator /> : null}
-              <div className="flex items-center gap-3 px-3.5 py-3">
+              {i > 0 ? <Separator className="mx-4 w-auto" /> : null}
+              <div className="flex items-center gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
-                  <Text variant="strong" truncate>
+                  <Text variant="strong" truncate title={s.name || "Untitled skill"} className="block">
                     {s.name || "Untitled skill"}
                   </Text>
                   <Text variant="small" color="tertiary" truncate className="mt-0.5 block">
@@ -188,61 +188,58 @@ export function SkillsSettings() {
               </div>
             </React.Fragment>
           ))}
-        </div>
+        </FieldSet>
       )}
 
       {globallyEnabled && discoveredList.length > 0 ? (
-        <div className="mt-2 flex flex-col gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-              <Text variant="strong">Built-in and discovered skills</Text>
-              <InfoHint topic="discovered skills">
-                Aiden includes the aiden-app skill. Others come from SKILL.md files in .agents,
-                .claude/skills and .aiden/skill or .aiden/skills folders, plus enabled Claude Code
-                plugins named plugin:name.
-              </InfoHint>
-            </div>
-            {showDiscoveredSearch ? (
+        <FieldSet
+          title="Built-in and discovered skills"
+          hint={
+            <InfoHint topic="discovered skills">
+              Aiden includes the aiden-app skill. Others come from SKILL.md files in .agents, .claude/skills and .aiden/skill or .aiden/skills folders, plus enabled Claude Code plugins named plugin:name.
+            </InfoHint>
+          }
+          action={
+            showDiscoveredSearch ? (
               <ListSearchField
                 noun="discovered skills"
                 value={discoveredQuery}
                 onChange={setDiscoveredQuery}
               />
-            ) : null}
-          </div>
+            ) : undefined
+          }
+        >
           {visibleDiscovered.length === 0 ? (
-            <Text role="status" variant="small" color="tertiary" className="block px-1">
+            <Text role="status" variant="small" color="tertiary" className="block p-4">
               No skills match “{discoveredQuery.trim()}”.
             </Text>
           ) : (
-            <div className="settings-card rounded-card">
-              {visibleDiscovered.map((s, i) => (
-                <React.Fragment key={s.invocationId}>
-                  {i > 0 ? <Separator /> : null}
-                  <div className="flex items-center gap-3 px-3.5 py-3">
-                    <FolderGit2 className="size-4 shrink-0 text-tertiary" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <Text variant="strong" truncate>
-                          {s.name}
-                        </Text>
-                        <Badge color={s.source === "workspace" ? "blue" : "gray"}>
-                          {s.source === "builtin" ? "Built-in" : s.source}
-                        </Badge>
-                        {!s.available ? <Badge color="red">Unavailable</Badge> : null}
-                      </div>
-                      <Text variant="small" color="tertiary" truncate className="mt-0.5 block">
-                        {!s.available
-                          ? s.unavailableReason || "Unavailable"
-                          : s.description || "No description"}
+            visibleDiscovered.map((s, i) => (
+              <React.Fragment key={s.invocationId}>
+                {i > 0 ? <Separator className="mx-4 w-auto" /> : null}
+                <div className="flex items-center gap-3 px-4 py-3">
+                  <FolderGit2 className="size-4 shrink-0 text-tertiary" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Text variant="strong" truncate title={s.name} className="min-w-0">
+                        {s.name}
                       </Text>
+                      <Badge color={s.source === "workspace" ? "blue" : "gray"}>
+                        {s.source === "builtin" ? "Built-in" : s.source}
+                      </Badge>
+                      {!s.available ? <Badge color="red">Unavailable</Badge> : null}
                     </div>
+                    <Text variant="small" color="tertiary" truncate className="mt-0.5 block">
+                      {!s.available
+                        ? s.unavailableReason || "Unavailable"
+                        : s.description || "No description"}
+                    </Text>
                   </div>
-                </React.Fragment>
-              ))}
-            </div>
+                </div>
+              </React.Fragment>
+            ))
           )}
-        </div>
+        </FieldSet>
       ) : null}
 
       {editing ? (

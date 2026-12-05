@@ -91,7 +91,7 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
       <FieldSet title="What Aiden remembers">
         <Field label="Workspace" description="Facts Aiden can recall in this workspace's chats.">
           <Select value={workspaceId} onValueChange={setSelectedId}>
-            <SelectTrigger aria-label="Workspace to show memories for" className="max-w-56">
+            <SelectTrigger size="small" aria-label="Workspace to show memories for" className="max-w-56">
               <span className="min-w-0 truncate text-left">
                 <SelectValue />
               </span>
@@ -124,7 +124,6 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
                     <span className="whitespace-pre-wrap break-words font-normal">{fact.text}</span>
                   }
                   description={factDetails(fact)}
-                  className="grid-cols-[minmax(0,1fr)_auto] max-[540px]:grid-cols-[minmax(0,1fr)_auto]"
                 >
                   <Button
                     size="small"
@@ -144,7 +143,7 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
           </Text>
         )}
       </FieldSet>
-      <Text as="p" variant="small" color="secondary" className="text-pretty">
+      <Text as="p" variant="small" color="secondary" className="mb-7 px-1 text-pretty">
         Deleting a memory removes it for good. Aiden can still see anything already in a chat, and
         it may suggest the fact again later. Bots keep their own memory in each Bot's page.
       </Text>

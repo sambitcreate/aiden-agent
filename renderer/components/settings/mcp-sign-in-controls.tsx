@@ -51,7 +51,7 @@ export function McpSignInControls({
       )}
       {!authorizing && needsSignIn ? <Badge color="warning">Needs sign-in</Badge> : null}
       {!authorizing && authorized && !needsSignIn ? (
-        <span className="flex items-center gap-1 text-small text-support-green">
+        <span className="flex items-center gap-1 text-small text-status-green">
           <ShieldCheck className="size-4" />
           Authorized
         </span>

@@ -250,7 +250,7 @@ export function WorkspacePicker({
 }
 
 function PendingMark({ active }: { active: boolean }) {
-  return active ? <Loader2 className="size-4 shrink-0 animate-spin text-secondary" /> : null;
+  return active ? <Loader2 className="size-4 shrink-0 text-secondary motion-safe:animate-spin" /> : null;
 }
 
 const ROW_CLASS = "min-h-9 gap-2.5 px-2.5 py-1.5";
@@ -480,7 +480,7 @@ function PathRowView({
   if (checking || !row) {
     return (
       <p role="status" className="flex items-center gap-2 px-3 py-2.5 text-small text-tertiary">
-        <Loader2 className="size-4 shrink-0 animate-spin" />
+        <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" />
         Checking path…
       </p>
     );
@@ -760,11 +760,11 @@ function CloneView({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={progress?.percent}
-            className="h-1 overflow-hidden rounded-full bg-control"
+            className="h-1 overflow-hidden rounded-pill bg-control"
           >
             <div
-              className="h-full rounded-full bg-accent transition-[width] duration-(--motion-duration) ease-standard motion-reduce:transition-none"
-              style={{ width: `${Math.round(progress?.percent ?? 0)}%` }}
+              className="h-full w-full origin-left rounded-pill bg-accent transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none"
+              style={{ transform: `scaleX(${Math.min(Math.max(Math.round(progress?.percent ?? 0), 0), 100) / 100})` }}
             />
           </div>
         </div>

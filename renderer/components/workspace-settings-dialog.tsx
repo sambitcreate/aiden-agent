@@ -292,7 +292,7 @@ function WorkspaceSettingsBody({
               onClick={() => onTabChange(item.id)}
               onKeyDown={(event) => moveTab(event, item.id)}
               className={cn(
-                "flex min-h-9 items-center gap-2.5 rounded-[11px] px-3 py-1.5 text-left text-regular text-primary outline-none transition-[background-color,box-shadow] duration-150 ease-out hover:bg-list-hover focus-visible:ring-2 focus-visible:ring-focus-ring max-[640px]:flex-1 max-[640px]:justify-center",
+                "flex min-h-9 items-center gap-2.5 rounded-control px-3 py-1.5 text-left text-regular text-primary outline-none transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard hover:bg-list-hover max-[640px]:flex-1 max-[640px]:justify-center",
                 selected && "bg-list-selection hover:bg-list-selection",
               )}
             >
@@ -811,7 +811,7 @@ function ConnectorsTab({ workspace, onClose }: { workspace: Workspace; onClose: 
                 >
                   <div
                     aria-hidden
-                    className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-control text-strong"
+                    className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-primary"
                   >
                     {server.presetId ? (
                       <McpPresetIcon presetId={server.presetId} name={name} className="size-4" />
@@ -836,7 +836,7 @@ function ConnectorsTab({ workspace, onClose }: { workspace: Workspace; onClose: 
                           {view.note} ·{" "}
                           <button
                             type="button"
-                            className="rounded-sm text-secondary underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring"
+                            className="rounded-menu text-secondary underline-offset-2 outline-none hover:underline"
                             onClick={openConnectorSettings}
                           >
                             Change in Settings
@@ -847,7 +847,7 @@ function ConnectorsTab({ workspace, onClose }: { workspace: Workspace; onClose: 
                           {status.error ?? "Couldn't connect"} ·{" "}
                           <button
                             type="button"
-                            className="rounded-sm text-secondary underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring"
+                            className="rounded-menu text-secondary underline-offset-2 outline-none hover:underline"
                             onClick={openConnectorSettings}
                           >
                             Fix in Settings

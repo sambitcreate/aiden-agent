@@ -92,7 +92,7 @@ export function BrowserRecordingCard({ recording }: { recording: BrowserRecordin
       {playback.phase === "ready" ? (
         <video
           aria-label={title}
-          className="mt-2.5 max-h-[360px] w-full rounded-control bg-black object-contain"
+          className="mt-2.5 max-h-90 w-full rounded-control bg-well object-contain"
           controls
           autoPlay
           playsInline

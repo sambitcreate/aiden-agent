@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Copy } from "lucide-react";
 import { Button, Dialog, Text, toast } from "./ui";
+import { Checkbox } from "./ui-primitives";
 
 export type LinkOpenChoice = { target: "browser" | "external"; remember: boolean };
 
@@ -65,23 +66,14 @@ export function LinkOpenDialog({
       </Text>
       {rememberable ? (
         <>
-          <label className="mt-3 flex items-start gap-2">
-            <input
-              type="checkbox"
-              className="mt-0.5 shrink-0 accent-accent"
+          <div className="mt-3">
+            <Checkbox
               checked={remember}
-              onChange={(event) => setRemember(event.target.checked)}
-              aria-describedby="link-open-remember-hint"
+              onCheckedChange={setRemember}
+              label="Remember my choice"
             />
-            <span>Remember my choice</span>
-          </label>
-          <Text
-            as="p"
-            id="link-open-remember-hint"
-            variant="small"
-            color="tertiary"
-            className="m-0 mt-1 ml-6"
-          >
+          </div>
+          <Text as="p" id="link-open-remember-hint" variant="small" color="tertiary" className="m-0 mt-1 ml-6">
             You can change this in Settings → Appearance.
           </Text>
         </>

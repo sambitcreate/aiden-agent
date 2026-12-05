@@ -84,7 +84,7 @@ export function ReasoningBlock({
           if (expanded) noteCollapse();
           dispatchPhase({ type: "toggle", animate: disclosureMotionAllowed() });
         }}
-        className="transcript-sticky-header flex h-9 w-full items-center gap-2.5 rounded-card px-3 text-left text-small-strong text-secondary outline-none transition-[background-color,color,box-shadow] duration-150 ease-out enabled:hover:text-primary focus-visible:outline-none disabled:cursor-default"
+        className="transcript-sticky-header flex h-9 w-full items-center gap-2.5 rounded-card px-3 text-left text-small-strong text-secondary outline-none transition-[background-color,color,box-shadow] duration-(--motion-duration) ease-standard enabled:hover:text-primary focus-visible:outline-none disabled:cursor-default"
       >
         <span
           ref={active ? pauseWhenUnseen : undefined}
@@ -95,7 +95,7 @@ export function ReasoningBlock({
         <span
           aria-hidden="true"
           className={cn(
-            "min-w-0 flex-1 truncate text-small font-normal text-tertiary transition-opacity duration-300 ease-out",
+            "min-w-0 flex-1 truncate text-small font-normal text-tertiary transition-opacity duration-(--motion-duration) ease-standard",
             !lineVisible && "opacity-0",
           )}
         >
@@ -109,7 +109,7 @@ export function ReasoningBlock({
           <ChevronRight
             aria-hidden="true"
             className={cn(
-              "size-3.5 shrink-0 text-tertiary transition-transform duration-150 ease-out",
+              "size-3.5 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard",
               expanded && "rotate-90",
             )}
           />

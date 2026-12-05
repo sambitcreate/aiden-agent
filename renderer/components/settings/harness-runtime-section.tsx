@@ -304,7 +304,7 @@ export function HarnessRuntimeSection({
           disabled={acting}
           onClick={() => void install()}
         >
-          {acting ? <Loader2 className="animate-spin" /> : <Download />}
+          {acting ? <Loader2 className="motion-safe:animate-spin" /> : <Download />}
           {runtime.status === "update_available"
             ? `Update ${label}`
             : runtime.status === "failed"

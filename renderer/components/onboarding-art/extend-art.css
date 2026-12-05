@@ -50,7 +50,7 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--surface-popover);
   box-shadow: var(--elevation-control);
 }
 .oa-slider-row {

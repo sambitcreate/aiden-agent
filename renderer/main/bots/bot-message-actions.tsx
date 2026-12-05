@@ -62,11 +62,11 @@ export function BotMessageActions({
             <DropdownMenuTrigger asChild>
               <Button
                 iconOnly
-                variant="toolbar"
+                variant="transparent"
                 size="small"
                 aria-label={`Message actions for ${from}’s message`}
                 data-message-action
-                className="shrink-0 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 motion-reduce:transition-none"
+                className="shrink-0 opacity-0 transition-opacity duration-(--motion-duration) ease-standard group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 motion-reduce:transition-none"
               >
                 <Ellipsis />
               </Button>

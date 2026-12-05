@@ -3,16 +3,13 @@
 // Choices save as they change.
 
 import { Minus, Plus } from "lucide-react";
-import { Button, Field, FieldSet, Switch } from "../../components/ui";
+import { Button, Field, FieldSet, Input, Switch } from "../../components/ui";
 import { BOT_INTERRUPTIONS_MAX_DAILY_LIMIT, type BotInterruptions } from "../../shared/bots";
 
 /** "10:00 PM" for "22:00", in the person's own clock style. */
 export function clockLabel(time: string): string {
   const [hours, minutes] = time.split(":").map(Number);
-  return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 /** The editable part of the page, separate from saving so it can be tested alone. */
@@ -26,17 +23,11 @@ export function BotInterruptionsFields({
   const setQuiet = (patch: Partial<BotInterruptions["quietHours"]>) =>
     onChange({ ...value, quietHours: { ...value.quietHours, ...patch } });
   const setLimit = (dailyLimit: number) =>
-    onChange({
-      ...value,
-      dailyLimit: Math.max(0, Math.min(BOT_INTERRUPTIONS_MAX_DAILY_LIMIT, dailyLimit)),
-    });
+    onChange({ ...value, dailyLimit: Math.max(0, Math.min(BOT_INTERRUPTIONS_MAX_DAILY_LIMIT, dailyLimit)) });
   return (
     <>
       <FieldSet title="Quiet hours">
-        <Field
-          label="Quiet hours"
-          description="Messages wait until quiet hours end, then arrive together."
-        >
+        <Field label="Quiet hours" description="Messages wait until quiet hours end, then arrive together.">
           <Switch
             aria-label="Quiet hours"
             className="justify-self-end"
@@ -47,19 +38,19 @@ export function BotInterruptionsFields({
         {value.quietHours.enabled ? (
           <>
             <Field label="From">
-              <input
+              <Input
                 type="time"
                 aria-label="Quiet from"
-                className="justify-self-end rounded-control bg-input px-2 py-1 text-regular text-primary outline-none"
+                className="w-auto justify-self-end"
                 value={value.quietHours.start}
                 onChange={(event) => event.target.value && setQuiet({ start: event.target.value })}
               />
             </Field>
             <Field label="Until">
-              <input
+              <Input
                 type="time"
                 aria-label="Quiet until"
-                className="justify-self-end rounded-control bg-input px-2 py-1 text-regular text-primary outline-none"
+                className="w-auto justify-self-end"
                 value={value.quietHours.end}
                 onChange={(event) => event.target.value && setQuiet({ end: event.target.value })}
               />
@@ -83,10 +74,7 @@ export function BotInterruptionsFields({
             >
               <Minus />
             </Button>
-            <output
-              aria-label="Notifications a day"
-              className="min-w-6 text-center text-strong text-primary"
-            >
+            <output aria-label="Notifications a day" className="min-w-6 text-center text-strong font-medium tabular-nums text-primary">
               {value.dailyLimit}
             </output>
             <Button

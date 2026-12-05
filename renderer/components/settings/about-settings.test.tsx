@@ -7,7 +7,7 @@ const source = readFileSync(new URL("./about-settings.tsx", import.meta.url), "u
 
 test("the About onboarding action stays text-only until it is opening", () => {
   assert.doesNotMatch(source, /Sparkles/u);
-  assert.match(source, /showingOnboarding \? <Loader2 className="animate-spin" \/> : null/u);
+  assert.match(source, /showingOnboarding \? <Loader2 className="motion-safe:animate-spin" \/> : null/u);
   assert.match(source, /showingOnboarding \? "Opening…" : "Show onboarding"/u);
 });
 

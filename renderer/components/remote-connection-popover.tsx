@@ -2,7 +2,13 @@ import { remoteDeviceTypeLabel } from "../lib/remote-connection-status";
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Smartphone, Laptop, Tablet } from "lucide-react";
-import { Button, Popover, PopoverContent, PopoverTrigger, Text } from "./ui";
+import {
+  Button,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Text,
+} from "./ui";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { aidenRemoteApi } from "../lib/ipc";
 import { queryKeys, useAidenRemoteSettings } from "../lib/queries";
@@ -32,47 +38,32 @@ export function DeviceRow({
   device: AidenRemoteDeviceView;
   state: keyof RemoteDeviceGroups;
 }) {
-  const Icon =
-    device.type === "mac" || device.type === "linux"
-      ? Laptop
-      : device.type === "ipad"
-        ? Tablet
-        : Smartphone;
-  const timestamp =
-    state === "previous" ? (device.revokedAt ?? device.lastSeenAt) : device.lastSeenAt;
-  const detail =
-    state === "previous"
-      ? `Removed ${relativeSeen(timestamp)}`
-      : state === "pending"
-        ? "Finishing connection"
-        : `Last seen ${relativeSeen(timestamp)}`;
+  const Icon = device.type === "mac" || device.type === "linux" ? Laptop : device.type === "ipad" ? Tablet : Smartphone;
+  const timestamp = state === "previous" ? (device.revokedAt ?? device.lastSeenAt) : device.lastSeenAt;
+  const detail = state === "previous"
+    ? `Removed ${relativeSeen(timestamp)}`
+    : state === "pending"
+      ? "Finishing connection"
+    : `Last seen ${relativeSeen(timestamp)}`;
 
   return (
     <div className="flex min-w-0 items-center gap-2.5 rounded-lg px-3 py-1.5">
       <Icon className="size-4 shrink-0 text-secondary" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <Text variant="small-strong" truncate className="block">
-          {device.name}
-        </Text>
+        <Text variant="small-strong" truncate className="block">{device.name}</Text>
         <Text
           variant="small"
           color="secondary"
           truncate
           className="block"
-          title={
-            state === "pending"
-              ? "Waiting for the first authenticated connection"
-              : new Date(timestamp).toLocaleString()
-          }
+          title={state === "pending" ? "Waiting for the first authenticated connection" : new Date(timestamp).toLocaleString()}
         >
           {remoteDeviceTypeLabel(device.type)} · {detail}
         </Text>
       </div>
       <span
         aria-hidden="true"
-        className={
-          state === "active" ? "size-2 rounded-full bg-green" : "size-2 rounded-full bg-tertiary"
-        }
+        className={state === "active" ? "size-2 rounded-full bg-green" : "size-2 rounded-full bg-tertiary"}
       />
     </div>
   );
@@ -94,9 +85,7 @@ function DeviceGroup({
         <span>{label}</span>
         <span>{devices.length}</span>
       </div>
-      {devices.map((device) => (
-        <DeviceRow key={device.id} device={device} state={state} />
-      ))}
+      {devices.map((device) => <DeviceRow key={device.id} device={device} state={state} />)}
     </section>
   );
 }
@@ -113,13 +102,9 @@ export function RemoteConnectionPopover({
   const settings = useAidenRemoteSettings(open);
   const { platform } = useAppCapabilities();
 
-  React.useEffect(
-    () =>
-      aidenRemoteApi.onChanged(() => {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.aidenRemote });
-      }),
-    [queryClient],
-  );
+  React.useEffect(() => aidenRemoteApi.onChanged(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.aidenRemote });
+  }), [queryClient]);
 
   const snapshot = settings.data;
   const groups = snapshot
@@ -132,17 +117,14 @@ export function RemoteConnectionPopover({
         error: snapshot.status.error,
         activeDeviceCount: groups.active.length,
       })
-    : settings.isLoading
-      ? "Checking"
-      : "Unavailable";
-  const statusTone =
-    snapshot?.status.error || (snapshot?.status.enabled && !snapshot.status.running)
-      ? "bg-red"
-      : groups.active.length > 0
-        ? "bg-green"
-        : snapshot?.status.running
-          ? "bg-accent"
-          : "bg-tertiary";
+    : settings.isLoading ? "Checking" : "Unavailable";
+  const statusTone = snapshot?.status.error || (snapshot?.status.enabled && !snapshot.status.running)
+    ? "bg-red"
+    : groups.active.length > 0
+      ? "bg-green"
+      : snapshot?.status.running
+        ? "bg-accent"
+        : "bg-tertiary";
 
   const manage = () => {
     setOpen(false);
@@ -163,7 +145,7 @@ export function RemoteConnectionPopover({
           <Smartphone />
           <span
             aria-hidden="true"
-            className={`absolute bottom-1 right-1 size-2 rounded-full ring-2 ring-sidebar ${statusTone}`}
+            className={`absolute bottom-1 right-1 size-2 rounded-pill ring-2 ring-sidebar ${statusTone}`}
           />
         </Button>
       </PopoverTrigger>
@@ -178,17 +160,12 @@ export function RemoteConnectionPopover({
           <div className="flex items-start justify-between gap-3">
             <div>
               <Text variant="strong">Device connections</Text>
-              <Text as="p" variant="small" color="secondary" className="mt-0.5">
-                {summary}
-              </Text>
+              <Text as="p" variant="small" color="secondary" className="mt-0.5">{summary}</Text>
             </div>
-            <span
-              className={`mt-1.5 size-2.5 shrink-0 rounded-full ${statusTone}`}
-              aria-hidden="true"
-            />
+            <span className={`mt-1.5 size-2.5 shrink-0 rounded-pill ${statusTone}`} aria-hidden="true" />
           </div>
           {snapshot?.status.error ? (
-            <Text as="p" variant="small" color="secondary" className="mt-2 text-red">
+            <Text as="p" variant="small" color="red" className="mt-2">
               {snapshot.status.error}
             </Text>
           ) : null}
@@ -200,9 +177,7 @@ export function RemoteConnectionPopover({
           ) : !snapshot ? (
             <p className="px-3 py-3 text-small text-secondary">Connection status is unavailable.</p>
           ) : snapshot.devices.length === 0 ? (
-            <p className="px-3 py-3 text-small text-secondary">
-              No devices have been paired with this {localComputerNoun(platform)}.
-            </p>
+            <p className="px-3 py-3 text-small text-secondary">No devices have been paired with this {localComputerNoun(platform)}.</p>
           ) : (
             <>
               <DeviceGroup label="Recently active" devices={groups.active} state="active" />
@@ -210,11 +185,11 @@ export function RemoteConnectionPopover({
               <DeviceGroup label="Inactive" devices={groups.inactive} state="inactive" />
               {groups.previous.length > 0 ? (
                 <details className="group mt-1">
-                  <summary className="flex cursor-default list-none items-center justify-between rounded-lg px-2 py-2 text-small-strong text-tertiary outline-none hover:bg-list-hover focus-visible:bg-list-selection [&::-webkit-details-marker]:hidden">
+                  <summary className="flex cursor-default list-none items-center justify-between rounded-menu px-2 py-2 text-small-strong text-tertiary outline-none hover:bg-list-hover focus-visible:bg-list-selection [&::-webkit-details-marker]:hidden">
                     <span>Previous</span>
                     <span className="flex items-center gap-1.5">
                       {groups.previous.length}
-                      <ChevronDown className="size-3.5 transition-transform duration-150 group-open:rotate-180" />
+                      <ChevronDown className="size-3.5 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180" />
                     </span>
                   </summary>
                   {groups.previous.map((device) => (

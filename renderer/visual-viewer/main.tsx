@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { AidenUiBlock } from "../components/aiden-ui/aiden-ui-block";
 import { Toaster } from "../components/ui";
 import { ExternalLinkOpenerProvider } from "../lib/link-opener";
+import { installInputModality } from "../lib/input-modality";
 import { readGenerativeUiTheme } from "../lib/generative-ui-theme-snapshot";
 import {
   createDefaultAppearanceConfig,
@@ -207,6 +208,7 @@ function Viewer({ payload }: { payload: VisualViewerPayload }) {
 
 const payload = readPayload();
 if (payload && (payload.kind === "ui" || payload.kind === "html")) {
+  installInputModality();
   applyViewerTheme(payload.scheme, payload.preset);
   document.body.style.margin = "0";
   document.body.style.background = "var(--theme-canvas)";

@@ -5,20 +5,12 @@
 // controls (one provider's key or fetch, one model row), never the whole page.
 
 import * as React from "react";
-import {
-  Check,
-  ChevronDown,
-  KeyRound,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Search,
-  Trash2,
-} from "lucide-react";
+import { Check, ChevronDown, KeyRound, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   Badge,
   Button,
+  Callout,
   Dialog,
   DropdownMenu,
   DropdownMenuContent,
@@ -37,6 +29,8 @@ import {
   Text,
   toast,
 } from "../ui";
+import { ListSearchField } from "../list-search-field";
+import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { imageGenerationApi } from "../../lib/ipc";
 import { formatRelativeTime } from "../../lib/relative-time";
 import { ImageModelLogo, ImageProviderLogo } from "../image-model-logo";
@@ -106,12 +100,12 @@ export function ImageGenerationSettings() {
   // Inline notices keyed like the actions: `key:<provider>` and `fetch:<provider>`.
   const [notices, setNotices] = React.useState<Readonly<Record<string, Notice>>>({});
   const [setupProvider, setSetupProvider] = React.useState<ImageGenerationProviderId | null>(null);
-  const setupTriggers = React.useRef<
-    Partial<Record<ImageGenerationProviderId, HTMLButtonElement | null>>
-  >({});
+  const setupTriggers = React.useRef<Partial<Record<ImageGenerationProviderId, HTMLButtonElement | null>>>({});
   const [addingModel, setAddingModel] = React.useState(false);
   const addModelTrigger = React.useRef<HTMLButtonElement>(null);
-  const [confirmRemove, setConfirmRemove] = React.useState<ImageGenerationProviderId | null>(null);
+  const [confirmRemove, setConfirmRemove] = React.useState<ImageGenerationProviderId | null>(
+    null,
+  );
 
   const load = React.useCallback(async () => {
     try {
@@ -190,10 +184,8 @@ export function ImageGenerationSettings() {
   const removeKey = async (provider: ImageGenerationProviderId) => {
     setNotice(`key:${provider}`, null);
     const result = await run(`key:${provider}`, () => imageGenerationApi.removeKey(provider));
-    if (result && !result.ok)
-      setNotice(`key:${provider}`, { tone: "error", message: result.message });
-    else if (result?.ok)
-      toast.success(`${IMAGE_GENERATION_PROVIDER_NAMES[provider]} image key removed.`);
+    if (result && !result.ok) setNotice(`key:${provider}`, { tone: "error", message: result.message });
+    else if (result?.ok) toast.success(`${IMAGE_GENERATION_PROVIDER_NAMES[provider]} image key removed.`);
   };
 
   const fetchModels = async (provider: ImageGenerationProviderId) => {
@@ -234,19 +226,18 @@ export function ImageGenerationSettings() {
   );
 
   if (!state) {
+    if (!loadError) {
+      return <BotPageSkeleton label="Loading Image Generation settings" groups={[3, 2]} />;
+    }
     return (
-      <div className="flex flex-col items-start gap-3">
-        <Text color="secondary" role="status">
-          {loadError
-            ? "Image Generation settings could not be loaded."
-            : "Loading Image Generation settings…"}
+      <Callout color="red" role="alert" className="mb-7 flex-row items-center justify-between gap-3">
+        <Text variant="small" color="status-red">
+          Image Generation settings could not be loaded.
         </Text>
-        {loadError ? (
-          <Button variant="muted" onClick={() => void load()}>
-            Try again
-          </Button>
-        ) : null}
-      </div>
+        <Button size="small" variant="muted" onClick={() => void load()}>
+          Try again
+        </Button>
+      </Callout>
     );
   }
 
@@ -270,7 +261,7 @@ export function ImageGenerationSettings() {
           const action = provider.key.connected ? "Manage" : "Set up";
           return (
             <React.Fragment key={provider.id}>
-              {index > 0 ? <Separator /> : null}
+              {index > 0 ? <Separator className="mx-4 w-auto" /> : null}
               <ProviderSetupRow
                 icon={<ImageProviderLogo providerId={provider.id} className="size-4.5" />}
                 name={provider.name}
@@ -321,12 +312,7 @@ export function ImageGenerationSettings() {
         onSetMany={setModelsEnabled}
         onRemove={removeModel}
         addModelButton={
-          <Button
-            ref={addModelTrigger}
-            variant="muted"
-            size="small"
-            onClick={() => setAddingModel(true)}
-          >
+          <Button ref={addModelTrigger} variant="muted" size="small" onClick={() => setAddingModel(true)}>
             <Plus aria-hidden="true" />
             Add model by ID…
           </Button>
@@ -362,16 +348,11 @@ export function ImageGenerationSettings() {
   );
 }
 
-function providerSubtitle(
-  state: ImageGenerationState,
-  provider: ImageGenerationProviderView,
-): string {
+function providerSubtitle(state: ImageGenerationState, provider: ImageGenerationProviderView): string {
   const models = state.models.filter((model) => model.provider === provider.id);
   const on = models.filter((model) => model.enabled).length;
   const counts = `${models.length} ${models.length === 1 ? "model" : "models"} · ${on} on`;
-  return provider.fetchedAt
-    ? `${counts} · fetched ${formatRelativeTime(provider.fetchedAt)}`
-    : counts;
+  return provider.fetchedAt ? `${counts} · fetched ${formatRelativeTime(provider.fetchedAt)}` : counts;
 }
 
 function KeyStatusBadge({ provider }: { provider: ImageGenerationProviderView }) {
@@ -491,10 +472,7 @@ function ProviderSetupDialog({
                 />
                 <Button type="submit" size="medium" disabled={savingKey || !draft.trim()}>
                   {savingKey ? (
-                    <Loader2
-                      aria-hidden="true"
-                      className="animate-spin motion-reduce:animate-none"
-                    />
+                    <Loader2 aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
                   ) : null}
                   Save key
                 </Button>
@@ -570,8 +548,8 @@ function ProviderSetupDialog({
           </div>
           {fetchBlocked ? (
             <Text id={fetchHintId} as="p" variant="small" color="secondary">
-              Add a {provider.name} key to fetch its model list. {provider.name} requires one for
-              its catalog.
+              Add a {provider.name} key to fetch its model list. {provider.name} requires one for its
+              catalog.
             </Text>
           ) : null}
           <NoticeLine notice={fetchNotice} />
@@ -599,9 +577,7 @@ function ModelOptionLabel({ model }: { model: ImageGenerationModelView }) {
         className="size-3.5 text-secondary"
       />
       <span className="truncate">{model.name}</span>
-      <span className="shrink-0 text-tertiary">
-        {IMAGE_GENERATION_PROVIDER_NAMES[model.provider]}
-      </span>
+      <span className="shrink-0 text-tertiary">{IMAGE_GENERATION_PROVIDER_NAMES[model.provider]}</span>
     </span>
   );
 }
@@ -636,7 +612,7 @@ function DefaultModelGroup({
           disabled={busy}
           onValueChange={(value) => onChange(value === AUTOMATIC ? null : parseModelKey(value))}
         >
-          <SelectTrigger className="w-full" aria-label="Default image model">
+          <SelectTrigger size="small" className="w-full" aria-label="Default image model">
             <SelectValue>
               {currentModel ? (
                 <ModelOptionLabel model={currentModel} />
@@ -670,8 +646,7 @@ type ProviderFilter = ImageGenerationProviderId | "all";
 
 function matchesQuery(model: ImageGenerationModelView, terms: readonly string[]): boolean {
   if (terms.length === 0) return true;
-  const haystack =
-    `${model.name} ${model.id} ${model.maker ?? ""} ${IMAGE_GENERATION_PROVIDER_NAMES[model.provider]}`.toLocaleLowerCase();
+  const haystack = `${model.name} ${model.id} ${model.maker ?? ""} ${IMAGE_GENERATION_PROVIDER_NAMES[model.provider]}`.toLocaleLowerCase();
   return terms.every((term) => haystack.includes(term));
 }
 
@@ -690,8 +665,7 @@ function bulkChanges(
   connected: ReadonlySet<ImageGenerationProviderId>,
 ): ImageGenerationSetModelEnabledRequest[] {
   return models.flatMap((model) => {
-    const enabled =
-      action === "on" ? true : action === "off" ? false : connected.has(model.provider);
+    const enabled = action === "on" ? true : action === "off" ? false : connected.has(model.provider);
     return model.enabled === enabled ? [] : [{ provider: model.provider, id: model.id, enabled }];
   });
 }
@@ -715,9 +689,7 @@ function ModelsGroup({
   state: ImageGenerationState;
   pending: ReadonlySet<string>;
   onToggle: (model: ImageGenerationModelView, enabled: boolean) => void;
-  onSetMany: (
-    changes: ImageGenerationSetModelEnabledRequest[],
-  ) => Promise<ImageGenerationActionResult | null>;
+  onSetMany: (changes: ImageGenerationSetModelEnabledRequest[]) => Promise<ImageGenerationActionResult | null>;
   onRemove: (model: ImageGenerationModelView) => void;
   addModelButton: React.ReactNode;
 }) {
@@ -736,7 +708,9 @@ function ModelsGroup({
     setBulkMessage(null);
   }, [terms, filter, showOff]);
 
-  const inFilter = state.models.filter((model) => filter === "all" || model.provider === filter);
+  const inFilter = state.models.filter(
+    (model) => filter === "all" || model.provider === filter,
+  );
   // Fetched models start off; keep them out of the way until searched for.
   const hiddenOff = (model: ImageGenerationModelView) =>
     model.origin === "fetched" && !model.enabled;
@@ -765,31 +739,24 @@ function ModelsGroup({
   return (
     <FieldSet title="Models" action={addModelButton}>
       <div className="flex flex-col gap-3 p-4">
-        <label className="relative block">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-tertiary"
-          />
-          <Input
-            type="search"
+        <div
+          onKeyDownCapture={(event) => {
+            if (!isEscapeKey(event) || !query) return;
+            event.preventDefault();
+            setQuery("");
+          }}
+        >
+          <ListSearchField
+            noun="image models"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (!isEscapeKey(event) || !query) return;
-              event.preventDefault();
-              setQuery("");
-            }}
+            onChange={setQuery}
             placeholder="Search image models"
-            aria-label="Search image models"
-            className="pl-8"
+            fullWidth
+            clearable
           />
-        </label>
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            className="flex flex-wrap gap-1.5"
-            role="group"
-            aria-label="Filter models by provider"
-          >
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter models by provider">
             {(["all", ...IMAGE_GENERATION_PROVIDER_IDS] as const).map((option) => (
               <Button
                 key={option}
@@ -859,9 +826,7 @@ function ModelsGroup({
 
       {rows.length === 0 ? (
         <Text as="p" variant="small" color="secondary" className="px-4 pb-4" role="status">
-          {terms.length > 0
-            ? `No image models match “${query.trim()}”.`
-            : "No image models here yet."}
+          {terms.length > 0 ? `No image models match “${query.trim()}”.` : "No image models here yet."}
         </Text>
       ) : null}
 
@@ -873,11 +838,7 @@ function ModelsGroup({
               : `${hiddenCount} more from Fetch latest ${hiddenCount === 1 ? "is" : "are"} off. Search to find them.`}
           </Text>
           {matching.length > rows.length ? (
-            <Button
-              size="small"
-              variant="muted"
-              onClick={() => setLimit((value) => value + MODEL_ROW_PAGE)}
-            >
+            <Button size="small" variant="muted" onClick={() => setLimit((value) => value + MODEL_ROW_PAGE)}>
               Show more
             </Button>
           ) : (
@@ -905,11 +866,7 @@ const ModelRow = React.memo(function ModelRow({
   onRemove: (model: ImageGenerationModelView) => void;
 }) {
   const origin =
-    model.origin === "fetched"
-      ? "From Fetch latest"
-      : model.origin === "custom"
-        ? "Added by you"
-        : null;
+    model.origin === "fetched" ? "From Fetch latest" : model.origin === "custom" ? "Added by you" : null;
   return (
     <Field
       label={
@@ -972,9 +929,7 @@ function AddModelDialog({
   returnFocus,
 }: {
   busy: boolean;
-  onAdd: (
-    request: ImageGenerationAddCustomModelRequest,
-  ) => Promise<ImageGenerationActionResult | null>;
+  onAdd: (request: ImageGenerationAddCustomModelRequest) => Promise<ImageGenerationActionResult | null>;
   onClose: () => void;
   returnFocus: () => HTMLElement | null;
 }) {
@@ -1008,8 +963,7 @@ function AddModelDialog({
     if (provider === "openrouter" && references) request.acceptsReferenceImages = true;
     if (provider === "fal" && editEndpoint.trim()) request.editEndpoint = editEndpoint.trim();
     const fieldApplies = provider === "replicate" || (provider === "fal" && editEndpoint.trim());
-    if (fieldApplies && referenceField !== NO_REFERENCE_FIELD)
-      request.referenceField = referenceField;
+    if (fieldApplies && referenceField !== NO_REFERENCE_FIELD) request.referenceField = referenceField;
     const result = await onAdd(request);
     if (!result) return;
     if (!result.ok) {

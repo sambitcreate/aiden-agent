@@ -43,9 +43,7 @@ export function IdleUnload() {
   const qc = useQueryClient();
   const settings = useSettings();
   const stored = settings.data?.localVoiceIdleUnloadMinutes;
-  const minutes = isLocalVoiceIdleUnloadMinutes(stored)
-    ? stored
-    : DEFAULT_LOCAL_VOICE_IDLE_UNLOAD_MINUTES;
+  const minutes = isLocalVoiceIdleUnloadMinutes(stored) ? stored : DEFAULT_LOCAL_VOICE_IDLE_UNLOAD_MINUTES;
   const choices = LOCAL_VOICE_IDLE_UNLOAD_CHOICES.includes(minutes)
     ? LOCAL_VOICE_IDLE_UNLOAD_CHOICES
     : [...LOCAL_VOICE_IDLE_UNLOAD_CHOICES, minutes].sort((a, b) => a - b);
@@ -62,11 +60,9 @@ export function IdleUnload() {
   return (
     <Field
       label="Free memory when idle"
-      description={
-        minutes === 0
-          ? "The model stays loaded after first use for the fastest start. It is loaded again automatically when you dictate."
-          : "Unloads the model after this long without dictation. It is loaded again automatically when you press the shortcut or start the mic."
-      }
+      description={minutes === 0
+        ? "The model stays loaded after first use for the fastest start. It is loaded again automatically when you dictate."
+        : "Unloads the model after this long without dictation. It is loaded again automatically when you press the shortcut or start the mic."}
     >
       <Select value={String(minutes)} onValueChange={(value) => void change(value)}>
         <SelectTrigger size="small" aria-label="Unload the on-device model">
@@ -103,11 +99,7 @@ function LoadInAdvance() {
       label="Load in advance"
       description="Loads the model when Aiden starts and when you choose one, so the first dictation starts instantly. Off loads it when you start dictating."
     >
-      <Switch
-        aria-label="Load in advance"
-        checked={enabled}
-        onCheckedChange={(value) => void change(value)}
-      />
+      <Switch aria-label="Load in advance" checked={enabled} onCheckedChange={(value) => void change(value)} />
     </Field>
   );
 }
@@ -131,11 +123,7 @@ function TrimSilence() {
       label="Trim silence"
       description="Skips silence and splits long recordings so every model can transcribe them."
     >
-      <Switch
-        aria-label="Trim silence"
-        checked={enabled}
-        onCheckedChange={(value) => void change(value)}
-      />
+      <Switch aria-label="Trim silence" checked={enabled} onCheckedChange={(value) => void change(value)} />
     </Field>
   );
 }
@@ -151,24 +139,20 @@ function EngineStatus() {
   }
   if (status.isError || (status.data && !status.data.ready)) {
     return (
-      <Callout color="red">
-        <Text variant="small-strong" color="red">
-          On-device engine unavailable
-        </Text>
-        <Text variant="small" color="secondary">
-          {status.data?.error ??
-            (status.error instanceof Error
-              ? status.error.message
-              : "The speech engine failed to load.")}
-        </Text>
-      </Callout>
+      <div className="p-4">
+        <Callout color="red">
+          <Text variant="small-strong" color="status-red">
+            On-device engine unavailable
+          </Text>
+          <Text variant="small" color="secondary">
+            {status.data?.error ?? (status.error instanceof Error ? status.error.message : "The speech engine failed to load.")}
+          </Text>
+        </Callout>
+      </div>
     );
   }
   return (
-    <Field
-      label="Engine"
-      description="Transcription runs locally after you download a speech model."
-    >
+    <Field label="Engine" description="Transcription runs locally after you download a speech model.">
       <Badge color="green">Ready</Badge>
     </Field>
   );
@@ -182,17 +166,7 @@ const FASTER_MODEL: Readonly<Record<string, string>> = { "parakeet-v3": "parakee
  * it and it is not downloaded. A chosen model follows the upgrade; Automatic
  * stays Automatic and picks the faster build up on its own.
  */
-function FasterModelOffer({
-  inUse,
-  faster,
-  chosen,
-  onBusyChange,
-}: {
-  inUse: LocalVoiceModel;
-  faster: LocalVoiceModel;
-  chosen: boolean;
-  onBusyChange: (busy: boolean) => void;
-}) {
+function FasterModelOffer({ inUse, faster, chosen, onBusyChange }: { inUse: LocalVoiceModel; faster: LocalVoiceModel; chosen: boolean; onBusyChange: (busy: boolean) => void }) {
   const qc = useQueryClient();
   const [percentage, setPercentage] = React.useState<number | null>(null);
 
@@ -233,7 +207,7 @@ function FasterModelOffer({
       description={`${faster.description} ${faster.sizeLabel} download.`}
     >
       {percentage === null ? (
-        <Button variant="filled" onClick={() => void upgrade()}>
+        <Button size="small" variant="filled" onClick={() => void upgrade()}>
           <Download />
           Download and Use
         </Button>
@@ -242,10 +216,7 @@ function FasterModelOffer({
           <Text variant="small" color="secondary" className="tabular-nums">
             Downloading… {percentage}%
           </Text>
-          <Button
-            variant="transparent"
-            onClick={() => void localVoiceApi.cancelDownload(faster.id)}
-          >
+          <Button size="small" variant="transparent" onClick={() => void localVoiceApi.cancelDownload(faster.id)}>
             Cancel
           </Button>
         </div>
@@ -265,16 +236,11 @@ function ActiveModel({ onManage }: { onManage: () => void }) {
   // With no usable choice, dictation falls back to the first installed model.
   const fallbackId = active
     ? undefined
-    : effectiveLocalModelId(
-        undefined,
-        installed.map((m) => m.id),
-      );
+    : effectiveLocalModelId(undefined, installed.map((m) => m.id));
   const fallback = installed.find((m) => m.id === fallbackId);
   const inUse = active ?? fallback;
   const fasterId = inUse ? FASTER_MODEL[inUse.id] : undefined;
-  const faster = fasterId
-    ? (models.data ?? []).find((m) => m.id === fasterId && !m.installed)
-    : undefined;
+  const faster = fasterId ? (models.data ?? []).find((m) => m.id === fasterId && !m.installed) : undefined;
   // Set while a faster build downloads and becomes the choice: the model list can be a step behind settings then.
   const [upgrading, setUpgrading] = React.useState(false);
 
@@ -282,43 +248,28 @@ function ActiveModel({ onManage }: { onManage: () => void }) {
     // A choice is cleared only against a settled model list: one still loading may not list a model just downloaded.
     if (upgrading || models.isFetching) return;
     if (activeId && models.data && !models.data.some((m) => m.id === activeId && m.installed)) {
-      void settingsApi
-        .set({ localVoiceModel: "" })
-        .then(() => qc.invalidateQueries({ queryKey: queryKeys.settings }));
+      void settingsApi.set({ localVoiceModel: "" }).then(() => qc.invalidateQueries({ queryKey: queryKeys.settings }));
     }
   }, [activeId, models.data, models.isFetching, upgrading, qc]);
 
   return (
     <>
       {installedCount === 0 ? (
-        <Callout color="blue">
-          <Text variant="small">
-            No on-device models yet. Download one to start transcribing locally.
-          </Text>
-        </Callout>
+        <div className="px-4 py-3">
+          <Callout color="blue">
+            <Text variant="small">No on-device models yet. Download one to start transcribing locally.</Text>
+          </Callout>
+        </div>
       ) : (
-        <Field
-          label="Active model"
-          description="Used when you dictate with the on-device provider."
-        >
+        <Field label="Active model" description="Used when you dictate with the on-device provider.">
           <Text variant="small-strong">
             {active ? active.name : fallback ? `${fallback.name} (automatic)` : "None selected"}
           </Text>
         </Field>
       )}
-      {inUse && faster ? (
-        <FasterModelOffer
-          inUse={inUse}
-          faster={faster}
-          chosen={active !== undefined}
-          onBusyChange={setUpgrading}
-        />
-      ) : null}
-      <Field
-        label="Models"
-        description="Download, remove, and choose your on-device transcription model."
-      >
-        <Button variant="filled" onClick={onManage}>
+      {inUse && faster ? <FasterModelOffer inUse={inUse} faster={faster} chosen={active !== undefined} onBusyChange={setUpgrading} /> : null}
+      <Field label="Models" description="Download, remove, and choose your on-device transcription model.">
+        <Button size="small" variant="filled" onClick={onManage}>
           <Settings2 />
           Manage Models
         </Button>
@@ -333,14 +284,12 @@ export function LocalVoiceSettings() {
   if (managing) return <ModelManagerView onBack={() => setManaging(false)} />;
 
   return (
-    <div className="flex flex-col gap-6">
-      <FieldSet title="On-device engine">
-        <EngineStatus />
-        <ActiveModel onManage={() => setManaging(true)} />
-        <LoadInAdvance />
-        <IdleUnload />
-        <TrimSilence />
-      </FieldSet>
-    </div>
+    <FieldSet title="On-device engine">
+      <EngineStatus />
+      <ActiveModel onManage={() => setManaging(true)} />
+      <LoadInAdvance />
+      <IdleUnload />
+      <TrimSilence />
+    </FieldSet>
   );
 }

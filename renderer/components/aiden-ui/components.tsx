@@ -613,7 +613,7 @@ const Timeline: CatalogComponent = ({ node, ctx }) => {
       {list.map((item, index) => (
         <li key={index} className="relative flex min-w-0 gap-3 pb-3 last:pb-0">
           <span className="flex w-3 shrink-0 flex-col items-center" aria-hidden="true">
-            <span className="mt-1.5 size-2 rounded-full bg-accent" />
+            <span className="mt-1.5 size-2 rounded-pill bg-fill-accent" />
             {index < list.length - 1 ? <span className="mt-1 w-px flex-1 bg-separator" /> : null}
           </span>
           <span className="flex min-w-0 flex-col">

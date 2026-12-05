@@ -119,7 +119,7 @@ export function SimulatorSshHostsView({
           <div
             key={host.id}
             data-ssh-host-id={host.id}
-            className="relative flex items-start gap-3 p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden max-[540px]:flex-wrap"
+            className="relative flex items-start gap-3 p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden @max-[540px]:flex-wrap"
           >
             <Server className="mt-0.5 size-4 shrink-0 text-secondary" aria-hidden />
             <div className="min-w-0 flex-1">

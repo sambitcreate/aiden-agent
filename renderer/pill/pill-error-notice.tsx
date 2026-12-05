@@ -45,12 +45,12 @@ export function PillErrorNotice({
             aria-keyshortcuts="Enter"
             title="Retry"
             onClick={onRetry}
-            className="group flex h-6 items-center rounded-full bg-fill-accent px-[5px] text-mini font-medium text-fill-accent-foreground transition-colors duration-150 ease-out hover:bg-fill-accent-hover focus-visible:bg-fill-accent-hover active:bg-fill-accent-active"
+            className="group flex h-6 items-center rounded-pill bg-fill-accent px-[5px] text-mini font-medium text-fill-accent-foreground transition-colors duration-(--motion-duration) ease-standard hover:bg-fill-accent-hover focus-visible:bg-fill-accent-hover active:bg-fill-accent-active"
           >
             <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
             <span
               aria-hidden="true"
-              className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,opacity,padding] duration-150 ease-out group-hover:max-w-12 group-hover:pl-1 group-hover:pr-0.5 group-hover:opacity-100 group-focus-visible:max-w-12 group-focus-visible:pl-1 group-focus-visible:pr-0.5 group-focus-visible:opacity-100 motion-reduce:transition-none"
+              className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,opacity,padding] duration-(--motion-duration) ease-standard group-hover:max-w-12 group-hover:pl-1 group-hover:pr-0.5 group-hover:opacity-100 group-focus-visible:max-w-12 group-focus-visible:pl-1 group-focus-visible:pr-0.5 group-focus-visible:opacity-100 motion-reduce:transition-none"
             >
               Retry
             </span>
@@ -60,7 +60,7 @@ export function PillErrorNotice({
             aria-label="Dismiss"
             aria-keyshortcuts="Escape"
             onClick={onDismiss}
-            className="flex size-6 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
+            className="flex size-6 items-center justify-center rounded-pill text-tertiary transition-colors duration-(--motion-duration) ease-standard hover:bg-control hover:text-primary"
           >
             <X className="size-3.5" />
           </button>

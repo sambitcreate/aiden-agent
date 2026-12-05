@@ -164,7 +164,7 @@ export function WebPageSettingsView({
                 orientation="vertical"
               >
                 <form
-                  className="grid gap-2 min-[540px]:grid-flow-col min-[540px]:grid-cols-[minmax(0,1fr)]"
+                  className="grid gap-2 @[540px]:grid-flow-col @[540px]:grid-cols-[minmax(0,1fr)]"
                   onSubmit={(event) => {
                     event.preventDefault();
                     if (!draftValid || !draftChanged) return;
@@ -182,13 +182,12 @@ export function WebPageSettingsView({
                     aria-label={model.accountIdLabel}
                     aria-invalid={!draftValid || undefined}
                     disabled={busy}
-                    className="h-10 w-full font-mono"
+                    className="w-full font-mono"
                   />
                   <Button
                     type="submit"
                     variant="accent"
                     size="small"
-                    className="h-10"
                     disabled={busy || !draftValid || !draftChanged}
                   >
                     {accountDraft.trim() || !savedAccountId ? "Save" : "Remove"}
@@ -197,7 +196,6 @@ export function WebPageSettingsView({
                     <Button
                       variant="muted"
                       size="small"
-                      className="h-10"
                       disabled={busy}
                       onClick={() => toggleSetup(false)}
                     >

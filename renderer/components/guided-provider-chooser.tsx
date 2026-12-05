@@ -1,6 +1,6 @@
 import * as React from "react";
 import { ChevronLeft, KeyRound, Laptop, UserRound } from "lucide-react";
-import { Button, Text } from "./ui";
+import { Button, SettingsDisclosure, Text } from "./ui";
 import { ProviderIcon } from "./provider-icon";
 import type { Provider } from "../lib/types";
 import { splitPiBuiltinProviders } from "../lib/pi-provider-display";
@@ -20,12 +20,7 @@ const methods = [
     hint: "Sign in with ChatGPT or another service.",
     icon: UserRound,
   },
-  {
-    id: "api_key",
-    label: "I have an API key",
-    hint: "Use a key from your AI provider.",
-    icon: KeyRound,
-  },
+  { id: "api_key", label: "I have an API key", hint: "Use a key from your AI provider.", icon: KeyRound },
   { id: "local", label: "I run a local model", hint: "Connect LM Studio or Ollama.", icon: Laptop },
 ] as const;
 
@@ -113,8 +108,7 @@ export function GuidedProviderChooser({
                 ),
               )
             )}
-            {(method === "other" ||
-              (method === "oauth" && !choices.some((p) => p.id === "openai"))) &&
+            {(method === "other" || (method === "oauth" && !choices.some((p) => p.id === "openai"))) &&
               action("ChatGPT / Codex", { kind: "codex" }, "openai-codex")}
           </div>
           {method !== "local" && method !== "oauth" && choices.length === 0 && (
@@ -145,17 +139,14 @@ export function GuidedProviderChooser({
               </Button>
             ))}
           </div>
-          <details
-            className="settings-card min-w-0"
-            open={advancedOpen}
-            onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+          <SettingsDisclosure
+            title="Advanced connection"
+            summary="Custom endpoints, Tailscale servers, and other setup methods"
+            defaultOpen={advancedOpen}
+            className="mb-0"
           >
-            <summary className="cursor-pointer px-4 py-3 text-small-strong">
-              Advanced connection
-            </summary>
-            <div className="grid gap-2 px-4 pb-3">
-              {showEndpoints &&
-                action("Custom endpoint", { kind: "endpoint", template: "custom" }, "custom")}
+            <div className="grid gap-2 px-4 py-3">
+              {showEndpoints && action("Custom endpoint", { kind: "endpoint", template: "custom" }, "custom")}
               {showEndpoints &&
                 action("Tailscale server", { kind: "endpoint", template: "tailnet" }, "tailscale")}
               <Button
@@ -164,12 +155,15 @@ export function GuidedProviderChooser({
                 ref={(node) => {
                   triggers.current.other = node;
                 }}
-                onClick={() => setMethod("other")}
+                onClick={() => {
+                  setAdvancedOpen(true);
+                  setMethod("other");
+                }}
               >
                 Other setup methods
               </Button>
             </div>
-          </details>
+          </SettingsDisclosure>
         </>
       )}
     </div>

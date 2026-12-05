@@ -97,11 +97,11 @@ export function BotActivityRecap({
         aria-controls={regionId}
         aria-label={name}
         onClick={() => setChoice(!open)}
-        className="flex max-w-full items-center gap-1.5 rounded-control px-1 py-0.5 text-small text-secondary outline-none transition-colors duration-150 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+        className="no-squircle flex max-w-full items-center gap-1.5 rounded-control px-1 py-0.5 text-small text-secondary outline-none transition-colors duration-(--motion-duration) ease-standard hover:text-primary motion-reduce:transition-none"
       >
         <ChevronRight
           aria-hidden="true"
-          className={`size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
+          className={`size-3.5 shrink-0 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
         />
         <span
           ref={live ? pauseWhenUnseen : undefined}

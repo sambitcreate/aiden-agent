@@ -14,6 +14,7 @@ import {
   paintChatMatches,
 } from "../lib/chat-find";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { returnFocus } from "../lib/focus-return";
 
 const REFRESH_DELAY_MS = 120;
 
@@ -120,7 +121,7 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
   const close = () => {
     const target = returnFocusRef.current;
     onClose();
-    if (target?.isConnected) target.focus({ preventScroll: true });
+    returnFocus([target], { preventScroll: true });
   };
 
   return (

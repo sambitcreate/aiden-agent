@@ -5,16 +5,7 @@
 // disclosure shows exactly what the agent was told, output included.
 
 import * as React from "react";
-import {
-  AlarmClock,
-  CalendarClock,
-  ChevronDown,
-  GitPullRequest,
-  ListChecks,
-  MessagesSquare,
-  Repeat,
-  TerminalSquare,
-} from "lucide-react";
+import { AlarmClock, CalendarClock, ChevronDown, GitPullRequest, ListChecks, MessagesSquare, Repeat, TerminalSquare } from "lucide-react";
 import type { AgentNoticeV1 } from "../shared/agent-notices";
 import { Markdown } from "./markdown";
 import { Button, Text } from "./ui";
@@ -40,15 +31,7 @@ const SOURCE_LABELS = {
   chat: "Started chat",
 } as const;
 
-export function AgentNoticeCard({
-  notice,
-  content,
-  imageScope,
-}: {
-  notice: AgentNoticeV1;
-  content: string;
-  imageScope?: string;
-}) {
+export function AgentNoticeCard({ notice, content, imageScope }: { notice: AgentNoticeV1; content: string; imageScope?: string }) {
   const [open, setOpen] = React.useState(false);
   const detailsId = React.useId();
   const Icon = SOURCE_ICONS[notice.source];
@@ -56,7 +39,7 @@ export function AgentNoticeCard({
     <div className="flex w-full" data-agent-notice={notice.source} data-tone={notice.tone}>
       <div
         className={cn(
-          "flex w-full min-w-0 flex-col rounded-xl px-3 py-2",
+          "flex w-full min-w-0 flex-col rounded-card px-3 py-2",
           notice.tone === "success"
             ? "bg-status-green-surface"
             : notice.tone === "failure"
@@ -99,10 +82,7 @@ export function AgentNoticeCard({
             Details
             <ChevronDown
               aria-hidden="true"
-              className={cn(
-                "size-3.5 transition-transform duration-200 ease-standard motion-reduce:transition-none",
-                open && "rotate-180",
-              )}
+              className={cn("size-3.5 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none", open && "rotate-180")}
             />
           </Button>
         </div>

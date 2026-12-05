@@ -22,16 +22,10 @@ function formatMegabytes(bytes: number): string {
   return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`;
 }
 
-type UpdateCapabilities = Pick<
-  AppCapabilities,
-  "platform" | "appUpdates" | "appUpdateNeedsPassword"
->;
+type UpdateCapabilities = Pick<AppCapabilities, "platform" | "appUpdates" | "appUpdateNeedsPassword">;
 
 /** What the Software update row says for this install and update state. */
-export function softwareUpdateDescription(
-  snapshot: AppUpdateSnapshot,
-  capabilities: UpdateCapabilities,
-): string {
+export function softwareUpdateDescription(snapshot: AppUpdateSnapshot, capabilities: UpdateCapabilities): string {
   if (capabilities.platform !== "darwin" && !capabilities.appUpdates) {
     return capabilities.platform === "linux"
       ? "Install updates through your package manager, or download the newest Linux package from GitHub Releases."
@@ -156,11 +150,9 @@ export function AboutSettings() {
           appInfo ? `Aiden Agent ${appInfo.version} is up to date.` : "Aiden Agent is up to date.",
         );
       } else if (result.outcome === "unavailable") {
-        toast.info(
-          capabilities.platform === "linux"
-            ? "Automatic updates need the Aiden .deb or .rpm package, or a writable Aiden AppImage."
-            : "Automatic updates are available in signed production builds.",
-        );
+        toast.info(capabilities.platform === "linux"
+          ? "Automatic updates need the Aiden .deb or .rpm package, or a writable Aiden AppImage."
+          : "Automatic updates are available in signed production builds.");
       }
     } catch {
       toast.error("Aiden could not start an update check.");
@@ -193,7 +185,7 @@ export function AboutSettings() {
   return (
     <>
       <FieldSet title="Application">
-        <div className="settings-about-header flex items-center gap-4 p-4 max-[540px]:items-start">
+        <div className="settings-about-header relative flex items-center gap-4 p-4 after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator @max-[540px]:items-start">
           <img src={APP_ICON_URL} alt="" className="size-16 shrink-0" />
           <div className="min-w-0 flex-1">
             <h3 className="text-large-strong text-primary">{appInfo?.name ?? "Aiden Agent"}</h3>
@@ -223,18 +215,17 @@ export function AboutSettings() {
           </div>
         </div>
         <Field
-          className="border-t border-separator"
           label="Onboarding"
           description="Reopen setup without deleting providers, credentials, preferences, or other app data."
         >
-          <div className="settings-action-align-narrow flex justify-end max-[540px]:justify-start">
+          <div className="settings-action-align-narrow flex justify-end @max-[540px]:justify-start">
             <Button
               size="small"
               variant="filled"
               disabled={showingOnboarding}
               onClick={() => void showOnboarding()}
             >
-              {showingOnboarding ? <Loader2 className="animate-spin" /> : null}
+              {showingOnboarding ? <Loader2 className="motion-safe:animate-spin" /> : null}
               {showingOnboarding ? "Opening…" : "Show onboarding"}
             </Button>
           </div>
@@ -250,40 +241,40 @@ export function AboutSettings() {
               </a>
             </Button>
           ) : (
-            <div className="flex flex-col items-end gap-2 max-[540px]:items-start">
-              {updateSnapshot.status === "downloading" && updateSnapshot.percent !== null ? (
-                <Progress
-                  className="max-w-48"
-                  label="Update download progress"
-                  value={updateSnapshot.percent}
-                />
-              ) : null}
-              <Button
-                size="small"
-                variant={updateSnapshot.status === "ready" ? "accent" : "filled"}
-                disabled={updateActionBusy || updateInProgress}
-                onClick={() =>
-                  void (updateSnapshot.status === "ready" ? restartToUpdate() : checkForUpdates())
-                }
-              >
-                {updateActionBusy || updateInProgress ? (
-                  <Loader2 className="animate-spin" />
-                ) : updateSnapshot.status === "ready" ? (
-                  <Download />
-                ) : (
-                  <RefreshCw />
-                )}
-                {updateSnapshot.status === "ready"
-                  ? "Update and restart"
-                  : updateSnapshot.status === "checking"
-                    ? "Checking…"
-                    : updateSnapshot.status === "downloading"
-                      ? "Downloading…"
-                      : updateSnapshot.status === "error"
-                        ? "Try again"
-                        : "Check for updates"}
-              </Button>
-            </div>
+          <div className="flex flex-col items-end gap-2 @max-[540px]:items-start">
+            {updateSnapshot.status === "downloading" && updateSnapshot.percent !== null ? (
+              <Progress
+                className="max-w-48"
+                label="Update download progress"
+                value={updateSnapshot.percent}
+              />
+            ) : null}
+            <Button
+              size="small"
+              variant={updateSnapshot.status === "ready" ? "accent" : "filled"}
+              disabled={updateActionBusy || updateInProgress}
+              onClick={() =>
+                void (updateSnapshot.status === "ready" ? restartToUpdate() : checkForUpdates())
+              }
+            >
+              {updateActionBusy || updateInProgress ? (
+                <Loader2 className="motion-safe:animate-spin" />
+              ) : updateSnapshot.status === "ready" ? (
+                <Download />
+              ) : (
+                <RefreshCw />
+              )}
+              {updateSnapshot.status === "ready"
+                ? "Update and restart"
+                : updateSnapshot.status === "checking"
+                  ? "Checking…"
+                  : updateSnapshot.status === "downloading"
+                    ? "Downloading…"
+                    : updateSnapshot.status === "error"
+                      ? "Try again"
+                      : "Check for updates"}
+            </Button>
+          </div>
           )}
         </Field>
       </FieldSet>
@@ -295,7 +286,7 @@ export function AboutSettings() {
           label="Reset profile, providers and preferences"
           description="Remove this profile’s setup, saved API keys and sign-ins, then restart Aiden into onboarding. Chats and projects stay."
         >
-          <div className="settings-action-align-narrow flex justify-end max-[540px]:justify-start">
+          <div className="settings-action-align-narrow flex justify-end @max-[540px]:justify-start">
             <Button
               ref={resetButtonRef}
               size="small"
@@ -306,12 +297,13 @@ export function AboutSettings() {
                 setConfirmReset(true);
               }}
             >
-              {resetting ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+              {resetting ? <Loader2 className="motion-safe:animate-spin" /> : <RotateCcw />}
               {resetting ? "Resetting…" : "Reset and restart…"}
             </Button>
           </div>
         </Field>
       </FieldSet>
+
 
       <AlertDialog
         open={confirmReset}
@@ -331,7 +323,7 @@ export function AboutSettings() {
               restart and reopen onboarding.
             </p>
             {resetError ? (
-              <p role="alert" className="text-red">
+              <p role="alert" className="text-status-red">
                 {resetError}
               </p>
             ) : null}

@@ -4,6 +4,7 @@ import { afterEach, test } from "node:test";
 import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
+  Badge,
   Button,
   Command,
   CommandInput,
@@ -11,15 +12,23 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  FieldRowButton,
+  FieldSet,
   Input,
   Label,
+  RadioChoiceCard,
+  RadioGroup,
   Select,
   SelectTrigger,
   SelectValue,
   Separator,
+  Status,
   Switch,
+  Text,
   Textarea,
+  TooltipProvider,
 } from "./ui";
+import { ListSearchField } from "./list-search-field";
 import {
   Checkbox,
   DataTable,
@@ -30,6 +39,7 @@ import {
   Slider,
   Stat,
   Tabs,
+  Tooltip,
 } from "./ui-primitives";
 
 afterEach(() => cleanup());
@@ -155,6 +165,9 @@ test("Progress is a named progressbar with its value, or indeterminate", () => {
   const bar = screen.getByRole("progressbar", { name: "Update download progress" });
   assert.equal(bar.getAttribute("aria-valuenow"), "42");
   assert.equal(bar.getAttribute("aria-valuemax"), "100");
+  const indicator = bar.firstElementChild as HTMLElement | null;
+  assert.equal(indicator?.style.transform, "scaleX(0.42)");
+  assert.equal(indicator?.style.width, "");
   view.rerender(<Progress label="Working" indeterminate />);
   assert.equal(
     screen.getByRole("progressbar", { name: "Working" }).hasAttribute("aria-valuenow"),
@@ -278,4 +291,121 @@ test("shared UI primitives attach direct React 19 refs and compose Radix asChild
   assert.equal(switchRef.current, screen.getByRole("switch", { name: "Notifications" }));
   assert.equal(selectTriggerRef.current, screen.getByRole("combobox", { name: "Choice" }));
   assert.equal(commandInputRef.current, screen.getByPlaceholderText("Search commands"));
+});
+
+test("RadioChoiceCard selects its RadioGroup option when the card label is clicked and forwards ref", () => {
+  const selected: string[] = [];
+  const cardRef = React.createRef<HTMLLabelElement>();
+  render(
+    <Controlled initial="ask">
+      {(value, set) => (
+        <RadioGroup
+          aria-label="Approval mode"
+          orientation="vertical"
+          value={value}
+          onValueChange={(next) => {
+            selected.push(next);
+            set(next);
+          }}
+        >
+          <RadioChoiceCard
+            ref={cardRef}
+            value="ask"
+            title="Ask first"
+            description="Confirm before running commands."
+            badge={<Badge size="compact" color="blue">Default</Badge>}
+          />
+          <RadioChoiceCard
+            value="auto"
+            title="Auto-approve"
+            description="Run workspace actions automatically."
+          />
+        </RadioGroup>
+      )}
+    </Controlled>,
+  );
+
+  assert.equal(cardRef.current?.tagName, "LABEL");
+  const radios = screen.getAllByRole("radio");
+  assert.equal(radios.length, 2);
+  assert.equal(radios[0]?.getAttribute("aria-checked"), "true");
+  fireEvent.click(screen.getByText("Auto-approve"));
+  assert.equal(selected[selected.length - 1], "auto");
+  assert.equal(radios[1]?.getAttribute("aria-checked"), "true");
+});
+
+test("FieldRowButton renders a flush clickable row inside FieldSet and fires onClick", () => {
+  let clicks = 0;
+  render(
+    <FieldSet title="Routines">
+      <FieldRowButton
+        title="Morning digest"
+        description="Every weekday at 9:00 AM"
+        trailing={<Badge size="compact" color="green">Active</Badge>}
+        onClick={() => {
+          clicks += 1;
+        }}
+      />
+    </FieldSet>,
+  );
+  const row = screen.getByRole("button", { name: /Morning digest/u });
+  assert.equal(row.getAttribute("data-shape"), "flush");
+  fireEvent.click(row);
+  assert.equal(clicks, 1);
+});
+
+test("ListSearchField updates value, clears, and returns focus to the input", () => {
+  const inputRef = React.createRef<HTMLInputElement>();
+  render(
+    <Controlled initial="">
+      {(value, set) => (
+        <ListSearchField
+          noun="skills"
+          value={value}
+          onChange={set}
+          inputRef={inputRef}
+          fullWidth
+          clearable
+          clearLabel="Clear skill search"
+        />
+      )}
+    </Controlled>,
+  );
+  const input = screen.getByRole("searchbox", { name: "Search skills" }) as HTMLInputElement;
+  assert.equal(inputRef.current, input);
+  assert.equal(screen.queryByRole("button", { name: "Clear skill search" }), null);
+  fireEvent.change(input, { target: { value: "review" } });
+  assert.equal(input.value, "review");
+  const clearButton = screen.getByRole("button", { name: "Clear skill search" });
+  act(() => clearButton.focus());
+  assert.equal(document.activeElement, clearButton);
+  fireEvent.click(clearButton);
+  assert.equal(input.value, "");
+  assert.equal(screen.queryByRole("button", { name: "Clear skill search" }), null);
+  assert.equal(document.activeElement, input);
+});
+
+test("Badge compact size, Status error, Text scale variants, and Tooltip content render cleanly", async () => {
+  render(
+    <TooltipProvider delayDuration={0}>
+      <div>
+        <Text as="h2" variant="heading2">Section</Text>
+        <Text as="h3" variant="large-strong">Subsection</Text>
+        <Text variant="mini" color="red">Alert</Text>
+        <Badge size="compact" color="warning">Needs you</Badge>
+        <Status variant="error">Offline</Status>
+        <Tooltip content="Shortcut hint">
+          <Button size="small">Run</Button>
+        </Tooltip>
+      </div>
+    </TooltipProvider>,
+  );
+  assert.equal(screen.getByRole("heading", { level: 2, name: "Section" }).tagName, "H2");
+  assert.equal(screen.getByRole("heading", { level: 3, name: "Subsection" }).tagName, "H3");
+  assert.ok(screen.getByText("Needs you"));
+  assert.ok(screen.getByText("Offline"));
+  act(() => screen.getByRole("button", { name: "Run" }).focus());
+  const tooltip = await screen.findByRole("tooltip");
+  assert.equal(tooltip.textContent, "Shortcut hint");
+  assert.equal(tooltip.closest("[data-slot='tooltip-content']")?.getAttribute("data-slot"), "tooltip-content");
 });

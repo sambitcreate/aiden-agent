@@ -126,19 +126,19 @@ function RadioRow({
       onKeyDown={moveRadioFocus}
       className={cn(
         "flex min-h-8 w-full items-center gap-2 rounded-control px-2 text-left text-regular outline-none transition-colors duration-(--motion-duration) ease-standard",
-        "hover:bg-list-hover active:bg-list-selection focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring",
+        "hover:bg-list-hover active:bg-list-selection [--keyboard-focus-offset:-2px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring",
         "aria-disabled:cursor-default aria-disabled:opacity-45 aria-disabled:hover:bg-transparent",
       )}
     >
       <span
         aria-hidden="true"
         className={cn(
-          "grid size-4 shrink-0 place-items-center rounded-full transition-colors duration-(--motion-duration) ease-standard",
+          "grid size-4 shrink-0 place-items-center rounded-pill transition-colors duration-(--motion-duration) ease-standard",
           // Unchecked reads as an empty well, like the Switch's off state.
-          checked ? "bg-accent" : "bg-control-hover shadow-control-pressed",
+          checked ? "bg-fill-accent" : "bg-control-hover shadow-control-pressed",
         )}
       >
-        {checked ? <span className="size-1.5 rounded-full bg-accent-foreground" /> : null}
+        {checked ? <span className="size-1.5 rounded-pill bg-fill-accent-foreground" /> : null}
       </span>
       {icon}
       <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -188,7 +188,7 @@ function BranchNameRow({
           setValue(branchName ?? "");
           setEditing(true);
         }}
-        className="flex min-h-8 w-full items-center gap-2 rounded-control px-2 text-left text-regular outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-45"
+        className="flex min-h-8 w-full items-center gap-2 rounded-control px-2 text-left text-regular outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection [--keyboard-focus-offset:-2px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-45"
       >
         <PencilLine aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
         <span className="shrink-0">Branch name</span>

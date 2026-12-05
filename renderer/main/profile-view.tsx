@@ -27,6 +27,7 @@ import { queryKeys, useProfile, useProviders, useUsageSummary } from "../lib/que
 import type { UsageDateRange, UsageSummary } from "../lib/types";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { isEscapeKey } from "../lib/dismiss-key";
+import { getPresetVariant } from "../shared/appearance";
 
 function compactNumber(value: number): string {
   return Intl.NumberFormat("en-US", {
@@ -91,7 +92,7 @@ function ProfileIdentity() {
     <section aria-label="Local profile" className="flex min-h-24 items-center gap-4 py-5">
       <div
         aria-hidden="true"
-        className="grid size-13 shrink-0 place-items-center rounded-full bg-accent/12 text-[16px] font-semibold text-accent-text"
+        className="grid size-13 shrink-0 place-items-center rounded-full bg-status-accent-surface text-large-strong font-semibold text-accent-text"
       >
         {profile.data ? profileInitials(profile.data.name) : ""}
       </div>
@@ -184,7 +185,7 @@ function SummaryMetric({
       >
         {label}
       </Text>
-      <Text as="p" className="mt-1 text-[22px] font-semibold leading-7 tabular-nums">
+      <Text as="p" variant="heading1" className="mt-1 tabular-nums">
         {value}
       </Text>
       {detail ? (
@@ -264,15 +265,19 @@ export function ProfileView() {
   const [shareOpen, setShareOpen] = React.useState(false);
   const [sharing, setSharing] = React.useState(false);
   const [shareDark, setShareDark] = React.useState(false);
-  const [shareAccent, setShareAccent] = React.useState("#138af2");
+  const [shareAccent, setShareAccent] = React.useState(() => getPresetVariant("aiden", "light").accent);
   const shareCardRef = React.useRef<SVGSVGElement>(null);
   const usage = useUsageSummary(range);
   const profile = useProfile();
 
   const openSharePreview = () => {
     const root = document.documentElement;
-    setShareDark(root.classList.contains("dark"));
-    setShareAccent(getComputedStyle(root).getPropertyValue("--accent").trim() || "#138af2");
+    const isDark = root.classList.contains("dark");
+    setShareDark(isDark);
+    setShareAccent(
+      getComputedStyle(root).getPropertyValue("--accent").trim()
+        || getPresetVariant("aiden", isDark ? "dark" : "light").accent,
+    );
     setShareOpen(true);
   };
 
@@ -335,11 +340,11 @@ export function ProfileView() {
           <Separator />
           {usage.isLoading ? (
             <div role="status" aria-label="Loading usage profile" className="space-y-5 py-8">
-              <div className="h-4 w-32 animate-pulse rounded bg-control" />
-              <div className="h-28 w-full animate-pulse rounded-card bg-well" />
+              <div className="h-4 w-32 rounded-xs bg-control motion-safe:animate-pulse" />
+              <div className="h-28 w-full rounded-card bg-well motion-safe:animate-pulse" />
               <div className="grid grid-cols-4 gap-5">
                 {Array.from({ length: 4 }, (_, index) => (
-                  <div key={index} className="h-16 animate-pulse rounded-card bg-well" />
+                  <div key={index} className="h-16 rounded-card bg-well motion-safe:animate-pulse" />
                 ))}
               </div>
               <span className="sr-only">Loading usage…</span>

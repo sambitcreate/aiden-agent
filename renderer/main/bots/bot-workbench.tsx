@@ -348,8 +348,10 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
           // The Activity view's scroller takes a tab stop to scroll by keyboard.
           {...(id === "activity" ? { tabIndex: 0 } : {})}
           className={cn(
-            "h-full min-h-0 overflow-y-auto px-4 pt-2 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring",
-            id === "advanced" ? "pb-0" : "pb-5",
+            "h-full min-h-0 overflow-y-auto px-4 pt-2 outline-none [--keyboard-focus-offset:-2px]",
+            // `!` keeps the sticky Save flush: `.settings-page` would add its own bottom padding.
+            id === "advanced" ? "pb-0!" : "pb-5",
+            (id === "memory" || id === "routines" || id === "advanced") && "settings-responsive settings-page",
           )}
         >
           {body(id, presented && selected)}
@@ -372,7 +374,7 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
       <div
         aria-hidden="true"
         className={cn(
-          "h-full shrink-0 transition-[width] duration-300 ease-out motion-reduce:transition-none",
+          "h-full shrink-0 transition-[width] duration-(--motion-duration) ease-standard motion-reduce:transition-none",
           panelWidth.resizing && "transition-none",
         )}
         style={{ width: open && inline ? width : 0 }}

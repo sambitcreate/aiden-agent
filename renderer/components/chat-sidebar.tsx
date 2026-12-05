@@ -39,6 +39,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertDialog,
+  Badge,
   Button,
   Dialog,
   DropdownMenuItem,
@@ -439,7 +440,7 @@ function UpdateReadyBanner({ blockedReason }: { blockedReason?: string }) {
             disabled={!open || retrying}
             onClick={() => void retry()}
           >
-            {retrying ? <Loader2 className="animate-spin" aria-hidden="true" /> : null}
+            {retrying ? <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
             {retrying ? "Retrying…" : "Try again"}
           </Button>
         ) : displayedSnapshot.status === "ready" ? (
@@ -452,7 +453,7 @@ function UpdateReadyBanner({ blockedReason }: { blockedReason?: string }) {
           >
             {restarting ? (
               <>
-                <Loader2 className="animate-spin" aria-hidden="true" />
+                <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
                 Restarting…
               </>
             ) : (
@@ -1992,7 +1993,7 @@ function WorkspaceChatSidebar({
         {...(inboxParts ? { layout: "inbox" as const, inbox: inboxParts } : {})}
         icon={
           renamingWithAppleId === chat.id ? (
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            <Loader2 className="size-4 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
           ) : undefined
         }
         busy={renamingWithAppleId === chat.id}
@@ -2869,9 +2870,9 @@ function WorkspaceChatSidebar({
               activeKey={activeInboxKey}
               headerAccessory={
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="rounded-pill bg-control px-1.5 text-mini font-medium text-tertiary">
+                  <Badge color="gray" size="compact" className="text-tertiary">
                     Beta
-                  </span>
+                  </Badge>
                   {machineFilterChip}
                 </span>
               }

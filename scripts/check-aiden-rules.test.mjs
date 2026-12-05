@@ -45,8 +45,8 @@ test("text inputs may not add a focus ring, outline or accent border; non-text i
       '  <Input className="focus:border-accent" />',
       '  <Input className="focus:shadow-[0_0_0_2px_var(--accent)] focus:shadow-none" />',
       '  <Input className="border-0 focus:border-0 focus:bg-input focus-visible:outline-none" />',
-      '  <input type="checkbox" className="focus-visible:ring-2" />',
-      '  <button className="focus-visible:ring-2" />',
+      '  <input type="checkbox" className="focus-visible:outline-2" />',
+      '  <button className="focus-visible:outline-2" />',
       "</>);",
     ].join("\n"),
   });
@@ -452,5 +452,109 @@ test("renderer/lib/types.ts must not redeclare unified main/services symbols or 
     "renderer/lib/types.ts:9 shared-ipc-contracts",
     "renderer/lib/types.ts:10 shared-ipc-contracts",
     "renderer/lib/types.ts:11 shared-ipc-contracts",
+  ]);
+});
+
+test("decorative status border utilities are reported in renderer; semantic neutral borders are allowed", () => {
+  const problems = check({
+    "renderer/components/cards.tsx": [
+      'export const C = () => (<>',
+      '  <div className="rounded-card border border-status-red bg-status-red-surface" />',
+      '  <div className="rounded-card border border-support-warning" />',
+      '  <div className="rounded-card border-l-2 border-red-500" />',
+      '  <div className="rounded-card border hover:border-amber-400/50" />',
+      '  <div className="rounded-card border border-emerald-500" />',
+      '  <div className="rounded-card border-s-2 border-s-status-red" />',
+      '  <div className="rounded-card border-e-2 border-e-amber-500" />',
+      '  <div className="rounded-card border border-field bg-input" />',
+      '  <div className="border-b border-s border-separator" />',
+      "</>);",
+    ].join("\n"),
+    "renderer/components/cards.test.tsx": 'const x = "border-status-red";',
+    "main/services/report.ts": 'const x = "border-status-red";',
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/components/cards.tsx:2 no-decorative-status-border",
+    "renderer/components/cards.tsx:3 no-decorative-status-border",
+    "renderer/components/cards.tsx:4 no-decorative-status-border",
+    "renderer/components/cards.tsx:4 no-raw-color-literal",
+    "renderer/components/cards.tsx:5 no-decorative-status-border",
+    "renderer/components/cards.tsx:5 no-raw-color-literal",
+    "renderer/components/cards.tsx:6 no-decorative-status-border",
+    "renderer/components/cards.tsx:6 no-raw-color-literal",
+    "renderer/components/cards.tsx:7 no-decorative-status-border",
+    "renderer/components/cards.tsx:8 no-decorative-status-border",
+    "renderer/components/cards.tsx:8 no-raw-color-literal",
+  ]);
+});
+
+test("stacked focus-visible:ring-* utilities are reported in renderer; neutral outlines and ring resets are allowed", () => {
+  const problems = check({
+    "renderer/components/focus.tsx": [
+      'const SHARED = "focus-visible:ring-[3px] focus-visible:ring-focus-ring";',
+      'export const F = () => (<>',
+      '  <button className="rounded-button focus-visible:ring-2 focus-visible:ring-focus-ring" />',
+      '  <button className="dark:focus-visible:ring" />',
+      '  <label className="rounded-card has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent" />',
+      '  <div className="group-focus-visible:ring-1" />',
+      '  <button className="focus-visible:ring-0 focus-visible:ring-transparent focus-visible:ring-none" />',
+      '  <label className="has-[:focus-visible]:ring-0" />',
+      '  <button className="focus-visible:outline-2 focus-visible:outline-focus-ring" />',
+      "</>);",
+    ].join("\n"),
+    "renderer/components/focus.test.tsx": 'const x = "focus-visible:ring-2";',
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/components/focus.tsx:1 no-stacked-focus-ring",
+    "renderer/components/focus.tsx:3 no-stacked-focus-ring",
+    "renderer/components/focus.tsx:4 no-stacked-focus-ring",
+    "renderer/components/focus.tsx:5 no-stacked-focus-ring",
+    "renderer/components/focus.tsx:6 no-stacked-focus-ring",
+  ]);
+});
+
+test("raw Tailwind color utilities are reported in renderer; Aiden semantic and CSS var utilities are allowed", () => {
+  const problems = check({
+    "renderer/components/palette.tsx": [
+      'export const P = () => (<>',
+      '  <div className="bg-white text-primary" />',
+      '  <div className="bg-black/10" />',
+      '  <div className="bg-zinc-900 text-gray-400" />',
+      '  <div className="hover:bg-slate-100 text-neutral-600" />',
+      '  <div className="bg-[#fff] p-2" />',
+      '  <div className="text-[rgba(0,0,0,0.5)]" />',
+      '  <div className="bg-popover text-primary bg-scrim text-status-red text-red bg-green" />',
+      '  <div className="bg-[var(--surface-popover)] text-[color-mix(in_srgb,var(--text-primary)_80%,transparent)]" />',
+      "</>);",
+    ].join("\n"),
+    "renderer/components/palette.test.tsx": 'const x = "bg-white bg-zinc-800";',
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/components/palette.tsx:2 no-raw-color-literal",
+    "renderer/components/palette.tsx:3 no-raw-color-literal",
+    "renderer/components/palette.tsx:4 no-raw-color-literal",
+    "renderer/components/palette.tsx:5 no-raw-color-literal",
+    "renderer/components/palette.tsx:6 no-raw-color-literal",
+    "renderer/components/palette.tsx:7 no-raw-color-literal",
+  ]);
+});
+
+test("design mode sources skip only the unification rules; older rules and other renderer files still apply", () => {
+  const source = [
+    "export const D = () => (<>",
+    '  <button className="border border-status-red focus-visible:ring-2 bg-white" />',
+    '  <div style={{ transition: "opacity 1s cubic-bezier(0.2, 0, 0, 1)" }} />',
+    "</>);",
+  ].join("\n");
+  const problems = check({
+    "renderer/design/design-panel.tsx": source,
+    "renderer/designer/panel.tsx": source,
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/design/design-panel.tsx:3 literal-motion",
+    "renderer/designer/panel.tsx:2 no-decorative-status-border",
+    "renderer/designer/panel.tsx:2 no-raw-color-literal",
+    "renderer/designer/panel.tsx:2 no-stacked-focus-ring",
+    "renderer/designer/panel.tsx:3 literal-motion",
   ]);
 });
