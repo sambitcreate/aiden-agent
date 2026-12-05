@@ -6,6 +6,7 @@ import { constants as fsConstants, promises as fs } from "node:fs";
 import { clipboard, logger } from "../platform.js";
 import {
   createLinuxPaster,
+  createWaylandClipboardWriter,
   type LinuxPaster,
   type LinuxRunOptions,
   type LinuxRunResult,
@@ -74,6 +75,48 @@ async function socketOwner(socketPath: string): Promise<number | null> {
   }
 }
 
+/**
+ * Run `wl-copy` without hanging on its forked clipboard-serving child:
+ * `stdio: ["pipe", "ignore", "ignore"]` avoids inherited stdout/stderr pipes
+ * and listening on `exit` (not `close`) resolves as soon as the parent exits.
+ * Transcript text is piped only via stdin, never passed in argv.
+ */
+export function runWlCopy(
+  file: string,
+  args: string[],
+  options: LinuxRunOptions,
+): Promise<LinuxRunResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: LinuxRunResult) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(file, args, {
+        shell: false,
+        env: { ...process.env, ...options.env },
+        stdio: ["pipe", "ignore", "ignore"],
+      });
+    } catch (error) {
+      finish({ kind: "spawn-error", error });
+      return;
+    }
+    child.on("error", (error) => finish({ kind: "spawn-error", error }));
+    child.on("exit", (code) => finish({ kind: "exit", code, stdout: "", stderr: "" }));
+    timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish({ kind: "timeout" });
+    }, options.timeoutMs);
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(options.stdin ?? "");
+  });
+}
+
 let paster: LinuxPaster | null = null;
 
 export function linuxPaster(): LinuxPaster {
@@ -82,7 +125,13 @@ export function linuxPaster(): LinuxPaster {
     isExecutableFile,
     run: runLinuxTool,
     readClipboard: (kind) => clipboard.readText(kind),
-    writeClipboard: (text, kind) => clipboard.writeText(text, kind),
+    writeClipboard: createWaylandClipboardWriter({
+      env: () => process.env,
+      isExecutableFile,
+      runWlCopy,
+      fallbackWrite: (text, kind) => clipboard.writeText(text, kind),
+      log: (message, detail) => logger.warn("dictation", message, detail),
+    }),
     socketOwner,
     uid: () => process.getuid?.() ?? -1,
     now: () => Date.now(),

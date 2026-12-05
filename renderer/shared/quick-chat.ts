@@ -6,6 +6,12 @@ import type { HandoffQueuedMessage } from "./chat-handoff.js";
 
 export type QuickChatWindowMode = "starter" | "starter-popover" | "modal";
 
+export const QUICK_CHAT_COMPACT_STAGE_ARGUMENT = "--aiden-quick-chat-compact-stage";
+
+export function isQuickChatCompactStageFromArgv(argv: readonly string[]): boolean {
+  return argv.includes(QUICK_CHAT_COMPACT_STAGE_ARGUMENT);
+}
+
 export const QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES = [
   "ephemeral",
   "noWorkspace",

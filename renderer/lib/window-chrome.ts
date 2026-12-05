@@ -17,6 +17,19 @@ export function useWindowChrome(): WindowChrome {
   return React.useMemo(currentWindowChrome, []);
 }
 
+/** Whether the top bar should render the in-bar main menu button (☰). */
+export function currentWindowMenuButton(): boolean {
+  const windowInfo = typeof window === "undefined"
+    ? undefined
+    : (window as { aidenAPI?: { window?: { chrome?: unknown; menuButton?: unknown } } }).aidenAPI?.window;
+  if (typeof windowInfo?.menuButton === "boolean") return windowInfo.menuButton;
+  return currentWindowChrome() === "aiden";
+}
+
+export function useWindowMenuButton(): boolean {
+  return React.useMemo(currentWindowMenuButton, []);
+}
+
 /** Left edge of the sidebar-toggle cluster: past the macOS traffic lights, or the window edge elsewhere. */
 export function leadingClusterOffset(chrome: WindowChrome): number {
   return chrome === "mac" ? 90 : 12;
@@ -31,8 +44,11 @@ const MENU_BUTTON_WIDTH = 30;
  * Left padding that keeps a full-width header clear of the window controls and
  * the leading sidebar-toggle/history cluster while the sidebar is collapsed.
  */
-export function collapsedHeaderInset(chrome: WindowChrome): number {
-  return leadingClusterOffset(chrome) + (chrome === "aiden" ? MENU_BUTTON_WIDTH : 0) + LEADING_CLUSTER_WIDTH + 12;
+export function collapsedHeaderInset(
+  chrome: WindowChrome,
+  hasMenuButton = chrome === "aiden",
+): number {
+  return leadingClusterOffset(chrome) + (hasMenuButton ? MENU_BUTTON_WIDTH : 0) + LEADING_CLUSTER_WIDTH + 12;
 }
 
 interface ControlsSnapshot extends WindowControlsState {

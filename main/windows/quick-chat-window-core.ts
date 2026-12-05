@@ -2,7 +2,13 @@
 // Keeping this dependency-free allows deterministic unit testing across
 // displays, scale factors, small screens, and mode transitions.
 
-import type { QuickChatWindowMode } from "../../renderer/shared/quick-chat.js";
+import type { BrowserWindowConstructorOptions } from "electron";
+import {
+  QUICK_CHAT_COMPACT_STAGE_ARGUMENT,
+  type QuickChatWindowMode,
+} from "../../renderer/shared/quick-chat.js";
+import { isTilingWindowManager } from "../../renderer/shared/window-chrome.js";
+import { isWaylandSession } from "../linux-wayland-vulkan-core.js";
 
 export interface RectBounds {
   x: number;
@@ -22,6 +28,119 @@ export const QUICK_CHAT_STAGE_SIZES: Record<QuickChatWindowMode, { width: number
   // 460x592 visible mini-modal + 56px L/R, 40px top, 68px bottom shadow gutter.
   modal: { width: 572, height: 700 },
 };
+
+/**
+ * Tight stage dimensions for Wayland tiling compositors (e.g. Hyprland/Sway)
+ * where an empty transparent shadow gutter would be bordered or blurred by the
+ * compositor. Preserves the exact visible card dimensions and popover headroom.
+ */
+export const QUICK_CHAT_COMPACT_STAGE_SIZES: Record<QuickChatWindowMode, { width: number; height: number }> = {
+  starter: { width: 512, height: 132 },
+  "starter-popover": { width: 512, height: 492 },
+  modal: { width: 460, height: 592 },
+};
+
+export const QUICK_CHAT_WINDOW_TITLE = "Aiden Quick Chat";
+
+export function isWaylandQuickChat(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  if (platform !== "linux") return false;
+  const ozoneOverride = (env.OZONE_PLATFORM ?? env.ELECTRON_OZONE_PLATFORM_HINT ?? "")
+    .trim()
+    .toLowerCase();
+  if (ozoneOverride === "x11") return false;
+  return isWaylandSession(env);
+}
+
+export function shouldUseCompactQuickChatStage(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return isWaylandQuickChat(platform, env) && isTilingWindowManager(env);
+}
+
+export function quickChatStageSize(
+  mode: QuickChatWindowMode,
+  compactStage = false,
+): { width: number; height: number } {
+  return compactStage ? QUICK_CHAT_COMPACT_STAGE_SIZES[mode] : QUICK_CHAT_STAGE_SIZES[mode];
+}
+
+export interface QuickChatResizableWindow {
+  setMinimumSize(width: number, height: number): void;
+  setMaximumSize(width: number, height: number): void;
+  setSize(width: number, height: number, animate?: boolean): void;
+}
+
+/**
+ * Resize Quick Chat on Wayland without getting clamped by an earlier min==max
+ * size lock: relax min/max bounds, apply the new stage size, then re-lock
+ * min/max so tiling compositors keep treating it as a fixed-size floating view.
+ */
+export function applyQuickChatWaylandSize(
+  window: QuickChatResizableWindow,
+  size: { width: number; height: number },
+): void {
+  const width = Math.max(1, Math.round(size.width));
+  const height = Math.max(1, Math.round(size.height));
+  window.setMinimumSize(1, 1);
+  window.setMaximumSize(0, 0);
+  window.setSize(width, height, false);
+  window.setMinimumSize(width, height);
+  window.setMaximumSize(width, height);
+}
+
+export function quickChatWindowOptions(input: {
+  preload: string;
+  platform?: NodeJS.Platform;
+  env?: Readonly<Record<string, string | undefined>>;
+}): BrowserWindowConstructorOptions {
+  const platform = input.platform ?? process.platform;
+  const env = input.env ?? {};
+  const wayland = isWaylandQuickChat(platform, env);
+  const compactStage = shouldUseCompactQuickChatStage(platform, env);
+  const initial = quickChatStageSize("starter", compactStage);
+  return {
+    title: QUICK_CHAT_WINDOW_TITLE,
+    width: initial.width,
+    height: initial.height,
+    ...(platform === "darwin" ? { type: "panel" as const } : {}),
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    alwaysOnTop: true,
+    focusable: true,
+    skipTaskbar: true,
+    hiddenInMissionControl: true,
+    fullscreenable: false,
+    // On Wayland, `resizable: false` pins xdg_toplevel min==max to the initial
+    // starter size and clamps later `setSize()` calls (starter-popover / modal).
+    // Keep `resizable: true` with explicit min/max bounds updated around setSize().
+    ...(wayland
+      ? {
+          resizable: true,
+          minWidth: initial.width,
+          minHeight: initial.height,
+          maxWidth: initial.width,
+          maxHeight: initial.height,
+        }
+      : { resizable: false }),
+    minimizable: false,
+    maximizable: false,
+    show: false,
+    webPreferences: {
+      preload: input.preload,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      // Throttle while pre-warmed/hidden; disabled dynamically when shown.
+      backgroundThrottling: true,
+      ...(compactStage ? { additionalArguments: [QUICK_CHAT_COMPACT_STAGE_ARGUMENT] } : {}),
+    },
+  };
+}
 
 /**
  * Clamp a floating stage to fit inside the display's usable workArea, shrinking

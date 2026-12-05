@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { normalizeAccelerator } from "../../renderer/shared/keybindings.js";
 import { linuxDesktopBusEnvironment } from "./linux-desktop-bus-environment.js";
 
 export function resolveDictationPortalHelper(): string {
@@ -31,6 +32,82 @@ export function linuxDictationDesktopEntryAvailable(
   return candidates.some(exists);
 }
 
+const XDG_PORTAL_MODIFIER_MAP: Record<string, string> = {
+  // In Aiden's canonical keybinding format, Command is the primary modifier
+  // (Ctrl on Linux) and Control is the secondary modifier (Super/Logo on Linux).
+  Command: "CTRL",
+  Control: "LOGO",
+  Alt: "ALT",
+  Shift: "SHIFT",
+};
+
+const XDG_PORTAL_MODIFIER_ORDER = ["CTRL", "ALT", "SHIFT", "LOGO"] as const;
+
+const XDG_PORTAL_KEYSYM_MAP: Record<string, string> = {
+  Space: "space",
+  Return: "Return",
+  Escape: "Escape",
+  Up: "Up",
+  Down: "Down",
+  Left: "Left",
+  Right: "Right",
+  ",": "comma",
+  ".": "period",
+  "/": "slash",
+  ";": "semicolon",
+  "'": "apostrophe",
+  "[": "bracketleft",
+  "]": "bracketright",
+  "\\": "backslash",
+  "-": "minus",
+  "=": "equal",
+  "`": "grave",
+};
+
+const VALID_PORTAL_TRIGGER_ASCII = /^[\x20-\x7e]{1,128}$/;
+
+function isValidPortalTrigger(value: string): boolean {
+  return VALID_PORTAL_TRIGGER_ASCII.test(value);
+}
+
+/**
+ * Convert an Aiden canonical accelerator (e.g. `Command+Shift+D`, `Control+Alt+Space`)
+ * to the FreeDesktop XDG GlobalShortcuts `preferred_trigger` syntax
+ * (e.g. `CTRL+SHIFT+d`, `ALT+LOGO+space`). Returns `null` when invalid.
+ */
+export function acceleratorToXdgPortalTrigger(
+  accelerator: string | null | undefined,
+): string | null {
+  const normalized = normalizeAccelerator(accelerator);
+  if (!normalized) return null;
+  const parts = normalized.split("+");
+  if (parts.length < 2) return null;
+  const rawKey = parts[parts.length - 1];
+  const modifierSet = new Set<string>();
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const mapped = XDG_PORTAL_MODIFIER_MAP[parts[i]];
+    if (!mapped) return null;
+    modifierSet.add(mapped);
+  }
+  if (modifierSet.size === 0) return null;
+
+  let keysym: string | null = null;
+  if (XDG_PORTAL_KEYSYM_MAP[rawKey]) {
+    keysym = XDG_PORTAL_KEYSYM_MAP[rawKey];
+  } else if (/^[A-Z]$/.test(rawKey)) {
+    keysym = rawKey.toLowerCase();
+  } else if (/^[0-9]$/.test(rawKey) || /^F(?:[1-9]|1[0-9]|2[0-4])$/.test(rawKey)) {
+    keysym = rawKey;
+  }
+  if (!keysym) return null;
+
+  const trigger = [
+    ...XDG_PORTAL_MODIFIER_ORDER.filter((modifier) => modifierSet.has(modifier)),
+    keysym,
+  ].join("+");
+  return isValidPortalTrigger(trigger) ? trigger : null;
+}
+
 /** A fresh process owns one explicit desktop permission request and session. */
 export class LinuxDictationPortal {
   private generation = 0;
@@ -40,14 +117,23 @@ export class LinuxDictationPortal {
   private pressed = false;
   constructor(
     private readonly callbacks: DictationPortalCallbacks,
-    private readonly spawnHelper: () => ChildProcess = () => spawn(resolveDictationPortalHelper(), ["bind"], { stdio: ["pipe", "pipe", "ignore"], env: linuxDesktopBusEnvironment() }),
+    private readonly spawnHelper: (preferredTrigger?: string) => ChildProcess = (preferredTrigger) =>
+      spawn(
+        resolveDictationPortalHelper(),
+        preferredTrigger ? ["bind", preferredTrigger] : ["bind"],
+        { stdio: ["pipe", "pipe", "ignore"], env: linuxDesktopBusEnvironment() },
+      ),
     private readonly timeoutMs = 120_000,
   ) {}
   get active(): boolean { return this.bound; }
 
-  bind(): Promise<{ triggerDescription: string | null }> {
+  bind(preferredTrigger?: string | null): Promise<{ triggerDescription: string | null }> {
     this.close();
     const generation = ++this.generation;
+    const sanitizedTrigger =
+      typeof preferredTrigger === "string" && isValidPortalTrigger(preferredTrigger.trim())
+        ? preferredTrigger.trim()
+        : undefined;
     return new Promise((resolve, reject) => {
       let buffer = "";
       let settled = false;
@@ -65,7 +151,7 @@ export class LinuxDictationPortal {
       };
       timer = setTimeout(() => fail("Desktop shortcut setup timed out."), this.timeoutMs);
       let child: ChildProcess;
-      try { child = this.spawnHelper(); } catch { fail("Desktop shortcuts are unavailable."); return; }
+      try { child = this.spawnHelper(sanitizedTrigger); } catch { fail("Desktop shortcuts are unavailable."); return; }
       this.child = child;
       child.stdout?.setEncoding("utf8");
       child.stdout?.on("data", (chunk: string) => {

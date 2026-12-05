@@ -6,9 +6,12 @@ import {
   RESTORE_DELAY_MS,
   TOOL_CACHE_MS,
   createLinuxPaster,
+  createWaylandClipboardWriter,
   detectLinuxSession,
   dotoolTypeScript,
   findExecutables,
+  pasteKeyCommand,
+  wlCopyCommand,
   type ClipboardKind,
   type LinuxPasteDeps,
   type LinuxRunOptions,
@@ -145,7 +148,7 @@ test("an installed tool that fails hands over to the next one", async () => {
 });
 
 test("the transcript never reaches argv or the environment, only stdin when typing", async () => {
-  const methods: DictationLinuxPasteMethod[] = ["auto", "ctrl-shift-v", "shift-insert", "type"];
+  const methods: DictationLinuxPasteMethod[] = ["auto", "ctrl-shift-v", "shift-insert", "super-v", "type"];
   for (const env of [X11, WLROOTS, GNOME_WAYLAND]) {
     for (const method of methods) {
       const h = harness({
@@ -347,4 +350,92 @@ test("status reports the session, every tool found and the one tried first", asy
     tool: "ydotool",
     installHint: null,
   });
+});
+
+test("super-v emits the expected paste chords across wtype, dotool, ydotool, and xdotool", async () => {
+  assert.deepEqual(pasteKeyCommand("wtype", "super-v"), {
+    args: ["-M", "logo", "-k", "v", "-m", "logo"],
+  });
+  assert.deepEqual(pasteKeyCommand("dotool", "super-v"), {
+    args: [],
+    stdin: "key super+v\n",
+  });
+  assert.deepEqual(pasteKeyCommand("ydotool", "super-v", "symbolic"), {
+    args: ["key", "super+v"],
+  });
+  assert.deepEqual(pasteKeyCommand("ydotool", "super-v", "raw"), {
+    args: ["key", "125:1", "47:1", "47:0", "125:0"],
+  });
+  assert.deepEqual(pasteKeyCommand("xdotool", "super-v"), {
+    args: ["key", "--clearmodifiers", "super+v"],
+  });
+
+  const hyprland = harness({
+    env: { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-1", XDG_CURRENT_DESKTOP: "Hyprland" },
+    installed: ["wtype"],
+  });
+  assert.deepEqual(await hyprland.paster.deliver(TRANSCRIPT, "super-v"), { outcome: "pasted" });
+  assert.deepEqual(
+    hyprland.keyCalls().map((call) => [call.tool, call.args]),
+    [["wtype", ["-M", "logo", "-k", "v", "-m", "logo"]]],
+  );
+});
+
+test("createWaylandClipboardWriter prefers wl-copy via stdin on Wayland and falls back cleanly", async () => {
+  assert.deepEqual(wlCopyCommand("hello", "clipboard"), { args: [], stdin: "hello" });
+  assert.deepEqual(wlCopyCommand("hello", "selection"), { args: ["--primary"], stdin: "hello" });
+  assert.deepEqual(wlCopyCommand("", "clipboard"), { args: ["--clear"] });
+  assert.deepEqual(wlCopyCommand("", "selection"), { args: ["--primary", "--clear"] });
+
+  const wlCalls: Array<{ file: string; args: string[]; stdin?: string }> = [];
+  const fallbacks: Array<{ text: string; kind: ClipboardKind }> = [];
+  let wlResult: LinuxRunResult = ok();
+  let env: Record<string, string | undefined> = {
+    PATH: "/usr/bin",
+    XDG_SESSION_TYPE: "wayland",
+    WAYLAND_DISPLAY: "wayland-1",
+  };
+  let hasWlCopy = true;
+  const writer = createWaylandClipboardWriter({
+    env: () => env,
+    isExecutableFile: async (filePath) => hasWlCopy && filePath === "/usr/bin/wl-copy",
+    runWlCopy: async (file, args, options) => {
+      wlCalls.push({ file, args, stdin: options.stdin });
+      return wlResult;
+    },
+    fallbackWrite: (text, kind) => {
+      fallbacks.push({ text, kind });
+    },
+  });
+
+  // Wayland + wl-copy available: pipes text strictly on stdin, never argv, skips fallback.
+  await writer(TRANSCRIPT, "clipboard");
+  assert.equal(wlCalls.length, 1);
+  assert.deepEqual(wlCalls[0], { file: "/usr/bin/wl-copy", args: [], stdin: TRANSCRIPT });
+  assert.equal(wlCalls[0]?.args.join(" ").includes("secret"), false);
+  assert.deepEqual(fallbacks, []);
+
+  // Primary selection passes --primary.
+  await writer(TRANSCRIPT, "selection");
+  assert.deepEqual(wlCalls[1], { file: "/usr/bin/wl-copy", args: ["--primary"], stdin: TRANSCRIPT });
+  assert.deepEqual(fallbacks, []);
+
+  // wl-copy failure (e.g. GNOME Wayland without wlr-data-control) falls back cleanly.
+  wlResult = fail("Compositor doesn't support wlr-data-control");
+  await writer(TRANSCRIPT, "clipboard");
+  assert.deepEqual(fallbacks, [{ text: TRANSCRIPT, kind: "clipboard" }]);
+
+  // Missing wl-copy falls back cleanly.
+  hasWlCopy = false;
+  await writer("second", "clipboard");
+  assert.deepEqual(fallbacks[1], { text: "second", kind: "clipboard" });
+
+  // X11 never invokes wl-copy even when installed.
+  hasWlCopy = true;
+  wlResult = ok();
+  env = { PATH: "/usr/bin", XDG_SESSION_TYPE: "x11", DISPLAY: ":0" };
+  const callsBeforeX11 = wlCalls.length;
+  await writer("x11-text", "clipboard");
+  assert.equal(wlCalls.length, callsBeforeX11);
+  assert.deepEqual(fallbacks[2], { text: "x11-text", kind: "clipboard" });
 });

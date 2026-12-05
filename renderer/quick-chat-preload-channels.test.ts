@@ -95,4 +95,13 @@ test("createQuickChatPreloadApi enforces invoke, notification, and microphone-on
     { channel: NATIVE_INVOKE_CHANNELS.mediaStatus, args: ["microphone"] },
     { channel: NATIVE_INVOKE_CHANNELS.mediaRequest, args: ["microphone"] },
   ]);
+  assert.equal(api.window.compactStage, false);
+
+  const compactApi = createQuickChatPreloadApi({
+    invoke: async <T,>() => true as T,
+    onNotification: () => () => {},
+    getPathForFile: () => "/tmp/sample.txt",
+    compactStage: true,
+  });
+  assert.equal(compactApi.window.compactStage, true);
 });

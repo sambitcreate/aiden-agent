@@ -80,6 +80,8 @@ function AttachmentThumbnail({ att }: { att: Attachment }) {
 
 export interface FloatingComposerProps {
   variant: "starter" | "modal";
+  /** True on Wayland tiling WMs where the outer transparent shadow gutter is omitted. */
+  compactStage?: boolean;
   text: string;
   onTextChange: (next: string) => void;
   attachments: Attachment[];
@@ -138,6 +140,7 @@ function targetModeValue(mode: QuickChatTargetMode): string {
 
 export function FloatingComposer({
   variant,
+  compactStage = false,
   text,
   onTextChange,
   attachments,
@@ -372,7 +375,9 @@ export function FloatingComposer({
       className={cn(
         "composer-shell flex flex-col gap-2 p-2.5",
         variant === "starter"
-          ? "qc-starter-card bg-popover shadow-dialog"
+          ? compactStage
+            ? "qc-starter-card bg-popover shadow-none"
+            : "qc-starter-card bg-popover shadow-dialog"
           : "bg-popover shadow-composer",
         dragActive && "bg-list-hover",
       )}

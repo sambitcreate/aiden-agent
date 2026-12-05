@@ -64,8 +64,12 @@ test("the Linux paste method defaults to Ctrl+V and rejects unknown methods", ()
   assert.equal(resolveDictationLinuxPasteMethod(undefined), "auto");
   assert.equal(resolveDictationLinuxPasteMethod("xdotool"), "auto");
   assert.equal(resolveDictationLinuxPasteMethod("type"), "type");
+  assert.equal(resolveDictationLinuxPasteMethod("super-v"), "super-v");
   assert.deepEqual(parseDictationPreferencePatch({ dictationLinuxPasteMethod: "shift-insert" }), {
     dictationLinuxPasteMethod: "shift-insert",
+  });
+  assert.deepEqual(parseDictationPreferencePatch({ dictationLinuxPasteMethod: "super-v" }), {
+    dictationLinuxPasteMethod: "super-v",
   });
   assert.throws(() => parseDictationPreferencePatch({ dictationLinuxPasteMethod: "middle-click" }), /Linux paste method/);
   assert.throws(() => parseDictationPreferencePatch({ dictationLinuxPasteMethod: null }));

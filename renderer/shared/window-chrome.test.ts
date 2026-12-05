@@ -6,6 +6,7 @@ import {
   parseWindowControlsState,
   resolveWindowChrome,
   windowChromeFromArgv,
+  windowMenuFromArgv,
 } from "./window-chrome.js";
 
 const GNOME = { XDG_CURRENT_DESKTOP: "ubuntu:GNOME", XDG_SESSION_TYPE: "wayland" };
@@ -52,6 +53,10 @@ test("the renderer reads its chrome from the command line and ignores anything e
   assert.equal(windowChromeFromArgv(["--aiden-window-chrome=system"]), "system");
   assert.equal(windowChromeFromArgv(["--aiden-window-chrome=fancy"]), null);
   assert.equal(windowChromeFromArgv(["--type=renderer"]), null);
+  assert.equal(windowMenuFromArgv(["--aiden-window-menu=1"]), true);
+  assert.equal(windowMenuFromArgv(["--aiden-window-menu=0"]), false);
+  assert.equal(windowMenuFromArgv(["--aiden-window-menu=yes"]), null);
+  assert.equal(windowMenuFromArgv(["--type=renderer"]), null);
 });
 
 test("window state payloads must carry both flags as booleans", () => {

@@ -20,6 +20,7 @@ const METHOD_LABEL: Record<DictationLinuxPasteMethod, string> = {
   auto: "Ctrl+V",
   "ctrl-shift-v": "Ctrl+Shift+V",
   "shift-insert": "Shift+Insert",
+  "super-v": "Super+V",
   type: "Type the text",
   copy: "Copy only",
 };
@@ -28,6 +29,7 @@ const METHOD_DESCRIPTION: Record<DictationLinuxPasteMethod, string> = {
   auto: "Puts the transcript on the clipboard, presses Ctrl+V, then puts your previous clipboard text back.",
   "ctrl-shift-v": "Like Ctrl+V, for terminals that paste with Ctrl+Shift+V.",
   "shift-insert": "Presses Shift+Insert, which many terminals read from the primary selection.",
+  "super-v": "Puts the transcript on the clipboard, presses Super+V (Omarchy universal paste), then puts your previous clipboard text back.",
   type: "Types the transcript key by key and leaves the clipboard alone. Slower, and some characters may not type.",
   copy: "Only copies the transcript. Paste it yourself with Ctrl+V.",
 };

@@ -1,19 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  QUICK_CHAT_COMPACT_STAGE_SIZES,
   QUICK_CHAT_STAGE_SIZES,
+  QUICK_CHAT_WINDOW_TITLE,
+  applyQuickChatWaylandSize,
   clampBoundsToWorkArea,
   computeQuickChatInitialBounds,
   computeQuickChatTransitionBounds,
   createPendingLastWorkspaceTracker,
+  isWaylandQuickChat,
+  quickChatStageSize,
+  quickChatWindowOptions,
   resolveNextQuickChatMode,
   resolveQuickChatModeOnHide,
   shouldHideQuickChatOnBlur,
+  shouldUseCompactQuickChatStage,
 } from "./quick-chat-window-core.js";
 import { isTrustedQuickChatSender } from "./quick-chat-window-security.js";
 import { canPositionFloatingWindow } from "./pill-window-platform.js";
 import { setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
 import {
+  QUICK_CHAT_COMPACT_STAGE_ARGUMENT,
+  isQuickChatCompactStageFromArgv,
   parseQuickChatExpandRequest,
   parseQuickChatWindowMode,
 } from "../../renderer/shared/quick-chat.js";
@@ -266,4 +275,105 @@ test("setAuxiliaryBackgroundThrottling toggles throttling only on live windows a
   winDestroyed = true;
   assert.equal(setAuxiliaryBackgroundThrottling(win, false), false);
   assert.deepEqual(writes, [false, true]);
+});
+
+test("quickChatWindowOptions sets stable title, Wayland min/max bounds, and compact stage on Wayland tiling WMs", () => {
+  const mac = quickChatWindowOptions({ preload: "/tmp/preload.cjs", platform: "darwin", env: {} });
+  assert.equal(mac.title, QUICK_CHAT_WINDOW_TITLE);
+  assert.equal(mac.type, "panel");
+  assert.equal(mac.resizable, false);
+  assert.equal(mac.width, QUICK_CHAT_STAGE_SIZES.starter.width);
+  assert.equal(mac.height, QUICK_CHAT_STAGE_SIZES.starter.height);
+  assert.equal(isQuickChatCompactStageFromArgv(mac.webPreferences?.additionalArguments ?? []), false);
+
+  const gnomeWayland = quickChatWindowOptions({
+    preload: "/tmp/preload.cjs",
+    platform: "linux",
+    env: { XDG_SESSION_TYPE: "wayland", XDG_CURRENT_DESKTOP: "ubuntu:GNOME" },
+  });
+  assert.equal(gnomeWayland.title, "Aiden Quick Chat");
+  assert.equal(gnomeWayland.resizable, true);
+  assert.equal(gnomeWayland.width, 624);
+  assert.equal(gnomeWayland.height, 240);
+  assert.equal(gnomeWayland.minWidth, 624);
+  assert.equal(gnomeWayland.maxWidth, 624);
+  assert.equal(gnomeWayland.minHeight, 240);
+  assert.equal(gnomeWayland.maxHeight, 240);
+  assert.equal(
+    isQuickChatCompactStageFromArgv(gnomeWayland.webPreferences?.additionalArguments ?? []),
+    false,
+  );
+
+  const hyprland = quickChatWindowOptions({
+    preload: "/tmp/preload.cjs",
+    platform: "linux",
+    env: { WAYLAND_DISPLAY: "wayland-1", HYPRLAND_INSTANCE_SIGNATURE: "sig" },
+  });
+  assert.equal(hyprland.title, "Aiden Quick Chat");
+  assert.equal(hyprland.resizable, true);
+  assert.equal(hyprland.width, QUICK_CHAT_COMPACT_STAGE_SIZES.starter.width);
+  assert.equal(hyprland.height, QUICK_CHAT_COMPACT_STAGE_SIZES.starter.height);
+  assert.equal(hyprland.minWidth, 512);
+  assert.equal(hyprland.maxHeight, 132);
+  assert.equal(
+    isQuickChatCompactStageFromArgv(hyprland.webPreferences?.additionalArguments ?? []),
+    true,
+  );
+  assert.deepEqual(hyprland.webPreferences?.additionalArguments, [QUICK_CHAT_COMPACT_STAGE_ARGUMENT]);
+
+  // Forced X11 inside a Hyprland session stays on the non-Wayland path.
+  assert.equal(
+    isWaylandQuickChat("linux", {
+      XDG_SESSION_TYPE: "wayland",
+      HYPRLAND_INSTANCE_SIGNATURE: "sig",
+      ELECTRON_OZONE_PLATFORM_HINT: "x11",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldUseCompactQuickChatStage("linux", {
+      XDG_SESSION_TYPE: "x11",
+      XDG_CURRENT_DESKTOP: "i3",
+    }),
+    false,
+  );
+});
+
+test("applyQuickChatWaylandSize unlocks min/max bounds around setSize so stage transitions never clamp", () => {
+  const ops: string[] = [];
+  let min = { w: 624, h: 240 };
+  let max = { w: 624, h: 240 };
+  let size = { w: 624, h: 240 };
+  const fakeWindow = {
+    setMinimumSize(w: number, h: number) {
+      ops.push(`min:${w}x${h}`);
+      min = { w, h };
+    },
+    setMaximumSize(w: number, h: number) {
+      ops.push(`max:${w}x${h}`);
+      max = { w, h };
+    },
+    setSize(w: number, h: number) {
+      // Simulate Wayland compositor clamping to current min/max when non-zero.
+      const clampedW = max.w > 0 ? Math.min(Math.max(w, min.w), max.w) : Math.max(w, min.w);
+      const clampedH = max.h > 0 ? Math.min(Math.max(h, min.h), max.h) : Math.max(h, min.h);
+      ops.push(`size:${clampedW}x${clampedH}`);
+      size = { w: clampedW, h: clampedH };
+    },
+  };
+
+  for (const mode of ["starter-popover", "modal", "starter"] as const) {
+    const target = quickChatStageSize(mode, false);
+    applyQuickChatWaylandSize(fakeWindow, target);
+    assert.deepEqual(size, { w: target.width, h: target.height });
+    assert.deepEqual(min, { w: target.width, h: target.height });
+    assert.deepEqual(max, { w: target.width, h: target.height });
+  }
+  assert.deepEqual(ops.slice(0, 5), [
+    "min:1x1",
+    "max:0x0",
+    "size:624x600",
+    "min:624x600",
+    "max:624x600",
+  ]);
 });

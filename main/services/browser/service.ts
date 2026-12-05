@@ -1183,6 +1183,7 @@ export class BrowserService {
         return {
           action: "allow",
           overrideBrowserWindowOptions: {
+            title: "Aiden Browser Popup",
             width: 640,
             height: 720,
             autoHideMenuBar: true,

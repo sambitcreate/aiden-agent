@@ -25,7 +25,7 @@ export interface LinuxSession {
   desktop: LinuxDesktop;
 }
 
-export type LinuxKeyChord = "ctrl-v" | "ctrl-shift-v" | "shift-insert";
+export type LinuxKeyChord = "ctrl-v" | "ctrl-shift-v" | "shift-insert" | "super-v";
 export type YdotoolKeySyntax = "symbolic" | "raw";
 
 export type LinuxRunResult =
@@ -50,7 +50,7 @@ export interface LinuxPasteDeps {
   /** Run a program directly (no shell); kills it at the timeout. */
   run: (file: string, args: string[], options: LinuxRunOptions) => Promise<LinuxRunResult>;
   readClipboard: (kind: ClipboardKind) => string;
-  writeClipboard: (text: string, kind: ClipboardKind) => void;
+  writeClipboard: (text: string, kind: ClipboardKind) => void | Promise<void>;
   /** Owner uid of the Unix socket at a path, or null when there is none. */
   socketOwner: (socketPath: string) => Promise<number | null>;
   uid: () => number;
@@ -127,11 +127,12 @@ const KEY_LABEL: Record<LinuxKeyChord, string> = {
   "ctrl-v": "Ctrl+V",
   "ctrl-shift-v": "Ctrl+Shift+V",
   "shift-insert": "Shift+Insert",
+  "super-v": "Super+V",
 };
 
 export function chordForMethod(method: DictationLinuxPasteMethod): LinuxKeyChord | null {
   if (method === "auto") return "ctrl-v";
-  if (method === "ctrl-shift-v" || method === "shift-insert") return method;
+  if (method === "ctrl-shift-v" || method === "shift-insert" || method === "super-v") return method;
   return null;
 }
 
@@ -156,7 +157,16 @@ export function pasteKeyCommand(
   switch (tool) {
     case "xdotool":
       return {
-        args: ["key", "--clearmodifiers", { "ctrl-v": "ctrl+v", "ctrl-shift-v": "ctrl+shift+v", "shift-insert": "shift+Insert" }[chord]],
+        args: [
+          "key",
+          "--clearmodifiers",
+          {
+            "ctrl-v": "ctrl+v",
+            "ctrl-shift-v": "ctrl+shift+v",
+            "shift-insert": "shift+Insert",
+            "super-v": "super+v",
+          }[chord],
+        ],
       };
     case "wtype":
       return {
@@ -164,25 +174,90 @@ export function pasteKeyCommand(
           "ctrl-v": ["-M", "ctrl", "-k", "v", "-m", "ctrl"],
           "ctrl-shift-v": ["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"],
           "shift-insert": ["-M", "shift", "-k", "Insert", "-m", "shift"],
+          "super-v": ["-M", "logo", "-k", "v", "-m", "logo"],
         }[chord],
       };
     case "dotool":
-      return { args: [], stdin: `key ${{ "ctrl-v": "ctrl+v", "ctrl-shift-v": "ctrl+shift+v", "shift-insert": "shift+insert" }[chord]}\n` };
+      return {
+        args: [],
+        stdin: `key ${{ "ctrl-v": "ctrl+v", "ctrl-shift-v": "ctrl+shift+v", "shift-insert": "shift+insert", "super-v": "super+v" }[chord]}\n`,
+      };
     case "ydotool":
       return ydotoolSyntax === "symbolic"
-        ? { args: ["key", { "ctrl-v": "ctrl+v", "ctrl-shift-v": "ctrl+shift+v", "shift-insert": "shift+insert" }[chord]] }
+        ? {
+            args: [
+              "key",
+              {
+                "ctrl-v": "ctrl+v",
+                "ctrl-shift-v": "ctrl+shift+v",
+                "shift-insert": "shift+insert",
+                "super-v": "super+v",
+              }[chord],
+            ],
+          }
         : {
-            // Linux input event codes: 29 LEFTCTRL, 42 LEFTSHIFT, 47 V, 110 INSERT.
+            // Linux input event codes: 29 LEFTCTRL, 42 LEFTSHIFT, 47 V, 110 INSERT, 125 LEFTMETA.
             args: [
               "key",
               ...{
                 "ctrl-v": ["29:1", "47:1", "47:0", "29:0"],
                 "ctrl-shift-v": ["29:1", "42:1", "47:1", "47:0", "42:0", "29:0"],
                 "shift-insert": ["42:1", "110:1", "110:0", "42:0"],
+                "super-v": ["125:1", "47:1", "47:0", "125:0"],
               }[chord],
             ],
           };
   }
+}
+
+/**
+ * Arguments (and stdin) for `wl-copy`. Transcript text is ALWAYS piped on
+ * stdin — never placed in argv where other processes can read /proc/<pid>/cmdline.
+ */
+export function wlCopyCommand(
+  text: string,
+  kind: ClipboardKind,
+): { args: string[]; stdin?: string } {
+  const primary = kind === "selection" ? ["--primary"] : [];
+  if (text.length === 0) return { args: [...primary, "--clear"] };
+  return { args: primary, stdin: text };
+}
+
+export interface WaylandClipboardWriterDeps {
+  env: () => Record<string, string | undefined>;
+  isExecutableFile: (filePath: string) => Promise<boolean>;
+  runWlCopy: (file: string, args: string[], options: LinuxRunOptions) => Promise<LinuxRunResult>;
+  fallbackWrite: (text: string, kind: ClipboardKind) => void;
+  log?: (message: string, detail?: unknown) => void;
+}
+
+/**
+ * On Wayland, prefer `wl-copy` (piped via stdin) so clipboard writes succeed
+ * even when Aiden is unfocused (where `wl_data_device.set_selection` is
+ * rejected by the compositor), falling back cleanly to Electron's clipboard.
+ */
+export function createWaylandClipboardWriter(
+  deps: WaylandClipboardWriterDeps,
+): (text: string, kind: ClipboardKind) => Promise<void> {
+  return async (text, kind) => {
+    const env = deps.env();
+    if (detectLinuxSession(env).type === "wayland") {
+      const found = await findExecutables(env.PATH, ["wl-copy"], deps.isExecutableFile);
+      const wlCopyPath = found.get("wl-copy");
+      if (wlCopyPath) {
+        const command = wlCopyCommand(text, kind);
+        const result = await deps.runWlCopy(wlCopyPath, command.args, {
+          timeoutMs: KEY_TOOL_TIMEOUT_MS,
+          ...(command.stdin !== undefined ? { stdin: command.stdin } : {}),
+        });
+        if (result.kind === "exit" && result.code === 0) return;
+        deps.log?.(
+          `Dictation paste: wl-copy failed (${result.kind === "exit" ? `exit ${result.code}` : result.kind}); falling back to Electron clipboard.`,
+        );
+      }
+    }
+    deps.fallbackWrite(text, kind);
+  };
 }
 
 /**
@@ -401,8 +476,16 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
       timer: deps.setTimer(() => {
         if (pending === entry) pending = null;
         // Only while the transcript is still there: anything copied since wins.
-        if (previous && readSafe("clipboard") === transcript) deps.writeClipboard(previous, "clipboard");
-        if (previousSelection && readSafe("selection") === transcript) deps.writeClipboard(previousSelection, "selection");
+        if (previous && readSafe("clipboard") === transcript) {
+          void Promise.resolve(deps.writeClipboard(previous, "clipboard")).catch((error) =>
+            log("Dictation paste could not restore the clipboard.", error),
+          );
+        }
+        if (previousSelection && readSafe("selection") === transcript) {
+          void Promise.resolve(deps.writeClipboard(previousSelection, "selection")).catch((error) =>
+            log("Dictation paste could not restore the primary selection.", error),
+          );
+        }
       }, RESTORE_DELAY_MS),
     };
     pending = entry;
@@ -413,7 +496,7 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
   const typeTranscript = async (text: string, session: LinuxSession): Promise<PasteDeliveryResult> => {
     const available = await candidates(session);
     if (available.length === 0) {
-      deps.writeClipboard(text, "clipboard");
+      await deps.writeClipboard(text, "clipboard");
       return copied(noToolMessage(session));
     }
     const tried: LinuxPasteTool[] = [];
@@ -435,11 +518,11 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
       }
       if (outcome === "ok") return { outcome: "pasted" };
       if (outcome === "ambiguous") {
-        deps.writeClipboard(text, "clipboard");
+        await deps.writeClipboard(text, "clipboard");
         return copied(CHECK_FIELD_MESSAGE);
       }
     }
-    deps.writeClipboard(text, "clipboard");
+    await deps.writeClipboard(text, "clipboard");
     return copied(failedMessage(tried, "type", "Ctrl+V"));
   };
 
@@ -451,7 +534,7 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
     const earlier = takePending();
     const available = await candidates(session);
     if (available.length === 0) {
-      deps.writeClipboard(text, "clipboard");
+      await deps.writeClipboard(text, "clipboard");
       return copied(noToolMessage(session));
     }
     const previous = previousOf("clipboard", earlier);
@@ -459,8 +542,8 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
     // apps, so it gets both. Ctrl+V never reads PRIMARY, and writing it would
     // replace the person's highlighted text for nothing.
     const previousSelection = chord === "shift-insert" ? previousOf("selection", earlier) : null;
-    deps.writeClipboard(text, "clipboard");
-    if (chord === "shift-insert") deps.writeClipboard(text, "selection");
+    await deps.writeClipboard(text, "clipboard");
+    if (chord === "shift-insert") await deps.writeClipboard(text, "selection");
     await deps.sleep(PRE_KEYSTROKE_DELAY_MS);
 
     const tried: LinuxPasteTool[] = [];
@@ -491,7 +574,7 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
       try {
         const session = detectLinuxSession(deps.env());
         if (method === "copy") {
-          deps.writeClipboard(text, "clipboard");
+          await deps.writeClipboard(text, "clipboard");
           return copied("Copied — press Ctrl+V to paste.");
         }
         if (method === "type") return await typeTranscript(text, session);
@@ -499,7 +582,7 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
       } catch (error) {
         log("Dictation paste failed; transcript left on the clipboard.", error);
         try {
-          deps.writeClipboard(text, "clipboard");
+          await deps.writeClipboard(text, "clipboard");
         } catch {
           // The coordinator still reports the transcript as copied.
         }

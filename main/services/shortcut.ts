@@ -2,7 +2,12 @@
 // authoritative for defaults, validation, display, menu accelerators, and IPC.
 
 import { existsSync } from "node:fs";
-import { LinuxDictationPortal, linuxDictationDesktopEntryAvailable, resolveDictationPortalHelper } from "./linux-dictation-portal.js";
+import {
+  LinuxDictationPortal,
+  acceleratorToXdgPortalTrigger,
+  linuxDictationDesktopEntryAvailable,
+  resolveDictationPortalHelper,
+} from "./linux-dictation-portal.js";
 import { globalShortcut, ipcMain, logger } from "../platform.js";
 import { configStore } from "./config-store.js";
 import { DataStoreCorruptWriteError } from "./data-store.js";
@@ -385,7 +390,7 @@ export function bindLinuxDictationHoldShortcut(): Promise<{ triggerDescription: 
       registered.delete("dictation.toggle");
     }
     try {
-      const result = await linuxDictationPortal.bind();
+      const result = await linuxDictationPortal.bind(acceleratorToXdgPortalTrigger(binding));
       linuxHoldTriggerDescription = result.triggerDescription;
       announceLinuxDictationShortcut();
       return result;

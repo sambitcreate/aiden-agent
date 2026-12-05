@@ -1019,17 +1019,27 @@ export function FloatingChatApp() {
     [clearPopoverShrinkTimer],
   );
 
+  const compactStage =
+    typeof window !== "undefined" &&
+    (window as { aidenAPI?: { window?: { compactStage?: unknown } } }).aidenAPI?.window
+      ?.compactStage === true;
+  const stageClassName = compactStage
+    ? "flex h-screen w-screen flex-col items-center justify-end bg-transparent p-0"
+    : "flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]";
+
   // State 1: Compact floating starter bar anchored to the bottom of the stage
   // so opening popovers expands the window upward without shifting the bar.
   if (stage === "starter") {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]"
+        className={stageClassName}
+        data-compact-stage={compactStage ? "true" : undefined}
         data-testid="quick-chat-stage-starter"
       >
         <div className="w-full max-w-[512px]">
           <FloatingComposer
             variant="starter"
+            compactStage={compactStage}
             text={text}
             onTextChange={setText}
             attachments={attachments}
@@ -1076,11 +1086,15 @@ export function FloatingChatApp() {
 
   return (
     <div
-      className="flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]"
+      className={stageClassName}
+      data-compact-stage={compactStage ? "true" : undefined}
       data-testid="quick-chat-stage-modal"
     >
       <div
-        className="qc-modal-card flex h-full w-full flex-col overflow-hidden rounded-sheet bg-background shadow-dialog"
+        className={cn(
+          "qc-modal-card flex h-full w-full flex-col overflow-hidden rounded-sheet bg-background",
+          compactStage ? "shadow-none" : "shadow-dialog",
+        )}
         role="dialog"
         aria-label="Aiden Quick Chat"
         data-testid="quick-chat-mini-modal"

@@ -1956,6 +1956,7 @@ async function createMainWindow(
         appearance,
         nativeTheme.shouldUseDarkColors,
       ),
+      process.env,
     ),
     ...restoredWindowState.bounds,
     title: app.getName(),

@@ -20,12 +20,16 @@ import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxilia
 import { canPositionFloatingWindow } from "./pill-window-platform.js";
 import { getQuickChatPreloadPath, getWindowUrl } from "./window-paths.js";
 import {
-  QUICK_CHAT_STAGE_SIZES,
+  applyQuickChatWaylandSize,
   computeQuickChatInitialBounds,
   computeQuickChatTransitionBounds,
+  isWaylandQuickChat,
+  quickChatStageSize,
+  quickChatWindowOptions,
   resolveNextQuickChatMode,
   resolveQuickChatModeOnHide,
   shouldHideQuickChatOnBlur,
+  shouldUseCompactQuickChatStage,
 } from "./quick-chat-window-core.js";
 import { isTrustedQuickChatSender } from "./quick-chat-window-security.js";
 
@@ -91,32 +95,13 @@ async function refreshKeepOpenOnBlurSetting(): Promise<boolean> {
 }
 
 async function createQuickChatWindow(): Promise<BrowserWindow> {
-  const initial = QUICK_CHAT_STAGE_SIZES.starter;
-  const window = new BrowserWindow({
-    width: initial.width,
-    height: initial.height,
-    ...(process.platform === "darwin" ? { type: "panel" as const } : {}),
-    frame: false,
-    transparent: true,
-    hasShadow: false,
-    alwaysOnTop: true,
-    focusable: true,
-    skipTaskbar: true,
-    hiddenInMissionControl: true,
-    fullscreenable: false,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    show: false,
-    webPreferences: {
+  const window = new BrowserWindow(
+    quickChatWindowOptions({
       preload: getQuickChatPreloadPath(),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      // Throttle while pre-warmed/hidden; disabled dynamically when shown.
-      backgroundThrottling: true,
-    },
-  });
+      platform: process.platform,
+      env: process.env,
+    }),
+  );
 
   // Never count as an app window: must not keep Linux/Windows running after main closes.
   markAuxiliaryWindow(window);
@@ -243,13 +228,14 @@ export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Pro
   const [{ window }] = await Promise.all([ensureQuickChat(), refreshKeepOpenOnBlurSetting()]);
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
   currentMode = resolveQuickChatModeOnHide(currentMode);
-  if (canPositionFloatingWindow()) {
+  const wayland = isWaylandQuickChat(process.platform, process.env) || !canPositionFloatingWindow();
+  if (!wayland) {
     const workArea = cursorWorkArea();
     const bounds = computeQuickChatInitialBounds(workArea, currentMode);
     window.setBounds(bounds, false);
   } else {
-    const size = QUICK_CHAT_STAGE_SIZES[currentMode];
-    window.setSize(size.width, size.height, false);
+    const compactStage = shouldUseCompactQuickChatStage(process.platform, process.env);
+    applyQuickChatWaylandSize(window, quickChatStageSize(currentMode, compactStage));
   }
   setAuxiliaryBackgroundThrottling(window, false);
   window.show();
@@ -297,9 +283,10 @@ export function setQuickChatMode(mode: QuickChatWindowMode): void {
   void refreshKeepOpenOnBlurSetting();
   if (!resolution.applyResize || !quickChatWindow || quickChatWindow.isDestroyed()) return;
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
-  if (!canPositionFloatingWindow()) {
-    const size = QUICK_CHAT_STAGE_SIZES[currentMode];
-    quickChatWindow.setSize(size.width, size.height, false);
+  const wayland = isWaylandQuickChat(process.platform, process.env) || !canPositionFloatingWindow();
+  if (wayland) {
+    const compactStage = shouldUseCompactQuickChatStage(process.platform, process.env);
+    applyQuickChatWaylandSize(quickChatWindow, quickChatStageSize(currentMode, compactStage));
     return;
   }
   const currentBounds = quickChatWindow.getBounds();

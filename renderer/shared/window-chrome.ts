@@ -8,6 +8,7 @@ export type WindowChrome = "mac" | "aiden" | "system";
 export type LinuxTitleBarPreference = "auto" | "aiden" | "system";
 
 export const WINDOW_CHROME_ARGUMENT = "--aiden-window-chrome=";
+export const WINDOW_MENU_ARGUMENT = "--aiden-window-menu=";
 
 export function isLinuxTitleBarPreference(value: unknown): value is LinuxTitleBarPreference {
   return value === "auto" || value === "aiden" || value === "system";
@@ -54,6 +55,16 @@ export function windowChromeFromArgv(argv: readonly string[]): WindowChrome | nu
   const entry = argv.find((value) => value.startsWith(WINDOW_CHROME_ARGUMENT));
   const value = entry?.slice(WINDOW_CHROME_ARGUMENT.length);
   return isWindowChrome(value) ? value : null;
+}
+
+/** Whether the renderer should show the in-bar main menu button, from `WINDOW_MENU_ARGUMENT`. */
+export function windowMenuFromArgv(argv: readonly string[]): boolean | null {
+  const entry = argv.find((value) => value.startsWith(WINDOW_MENU_ARGUMENT));
+  if (!entry) return null;
+  const value = entry.slice(WINDOW_MENU_ARGUMENT.length);
+  if (value === "1") return true;
+  if (value === "0") return false;
+  return null;
 }
 
 /** Live state of the window behind Aiden's drawn controls. */
