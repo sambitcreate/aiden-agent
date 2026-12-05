@@ -7,9 +7,102 @@ import { ProviderIcon } from "../components/provider-icon.js";
 import {
   FEATURED_PI_PROVIDER_IDS,
   PROVIDER_ICON_SLUGS,
+  canConfigureOnboardingBuiltinProvider,
+  getOnboardingMoreProviders,
+  isOnboardingBuiltinProviderReady,
+  onboardingBuiltinProviderSetupLabel,
+  onboardingChatGptSelection,
   resolveProviderIconSlug,
   splitPiBuiltinProviders,
 } from "./pi-provider-display.js";
+
+test("ChatGPT onboarding resumes current OpenAI without reconnecting or switching to legacy, and respects hidden models", () => {
+  const openai = {
+    id: "openai",
+    hasKey: true,
+    models: ["current", "preferred"],
+    defaultModel: "preferred",
+  };
+  const legacy = { configured: true, needsAttention: false, models: [{ id: "legacy" }] };
+  assert.deepEqual(onboardingChatGptSelection(openai, undefined), {
+    providerId: "openai",
+    model: "preferred",
+  });
+  assert.deepEqual(onboardingChatGptSelection(openai, legacy), {
+    providerId: "openai",
+    model: "preferred",
+  });
+  assert.deepEqual(
+    onboardingChatGptSelection({ ...openai, defaultModel: "removed" }, legacy),
+    { providerId: "openai", model: "current" },
+  );
+  assert.deepEqual(
+    onboardingChatGptSelection(openai, legacy, {
+      hiddenModelsByProvider: { openai: ["preferred"] },
+    }),
+    { providerId: "openai", model: "current" },
+  );
+  assert.deepEqual(
+    onboardingChatGptSelection(openai, legacy, {
+      hiddenModelsByProvider: { openai: ["current", "preferred"] },
+    }),
+    { providerId: "openai-codex", model: "legacy" },
+  );
+  assert.deepEqual(onboardingChatGptSelection({ ...openai, hasKey: false }, legacy), {
+    providerId: "openai-codex",
+    model: "legacy",
+  });
+  assert.equal(onboardingChatGptSelection({ ...openai, models: [] }, undefined), undefined);
+  assert.equal(
+    onboardingChatGptSelection(undefined, { ...legacy, needsAttention: true }),
+    undefined,
+  );
+});
+
+test("onboarding reveals every other Pi provider in stable product order and respects Gemini chat scope", () => {
+  const providers = [
+    { id: "custom:ollama", isBuiltin: false },
+    { id: "groq", isBuiltin: true },
+    { id: "openai-codex", isBuiltin: true },
+    { id: "google", isBuiltin: true },
+    { id: "future-pi-provider", isBuiltin: true },
+    { id: "anthropic", isBuiltin: true },
+    { id: "openai", isBuiltin: true },
+    { id: "deepseek", isBuiltin: true },
+  ];
+
+  assert.deepEqual(
+    getOnboardingMoreProviders(providers).map((provider) => provider.id),
+    ["google", "deepseek", "groq", "future-pi-provider"],
+  );
+
+  const google = {
+    id: "google",
+    hasKey: true,
+    models: ["gemini-2.5-pro"],
+    authMethods: [{ type: "api_key" as const, canLogin: true }],
+  };
+  assert.equal(
+    isOnboardingBuiltinProviderReady(google, { geminiUsageScope: "transcription_only" }),
+    false,
+  );
+  assert.equal(
+    onboardingBuiltinProviderSetupLabel(google, { geminiUsageScope: "transcription_only" }),
+    "Voice transcription only — review chat access",
+  );
+  assert.equal(
+    isOnboardingBuiltinProviderReady(google, { geminiUsageScope: "models_and_transcription" }),
+    true,
+  );
+  assert.equal(
+    canConfigureOnboardingBuiltinProvider({
+      hasKey: false,
+      models: ["chat-model"],
+      authMethods: [{ type: "api_key", canLogin: false }],
+    }),
+    false,
+  );
+});
 
 test("keeps the selected Pi providers first in product order and puts every other provider under More", () => {
   const providers = [

@@ -12,8 +12,8 @@ import type {
 } from "../shared/analytics";
 import { Button, Dialog, type DialogLayer, Field, FieldSet, Switch, Text, toast } from "./ui";
 
-// Usage-data consent shared by Settings → About, the onboarding tour step
-// and the one-time notice for people who installed Aiden before analytics.
+// Usage-data consent shared by Settings → About, onboarding's first step
+// (Identity & Theme), and the one-time notice for people who installed Aiden before analytics.
 
 export const USAGE_DATA_LABEL = "Share anonymous usage and crash data";
 export const USAGE_DATA_SUMMARY = "Helps improve Aiden. Never includes your chats, files or keys.";
@@ -387,7 +387,7 @@ export function UsageDataSettings() {
   );
 }
 
-/** The usage-data row on onboarding's last step; finishing onboarding counts as seeing it. */
+/** The usage-data row on onboarding's first step (Identity & Theme); finishing onboarding counts as seeing it when Step 1 displayed sharing as on. */
 export function UsageDataOnboardingRow({ onDisplay }: { onDisplay?: (enabled: boolean) => void }) {
   const { status, setEnabled } = useUsageDataSetting();
   const titleId = React.useId();

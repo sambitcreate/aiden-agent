@@ -254,6 +254,10 @@ import { useReportGoalView } from "../lib/use-report-goal-view";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
 import { ComputerUseContinueCallout } from "../components/computer-use-access-approval";
 import {
+  OnboardingGetStartedStrip,
+  useGetStartedDismissed,
+} from "../components/onboarding-get-started";
+import {
   attachGenerationStream,
   chatsApi,
   aidenRemoteApi,
@@ -4247,6 +4251,50 @@ export function ChatPane({ chatId }: { chatId: string }) {
     !isStartingGeneration &&
     !detachedGenerationDraining &&
     !visibleDetachedProjection;
+  const getStartedDismissed = useGetStartedDismissed();
+  const onboardingOutcome = settings.data?.onboarding?.outcome;
+  const showGetStartedStrip =
+    Boolean(draft) &&
+    messages.length === 0 &&
+    displayedStreamingText === null &&
+    !pending &&
+    !questionnaire &&
+    !worktreeSend &&
+    (onboardingOutcome === "completed" || onboardingOutcome === "deferred") &&
+    !getStartedDismissed;
+  const openingFolderFromGetStartedRef = React.useRef(false);
+  const openFolderFromGetStarted = React.useCallback(async () => {
+    if (openingFolderFromGetStartedRef.current) return;
+    if (documentAppendReconciliationRequired) {
+      toast.error("Reload Aiden before changing this chat's workspace.");
+      return;
+    }
+    if (workspaceChangeBusy) {
+      toast.error(workspaceChangeBusy);
+      return;
+    }
+    openingFolderFromGetStartedRef.current = true;
+    try {
+      const workspace = await workspacesApi.createFromFolder();
+      if (!workspace) return;
+      await adoptWorkspace(qc, workspace);
+      if (newChatActions) {
+        await newChatActions.openNewChatIn(workspace.id);
+      } else {
+        await moveNewChatToWorkspace(workspace.id);
+      }
+    } catch (openError) {
+      toast.error(userFacingErrorMessage(openError, "Couldn’t open that folder."));
+    } finally {
+      openingFolderFromGetStartedRef.current = false;
+    }
+  }, [
+    documentAppendReconciliationRequired,
+    moveNewChatToWorkspace,
+    newChatActions,
+    qc,
+    workspaceChangeBusy,
+  ]);
   const usageLimitWait = useUsageLimitWait("chat", draft ? undefined : chatId);
   const usageLimitNow = useUsageLimitNow(usageLimitWait);
   const activeStep = latestActiveAgentStep(displayedGenerationTimeline);
@@ -5077,7 +5125,18 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onRespond={answerRecoveredQuestion}
               />
             ) : (
-              <Composer
+              <>
+                {showGetStartedStrip ? (
+                  <div className="aiden-dock-inset chat-content-column pb-2">
+                    <OnboardingGetStartedStrip
+                      onOpenFolder={openFolderFromGetStarted}
+                      onOpenBotChat={(botId) =>
+                        void navigate({ to: "/bots/$botId/chat", params: { botId } })
+                      }
+                    />
+                  </div>
+                ) : null}
+                <Composer
                 // Keyed so the draft and attachments stay scoped to one chat. The
                 // route no longer remounts the pane, and Composer owns that text
                 // without a chatId reset of its own.
@@ -5351,6 +5410,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   />
                 }
               />
+              </>
             )}
           </ScrollAreaFooterStack>
         }

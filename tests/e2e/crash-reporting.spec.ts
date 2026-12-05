@@ -65,9 +65,9 @@ test.describe("crash reports", () => {
       });
     });
     await onboarding.getByPlaceholder("Your name").fill(E2E_PROFILE_NAME);
-    await onboarding.getByRole("button", { name: /^Next/u }).click();
+    await onboarding.getByRole("button", { name: /^Continue/u }).click();
     await connectOnboardingLmStudio(onboarding);
-    await onboarding.getByRole("button", { name: "Start using Aiden" }).click();
+    await onboarding.getByRole("button", { name: /^Start using Aiden/u }).click();
     await expect(onboarding).toBeHidden();
     await expect.poll(() => reportsMatching(/app_opened/u)).toBe(1);
     expect(await reportsMatching(/\$exception/u)).toBe(0);

@@ -15,7 +15,7 @@ import { LiveGuard } from "../../components/live-guard";
 import { Callout, Dialog, Text } from "../../components/ui";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
-import { queryKeys } from "../../lib/queries";
+import { queryKeys, useBotCapabilityCatalog } from "../../lib/queries";
 import { cn } from "../../lib/ui-utils";
 import { connectionSuggestionFor } from "../../shared/bot-connections";
 import { BOT_PRESETS, botPresetRoutineSchedule, type BotPreset } from "../../shared/bot-presets";
@@ -118,6 +118,9 @@ function TemplateDetail({
   existing: boolean;
 }) {
   const setup = useConnectionSetup(() => undefined);
+  // A review-first choice stands: main makes the Bot with only its model.
+  const catalog = useBotCapabilityCatalog(!existing);
+  const reviewFirst = catalog.data?.notice.acceptedDecision === "customize_first";
   const routine = templateRoutineLine(preset);
   const apps = preset.suggestedConnections.flatMap((pluginId) => {
     const suggestion = connectionSuggestionFor(pluginId);
@@ -198,6 +201,13 @@ function TemplateDetail({
           </Text>
         </section>
       ) : null}
+      {!existing ? (
+        <Text as="p" variant="small" color="tertiary">
+          {reviewFirst
+            ? "You chose to review a Bot’s access first, so it starts with only its model: it can talk, nothing more. Give it more in its Settings tab."
+            : "Starts with Full access. You can narrow what it may reach any time in its Settings tab."}
+        </Text>
+      ) : null}
     </div>
   );
 }
@@ -210,11 +220,13 @@ export function BotTemplatesDialog({
   open,
   onOpenChange,
   onOpenChat,
+  returnFocus,
   presets = BOT_PRESETS,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
   onOpenChat(bot: BotDefinition): void;
+  returnFocus?: () => HTMLElement | null;
   presets?: readonly BotPreset[];
 }) {
   const qc = useQueryClient();
@@ -222,9 +234,11 @@ export function BotTemplatesDialog({
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [wasOpen, setWasOpen] = React.useState(open);
+  const openingChatRef = React.useRef(false);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
+      openingChatRef.current = false;
       setChosen(null);
       setError(null);
     }
@@ -248,7 +262,9 @@ export function BotTemplatesDialog({
       });
       addBotToCache(qc, bot);
       void qc.invalidateQueries({ queryKey: queryKeys.bots });
+      void qc.invalidateQueries({ queryKey: queryKeys.botCapabilityCatalog });
       void qc.invalidateQueries({ queryKey: BOT_PRESET_BOTS_QUERY_KEY });
+      openingChatRef.current = true;
       onOpenChange(false);
       onOpenChat(bot);
     } catch (error) {
@@ -264,6 +280,7 @@ export function BotTemplatesDialog({
       void made.refetch();
       return;
     }
+    openingChatRef.current = true;
     onOpenChange(false);
     onOpenChat(bot);
   };
@@ -273,6 +290,7 @@ export function BotTemplatesDialog({
       <Dialog
         open={open}
         onOpenChange={onOpenChange}
+        returnFocus={() => (openingChatRef.current ? false : (returnFocus?.() ?? null))}
         size={preset ? undefined : "large"}
         title={preset ? preset.name : "Templates"}
         description={

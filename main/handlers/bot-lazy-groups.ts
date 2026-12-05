@@ -54,7 +54,6 @@ export const BOT_CHANNELS = [
   "bots:withdraw",
   "bots:stop",
   "bots:createFromPreset",
-  "bots:createFirst",
   "bots:presetBots",
   "bots:introduce",
   "bots:connections:grant",

@@ -2,7 +2,16 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, LoaderCircle, LogIn, MessageSquareCode, RefreshCw } from "lucide-react";
 
-import { AlertDialog, Badge, Button, Input, Separator, Text, toast, type DialogLayer } from "../ui";
+import {
+  AlertDialog,
+  Badge,
+  Button,
+  Input,
+  Separator,
+  Text,
+  toast,
+  type DialogLayer,
+} from "../ui";
 import { CopyButton } from "../copy-button";
 import { ProviderIcon } from "../provider-icon";
 import { providersApi } from "../../lib/ipc";
@@ -39,7 +48,13 @@ function statusBadge(
   return <Badge>Sign in needed</Badge>;
 }
 
-export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLayer }) {
+export function CodexProviderSettings({
+  layer = "default",
+  compact = false,
+}: {
+  layer?: DialogLayer;
+  compact?: boolean;
+}) {
   const queryClient = useQueryClient();
   const status = useCodexProviderStatus();
   const sessionRef = React.useRef<CodexAuthSession | null>(null);
@@ -324,17 +339,51 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
     authView !== null && !waitingForUser && authView.phase !== "cancel_failed";
   const cancelFailed = authView?.phase === "cancel_failed";
 
+  const secondaryStatusCopy = signingOut
+    ? "Aiden is removing the encrypted ChatGPT credential from this device."
+    : status.isFetching
+      ? "Aiden is checking the ChatGPT credential stored on this device."
+      : status.isError
+        ? "Aiden couldn't read the stored sign-in. Retry, sign in again, or clear it."
+        : needsAttention
+          ? "The stored ChatGPT sign-in was rejected or could not refresh. Sign in again to repair it."
+          : configured
+            ? "A ChatGPT credential is stored. Aiden verifies and refreshes it when a Codex request starts."
+            : "Sign in with ChatGPT to make Codex models available in the model picker.";
+
   return (
     <div
       ref={cardRef}
       tabIndex={-1}
       role="group"
       aria-labelledby={cardTitleId}
-      className="@container rounded-card bg-well outline-none focus-visible:bg-list-selection focus-visible:outline-none"
+      className={
+        compact
+          ? "@container rounded-control outline-none focus-visible:bg-list-selection focus-visible:outline-none"
+          : "@container rounded-card bg-well outline-none focus-visible:bg-list-selection focus-visible:outline-none"
+      }
     >
-      <div className="flex flex-col gap-3 px-4 py-3 @[540px]:flex-row @[540px]:items-start">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
+      <div
+        className={
+          compact
+            ? "flex flex-col gap-2 @[540px]:flex-row @[540px]:items-center"
+            : "flex flex-col gap-3 px-4 py-3 @[540px]:flex-row @[540px]:items-start"
+        }
+      >
+        <div
+          className={
+            compact
+              ? "flex min-w-0 flex-1 items-center gap-2.5"
+              : "flex min-w-0 flex-1 items-start gap-3"
+          }
+        >
+          <div
+            className={
+              compact
+                ? "flex size-7 shrink-0 items-center justify-center rounded-menu bg-popover text-secondary shadow-control"
+                : "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-secondary"
+            }
+          >
             <ProviderIcon
               providerId="openai-codex"
               providerLabel="ChatGPT / Codex"
@@ -343,31 +392,32 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
           </div>
           <div className="min-w-0 flex-1" role="status" aria-live="polite" aria-atomic="true">
             <div className="flex flex-wrap items-center gap-2">
-              <Text id={cardTitleId} variant="strong">
+              <Text id={cardTitleId} variant={compact ? "small-strong" : "strong"}>
                 ChatGPT / Codex
               </Text>
-              <Badge color="blue">Built in</Badge>
-              <span>
-                {statusBadge(signingOut, statusBusy, status.isError || needsAttention, configured)}
-              </span>
+              {!compact ? <Badge color="blue">Built in</Badge> : null}
+              {!compact || signingOut || statusBusy || status.isError || needsAttention || configured ? (
+                <span>
+                  {statusBadge(signingOut, statusBusy, status.isError || needsAttention, configured)}
+                </span>
+              ) : null}
             </div>
-            <Text variant="small" color="secondary" className="mt-1 block">
-              Use your ChatGPT account for Codex models. Your sign-in is saved securely on this
-              device.
-            </Text>
-            <Text variant="small" color="tertiary" className="mt-1 block">
-              {signingOut
-                ? "Aiden is removing the encrypted ChatGPT credential from this device."
-                : status.isFetching
-                  ? "Aiden is checking the ChatGPT credential stored on this device."
-                  : status.isError
-                    ? "Aiden couldn't read the stored sign-in. Retry, sign in again, or clear it."
-                    : needsAttention
-                      ? "The stored ChatGPT sign-in was rejected or could not refresh. Sign in again to repair it."
-                      : configured
-                        ? "A ChatGPT credential is stored. Aiden verifies and refreshes it when a Codex request starts."
-                        : "Sign in with ChatGPT to make Codex models available in the model picker."}
-            </Text>
+            {compact ? (
+              <Text variant="small" color="secondary" className="mt-0.5 block">
+                {signingOut || status.isFetching || status.isError || needsAttention || configured
+                  ? secondaryStatusCopy
+                  : "Use your ChatGPT account for Codex models. Saved securely on this device."}
+              </Text>
+            ) : (
+              <>
+                <Text variant="small" color="secondary" className="mt-1 block">
+                  Use your ChatGPT account for Codex models. Your sign-in is saved securely on this device.
+                </Text>
+                <Text variant="small" color="tertiary" className="mt-1 block">
+                  {secondaryStatusCopy}
+                </Text>
+              </>
+            )}
           </div>
         </div>
         <div className="flex w-full flex-wrap justify-start gap-2 @[540px]:w-auto @[540px]:shrink-0 @[540px]:justify-end">
@@ -424,8 +474,14 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
 
       {authView || authFailure ? (
         <>
-          <Separator />
-          <div className="grid gap-3 bg-well/50 px-3.5 py-3">
+          {compact ? null : <Separator />}
+          <div
+            className={
+              compact
+                ? "mt-2.5 grid gap-2.5 border-t border-separator pt-2.5"
+                : "grid gap-3 bg-well/50 px-3.5 py-3"
+            }
+          >
             {authView ? (
               <div
                 role={passiveAuthStatus ? "status" : undefined}

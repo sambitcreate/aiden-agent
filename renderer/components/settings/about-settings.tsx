@@ -7,6 +7,7 @@ import { useAppUpdateSnapshot } from "../../lib/use-app-update-snapshot";
 import { updateRestartError, type AppUpdateSnapshot } from "../../shared/app-update";
 import { DiagnosticsSettings } from "./diagnostics-settings";
 import { useAppCapabilities, type AppCapabilities } from "../../lib/app-capabilities";
+import { resetGetStartedDismissed } from "../../lib/onboarding-state";
 
 const APP_ICON_URL = new URL("../../../resources/app-icon.png", import.meta.url).href;
 const REPOSITORY_URL = "https://github.com/sambitcreate/aiden-agent";
@@ -102,6 +103,7 @@ export function AboutSettings() {
     setResetting(true);
     setResetError(null);
     try {
+      resetGetStartedDismissed();
       const restarting = await appApi.resetOnboarding();
       if (!restarting) {
         throw new Error(
@@ -122,6 +124,7 @@ export function AboutSettings() {
     setShowingOnboarding(true);
     try {
       await appApi.setOnboardingOutcome("incomplete");
+      resetGetStartedDismissed();
       window.dispatchEvent(new Event("aiden:show-onboarding"));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Aiden couldn't reopen onboarding.");

@@ -77,7 +77,7 @@ import {
   type OpenWorkspaceSettingsRequest,
 } from "../lib/workspace-settings-dialog-state";
 import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
-import { OnboardingFlow, waitForOnboardingActiveCheck } from "../components/onboarding-flow";
+import { OnboardingGate, waitForOnboardingActiveCheck } from "../components/onboarding-gate";
 import { botBubblesApi, useBotBubbles } from "../lib/bot-bubbles-api";
 import { isBotBubbled } from "../shared/bot-bubbles";
 import { botChatSourceRect, bubbleBot } from "./bots/bot-menu";
@@ -937,7 +937,7 @@ function RootContent() {
     <NewChatActionsProvider value={newChatActions}>
       <div data-app-focus-root tabIndex={-1} className="relative h-full outline-none">
         <Outlet />
-        <OnboardingFlow
+        <OnboardingGate
           onOpenBotChat={(botId) => void navigate({ to: "/bots/$botId/chat", params: { botId } })}
         />
         <AssistantDock rightInset={environmentPanel.dockRightInset} />

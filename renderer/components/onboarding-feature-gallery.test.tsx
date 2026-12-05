@@ -1,8 +1,14 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
-import test, { afterEach } from "node:test";
-import { cleanup, render, within } from "@testing-library/react";
-import { OnboardingFeatureGallery, onboardingFeatures } from "./onboarding-feature-gallery.js";
+import { afterEach, test } from "node:test";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  filterOnboardingFeatures,
+  ONBOARDING_FEATURE_GROUPS,
+  onboardingFeatureDescription,
+  OnboardingFeatureGallery,
+  onboardingFeatures,
+} from "./onboarding-feature-gallery.js";
 import { visibleOnboardingFeatures } from "../lib/onboarding-provider.js";
 import { hostPlatformCapabilities } from "../../main/services/host-platform-capabilities.js";
 import { BotsArt, KeepGoingArt, ScheduledAutomationsArt } from "./onboarding-art/control-art.js";
@@ -193,7 +199,88 @@ test("a feature tile scrolled out of the gallery is marked off-screen so its loo
 
   unmount();
   assert.equal(observer.targets.size, 0, "leaving onboarding stops watching the tiles");
-  cleanup();
+});
+
+test("every feature tile renders both its illustration stage and always-visible title and description at rest", () => {
+  const { container } = render(<OnboardingFeatureGallery features={onboardingFeatures} platform="darwin" />);
+  const bento = container.querySelector("[data-onboarding-bento]");
+  assert.ok(bento);
+  assert.equal(bento.getAttribute("data-onboarding-feature-count"), String(onboardingFeatures.length));
+
+  for (const feature of onboardingFeatures) {
+    const expectedDescription = onboardingFeatureDescription(feature, "darwin");
+    const tile = container.querySelector<HTMLElement>(`[data-onboarding-feature="${feature.id}"]`);
+    assert.ok(tile, `tile ${feature.id} rendered`);
+    assert.equal(tile.getAttribute("tabindex"), "0");
+    assert.equal(tile.getAttribute("aria-label"), `${feature.title}. ${expectedDescription}`);
+    assert.ok(tile.style.getPropertyValue("--oa-tint").startsWith("var(--bot-avatar-"));
+
+    const art = tile.querySelector<HTMLElement>(`[data-onboarding-art="${feature.id}"]`);
+    assert.ok(art, `tile ${feature.id} renders code-drawn art`);
+
+    const description = tile.querySelector<HTMLElement>("[data-onboarding-feature-description]");
+    assert.ok(description, `tile ${feature.id} renders description`);
+    assert.equal(description.textContent, expectedDescription);
+    assert.equal(art.contains(description), false, "copy lives outside the art stage");
+
+    let node: HTMLElement | null = description;
+    while (node && node !== tile) {
+      assert.equal(node.className.includes("opacity-0"), false, `tile ${feature.id} never hides copy at rest`);
+      assert.notEqual(node.getAttribute("aria-hidden"), "true");
+      node = node.parentElement;
+    }
+  }
+});
+
+test("filterOnboardingFeatures matches title and description case-insensitively and scopes by group", () => {
+  assert.deepEqual(
+    ONBOARDING_FEATURE_GROUPS.map((group) => group.id),
+    ["create", "extend", "control"],
+  );
+
+  const all = filterOnboardingFeatures(onboardingFeatures, { group: "all", query: "   " });
+  assert.equal(all.length, onboardingFeatures.length);
+
+  const byTitle = filterOnboardingFeatures(onboardingFeatures, { query: "INTEGRATED TERMINAL" });
+  assert.deepEqual(byTitle.map((item) => item.id), ["terminal"]);
+
+  const byDescription = filterOnboardingFeatures(onboardingFeatures, { query: "sanitized local history" });
+  assert.deepEqual(byDescription.map((item) => item.id), ["terminal"]);
+
+  const byPlatformDescription = filterOnboardingFeatures(onboardingFeatures, {
+    query: "keep audio on this computer",
+    platform: "linux",
+  });
+  assert.deepEqual(byPlatformDescription.map((item) => item.id), ["voice"]);
+
+  const wrongGroup = filterOnboardingFeatures(onboardingFeatures, {
+    group: "control",
+    query: "sanitized local history",
+  });
+  assert.deepEqual(wrongGroup, []);
+
+  const scopedGroup = filterOnboardingFeatures(onboardingFeatures, { group: "extend" });
+  assert.ok(scopedGroup.length > 0);
+  assert.ok(scopedGroup.every((item) => item.group === "extend"));
+});
+
+test("OnboardingFeatureGallery omits empty group sections and shows an empty state when nothing matches", () => {
+  const extendOnly = filterOnboardingFeatures(onboardingFeatures, { group: "extend" });
+  const { rerender, container } = render(
+    <OnboardingFeatureGallery features={extendOnly} platform="linux" />,
+  );
+
+  assert.ok(screen.getByRole("heading", { name: "Choose and extend" }));
+  assert.equal(screen.queryByRole("heading", { name: "Build in your workspace" }), null);
+  assert.equal(screen.queryByRole("heading", { name: "Automate and stay in control" }), null);
+
+  rerender(<OnboardingFeatureGallery features={[]} platform="linux" />);
+  assert.equal(
+    container.querySelector("[data-onboarding-bento]")?.getAttribute("data-onboarding-feature-count"),
+    "0",
+  );
+  assert.ok(screen.getByText("No capabilities match your search."));
+  assert.equal(container.querySelectorAll("section").length, 0);
 });
 
 test("the Design Mode tile shows live route frames and inspector art, adapts when live apps are off or unsupported, and leaves the tour when design mode is off", () => {
