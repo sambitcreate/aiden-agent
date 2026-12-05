@@ -1,5 +1,4 @@
 import { newChatUuid } from "../../renderer/shared/chat-identity.js";
-import { parseAppControlPanels } from "../../renderer/shared/app-controls.js";
 // Chat history persistence: an index.json of metadata + one file per chat.
 //
 // Concurrency model:
@@ -34,8 +33,6 @@ import {
   type ChatForkSummaryV1,
 } from "../../renderer/shared/chat-copy-contract.js";
 import { parseChatStartedByV1, type ChatStartedByV1 } from "../../renderer/shared/chat-started-by.js";
-import { parseGenerationTimeline } from "../../renderer/shared/generation-timeline.js";
-import { parseSubagentMessageReferenceV1 } from "../../renderer/shared/subagent-runs.js";
 import { migrateLegacyPiProviderId } from "../../renderer/shared/google-provider.js";
 import {
   isGenerationThinkingLevel,
@@ -43,19 +40,19 @@ import {
 } from "../../renderer/shared/generation-thinking.js";
 import { parseSkillProvenanceV1 } from "../../renderer/shared/slash-commands.js";
 import { parseChatInputSource } from "../../renderer/shared/chat-input-source.js";
-import { parseAgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import { boundedHookBlockedReason, hookBlockedField } from "./hook-blocked-prompt.js";
 import { safeStoredAttachments } from "./attachment-contract.js";
 import { CHAT_IMAGES_DIRECTORY, createChatImageStore, rememberImageHash, type ChatImageStore } from "./chat-image-store.js";
 import { imagePixelSize } from "../../renderer/shared/image-dimensions.js";
-import { parseChatHtmlArtifacts, parseChatImagePlacements, parseHtmlArtifactPlacements } from "../../renderer/shared/chat-artifacts.js";
-import { parseChatUiVisualV1, parseChatUiVisuals } from "../../renderer/shared/aiden-ui/visual.js";
-import { isVisualSnapshotAttachmentId, parseVisualSnapshots } from "../../renderer/shared/visual-snapshots.js";
+import { parseChatUiVisualV1 } from "../../renderer/shared/aiden-ui/visual.js";
+import { isVisualSnapshotAttachmentId } from "../../renderer/shared/visual-snapshots.js";
 import { parseGrabbedElements } from "../../renderer/shared/browser-element-grab.js";
 import { MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } from "../../renderer/shared/attachment-contract.js";
 import { remappedHtmlArtifactMediaId } from "./generative-ui-artifact-store.js";
-import { parseStoredPiAssistantMessage } from "./pi-message-storage.js";
-import { parseAssistantTurnStatsV1 } from "../../renderer/shared/assistant-turn-stats.js";
+import {
+  parseStoredAssistantProtocol,
+  parseStoredMessageFields,
+} from "./stored-message-fields.js";
 import {
   projectVisibleChatMessage,
   projectVisibleChatMetadata,
@@ -79,6 +76,15 @@ const MAX_CHAT_META_PREVIEW_BYTES = 2_000;
 const MAX_SUMMARY_INDEX_BYTES = 16 * 1024 * 1024;
 const MAX_SUMMARY_INDEX_ENTRIES = 10_000;
 const SAFE_CHAT_ID = /^[A-Za-z0-9._:-]+$/u;
+
+function isSafeChatId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 160 &&
+    value.normalize("NFKC") === value &&
+    SAFE_CHAT_ID.test(value)
+  );
+}
 const CHAT_DELETE_STAGING =
   /^\.index\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.chat-delete\.tmp$/u;
 const INDEX_WRITE_STAGING =
@@ -412,12 +418,7 @@ export function createChatStore(
   }
 
   async function chatPath(id: string): Promise<string> {
-    if (
-      id.length === 0 ||
-      id.length > 160 ||
-      id.normalize("NFKC") !== id ||
-      !SAFE_CHAT_ID.test(id)
-    ) {
+    if (!isSafeChatId(id)) {
       throw new Error("Invalid chat id.");
     }
     return path.join(await resolveChatsDir(), `${id}.json`);
@@ -433,11 +434,7 @@ export function createChatStore(
       return false;
     const meta = value as Record<string, unknown>;
     return (
-      typeof meta.id === "string" &&
-      meta.id.length > 0 &&
-      meta.id.length <= 160 &&
-      meta.id.normalize("NFKC") === meta.id &&
-      SAFE_CHAT_ID.test(meta.id) &&
+      isSafeChatId(meta.id) &&
       typeof meta.title === "string" &&
       typeof meta.createdAt === "number" &&
       Number.isFinite(meta.createdAt) &&
@@ -445,12 +442,7 @@ export function createChatStore(
       Number.isFinite(meta.updatedAt) &&
       (meta.workspaceId === undefined ||
         typeof meta.workspaceId === "string") &&
-      (meta.botId === undefined ||
-        (typeof meta.botId === "string" &&
-          meta.botId.length > 0 &&
-          meta.botId.length <= 160 &&
-          meta.botId.normalize("NFKC") === meta.botId &&
-          SAFE_CHAT_ID.test(meta.botId))) &&
+      (meta.botId === undefined || isSafeChatId(meta.botId)) &&
       (meta.owner === undefined ||
         (parseChatOwnerV1(meta.owner) !== undefined && meta.botId === undefined)) &&
       (meta.providerId === undefined || typeof meta.providerId === "string") &&
@@ -643,12 +635,7 @@ export function createChatStore(
         continue;
       }
       const id = entry.name.slice(0, -".json".length);
-      if (
-        id.length === 0 ||
-        id.length > 160 ||
-        id.normalize("NFKC") !== id ||
-        !SAFE_CHAT_ID.test(id)
-      ) {
+      if (!isSafeChatId(id)) {
         continue;
       }
       const chat = await readChat(id, policy);
@@ -987,61 +974,15 @@ export function createChatStore(
           privacyMigrationRequired = true;
         }
       }
-      const grabbedElements =
-        message.role === "user"
-          ? parseGrabbedElements(message.grabbedElements, "stored")
-          : undefined;
       return {
         id: message.id,
         role: message.role,
         content: message.content,
         createdAt: message.createdAt,
         model: message.model,
-        attachments: safeStoredAttachments(message.attachments),
-        ...(grabbedElements ? { grabbedElements } : {}),
-        appPanels: assistant ? parseAppControlPanels(message.appPanels) : undefined,
-        htmlArtifacts: assistant
-          ? parseChatHtmlArtifacts(message.htmlArtifacts)
-          : undefined,
-        htmlArtifactPlacements:
-          assistant && message.htmlArtifacts
-            ? parseHtmlArtifactPlacements(message.htmlArtifactPlacements)
-            : undefined,
-        imagePlacements: assistant ? parseChatImagePlacements(message.imagePlacements) : undefined,
-        uiVisuals: assistant ? parseChatUiVisuals(message.uiVisuals) : undefined,
-        visualSnapshots: assistant ? parseVisualSnapshots(message.visualSnapshots) : undefined,
-        reasoning:
-          assistant &&
-          typeof message.reasoning === "string" &&
-          message.reasoning.trim()
-            ? message.reasoning
-            : undefined,
-        pi: assistant
-          ? parseStoredPiAssistantMessage(message.pi)
-          : undefined,
+        ...parseStoredMessageFields(message, { includeFromLeadChat: true }),
+        ...parseStoredAssistantProtocol(message),
         providerFailure,
-        timeline: assistant
-          ? parseGenerationTimeline(message.timeline, message.content.length)
-          : undefined,
-        turnStats: assistant
-          ? parseAssistantTurnStatsV1(message.turnStats)
-          : undefined,
-        subagents: assistant
-          ? parseSubagentMessageReferenceV1(message.subagents)
-          : undefined,
-        skill:
-          message.role === "user"
-            ? parseSkillProvenanceV1(message.skill)
-            : undefined,
-        notice:
-          message.role === "user"
-            ? parseAgentNoticeV1(message.notice)
-            : undefined,
-        inputSource:
-          message.role === "user"
-            ? parseChatInputSource(message.inputSource)
-            : undefined,
-        fromLeadChat: message.role === "user" && message.fromLeadChat === true && !message.notice ? true : undefined,
         // Only a blocked prompt carries the key, so unmarked messages keep their old shape.
         ...hookBlockedField(message),
       };
@@ -1454,6 +1395,40 @@ export function createChatStore(
         throw new ChatCreateReconciliationRequiredError(chat.id);
       }
     }
+  }
+
+  function updateStoredChat(
+    id: string,
+    assertCurrent: (chat: Chat) => void | Promise<void>,
+    mutate: (chat: Chat) => boolean | void,
+  ): Promise<Chat> {
+    return shared([id], true, async () => {
+      const chat = await readChat(id, "owner");
+      if (!chat) throw new Error(`Chat ${id} not found`);
+      await assertCurrent(chat);
+      if (mutate(chat) === false) return chat;
+      chat.updatedAt = Date.now();
+      await writeChatAndMeta(chat);
+      return chat;
+    });
+  }
+
+  function replaceChatTitleIf(
+    id: string,
+    title: string,
+    canReplace: (chat: Chat) => boolean,
+  ): Promise<Chat | null> {
+    return withTitleNotice(id, (before) => shared([id], true, async () => {
+      const chat = await readChat(id, "owner");
+      if (!chat || !canReplace(chat)) return null;
+      const nextTitle = title.trim();
+      if (!nextTitle || nextTitle === chat.title) return null;
+      before.title = chat.title;
+      chat.title = nextTitle;
+      chat.updatedAt = Date.now();
+      await writeChatAndMeta(chat);
+      return chat;
+    }));
   }
 
   return {
@@ -1903,10 +1878,6 @@ export function createChatStore(
           if (chargedBytes > MAX_VISIBLE_COPY_BYTES) {
             throw new ChatForkError("too_large", "This chat is too large to copy safely.");
           }
-          const copiedGrabbedElements =
-            message.role === "user"
-              ? parseGrabbedElements(message.grabbedElements, "stored")
-              : undefined;
           sourceMessageIds.push(message.id);
           copiedMessages.push({
             id: randomUUID(),
@@ -1914,8 +1885,10 @@ export function createChatStore(
             content,
             createdAt: message.createdAt,
             model: message.model,
-            attachments: safeStoredAttachments(message.attachments),
-            ...(copiedGrabbedElements ? { grabbedElements: copiedGrabbedElements } : {}),
+            ...parseStoredMessageFields(message, {
+              includeAppPanels: false,
+              includeVisualArtifacts: false,
+            }),
             htmlArtifacts:
               message.role === "assistant"
                 ? (message.htmlArtifacts ?? []).map((artifact) => {
@@ -1931,10 +1904,6 @@ export function createChatStore(
                     ...(placement.layout === "wide" ? { layout: "wide" as const } : {}),
                   }))
                 : undefined,
-            imagePlacements:
-              message.role === "assistant" ? parseChatImagePlacements(message.imagePlacements) : undefined,
-            uiVisuals:
-              message.role === "assistant" ? parseChatUiVisuals(message.uiVisuals) : undefined,
             visualSnapshots:
               message.role === "assistant" && message.visualSnapshots?.length
                 ? message.visualSnapshots.map((ref) => ({
@@ -1943,18 +1912,6 @@ export function createChatStore(
                       : ref.visualId,
                     attachmentId: ref.attachmentId,
                   }))
-                : undefined,
-            skill:
-              message.role === "user"
-                ? parseSkillProvenanceV1(message.skill)
-                : undefined,
-            notice:
-              message.role === "user"
-                ? parseAgentNoticeV1(message.notice)
-                : undefined,
-            inputSource:
-              message.role === "user"
-                ? parseChatInputSource(message.inputSource)
                 : undefined,
             ...hookBlockedField(message),
             providerFailure:
@@ -2007,15 +1964,9 @@ export function createChatStore(
       title: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return withTitleNotice(id, (before) => shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat) throw new Error(`Chat ${id} not found`);
-        await assertCurrent(chat);
+      return withTitleNotice(id, (before) => updateStoredChat(id, assertCurrent, (chat) => {
         before.title = chat.title;
         chat.title = title.trim() || chat.title;
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat);
-        return chat;
       }));
     },
 
@@ -2047,17 +1998,7 @@ export function createChatStore(
       expectedTitle: string,
       title: string,
     ): Promise<Chat | null> {
-      return withTitleNotice(id, (before) => shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat || chat.title !== expectedTitle) return null;
-        const nextTitle = title.trim();
-        if (!nextTitle || nextTitle === chat.title) return null;
-        before.title = chat.title;
-        chat.title = nextTitle;
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat);
-        return chat;
-      }));
+      return replaceChatTitleIf(id, title, (chat) => chat.title === expectedTitle);
     },
 
     /** Move only an untouched new chat so its workspace can be chosen from the composer. */
@@ -2066,17 +2007,11 @@ export function createChatStore(
       workspaceId: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat) throw new Error(`Chat ${id} not found`);
-        await assertCurrent(chat);
+      return updateStoredChat(id, assertCurrent, (chat) => {
         if (chat.messages.length > 0) {
           throw new Error("Only a new chat can change workspaces.");
         }
         chat.workspaceId = workspaceId;
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat);
-        return chat;
       });
     },
 
@@ -2085,15 +2020,9 @@ export function createChatStore(
       id: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat) throw new Error(`Chat ${id} not found`);
-        await assertCurrent(chat);
-        if (chat.ephemeral !== true) return chat;
+      return updateStoredChat(id, assertCurrent, (chat) => {
+        if (chat.ephemeral !== true) return false;
         delete chat.ephemeral;
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat);
-        return chat;
       });
     },
 
@@ -2107,15 +2036,9 @@ export function createChatStore(
       workspaceId: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat) throw new Error(`Chat ${id} not found`);
-        await assertCurrent(chat);
+      return updateStoredChat(id, assertCurrent, (chat) => {
         chat.workspaceId = workspaceId;
         delete chat.ephemeral;
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat);
-        return chat;
       });
     },
 
@@ -2489,71 +2412,17 @@ export function createChatStore(
         if (message.role === "user" && forkSummaryHoldsSend(chat.forkedFrom)) {
           throw new Error(FORK_SUMMARY_HOLD_MESSAGE);
         }
-        const grabbedElements =
-          message.role === "user"
-            ? parseGrabbedElements(message.grabbedElements, "stored")
-            : undefined;
         const full: ChatMessage = {
           id: message.id ?? newId(),
           role: message.role,
           content: message.content,
           model: message.model,
-          reasoning:
-            message.role === "assistant" &&
-            typeof message.reasoning === "string" &&
-            message.reasoning.trim()
-              ? message.reasoning
-              : undefined,
-          pi:
-            message.role === "assistant"
-              ? parseStoredPiAssistantMessage(message.pi)
-              : undefined,
+          ...parseStoredAssistantProtocol(message),
           providerFailure:
             message.role === "assistant"
               ? parseProviderFailureV1(message.providerFailure)
               : undefined,
-          attachments: safeStoredAttachments(message.attachments),
-          ...(grabbedElements ? { grabbedElements } : {}),
-          appPanels: message.role === "assistant" ? parseAppControlPanels(message.appPanels) : undefined,
-          htmlArtifacts:
-            message.role === "assistant"
-              ? parseChatHtmlArtifacts(message.htmlArtifacts)
-              : undefined,
-          htmlArtifactPlacements:
-            message.role === "assistant" && message.htmlArtifacts
-              ? parseHtmlArtifactPlacements(message.htmlArtifactPlacements)
-              : undefined,
-          imagePlacements:
-            message.role === "assistant" ? parseChatImagePlacements(message.imagePlacements) : undefined,
-          uiVisuals:
-            message.role === "assistant" ? parseChatUiVisuals(message.uiVisuals) : undefined,
-          visualSnapshots:
-            message.role === "assistant" ? parseVisualSnapshots(message.visualSnapshots) : undefined,
-          skill:
-            message.role === "user"
-              ? parseSkillProvenanceV1(message.skill)
-              : undefined,
-          notice:
-            message.role === "user"
-              ? parseAgentNoticeV1(message.notice)
-              : undefined,
-          inputSource:
-            message.role === "user"
-              ? parseChatInputSource(message.inputSource)
-              : undefined,
-          fromLeadChat: message.role === "user" && message.fromLeadChat === true && !message.notice ? true : undefined,
-          timeline:
-            message.role === "assistant"
-              ? parseGenerationTimeline(message.timeline, message.content.length)
-              : undefined,
-          turnStats:
-            message.role === "assistant"
-              ? parseAssistantTurnStatsV1(message.turnStats)
-              : undefined,
-          subagents:
-            message.role === "assistant"
-              ? parseSubagentMessageReferenceV1(message.subagents)
-              : undefined,
+          ...parseStoredMessageFields(message, { includeFromLeadChat: true }),
           createdAt: message.createdAt ?? Date.now(),
           ...(message.role === "user" && meta?.hookBlockedReason !== undefined
             ? { hookBlocked: { reason: boundedHookBlockedReason(meta.hookBlockedReason) } }
@@ -2599,18 +2468,9 @@ export function createChatStore(
       expectedSeed: string,
       title: string,
     ): Promise<Chat | null> {
-      return withTitleNotice(id, (before) => shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat || !canReplaceGeneratedChatTitle(chat.title, expectedSeed))
-          return null;
-        const nextTitle = title.trim();
-        if (!nextTitle || nextTitle === chat.title) return null;
-        before.title = chat.title;
-        chat.title = nextTitle;
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat);
-        return chat;
-      }));
+      return replaceChatTitleIf(id, title, (chat) =>
+        canReplaceGeneratedChatTitle(chat.title, expectedSeed),
+      );
     },
   };
 }

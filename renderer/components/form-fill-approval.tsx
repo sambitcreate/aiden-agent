@@ -1,6 +1,7 @@
 import * as React from "react";
 import type { FormFillBatchApprovalDetails } from "../shared/assistant";
 import { Text } from "./ui";
+import { Checkbox } from "./ui-primitives";
 
 /**
  * Form Fill Specialist review card. Rows are checkboxes the user can deselect;
@@ -51,22 +52,23 @@ export function FormFillApproval({
           aria-label="Fields to fill"
         >
           {details.rows.map((row) => (
-            <li key={row.order} className="flex items-start gap-2 text-small">
-              <input
-                type="checkbox"
-                className="mt-0.5 shrink-0 accent-accent"
+            <li key={row.order} className="text-small">
+              <Checkbox
+                className="items-start [&>button]:mt-0.5"
                 checked={!excluded.has(row.order)}
-                onChange={() => toggleRow(row.order)}
-                aria-label={`Fill ${row.label}`}
+                onCheckedChange={() => toggleRow(row.order)}
+                label={
+                  <span className="block min-w-0">
+                    <span className="sr-only">Fill </span>
+                    <span className="text-primary">{row.label}</span>
+                    <span className="mx-1.5 text-tertiary">→</span>
+                    <span className="break-words font-mono text-primary">{row.value}</span>
+                    <span className="block text-mini text-tertiary">
+                      from “{row.sourceLabel}” · line {row.sourceLine}
+                    </span>
+                  </span>
+                }
               />
-              <span className="min-w-0 flex-1">
-                <span className="text-primary">{row.label}</span>
-                <span className="mx-1.5 text-tertiary">→</span>
-                <span className="break-words font-mono text-primary">{row.value}</span>
-                <span className="block text-mini text-tertiary">
-                  from “{row.sourceLabel}” · line {row.sourceLine}
-                </span>
-              </span>
             </li>
           ))}
         </ul>

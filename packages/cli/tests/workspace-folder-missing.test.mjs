@@ -180,7 +180,9 @@ test("a scheduled run in a workspace whose folder is gone records the missing-fo
   const scheduler = api.createCliScheduler(f.dir);
   f.stops.push(() => scheduler.service.stopAndSettle());
   const input = join(f.dir, "schedule.json");
-  writeFileSync(input, JSON.stringify({ name: "Nightly", mode: "script", script: "true", cron: "0 9 * * *", timezone: "UTC", permission: "full", enabled: true, workspaceId: f.workspace.id }));
+  mkdirSync(join(f.folder, ".aiden/scripts"), { recursive: true });
+  writeFileSync(join(f.folder, ".aiden/scripts/true.sh"), "printf ok");
+  writeFileSync(input, JSON.stringify({ name: "Nightly", mode: "script", script: "true.sh", cron: "0 9 * * *", timezone: "UTC", permission: "full", enabled: true, workspaceId: f.workspace.id }));
   const task = await scheduler.command(["save", input]);
 
   rmSync(f.folder, { recursive: true, force: true });
@@ -194,7 +196,9 @@ test("a schedule whose workspace was set to No Access and whose folder is gone a
   await api.workspaceCommand(f.dir, ["access", f.workspace.id, "full"]);
   const first = api.createCliScheduler(f.dir);
   const input = join(f.dir, "schedule.json");
-  writeFileSync(input, JSON.stringify({ name: "Nightly", mode: "script", script: "true", cron: "0 9 * * *", timezone: "UTC", permission: "full", enabled: true, workspaceId: f.workspace.id }));
+  mkdirSync(join(f.folder, ".aiden/scripts"), { recursive: true });
+  writeFileSync(join(f.folder, ".aiden/scripts/true.sh"), "printf ok");
+  writeFileSync(input, JSON.stringify({ name: "Nightly", mode: "script", script: "true.sh", cron: "0 9 * * *", timezone: "UTC", permission: "full", enabled: true, workspaceId: f.workspace.id }));
   const task = await first.command(["save", input]);
   await first.service.stopAndSettle();
 

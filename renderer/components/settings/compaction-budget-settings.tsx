@@ -76,11 +76,11 @@ export function CompactionBudgetSettings({ overrides, modelKeys, disabled, onSav
         <Text as="p" variant="small" color="secondary">Applies to new runs and manual compaction, including subagents using this model. Budgets are reduced to fit small model windows. Request safety reserves still apply.</Text>
         {error ? <Text as="p" variant="small" color="status-red" role="alert">{error}</Text> : null}
         <div className="flex justify-end gap-2">
-          <Button variant="muted" disabled={disabled || saving || !modelKey.trim()} onClick={() => void save(true)}>Reset model</Button>
-          <Button disabled={disabled || saving || !modelKey.trim()} onClick={() => void save(false)}>{saving ? "Saving…" : "Save budget"}</Button>
+          <Button size="small" variant="muted" disabled={disabled || saving || !modelKey.trim()} onClick={() => void save(true)}>Reset model</Button>
+          <Button size="small" disabled={disabled || saving || !modelKey.trim()} onClick={() => void save(false)}>{saving ? "Saving…" : "Save budget"}</Button>
         </div>
         {savedKeys.length ? <div className="flex flex-wrap gap-2" aria-label="Saved model budgets">
-          {savedKeys.map((key) => <Button key={key} variant="muted" className="max-w-full" disabled={disabled || saving} onClick={() => choose(key)}><span className="truncate">{key}</span></Button>)}
+          {savedKeys.map((key) => <Button key={key} size="small" variant="muted" className="max-w-full" disabled={disabled || saving} onClick={() => choose(key)}><span className="truncate">{key}</span></Button>)}
         </div> : null}
       </div>
     </SettingsDisclosure>

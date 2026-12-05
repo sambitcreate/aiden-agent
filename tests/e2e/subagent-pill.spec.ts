@@ -40,6 +40,7 @@ test("one subagent indicator at a time: the card while it is on screen, the pill
       {
         name: "subagent",
         arguments: {
+          execution: "foreground",
           tasks: [
             { role: "scout", label: "Survey the notes", task: "E2E pill child alpha" },
             { role: "scout", label: "Survey the tests", task: "E2E pill child beta" },

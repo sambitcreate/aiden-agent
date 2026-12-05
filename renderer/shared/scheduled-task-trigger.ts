@@ -108,9 +108,21 @@ export const SCHEDULED_TASK_LINK_LIMITS = {
 export const SCHEDULED_TASK_WATCH_INTERVALS = [5, 10, 15, 30, 60, 120, 360, 720, 1_440] as const;
 
 function scriptName(value: unknown): string | undefined {
-  const script = typeof value === "string" ? value.trim() : "";
-  if (!script || script.length > 255 || script === "." || script === ".." ||
-    script.includes("/") || script.includes("\\") || script.includes("\0")) return undefined;
+  if (typeof value !== "string") return undefined;
+  const script = value;
+  if (
+    !script ||
+    script !== script.trim() ||
+    [...script].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) ||
+    script.startsWith(".") ||
+    /\.(?:pem|key|p12|pfx|jks|keystore)$/iu.test(script) ||
+    script.length > 255 ||
+    script === "." ||
+    script === ".." ||
+    script.includes("/") ||
+    script.includes("\\") ||
+    script.includes("\0")
+  ) return undefined;
   return script;
 }
 

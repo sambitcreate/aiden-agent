@@ -27,12 +27,29 @@ test("an attended turn on this computer refuses nothing", () => {
 });
 
 test("an unattended follow-up refuses what needs someone watching, and says why", () => {
+  const audience = { ...attended, unattended: UNATTENDED_FOLLOW_UP_GENERATION.unattended };
   const refuse = chatTurnToolRefusal(
     { ...workspace, usageSource: UNATTENDED_FOLLOW_UP_GENERATION.usageSource },
-    { ...attended, unattended: UNATTENDED_FOLLOW_UP_GENERATION.unattended },
+    audience,
   );
-  for (const name of ["hooks", "computer_use", "form_fill", "subagent"]) {
+  for (const name of ["hooks", "computer_use", "form_fill"]) {
     assert.match(refuse(name) ?? "", new RegExp(`^${name} is not available in this turn: nobody is watching this follow-up`, "u"), name);
+  }
+  // subagent is governed by TURN_ARGS_REFUSAL_RULES so unattended woken turns can inspect/steer/stop existing runs.
+  assert.equal(refuse("subagent"), undefined);
+  const refuseArgs = chatTurnArgsToolRefusal(audience);
+  for (const allowedAction of ["list", "status", "wait", "stop", "steer"]) {
+    assert.equal(refuseArgs("subagent", { action: allowedAction }), undefined, allowedAction);
+  }
+  for (const blockedArgs of [
+    { tasks: [{ role: "scout", label: "x", task: "y" }] },
+    { action: "run", execution: "background", tasks: [{ role: "scout", label: "x", task: "y" }] },
+    { action: "run", execution: "foreground", tasks: [{ role: "scout", label: "x", task: "y" }] },
+    { action: "retry", runId: "run-1" },
+    { action: "resume", runId: "run-1", instruction: "continue" },
+    { action: "detach", runId: "run-1" },
+  ]) {
+    assert.match(refuseArgs("subagent", blockedArgs) ?? "", /cannot launch, retry, resume, or detach helpers/u);
   }
   assert.equal(refuse("workspace_artifact"), undefined, "a follow-up's artifact still shows on this computer");
   assert.equal(refuse("read_file"), undefined);
@@ -67,7 +84,7 @@ test("a generation's options and parameters decide which calls the turn refuses"
   const names = ["hooks", "computer_use", "form_fill", "subagent", "ask_user_question", "workspace_artifact", "render_ui", "render_artifact", "read_file"];
   const cases: Array<{ label: string; options: ChatTurnAudienceOptions; params: ChatTurnAudienceParams; refused: string[] }> = [
     { label: "an attended turn on this computer", options: {}, params: {}, refused: [] },
-    { label: "an unattended follow-up", options: { unattended: true }, params: {}, refused: ["hooks", "computer_use", "form_fill", "subagent"] },
+    { label: "an unattended follow-up", options: { unattended: true }, params: {}, refused: ["hooks", "computer_use", "form_fill"] },
     { label: "a paired device", options: { visualAudience: "remote" }, params: {}, refused: ["hooks", "computer_use", "form_fill", "workspace_artifact"] },
     {
       label: "a paired device that cannot show question prompts",
@@ -236,27 +253,36 @@ test("an args-aware rule is one row: a tool, which turns, which arguments and a 
   assert.equal(attended("subagent", { execution: "background" }), undefined, "the rule applies only to the turns it names");
 });
 
-test("a goal round may run only read-only helpers; the person's own turns may run any", () => {
+test("a goal round may run only read-only foreground helpers and read/control actions; the person's own turns may run any", () => {
   const round = chatTurnAudienceFor({ goalRound: true, windowless: true }, {});
   const refuseRound = firstTurnToolRefusal([chatTurnToolRefusal(workspace, round), chatTurnArgsToolRefusal(round)]);
   const person = chatTurnAudienceFor({}, {});
   const refusePerson = firstTurnToolRefusal([chatTurnToolRefusal(workspace, person), chatTurnArgsToolRefusal(person)]);
   const task = (role: string, capabilities?: Record<string, unknown>) => ({ role, label: role, task: "look", ...(capabilities ? { capabilities } : {}) });
-  const cases: Array<[string, Record<string, unknown>, boolean]> = [
-    // label, the call's arguments, refused in a round
-    ["read-only roles", { tasks: [task("scout"), task("planner"), task("reviewer")] }, false],
-    ["read-only with web and read connectors", { tasks: [task("scout", { workspaceRead: true, web: true, mcp: [{ serverId: "s", tools: ["t"] }] })] }, false],
-    ["listing what can be requested", { action: "list" }, false],
-    ["an implementer", { tasks: [task("scout"), task("implementer")] }, true],
-    ["a reviewer asking for writes", { tasks: [task("reviewer", { workspaceRead: true, web: false, mcp: [], workspaceWrite: true })] }, true],
-    ["a batch asking for shell", { capabilities: { workspaceRead: true, web: false, mcp: [], shell: true }, tasks: [task("scout")] }, true],
-    ["a task asking for mutating connectors", { tasks: [task("scout", { workspaceRead: false, web: false, mcp: [], mcpMutations: [{ serverId: "s", tools: ["write"] }] })] }, true],
-    ["a task asking to nest helpers", { tasks: [task("planner", { workspaceRead: true, web: false, mcp: [], delegate: true })] }, true],
-    ["a task with no role", { tasks: [{ label: "x", task: "y" }] }, true],
+  const cases: Array<[string, Record<string, unknown>, RegExp | undefined]> = [
+    // label, the call's arguments, refusal pattern in a round (undefined = allowed)
+    ["foreground read-only roles", { execution: "foreground", tasks: [task("scout"), task("planner"), task("reviewer")] }, undefined],
+    ["foreground read-only with web and read connectors", { execution: "foreground", tasks: [task("scout", { workspaceRead: true, web: true, mcp: [{ serverId: "s", tools: ["t"] }] })] }, undefined],
+    ["listing what can be requested", { action: "list" }, undefined],
+    ["inspecting status", { action: "status" }, undefined],
+    ["waiting on existing run", { action: "wait", runId: "run-1" }, undefined],
+    ["stopping existing run", { action: "stop", runId: "run-1" }, undefined],
+    ["steering existing run", { action: "steer", runId: "run-1", instruction: "focus on tests" }, undefined],
+    ["omitted execution defaults to background and is refused", { tasks: [task("scout")] }, /cannot launch background helpers/u],
+    ["explicit background launch is refused", { execution: "background", tasks: [task("scout")] }, /cannot launch background helpers/u],
+    ["an implementer", { execution: "foreground", tasks: [task("scout"), task("implementer")] }, /^subagent can only run read-only helpers in a keep-going round/u],
+    ["a reviewer asking for writes", { execution: "foreground", tasks: [task("reviewer", { workspaceRead: true, web: false, mcp: [], workspaceWrite: true })] }, /^subagent can only run read-only helpers in a keep-going round/u],
+    ["a batch asking for shell", { execution: "foreground", capabilities: { workspaceRead: true, web: false, mcp: [], shell: true }, tasks: [task("scout")] }, /^subagent can only run read-only helpers in a keep-going round/u],
+    ["a task asking for mutating connectors", { execution: "foreground", tasks: [task("scout", { workspaceRead: false, web: false, mcp: [], mcpMutations: [{ serverId: "s", tools: ["write"] }] })] }, /^subagent can only run read-only helpers in a keep-going round/u],
+    ["a task asking to nest helpers", { execution: "foreground", tasks: [task("planner", { workspaceRead: true, web: false, mcp: [], delegate: true })] }, /^subagent can only run read-only helpers in a keep-going round/u],
+    ["a task with no role", { execution: "foreground", tasks: [{ label: "x", task: "y" }] }, /^subagent can only run read-only helpers in a keep-going round/u],
+    ["retry in goal round is refused", { action: "retry", runId: "run-1" }, /^subagent can only run read-only helpers in a keep-going round/u],
+    ["resume in goal round is refused", { action: "resume", runId: "run-1", instruction: "more" }, /^subagent can only run read-only helpers in a keep-going round/u],
+    ["detach in goal round is refused", { action: "detach", runId: "run-1" }, /^subagent can only run read-only helpers in a keep-going round/u],
   ];
-  for (const [label, args, refused] of cases) {
+  for (const [label, args, pattern] of cases) {
     const reason = refuseRound("subagent", args);
-    if (refused) assert.match(reason ?? "", /^subagent can only run read-only helpers in a keep-going round/u, label);
+    if (pattern) assert.match(reason ?? "", pattern, label);
     else assert.equal(reason, undefined, label);
     assert.equal(refusePerson("subagent", args), undefined, `${label}: the person's own turn`);
   }
@@ -372,5 +398,47 @@ test("a scheduled task's run (on its schedule, from a trigger, or Run now) can't
       assert.equal(refuse("check_back", { action: "list" }), undefined, as);
       assert.equal(refuse("child_chats", { action: "list" }), undefined, as);
     }
+  }
+});
+
+test("when AIDEN_SUBAGENT_BACKGROUND_ENABLED=0 rollback is active, omitted execution in a goal round stays foreground while explicit background/retry/resume/detach stay refused", () => {
+  const prev = process.env.AIDEN_SUBAGENT_BACKGROUND_ENABLED;
+  process.env.AIDEN_SUBAGENT_BACKGROUND_ENABLED = "0";
+  try {
+    const round = chatTurnAudienceFor({ goalRound: true }, {});
+    const refuse = firstTurnToolRefusal([
+      chatTurnToolRefusal(workspace, round),
+      chatTurnArgsToolRefusal(round),
+    ]);
+    assert.equal(
+      refuse("subagent", { tasks: [{ role: "scout", label: "Read", task: "Check repo" }] }),
+      undefined,
+      "omitted execution is foreground during rollback so read-only scouts still work in goal rounds",
+    );
+    assert.match(
+      refuse("subagent", {
+        execution: "background",
+        tasks: [{ role: "scout", label: "Bg", task: "Check repo" }],
+      }) ?? "",
+      /cannot launch background helpers/u,
+    );
+    for (const action of ["retry", "resume", "detach"] as const) {
+      assert.ok(
+        refuse("subagent", { action, runId: "run-1", instruction: "go" }),
+        `goal round must refuse ${action}`,
+      );
+    }
+    const scheduled = chatTurnAudienceFor({ scheduledRun: true }, {});
+    const refuseScheduled = chatTurnArgsToolRefusal(scheduled);
+    for (const action of ["retry", "resume", "detach"] as const) {
+      assert.match(
+        refuseScheduled("subagent", { action, runId: "run-1", instruction: "go" }) ?? "",
+        /cannot launch background helpers/u,
+        action,
+      );
+    }
+  } finally {
+    if (prev === undefined) delete process.env.AIDEN_SUBAGENT_BACKGROUND_ENABLED;
+    else process.env.AIDEN_SUBAGENT_BACKGROUND_ENABLED = prev;
   }
 });

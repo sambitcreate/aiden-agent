@@ -2,14 +2,14 @@
 // copied message and follows the summary from pending to ready or failed.
 
 import * as React from "react";
-import { ChevronRight, Loader2 } from "lucide-react";
+import { ChevronRight } from "lucide-react";
+import { AidenActivityMark } from "./aiden-activity-mark";
 import {
   MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS,
   type ChatForkSummaryV1,
 } from "../shared/chat-copy-contract";
 import { Button, Callout, Dialog, Text, Textarea } from "./ui";
 import { Markdown } from "./markdown";
-import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import { cn } from "../lib/ui-utils";
 
 export interface ForkSummaryCardProps {
@@ -40,11 +40,7 @@ export function ForkSummaryCard({
       <Callout data-fork-summary="pending" aria-busy="true">
         <div className="flex items-center justify-between gap-3">
           <span className="flex min-w-0 items-center gap-2">
-            <Loader2
-              ref={pauseWhenUnseen}
-              aria-hidden="true"
-              className="size-3.5 shrink-0 animate-[spin_1.5s_linear_infinite] text-tertiary motion-reduce:animate-none"
-            />
+            <AidenActivityMark mark="helix-twist" size={14} active className="shrink-0 text-tertiary" />
             <span className="min-w-0">
               <Text as="p" variant="small-strong">
                 {title}
@@ -100,7 +96,7 @@ export function ForkSummaryCard({
         <ChevronRight
           aria-hidden="true"
           className={cn(
-            "size-3.5 shrink-0 text-tertiary transition-transform duration-150 ease-out motion-reduce:transition-none",
+            "size-3.5 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
             open && "rotate-90",
           )}
         />

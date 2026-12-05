@@ -455,7 +455,7 @@ export function InboxView({
           below for the 2px + 2px focus ring; the negative margins keep the
           header and the first row where they were. */}
       <div className={cn("shrink-0", apart && "-mt-1 overflow-hidden px-2.5 py-1 [scrollbar-gutter:stable]")}>
-        <div className="flex h-6 items-center px-2.5 text-small-strong font-medium text-tertiary">
+        <div className="flex min-h-6 items-center px-2.5 text-small-strong font-medium text-tertiary">
           <div className="min-w-0 flex-1">
             <SectionHeader
               label="Working"
@@ -484,7 +484,7 @@ export function InboxView({
       data-inbox-flip-root=""
       className="flex flex-col"
     >
-      <div className="flex h-6 items-center px-2.5 text-small-strong font-medium text-tertiary">
+      <div className="flex min-h-6 items-center px-2.5 text-small-strong font-medium text-tertiary">
         <div className="min-w-0 flex-1">
           <SectionHeader label="Inbox" accessory={headerAccessory} actions={headerActions} />
         </div>
@@ -502,7 +502,7 @@ export function InboxView({
         MAIN_SECTIONS.map(({ id, label }) =>
           sectionRows[id].length === 0 && !(id === "earlier" && moreCount > 0) ? null : (
             <section key={id} role="group" aria-label={label} data-inbox-section={id} className="mt-2 first:mt-0">
-              <div className="flex h-6 items-center px-2.5 text-small-strong font-medium text-tertiary">
+              <div className="flex min-h-6 items-center px-2.5 text-small-strong font-medium text-tertiary">
                 <div className="min-w-0 flex-1">
                   <SectionHeader
                     label={label}

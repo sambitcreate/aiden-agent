@@ -23,6 +23,7 @@ import {
   toast,
 } from "../../components/ui";
 import { useAppCapabilities } from "../../lib/app-capabilities";
+import { focusRegionEntry } from "../../lib/focus-regions";
 import { designAppApi, designCanvasApi } from "../../lib/ipc-design";
 import { cn } from "../../lib/ui-utils";
 import { parseAppBridgeMessage, postToAppPage, type AppBridgeCommand } from "../../shared/design-canvas/app-bridge-messages";
@@ -45,6 +46,7 @@ import {
   componentCardPath,
 } from "../../shared/design-canvas/component-frame";
 import { designExportFormats, type DesignExportFormat } from "../../shared/design-canvas/frame-export";
+import { latestSaveEpochMs, readyForDevStatus } from "../../shared/design-canvas/ready-for-dev";
 import { designMinSize, type DesignFrame } from "../../shared/design-canvas/schema";
 import { designAppProblemMessage, type DesignBoardSnapshot, type DesignBoardStatus } from "../../shared/design-app";
 import type { DesignNode } from "../canvas-adapter-core";
@@ -78,6 +80,7 @@ import { useDesignNodeContext } from "./design-node-context";
 import { AppFrameResizers, FrameSkeleton, useRetiringFrame } from "./frame-parts";
 import { FrameTitle } from "./frame-title";
 import { LayoutGuide } from "./layout-guide";
+import { ReadyForDevBadge } from "./ready-for-dev-badge";
 
 export { COMPONENT_SIZE_PRESETS };
 
@@ -553,6 +556,10 @@ export function ComponentNodeView({
   const name = frame.title || "card";
   const compact = frame.w < 460;
   const toggleDark = () => ctx.update(frame.id, { colorScheme: dark ? undefined : "dark" }, { record: true });
+  const openComments = ctx.unresolvedCommentCount?.(frame.id) ?? 0;
+  const effectiveSavedAtMs = latestSaveEpochMs(feedback.lastChangedEpochMs, ctx.appLastSavedAt?.(frame.appRoot));
+  const readyStatus = readyForDevStatus(frame, { lastSavedAtMs: effectiveSavedAtMs, openComments });
+  const toComposer = React.useRef(false);
 
   const toolbar = (
     <div className="nodrag nopan flex shrink-0 items-center gap-0.5" onDoubleClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
@@ -637,7 +644,18 @@ export function ComponentNodeView({
             ···
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent
+          align="end"
+          onCloseAutoFocus={(event) => {
+            if (!toComposer.current) return;
+            toComposer.current = false;
+            const composer = focusRegionEntry("composer");
+            if (composer) {
+              event.preventDefault();
+              composer.focus();
+            }
+          }}
+        >
           {compact ? (
             <>
               <DropdownMenuCheckboxItem checked={dark} onCheckedChange={toggleDark}>
@@ -661,6 +679,31 @@ export function ComponentNodeView({
           {ctx.checkConsistency ? (
             <DropdownMenuItem onSelect={() => ctx.checkConsistency?.(frame.id)}>Check consistency</DropdownMenuItem>
           ) : null}
+          {ctx.toggleReadyForDev || ctx.handoffToPr ? <DropdownMenuSeparator /> : null}
+          {ctx.toggleReadyForDev ? (
+            <DropdownMenuCheckboxItem
+              disabled={locked}
+              checked={readyStatus.state !== "none"}
+              onCheckedChange={() => ctx.toggleReadyForDev?.(frame.id)}
+            >
+              Ready for dev
+            </DropdownMenuCheckboxItem>
+          ) : null}
+          {ctx.reconfirmReadyForDev && readyStatus.state === "stale" ? (
+            <DropdownMenuItem disabled={locked} onSelect={() => ctx.reconfirmReadyForDev?.(frame.id)}>
+              Re-confirm ready for dev
+            </DropdownMenuItem>
+          ) : null}
+          {ctx.handoffToPr ? (
+            <DropdownMenuItem
+              onSelect={() => {
+                toComposer.current = ctx.handoffToPr?.(frame.id) === true;
+              }}
+            >
+              Implement &amp; open PR
+            </DropdownMenuItem>
+          ) : null}
+          {ctx.checkConsistency || ctx.toggleReadyForDev || ctx.handoffToPr ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem
             onSelect={() => {
               if (deps?.duplicateFrame) deps.duplicateFrame(frame.id);
@@ -694,7 +737,14 @@ export function ComponentNodeView({
         />
       ) : null}
 
-      <CanvasNodeChrome title={frame.title} titleSlot={titleSlot} selected={selected} flush toolbar={toolbar}>
+      <CanvasNodeChrome
+        title={frame.title}
+        titleSlot={titleSlot}
+        selected={selected}
+        flush
+        status={<ReadyForDevBadge frame={frame} lastSavedAtMs={effectiveSavedAtMs} openComments={openComments} />}
+        toolbar={toolbar}
+      >
         {customOpen ? (
           <form
             onSubmit={handleCustomSubmit}

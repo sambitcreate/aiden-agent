@@ -153,7 +153,7 @@ function ModelRowAction({
         onToggle();
       }}
       className={cn(
-        "shrink-0 rounded-full p-0.5 text-tertiary transition-[background-color,color,opacity] duration-150 ease-out hover:bg-list-hover hover:text-secondary active:bg-list-selection",
+        "shrink-0 rounded-pill p-0.5 text-tertiary transition-[background-color,color,opacity] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-secondary active:bg-list-selection",
         active
           ? "opacity-100"
           : "opacity-0 group-hover:opacity-100 group-data-[selected=true]:opacity-100",

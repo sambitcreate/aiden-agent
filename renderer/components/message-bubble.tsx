@@ -99,7 +99,7 @@ export function MessageBubble({
           <div className="group flex min-w-0 max-w-[80%] flex-col items-end gap-2">
           {skill ? (
             <div
-              className="flex max-w-full items-center gap-1.5 rounded-lg bg-status-accent-surface px-2 py-1 text-small text-secondary"
+              className="flex max-w-full items-center gap-1.5 rounded-menu bg-status-accent-surface px-2 py-1 text-small text-secondary"
               aria-label={`${skill.name}, ${skill.source} skill`}
             >
               <AidenIcon aria-hidden="true" className="size-3.5 shrink-0 text-accent-text" />
@@ -294,7 +294,7 @@ function UserMessageBody({ content, showCopy }: { content: string; showCopy: boo
     <div
       ref={bubbleRef}
       data-user-message-bubble
-      className="user-message-bubble group/bubble relative max-w-full select-text rounded-2xl bg-control px-4 py-2.5"
+      className="user-message-bubble group/bubble relative max-w-full select-text rounded-dialog bg-control px-4 py-2.5"
     >
       <div
         ref={bodyRef}
@@ -325,7 +325,7 @@ function UserMessageBody({ content, showCopy }: { content: string; showCopy: boo
           >
             <ChevronDown
               aria-hidden="true"
-              className={cn("size-3.5 transition-transform duration-150 ease-out", expanded && "rotate-180")}
+              className={cn("size-3.5 transition-transform duration-(--motion-duration) ease-standard", expanded && "rotate-180")}
             />
           </Button>
         </div>
@@ -376,7 +376,7 @@ function UserMessageContent({ content }: { content: string }) {
           <a
             key={key}
             href={segment.href}
-            className="rounded-[2px] text-accent-text underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className="rounded-xs text-accent-text underline underline-offset-2"
           >
             {segment.text}
           </a>

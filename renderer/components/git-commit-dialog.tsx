@@ -5,6 +5,7 @@ import { gitApi } from "../lib/ipc";
 import { queryKeys } from "../lib/queries";
 import type { GitCommitMode, GitReview } from "../lib/types";
 import {
+  Callout,
   Dialog,
   Button,
   Label,
@@ -209,8 +210,8 @@ export function GitCommitDialog({
                   <Label
                     key={option}
                     className={cn(
-                      "items-start rounded-control bg-well px-3 py-2.5 transition-colors duration-150 motion-reduce:transition-none has-[[data-state=checked]]:bg-list-selection",
-                      !disabled && "cursor-pointer hover:bg-list-hover",
+                      "items-start rounded-control bg-well px-3 py-2.5 transition-colors duration-(--motion-duration) ease-standard motion-reduce:transition-none has-[[data-state=checked]]:bg-list-selection",
+                      !disabled && "hover:bg-list-hover",
                       disabled && "opacity-45",
                     )}
                   >
@@ -231,17 +232,17 @@ export function GitCommitDialog({
         ) : null}
 
         {busy ? (
-          <div className="flex items-center gap-2 rounded-control bg-status-accent-surface px-3 py-2 text-small text-status-accent" role="status">
-            <RefreshCw className="size-4 shrink-0 animate-spin" aria-hidden="true" />
+          <Callout color="blue" className="flex-row items-center gap-2 rounded-control px-3 py-2 text-small" role="status">
+            <RefreshCw className="size-4 shrink-0 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" />
             <span>Creating an immutable local commit…</span>
-          </div>
+          </Callout>
         ) : disabledReason ? (
-          <div className="flex items-start gap-2 rounded-control bg-status-warning-surface px-3 py-2 text-small text-status-warning" role="status">
+          <Callout color="warning" className="flex-row items-start gap-2 rounded-control px-3 py-2 text-small" role="status">
             <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>{disabledReason}</span>
-          </div>
+          </Callout>
         ) : error ? (
-          <div className="rounded-control bg-status-red-surface px-3 py-2 text-small text-status-red" role="alert">
+          <Callout color="red" className="rounded-control px-3 py-2 text-small" role="alert">
             <div className="flex items-start gap-2">
               <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>{error}</span>
@@ -253,13 +254,13 @@ export function GitCommitDialog({
                 size="small"
                 disabled={refreshing}
                 onClick={() => void refreshReview()}
-                className="mt-2 text-primary"
+                className="mt-2 self-start text-primary"
               >
-                <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} aria-hidden="true" />
+                <RefreshCw className={cn("size-3.5", refreshing && "motion-safe:animate-spin motion-reduce:animate-none")} aria-hidden="true" />
                 {refreshing ? "Refreshing…" : "Refresh changes"}
               </Button>
             ) : null}
-          </div>
+          </Callout>
         ) : null}
       </div>
     </Dialog>

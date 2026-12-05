@@ -41,7 +41,7 @@ import type { ChatPullRequestView } from "../shared/chat-pull-requests";
 
 /** Shared Quick View row: Aiden list-row density (see SidebarListItem). */
 const ROW =
-  "grid min-h-9 w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-control px-2.5 text-left text-regular text-primary outline-none transition-colors duration-150 ease-out hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45";
+  "grid min-h-9 w-full grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-control px-2.5 text-left text-regular text-primary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection disabled:pointer-events-none disabled:opacity-45";
 
 const numberFormatter = new Intl.NumberFormat();
 
@@ -173,9 +173,9 @@ function RowSkeleton() {
       aria-busy="true"
       aria-label="Branch, loading repository status"
     >
-      <span className="size-4 animate-pulse rounded bg-control" aria-hidden="true" />
-      <span className="h-2.5 w-24 animate-pulse rounded-pill bg-control" aria-hidden="true" />
-      <span className="h-2.5 w-20 animate-pulse rounded-pill bg-control" aria-hidden="true" />
+      <span className="size-4 rounded-xs bg-control motion-safe:animate-pulse motion-reduce:animate-none" aria-hidden="true" />
+      <span className="h-2.5 w-24 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" aria-hidden="true" />
+      <span className="h-2.5 w-20 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" aria-hidden="true" />
     </div>
   );
 }
@@ -436,7 +436,7 @@ export function ChangesRows({
           ) : review.data?.isRepo ? (
             <ChangesMeta summary={review.data.summary} />
           ) : (
-            <span className="h-2.5 w-20 animate-pulse rounded-pill bg-control" aria-label="Loading changes" />
+            <span className="h-2.5 w-20 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" aria-label="Loading changes" />
           )}
         </button>
 

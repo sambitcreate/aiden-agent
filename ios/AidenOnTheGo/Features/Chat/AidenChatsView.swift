@@ -192,7 +192,8 @@ struct AidenWorkspaceChatsView: View {
         }
     }
 
-    /// Saves a confirmed access change on the workspace's own machine.
+    /// Saves a confirmed access change on the workspace's own machine, behind
+    /// this phone's other changes to the workspace.
     private func save(_ permission: AidenWorkspacePermission) async -> Bool {
         let outcome = await coordinator.updateWorkspaceOutcome(workspace, permission: permission, on: owner)
         if case .success = outcome {
@@ -203,9 +204,8 @@ struct AidenWorkspaceChatsView: View {
             )
             return true
         }
-        if outcome.isDefinitiveFailure {
-            coordinator.haptics.play(.error, scope: hapticScope)
-        }
+        // A refusal already played its error and left a notice on the
+        // workspace from the owner's save queue, so nothing more here.
         return false
     }
 

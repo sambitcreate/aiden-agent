@@ -63,7 +63,7 @@ test("Bot pairs review both names, preserve lost requests and inspect Stop outco
   await exchange.getByRole("button", { name: "View source", exact: true }).click();
   const evidence = exchange.getByRole("heading", { name: peers.evidence.title, exact: true }).locator("xpath=ancestor::section[1]");
   await expect(evidence.getByText(peers.evidence.text, { exact: true })).toBeVisible();
-  await exchange.getByRole("button", { name: "Stop exchange", exact: true }).click(); await page.getByRole("dialog", { name: "Stop this exchange?", exact: true }).getByRole("button", { name: "Confirm Stop", exact: true }).click();
+  await exchange.getByRole("button", { name: "Stop exchange", exact: true }).click(); await page.getByRole("alertdialog", { name: "Stop this exchange?", exact: true }).getByRole("button", { name: "Confirm Stop", exact: true }).click();
   await expect(exchange.getByRole("button", { name: "Retry saved Stop", exact: true })).toBeVisible();
   await exchange.getByRole("button", { name: "Retry saved Stop", exact: true }).click();
   await expect(exchange.getByText("The computer refused Stop because this run includes other inputs.", { exact: true })).toBeVisible();

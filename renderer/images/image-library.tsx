@@ -97,8 +97,18 @@ export function ImageLibrary({
 
   if (items.length === 0) {
     let body: React.ReactNode;
-    if (status === "loading") body = <Text variant="small" color="secondary" className="px-6 py-4">Loading images…</Text>;
-    else if (status === "error") {
+    if (status === "loading") {
+      body = (
+        <div className="flex flex-col gap-3 px-4 py-4">
+          <Text variant="small" color="secondary">Loading images…</Text>
+          <div aria-hidden="true" className="image-library-grid">
+            {Array.from({ length: 6 }, (_, index) => (
+              <div key={index} className="aspect-square rounded-control bg-control motion-safe:animate-pulse" />
+            ))}
+          </div>
+        </div>
+      );
+    } else if (status === "error") {
       body = (
         <EmptyState
           role="alert"
@@ -127,12 +137,12 @@ export function ImageLibrary({
   const countText = shown.length === items.length ? imageCountLabel(items.length) : `${numberFormat.format(shown.length)} of ${imageCountLabel(items.length)}`;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 flex-col gap-2 px-6 pb-3">
+      <div className="flex shrink-0 flex-col gap-2 px-4 pb-3">
         <LibraryToolbar filters={filters} onFiltersChange={changeFilters} facets={facets} />
         <div className="flex min-h-7 items-center gap-2">
-          <Text variant="small" color="secondary" role="status" className="min-w-0 flex-1" truncate>{countText}</Text>
+          <Text variant="small" color="secondary" role="status" className="min-w-0 flex-1 tabular-nums" truncate>{countText}</Text>
           {selection.capped ? (
-            <Text variant="small" color="secondary">Saves the first {SAVE_ALL_MAX_IMAGES} of {numberFormat.format(selection.total)}</Text>
+            <Text variant="small" color="secondary" className="tabular-nums">Saves the first {SAVE_ALL_MAX_IMAGES} of {numberFormat.format(selection.total)}</Text>
           ) : null}
           {shown.length > 0 ? (
             <Button
@@ -146,7 +156,7 @@ export function ImageLibrary({
           ) : null}
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-1">
         {shown.length === 0 ? (
           <EmptyState
             title="No matching images"

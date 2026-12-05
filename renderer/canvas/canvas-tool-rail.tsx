@@ -18,7 +18,7 @@ export function CanvasToolRail({
     <div
       role="toolbar"
       aria-label="Canvas tools"
-      className="glass-surface flex flex-col gap-1 rounded-button p-1 shadow-control"
+      className="glass-surface squircle-control flex flex-col gap-1 rounded-button p-1 shadow-control"
     >
       {TOOLS.map(({ tool: item, label, Icon }) => {
         const shortcut = CANVAS_TOOL_SHORTCUTS[item];

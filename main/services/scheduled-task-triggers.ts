@@ -18,6 +18,7 @@ import { createEventRoutineDispatcher } from "./bot-routine-events/dispatcher.js
 import { createEventWatches } from "./bot-routine-events/watch.js";
 import type { BotWatchCheck } from "./bot-routine-events/watch-sources.js";
 import type { ScriptProcessResult } from "./schedule-script.js";
+import { SCRIPT_REVIEW_REQUIRED, type ScheduledScriptBinding } from "./schedule-script-policy.js";
 import { ScheduledTaskIneligible, type ScheduledRunTrigger } from "./schedule-service-core.js";
 import { createTaskLinkWebhook, linkEventText, mergeLinkBatches } from "./scheduled-task-link-trigger.js";
 import type { TaskConnectorSource, TaskConnectorTriggers } from "./scheduled-task-connector-trigger.js";
@@ -36,11 +37,12 @@ export interface ScheduledTaskTriggersDependencies {
   findRun(taskId: string, runId: string): Promise<ScheduledRun | undefined>;
   /** One GET of a watched address; `publicOnly` for a watch Aiden proposed (never this computer or a private network). */
   fetchUrl(url: string, signal: AbortSignal, options: { publicOnly: boolean }): Promise<BotWatchCheck>;
-  /** The script's path and the folder it runs in (the task's project), or why it can't run. */
-  resolveScript(task: ScheduledTask, script: string): Promise<{ path: string; cwd: string }>;
-  /** Runs a script check (runScheduledScript in production). */
+  /** The script's path (and bound selection) and the folder it runs in (the task's project), or why it can't run. */
+  resolveScript(task: ScheduledTask, script: string): Promise<{ path: string; cwd: string; binding?: ScheduledScriptBinding }>;
+  /** Runs a script check (runBoundScheduledScript in production). */
   execScript(scriptPath: string, options: {
     cwd: string; timeoutMs: number; outputLimit: number; signal: AbortSignal; env: Readonly<Record<string, string>>;
+    binding?: ScheduledScriptBinding;
   }): Promise<ScriptProcessResult>;
   /** The folder each task's private check state file lives in. */
   checkStateDir(): Promise<string>;
@@ -295,11 +297,16 @@ export function createScheduledTaskTriggers(deps: ScheduledTaskTriggersDependenc
     if (routine.task.trigger.kind !== "watch") return { ok: false, error: "This task has no watch." };
     const source = routine.task.trigger.source;
     if (source.type === "url") return deps.fetchUrl(source.url, signal, { publicOnly: routine.task.trigger.agentProposed === true });
-    let resolved: { path: string; cwd: string };
+    let resolved: { path: string; cwd: string; binding?: ScheduledScriptBinding };
     try {
       resolved = await deps.resolveScript(routine.task, source.script);
     } catch (error) {
-      return { ok: false, error: errorText(error).slice(0, 200) };
+      const message = errorText(error);
+      return {
+        ok: false,
+        error: message.slice(0, 200),
+        ...(message === SCRIPT_REVIEW_REQUIRED ? { pause: true } : {}),
+      };
     }
     const state = await checkState(routine.id);
     let result: ScriptProcessResult;
@@ -310,8 +317,13 @@ export function createScheduledTaskTriggers(deps: ScheduledTaskTriggersDependenc
         outputLimit: BOT_WATCH_LIMITS.scriptBytes,
         signal,
         env: { AIDEN_CHECK_STATE: state, AIDEN_CHECK_RUNS: String(routine.checkRuns) },
+        ...(resolved.binding ? { binding: resolved.binding } : {}),
       });
-    } catch {
+    } catch (error) {
+      const message = errorText(error);
+      if (message === SCRIPT_REVIEW_REQUIRED) {
+        return { ok: false, error: message.slice(0, 200), pause: true };
+      }
       return { ok: false, error: `${source.script} couldn't start.` };
     } finally {
       await capState(state).catch((error: unknown) => deps.onError?.(error));

@@ -661,7 +661,9 @@ test("a background subagent counts once by role, and one that could not start co
   const { children, coordinator } = harness();
   const input = prepared("run-counted");
   await coordinator.launch(input);
-  assert.deepEqual(sent, [{ event: "subagent_launched", props: { role: input.snapshot.role } }]);
+  assert.deepEqual(sent, [
+    { event: "subagent_launched", props: { role: input.snapshot.role, execution: "background" } },
+  ]);
   await until("detached child start", () => children.get("run-counted")?.start !== undefined);
   children.get("run-counted")!.done.resolve();
   await until("detached completion", () => coordinator.activeCount === 0);

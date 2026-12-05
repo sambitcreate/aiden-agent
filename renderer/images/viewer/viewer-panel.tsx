@@ -1,8 +1,10 @@
 import { Check, Copy, Download, FolderOpen } from "lucide-react";
 import * as React from "react";
 import { Button, Text } from "../../components/ui";
+import { scrollToShow } from "../../lib/reveal-in-list";
 import type { GalleryItem } from "../../shared/images/ipc-types";
 import type { ImageModelOption } from "../../shared/images/port";
+import { ResilientImage } from "../resilient-image";
 import { detailRows, filmstripWindow, positionLabel, promptLikelyClamped } from "./viewer-core";
 
 /** An extra action the host offers on the viewed image, such as Use as Input. */
@@ -34,11 +36,11 @@ function ViewerPrompt({ prompt }: { prompt: string }) {
   return (
     <section aria-label="Prompt" className="flex flex-col items-start gap-1">
       <Text variant="small" color="secondary">Prompt</Text>
-      <p ref={text} id={id} className="image-viewer-prompt" data-expanded={expanded ? "true" : undefined}>
+      <p ref={text} id={id} className="image-viewer-prompt text-regular" data-expanded={expanded ? "true" : undefined}>
         {prompt}
       </p>
       {clamped || expanded ? (
-        <Button size="small" variant="transparent" className="-ml-3" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded((open) => !open)}>
+        <Button size="small" variant="transparent" className="-ml-2 px-2" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded((open) => !open)}>
           {expanded ? "Show less" : "Show full prompt"}
         </Button>
       ) : null}
@@ -75,7 +77,7 @@ export function ViewerPanel({
   const rows = detailRows(item, models, formatTime);
   return (
     <aside aria-label="Image details" className="image-viewer-panel flex flex-col gap-4">
-      <Text variant="small-strong" color="secondary">{positionLabel(index, count)}</Text>
+      <Text variant="small-strong" color="secondary" className="tabular-nums">{positionLabel(index, count)}</Text>
       {item.prompt ? <ViewerPrompt key={item.assetId} prompt={item.prompt} /> : null}
       <div className="flex flex-wrap gap-2">
         {actions.map((action) => (
@@ -105,7 +107,7 @@ export function ViewerPanel({
       </Text>
       <section aria-label="Details" className="flex flex-col gap-1">
         <Text variant="small" color="secondary">Details</Text>
-        <dl className="image-viewer-details">
+        <dl className="image-viewer-details text-small">
           {rows.map((row) => (
             <React.Fragment key={row.label}>
               <dt>{row.label}</dt>
@@ -138,10 +140,14 @@ export function ViewerFilmstrip({
   const focusInStrip = React.useRef(false);
   focusInStrip.current = typeof document !== "undefined" && Boolean(list.current?.contains(document.activeElement));
   React.useEffect(() => {
-    const active = list.current?.querySelector<HTMLButtonElement>('[aria-current="true"]');
-    if (!active) return;
-    // A strip wider than the window scrolls; keep the active thumbnail in view.
-    active.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const container = list.current;
+    const active = container?.querySelector<HTMLButtonElement>('[aria-current="true"]');
+    if (!container || !active) return;
+    // Keep the active thumbnail visible inside the horizontal strip without scrolling the dialog.
+    if (container.scrollWidth > container.clientWidth) {
+      const next = scrollToShow(container.scrollLeft, container.clientWidth, active.offsetLeft, active.offsetWidth, 6, 6);
+      if (next !== container.scrollLeft) container.scrollLeft = next;
+    }
     if (focusInStrip.current) active.focus();
   }, [index]);
   if (items.length < 2) return null;
@@ -159,7 +165,7 @@ export function ViewerFilmstrip({
               tabIndex={active ? 0 : -1}
               onClick={() => onSelect(position)}
             >
-              {item.thumbUrl ? <img src={item.thumbUrl} alt="" draggable={false} /> : null}
+              {item.thumbUrl ? <ResilientImage src={item.thumbUrl} alt="" draggable={false} /> : null}
             </button>
           </li>
         );

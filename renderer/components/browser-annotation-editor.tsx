@@ -5,7 +5,7 @@ import { browserAnnotationRegion, browserElementAtPoint } from "../lib/browser-u
 import { browserAnnotationElementBounds, browserAnnotationStylePreview, eraseBrowserAnnotationAtPoint } from "../lib/browser-annotation-editing";
 import { scheduleBrowserAnnotationPreview } from "../lib/browser-annotation-preview-queue";
 import { BrowserAnnotationStyles } from "./browser-annotation-styles";
-import { Button, Textarea } from "./ui";
+import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from "./ui";
 import { isEscapeKey } from "../lib/dismiss-key";
 
 export function BrowserAnnotationEditor({ snapshot, initial, pending, onCancel, onSubmit, onPreview }: {
@@ -128,7 +128,7 @@ export function BrowserAnnotationEditor({ snapshot, initial, pending, onCancel, 
     <div className="browser-annotation-composer">
       {initial?.selectedText ? <blockquote className="browser-annotation-selected-text">{initial.selectedText}</blockquote> : null}
       {elements.length ? <div className="browser-annotation-elements" aria-label="Selected elements">{elements.map((element, index) => <div key={element.ref} className="browser-annotation-element"><span>{index + 1}. {element.text || element.tag}</span><code title={element.source ?? element.selector}>{element.source ?? element.selector}</code><Button size="small" variant="transparent" iconOnly aria-label={`Remove ${element.text || element.tag}`} onClick={() => removeElement(element.ref)}><X /></Button></div>)}</div> : null}
-      <details className="browser-annotation-details"><summary>Select an element by name</summary><select aria-label="Element to annotate" className="browser-select" value="" onChange={(event) => { const element = snapshot.elements.find((item) => item.ref === event.target.value); if (element && !elements.some((item) => item.selector === element.selector)) setElements((current) => [...current, element]); }}><option value="">Choose an element…</option>{snapshot.elements.map((element) => <option key={element.ref} value={element.ref}>{element.tag}: {element.text || element.selector}</option>)}</select></details>
+      <details className="browser-annotation-details"><summary>Select an element by name</summary><Select value="" onValueChange={(value) => { const element = snapshot.elements.find((item) => item.ref === value); if (element && !elements.some((item) => item.selector === element.selector)) setElements((current) => [...current, element]); }}><SelectTrigger aria-label="Element to annotate" className="w-full"><SelectValue placeholder="Choose an element…" /></SelectTrigger><SelectContent>{snapshot.elements.map((element) => <SelectItem key={element.ref} value={element.ref}>{element.tag}: {element.text || element.selector}</SelectItem>)}</SelectContent></Select></details>
       <BrowserAnnotationStyles elements={selectedElements} styles={styles} disabled={pending} onChange={(ref, next) => setStyles((current) => ({ ...current, [ref]: next }))} />
       {previewPending ? <span className="text-small text-secondary" role="status">Updating style preview…</span> : previewError ? <div className="browser-setting-row" role="alert">The style preview could not be updated.<Button size="small" onClick={() => setPreviewRetry((current) => current + 1)}>Retry</Button></div> : null}
       <Textarea aria-label="Annotation comment" placeholder="What would you like Aiden to change?" value={comment} onChange={(event) => setComment(event.target.value)} rows={2} />

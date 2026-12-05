@@ -2,7 +2,7 @@
 // so a change in one is never dropped while another is still saving.
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Field, FieldSet, RadioGroup, RadioGroupItem, Switch, Text, toast } from "../ui";
+import { Field, FieldSet, RadioChoiceCard, RadioGroup, Switch, Text, toast } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { providersApi, settingsApi } from "../../lib/ipc";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
@@ -61,22 +61,13 @@ export function AutomaticCompactionGroup() {
         className="gap-1 p-2"
       >
         {ENGINES.map(([value, label, description]) => (
-          <label
+          <RadioChoiceCard
             key={value}
-            className={`flex cursor-pointer items-start gap-3 rounded-lg p-3 transition-colors hover:bg-control-hover ${engine === value ? "bg-control" : ""}`}
-          >
-            <RadioGroupItem
-              value={value}
-              aria-label={label}
-              className="mt-0.5 shrink-0 focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover"
-            />
-            <span className="flex flex-col gap-1">
-              <Text>{label}</Text>
-              <Text as="span" variant="small" color="secondary">
-                {description}
-              </Text>
-            </span>
-          </label>
+            value={value}
+            title={label}
+            description={description}
+            radioProps={{ "aria-label": label }}
+          />
         ))}
       </RadioGroup>
       <Text as="p" variant="small" color="secondary" className="px-4 pb-4 text-pretty">
