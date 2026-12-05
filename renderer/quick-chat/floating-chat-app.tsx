@@ -1100,9 +1100,7 @@ export function FloatingChatApp() {
   const hasLifecycleMenu = Boolean(chat && (chat.ephemeral || isNoWorkspace(activeWorkspace)));
 
   return (
-    <div
-      className="flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]"
-    >
+    <div className="flex h-screen w-screen flex-col items-center justify-end bg-transparent px-14 pt-10 pb-[68px]">
       <div
         className="qc-modal-card flex h-full w-full flex-col overflow-hidden rounded-sheet bg-background shadow-dialog"
         role="dialog"
@@ -1154,11 +1152,7 @@ export function FloatingChatApp() {
                       <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    align="center"
-                    sideOffset={8}
-                    className="w-60"
-                  >
+                  <DropdownMenuContent align="center" sideOffset={8} className="w-60">
                     <div className="px-2.5 py-1.5">
                       <Text variant="small-strong" className="block truncate">
                         {chat.title || "Quick Chat"}

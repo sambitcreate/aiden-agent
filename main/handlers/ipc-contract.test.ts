@@ -173,8 +173,7 @@ const DESKTOP_IPC_CALLER_ALLOWLIST: Readonly<Record<string, string>> = {
     "Retained throwing RPC wrapper over remote:peerOperation alongside peerHostsApi.call.",
   "peerHostsApi.pair":
     "Retained direct payload pairing wrapper over remote:peersPair alongside pairRequest/pairSetupCode/pairLink.",
-  "providersApi.listModels":
-    "Retained on main/handlers/providers.ts alongside providersApi.test.",
+  "providersApi.listModels": "Retained on main/handlers/providers.ts alongside providersApi.test.",
   "workspacesApi.get":
     "workspaces:get is exercised directly by E2E specs while desktop flows read workspacesApi.list.",
 };
@@ -205,7 +204,10 @@ function unwrapConstAssertion(expression: ts.Expression): ts.Expression {
 }
 
 /** Resolve a channel template only when every interpolation has a literal, bounded loop domain. */
-function channelValues(expression: ts.Expression | undefined, constants: ReadonlyMap<string, string>): string[] {
+function channelValues(
+  expression: ts.Expression | undefined,
+  constants: ReadonlyMap<string, string>,
+): string[] {
   const literal = literalValue(expression, constants);
   if (literal !== undefined) return [literal];
   if (!expression || !ts.isTemplateExpression(expression)) return [];
@@ -215,11 +217,18 @@ function channelValues(expression: ts.Expression | undefined, constants: Readonl
     if (ts.isIdentifier(span.expression)) {
       const name = span.expression.text;
       for (let parent: ts.Node | undefined = expression.parent; parent; parent = parent.parent) {
-        if (!ts.isForOfStatement(parent) || !ts.isVariableDeclarationList(parent.initializer)) continue;
+        if (!ts.isForOfStatement(parent) || !ts.isVariableDeclarationList(parent.initializer))
+          continue;
         const declaration = parent.initializer.declarations[0];
-        if (!declaration || !ts.isIdentifier(declaration.name) || declaration.name.text !== name) continue;
+        if (!declaration || !ts.isIdentifier(declaration.name) || declaration.name.text !== name)
+          continue;
         const array = unwrapConstAssertion(parent.expression);
-        if (ts.isArrayLiteralExpression(array) && array.elements.length <= 64 && array.elements.every(ts.isStringLiteralLike)) domain = array.elements.map((entry) => (entry as ts.StringLiteralLike).text);
+        if (
+          ts.isArrayLiteralExpression(array) &&
+          array.elements.length <= 64 &&
+          array.elements.every(ts.isStringLiteralLike)
+        )
+          domain = array.elements.map((entry) => (entry as ts.StringLiteralLike).text);
         break;
       }
     }
@@ -283,7 +292,8 @@ function collectInventory(
       if (ts.isCallExpression(node)) {
         const name = calleeName(node.expression);
         if (name === "handle") {
-          for (const channel of channelValues(node.arguments[0], channelConstants)) inventory.handlers.add(channel);
+          for (const channel of channelValues(node.arguments[0], channelConstants))
+            inventory.handlers.add(channel);
         } else if (name === "send" || name === "broadcast") {
           const channel = literalValue(node.arguments[0], channelConstants);
           if (channel) inventory.notifications.add(channel);
@@ -309,7 +319,8 @@ function collectRendererInvokes(
   for (const sourceFile of sourceFiles) {
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node) && calleeName(node.expression) === "invoke") {
-        for (const channel of channelValues(node.arguments[0], channelConstants)) invokes.add(channel);
+        for (const channel of channelValues(node.arguments[0], channelConstants))
+          invokes.add(channel);
       }
       ts.forEachChild(node, visit);
     };
@@ -324,7 +335,8 @@ async function productionSourceFiles(directory: string): Promise<ts.SourceFile[]
   for (const entry of entries) {
     const target = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name !== "fixtures" && entry.name !== "test-support") sourceFiles.push(...(await productionSourceFiles(target)));
+      if (entry.name !== "fixtures" && entry.name !== "test-support")
+        sourceFiles.push(...(await productionSourceFiles(target)));
       continue;
     }
     if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) {
@@ -344,7 +356,8 @@ async function botBubbleRendererSources(): Promise<ts.SourceFile[]> {
   const overlayRoot = path.join(REPO_ROOT, "renderer", "bot-bubbles");
   const entries = await fs.readdir(overlayRoot, { recursive: true }).catch(() => [] as string[]);
   for (const entry of entries) {
-    if (/\.tsx?$/u.test(entry) && !/\.test\.tsx?$/u.test(entry)) files.push(path.join(overlayRoot, entry));
+    if (/\.tsx?$/u.test(entry) && !/\.test\.tsx?$/u.test(entry))
+      files.push(path.join(overlayRoot, entry));
   }
   return Promise.all(
     files.map(async (file) =>
@@ -422,7 +435,8 @@ function unwrapValueExpression(expression: ts.Expression): ts.Expression {
 function hasExportModifier(node: ts.Node): boolean {
   return (
     ts.canHaveModifiers(node) &&
-    (ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false)
+    (ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ??
+      false)
   );
 }
 
@@ -433,7 +447,9 @@ function hasTypeNodeAncestor(node: ts.Node): boolean {
   return false;
 }
 
-function extractReturnedObjectLiteral(fn: ts.FunctionDeclaration): ts.ObjectLiteralExpression | undefined {
+function extractReturnedObjectLiteral(
+  fn: ts.FunctionDeclaration,
+): ts.ObjectLiteralExpression | undefined {
   if (!fn.body) return undefined;
   for (const statement of fn.body.statements) {
     if (ts.isReturnStatement(statement) && statement.expression) {
@@ -466,7 +482,10 @@ function collectDesktopIpcMethods(sources: DesktopIpcSources): DesktopIpcMethodC
   const methods = new Set<string>();
   const topLevelFunctions = new Set<string>();
   const methodBodies = new Map<string, ts.Node>();
-  const factories = new Map<string, { object: ts.ObjectLiteralExpression; localFns: Set<string> }>();
+  const factories = new Map<
+    string,
+    { object: ts.ObjectLiteralExpression; localFns: Set<string> }
+  >();
 
   for (const factorySource of [sources.botPeersApi, sources.preloadAttachments]) {
     const localFns = collectLocalFunctionNames(factorySource);
@@ -548,7 +567,11 @@ function collectDesktopIpcMethods(sources: DesktopIpcSources): DesktopIpcMethodC
   for (const statement of sources.preload.statements) {
     if (!ts.isVariableStatement(statement)) continue;
     for (const declaration of statement.declarationList.declarations) {
-      if (!ts.isIdentifier(declaration.name) || declaration.name.text !== "aidenAPI" || !declaration.initializer) {
+      if (
+        !ts.isIdentifier(declaration.name) ||
+        declaration.name.text !== "aidenAPI" ||
+        !declaration.initializer
+      ) {
         continue;
       }
       const init = unwrapValueExpression(declaration.initializer);
@@ -682,7 +705,9 @@ function collectReachableDesktopIpcMethods(
   };
 
   const resolvesToIpcModule = (fromFile: string, specifier: string): boolean =>
-    resolveRelativeCandidates(fromFile, specifier).some((candidate) => ipcModulePaths.has(candidate));
+    resolveRelativeCandidates(fromFile, specifier).some((candidate) =>
+      ipcModulePaths.has(candidate),
+    );
 
   const scopesByNode = new Map<ts.Node, ScopeBindings>();
   const getOrCreateScope = (node: ts.Node, parent?: ScopeBindings): ScopeBindings => {
@@ -752,11 +777,15 @@ function collectReachableDesktopIpcMethods(
     return out;
   };
 
-  const declarationScopeForVar = (decl: ts.VariableDeclaration, currentScope: ScopeBindings): ScopeBindings => {
+  const declarationScopeForVar = (
+    decl: ts.VariableDeclaration,
+    currentScope: ScopeBindings,
+  ): ScopeBindings => {
     const list = decl.parent;
     if (
       ts.isCatchClause(list) ||
-      (ts.isVariableDeclarationList(list) && (list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) !== 0)
+      (ts.isVariableDeclarationList(list) &&
+        (list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) !== 0)
     ) {
       return currentScope;
     }
@@ -776,7 +805,10 @@ function collectReachableDesktopIpcMethods(
     return undefined;
   };
 
-  const lookupReturnShape = (scope: ScopeBindings, fnName: string): Map<string, string[]> | undefined => {
+  const lookupReturnShape = (
+    scope: ScopeBindings,
+    fnName: string,
+  ): Map<string, string[]> | undefined => {
     const owner = lookupOwner(scope, fnName);
     return owner?.returnShapes.get(fnName);
   };
@@ -787,7 +819,10 @@ function collectReachableDesktopIpcMethods(
   };
 
   const exportedCallables = new Map<string, Map<string, CallableTarget>>();
-  const importedCallables = new Map<ts.SourceFile, Map<string, { targetFile: ts.SourceFile; exportName: string }>>();
+  const importedCallables = new Map<
+    ts.SourceFile,
+    Map<string, { targetFile: ts.SourceFile; exportName: string }>
+  >();
 
   for (const sf of callerFiles) {
     const fileScope = getOrCreateScope(sf, undefined);
@@ -811,7 +846,10 @@ function collectReachableDesktopIpcMethods(
           for (const element of namedBindings.elements) {
             if (element.isTypeOnly) continue;
             const exportName = element.propertyName ? element.propertyName.text : element.name.text;
-            if (isIpcImport && (namespacePrefixes.has(exportName) || definedMethods.has(exportName))) {
+            if (
+              isIpcImport &&
+              (namespacePrefixes.has(exportName) || definedMethods.has(exportName))
+            ) {
               setBinding(fileScope, element.name.text, [exportName]);
             } else {
               ensureDeclared(fileScope, element.name.text);
@@ -822,7 +860,11 @@ function collectReachableDesktopIpcMethods(
         continue;
       }
       if (ts.isFunctionDeclaration(statement) && statement.name) {
-        const target: CallableTarget = { file: sf, scopeNode: statement, params: statement.parameters };
+        const target: CallableTarget = {
+          file: sf,
+          scopeNode: statement,
+          params: statement.parameters,
+        };
         ensureDeclared(fileScope, statement.name.text);
         fileScope.callables.set(statement.name.text, target);
         if (hasExportModifier(statement)) exports.set(statement.name.text, target);
@@ -876,10 +918,7 @@ function collectReachableDesktopIpcMethods(
     return undefined;
   };
 
-  const resolveChain = (
-    node: ts.Node,
-    scope: ScopeBindings,
-  ): string[] | undefined => {
+  const resolveChain = (node: ts.Node, scope: ScopeBindings): string[] | undefined => {
     const current = ts.isExpression(node) ? unwrapValueExpression(node) : node;
     const rooted = extractRootedPath(current);
     if (rooted) {
@@ -937,10 +976,7 @@ function collectReachableDesktopIpcMethods(
     return [unwrapped];
   };
 
-  const resolveKnownChain = (
-    expr: ts.Expression,
-    scope: ScopeBindings,
-  ): string[] | undefined => {
+  const resolveKnownChain = (expr: ts.Expression, scope: ScopeBindings): string[] | undefined => {
     for (const candidate of candidateExpressions(expr)) {
       const chain = resolveChain(candidate, scope);
       if (!chain) continue;
@@ -1054,7 +1090,11 @@ function collectReachableDesktopIpcMethods(
           ensureDeclared(parentScope, node.name.text);
           const ctor = node.members.find(ts.isConstructorDeclaration);
           if (ctor) {
-            parentScope.callables.set(node.name.text, { file: sf, scopeNode: ctor, params: ctor.parameters });
+            parentScope.callables.set(node.name.text, {
+              file: sf,
+              scopeNode: ctor,
+              params: ctor.parameters,
+            });
           }
         }
       } else if (ts.isFunctionLike(node)) {
@@ -1062,20 +1102,29 @@ function collectReachableDesktopIpcMethods(
           ensureDeclared(scope, node.name.text);
         } else if (ts.isFunctionDeclaration(node) && node.name && parentScope) {
           ensureDeclared(parentScope, node.name.text);
-          parentScope.callables.set(node.name.text, { file: sf, scopeNode: node, params: node.parameters });
+          parentScope.callables.set(node.name.text, {
+            file: sf,
+            scopeNode: node,
+            params: node.parameters,
+          });
         }
         for (const param of node.parameters) {
           for (const id of collectBindingNames(param.name)) ensureDeclared(scope, id);
         }
       } else if (ts.isCatchClause(node) && node.variableDeclaration) {
-        for (const id of collectBindingNames(node.variableDeclaration.name)) ensureDeclared(scope, id);
+        for (const id of collectBindingNames(node.variableDeclaration.name))
+          ensureDeclared(scope, id);
       } else if (ts.isVariableDeclaration(node)) {
         const declScope = declarationScopeForVar(node, scope);
         for (const id of collectBindingNames(node.name)) ensureDeclared(declScope, id);
         if (node.initializer && ts.isIdentifier(node.name)) {
           const init = unwrapValueExpression(node.initializer);
           if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-            declScope.callables.set(node.name.text, { file: sf, scopeNode: init, params: init.parameters });
+            declScope.callables.set(node.name.text, {
+              file: sf,
+              scopeNode: init,
+              params: init.parameters,
+            });
           }
         }
       } else if (ts.isEnumDeclaration(node)) {
@@ -1242,7 +1291,9 @@ function collectReachableDesktopIpcMethods(
                   for (const el of param.name.elements) {
                     if (!ts.isIdentifier(el.name)) continue;
                     const propKey =
-                      el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+                      el.propertyName && ts.isIdentifier(el.propertyName)
+                        ? el.propertyName.text
+                        : el.name.text;
                     const hit = combinedMembers.get(propKey);
                     if (hit) setBinding(targetScope, el.name.text, hit);
                   }
@@ -1275,7 +1326,9 @@ function collectReachableDesktopIpcMethods(
                   for (const el of firstParam.name.elements) {
                     if (!ts.isIdentifier(el.name)) continue;
                     const propKey =
-                      el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+                      el.propertyName && ts.isIdentifier(el.propertyName)
+                        ? el.propertyName.text
+                        : el.name.text;
                     if (propKey === attrName) setBinding(targetScope, el.name.text, known);
                   }
                 }
@@ -1288,7 +1341,11 @@ function collectReachableDesktopIpcMethods(
 
         if (ts.isFunctionDeclaration(node) && node.name && parentScope) {
           recordFunctionReturns(parentScope, node.name.text, node);
-        } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        } else if (
+          ts.isVariableDeclaration(node) &&
+          ts.isIdentifier(node.name) &&
+          node.initializer
+        ) {
           const init = unwrapValueExpression(node.initializer);
           if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
             const declScope = declarationScopeForVar(node, scope);
@@ -1396,17 +1453,13 @@ const DESKTOP_IPC_DEFINITION_PATHS = new Set([
   RENDERER_BOT_PEERS_API_PATH,
 ]);
 
-const [
-  sharedSources,
-  mainProductionSources,
-  allRendererProductionSources,
-  botBubbleSources,
-] = await Promise.all([
-  productionSourceFiles(path.join(REPO_ROOT, "renderer", "shared")),
-  productionSourceFiles(MAIN_ROOT),
-  rendererProductionSourceFiles(RENDERER_ROOT),
-  botBubbleRendererSources(),
-]);
+const [sharedSources, mainProductionSources, allRendererProductionSources, botBubbleSources] =
+  await Promise.all([
+    productionSourceFiles(path.join(REPO_ROOT, "renderer", "shared")),
+    productionSourceFiles(MAIN_ROOT),
+    rendererProductionSourceFiles(RENDERER_ROOT),
+    botBubbleRendererSources(),
+  ]);
 
 const rendererSourceByPath = new Map(
   allRendererProductionSources.map((sourceFile) => [sourceFile.fileName, sourceFile]),
@@ -1452,7 +1505,13 @@ test("source inventory detects literal handler and notification additions", () =
 });
 
 test("source inventory expands literal channel families and refuses unbounded caller interpolation", () => {
-  const source = ts.createSourceFile("family.ts", 'for (const action of ["read", "save"] as const) ports.handle(`family:${action}`, () => {}); ports.handle(`family:${caller}`, () => {});', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const source = ts.createSourceFile(
+    "family.ts",
+    'for (const action of ["read", "save"] as const) ports.handle(`family:${action}`, () => {}); ports.handle(`family:${caller}`, () => {});',
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
   assert.deepEqual(sorted(collectInventory([source]).handlers), ["family:read", "family:save"]);
 });
 
@@ -1489,7 +1548,10 @@ test("source inventory resolves channel tables and renderer invoke call sites", 
   const mutation = collectInventory([handlers], [shared]);
   assert.deepEqual(sorted(mutation.handlers), ["surface:read"]);
   assert.deepEqual(sorted(mutation.notifications), ["surface:changed"]);
-  assert.deepEqual(sorted(collectRendererInvokes([client], [shared])), ["surface:read", "surface:write"]);
+  assert.deepEqual(sorted(collectRendererInvokes([client], [shared])), [
+    "surface:read",
+    "surface:write",
+  ]);
 });
 
 test("Bot IPC handlers and renderer Bot invokes match exactly", () => {
@@ -1499,7 +1561,11 @@ test("Bot IPC handlers and renderer Bot invokes match exactly", () => {
   const botHandlers = rendererHandlers.filter((channel) => channel.startsWith("bots:"));
   const botInvokes = [...rendererInvokes].filter((channel) => channel.startsWith("bots:"));
   assert.ok(botHandlers.length > 20, "IPC source scan found too few Bot handlers");
-  assert.deepEqual(sorted(botInvokes), sorted(botHandlers), "Bot handlers and renderer/lib/ipc.ts drifted");
+  assert.deepEqual(
+    sorted(botInvokes),
+    sorted(botHandlers),
+    "Bot handlers and renderer/lib/ipc.ts drifted",
+  );
 });
 
 test("workspace artifact IPC handlers and renderer invokes match exactly", () => {
@@ -1507,7 +1573,11 @@ test("workspace artifact IPC handlers and renderer invokes match exactly", () =>
   const handlers = rendererHandlers.filter((channel) => channel.startsWith(prefix));
   const invokes = [...rendererInvokes].filter((channel) => channel.startsWith(prefix));
   assert.ok(handlers.length > 0, "workspace artifact handlers were not found");
-  assert.deepEqual(sorted(invokes), sorted(handlers), "Workspace artifact handlers and renderer/lib/ipc.ts drifted");
+  assert.deepEqual(
+    sorted(invokes),
+    sorted(handlers),
+    "Workspace artifact handlers and renderer/lib/ipc.ts drifted",
+  );
 });
 
 // A lazy group whose module registers a channel it did not declare (or skips
@@ -1539,7 +1609,10 @@ test("each single-module lazy IPC group declares every channel its handler modul
     if (ts.isCallExpression(node) && calleeName(node.expression) === "registerLazyIpcGroup") {
       const [nameArg, channelsArg, loader] = node.arguments;
       const groupName = nameArg && ts.isStringLiteral(nameArg) ? nameArg.text : undefined;
-      const declared = channelsArg && ts.isIdentifier(channelsArg) ? channelTables.get(channelsArg.text) : undefined;
+      const declared =
+        channelsArg && ts.isIdentifier(channelsArg)
+          ? channelTables.get(channelsArg.text)
+          : undefined;
       const handlerModules = new Set<string>();
       if (loader) {
         const findImports = (child: ts.Node): void => {
@@ -1568,7 +1641,9 @@ test("each single-module lazy IPC group declares every channel its handler modul
           // modules whose registrations overlap this group alone.
           const foreign = [...registered].filter((channel) => !declared.includes(channel));
           const sharedModule = foreign.some((channel) =>
-            [...channelTables.values()].some((table) => table !== declared && table.includes(channel)),
+            [...channelTables.values()].some(
+              (table) => table !== declared && table.includes(channel),
+            ),
           );
           if (!sharedModule) {
             checked.push(groupName);
@@ -1586,8 +1661,14 @@ test("each single-module lazy IPC group declares every channel its handler modul
     ts.forEachChild(node, visit);
   };
   visit(indexSource);
-  assert.ok(checked.includes("providers"), `the providers group was not checked (checked: ${checked.join(", ")})`);
-  assert.ok(checked.includes("subagents"), `the subagents group was not checked (checked: ${checked.join(", ")})`);
+  assert.ok(
+    checked.includes("providers"),
+    `the providers group was not checked (checked: ${checked.join(", ")})`,
+  );
+  assert.ok(
+    checked.includes("subagents"),
+    `the subagents group was not checked (checked: ${checked.join(", ")})`,
+  );
 });
 
 test("every live renderer-facing handler is covered by an INVOKE_PREFIX", () => {
@@ -1729,12 +1810,22 @@ test("every Quick Chat preload invoke and notification channel exists in live ma
 });
 
 test("every Bot bubble overlay preload channel exists in live main inventory", () => {
-  const missingHandlers = [...BOT_BUBBLES_INVOKE_CHANNELS].filter((channel) => !inventory.handlers.has(channel));
-  assert.deepEqual(missingHandlers, [], "Bot bubble overlay invoke channels missing from main handlers");
+  const missingHandlers = [...BOT_BUBBLES_INVOKE_CHANNELS].filter(
+    (channel) => !inventory.handlers.has(channel),
+  );
+  assert.deepEqual(
+    missingHandlers,
+    [],
+    "Bot bubble overlay invoke channels missing from main handlers",
+  );
   const missingNotifications = [...BOT_BUBBLES_NOTIFICATION_CHANNELS].filter(
     (channel) => !inventory.notifications.has(channel),
   );
-  assert.deepEqual(missingNotifications, [], "Bot bubble overlay notification channels missing from main notification sites");
+  assert.deepEqual(
+    missingNotifications,
+    [],
+    "Bot bubble overlay notification channels missing from main notification sites",
+  );
 });
 
 test("handler inventory registers every deferred subsystem surface", () => {
@@ -2030,10 +2121,7 @@ test("closing lazy IPC groups fences already-loaded groups against new invokes w
     async () => await registered.get("bots:resume")?.({}),
     /closed for shutdown/u,
   );
-  await assert.rejects(
-    async () => await botsGroup.load(),
-    /closed for shutdown/u,
-  );
+  await assert.rejects(async () => await botsGroup.load(), /closed for shutdown/u);
   assert.equal(sendCalls, 2);
   assert.equal(resumeCalls, 0);
 
@@ -2114,7 +2202,10 @@ test("lazy LLM lifecycle client serializes chat export against concurrent export
 });
 
 test("every desktop IPC client and preload method has an active renderer caller or valid allowlist exemption", () => {
-  assert.ok(desktopReachability.defined.size > 250, "desktop IPC method scan found too few methods");
+  assert.ok(
+    desktopReachability.defined.size > 250,
+    "desktop IPC method scan found too few methods",
+  );
   assert.deepEqual(
     desktopReachability.staleAllowlist,
     [],
@@ -2155,7 +2246,10 @@ test("caller reachability fails on uncalled ipc.ts, bot-peers-api.ts, or preload
   const allowlistedIpcReport = evaluateDesktopIpcReachability(
     { ...desktopIpcSources, ipc: mutatedIpc },
     rendererCallerSources,
-    { ...DESKTOP_IPC_CALLER_ALLOWLIST, "mutatedTestApi.orphanAction": "intentional test exemption" },
+    {
+      ...DESKTOP_IPC_CALLER_ALLOWLIST,
+      "mutatedTestApi.orphanAction": "intentional test exemption",
+    },
   );
   assert.deepEqual(allowlistedIpcReport.uncalled, []);
   assert.deepEqual(allowlistedIpcReport.staleAllowlist, []);
