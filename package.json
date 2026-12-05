@@ -35,6 +35,7 @@
     "bot-computers:vendor": "node scripts/vendor-lume.mjs",
     "build:native": "npm run build:native:c && node scripts/build-foundation-models-helper.mjs --required && node scripts/build-cua-s1-forms-helper.mjs --required",
     "build:native:optional": "npm run build:native:c && node scripts/build-foundation-models-helper.mjs --optional && node scripts/build-cua-s1-forms-helper.mjs --optional",
+    "readme:hero": "playwright test --config=playwright.readme-hero.config.ts",
     "build:visual-viewer": "vite build --config vite.visual-viewer.config.ts",
     "build:bot-inbox-writer": "node scripts/build-bot-inbox-writer.mjs",
     "build:lease-flock": "node scripts/build-lease-flock.mjs",
