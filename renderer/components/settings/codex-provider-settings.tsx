@@ -380,7 +380,7 @@ export function CodexProviderSettings({
           <div
             className={
               compact
-                ? "flex size-7 shrink-0 items-center justify-center rounded-menu bg-control text-secondary shadow-control"
+                ? "flex size-7 shrink-0 items-center justify-center rounded-menu bg-popover text-secondary shadow-control"
                 : "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-secondary"
             }
           >
