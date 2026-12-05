@@ -12,8 +12,9 @@ export const MAX_SUBAGENT_REFINEMENT_LINES = 60;
 export const MAX_SUBAGENT_REFINEMENT_SUMMARY_CHARS = 160;
 
 // Disallow C0/C1 control characters (except \t, \r, \n) and Unicode bidi/line-separator controls.
-// eslint-disable-next-line no-control-regex
+/* eslint-disable no-control-regex */
 const DISALLOWED_CONTROL_CHAR = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
+/* eslint-enable no-control-regex */
 
 // Reject any Aiden security-envelope or prompt-role XML/HTML tag (closed or unclosed)
 // so an overlay cannot close or forge tags.

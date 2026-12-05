@@ -34,8 +34,9 @@ const FORBIDDEN_PATH_SEGMENTS: ReadonlySet<string> = new Set([
   "node_modules",
 ]);
 
-// eslint-disable-next-line no-control-regex
+/* eslint-disable no-control-regex */
 const DISALLOWED_CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
+/* eslint-enable no-control-regex */
 const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:/u;
 
 export type SubagentLspSeverity = "blocker" | "concern";

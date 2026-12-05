@@ -74,8 +74,9 @@ const IMPLEMENTER_TOOL_SET = new Set<string>(CUSTOM_AGENT_IMPLEMENTER_TOOL_NAMES
 const FORBIDDEN_PROTO_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 
 // Disallow C0/C1 controls (except \t, \r, \n) and Unicode bidi / line-separator controls.
-// eslint-disable-next-line no-control-regex
+/* eslint-disable no-control-regex */
 const DISALLOWED_TEXT_CHAR = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
+/* eslint-enable no-control-regex */
 
 export interface CustomAgentCapabilitiesDeclaration {
   readonly workspaceRead?: boolean;

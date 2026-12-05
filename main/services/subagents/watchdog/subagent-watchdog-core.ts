@@ -47,10 +47,10 @@ export const MAX_WATCHDOG_PROMPT_RECENT_WORK_CHARS = 6_000;
 export const MAX_WATCHDOG_PROMPT_GUIDANCE_CHARS = 8_000;
 
 const MAX_MODEL_REF_CHARS = 256;
-// eslint-disable-next-line no-control-regex
+/* eslint-disable no-control-regex */
 const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
-// eslint-disable-next-line no-control-regex
 const MULTILINE_CONTROL_OR_BIDI = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
+/* eslint-enable no-control-regex */
 const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:/u;
 const FORBIDDEN_SETTINGS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const SETTINGS_OPTIONAL_KEYS = new Set([
