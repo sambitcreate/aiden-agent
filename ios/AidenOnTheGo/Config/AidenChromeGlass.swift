@@ -54,3 +54,23 @@ extension View {
         ))
     }
 }
+
+/// Groups nearby Liquid Glass surfaces so they share one glass sampling pass
+/// without ever changing child view identity when Reduce Transparency toggles
+/// (individual chrome modifiers handle opaque fallback).
+struct AidenGlassContainer<Content: View>: View {
+    let spacing: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    init(
+        spacing: CGFloat = AidenSpacing.xs,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    var body: some View {
+        GlassEffectContainer(spacing: spacing) { content() }
+    }
+}

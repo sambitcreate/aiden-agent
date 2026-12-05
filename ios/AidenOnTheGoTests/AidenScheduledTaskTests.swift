@@ -276,6 +276,14 @@ final class AidenScheduledTaskTests: XCTestCase {
         )
         XCTAssertEqual(
             normalizedWhitespace(AidenScheduledTaskPresentation.cadence(schedule: "0 9 1 * *", locale: locale)),
+            "Monthly on the 1st at 9:00 AM"
+        )
+        XCTAssertEqual(
+            normalizedWhitespace(AidenScheduledTaskPresentation.cadence(schedule: "0 9 15 * *", locale: locale)),
+            "Monthly on the 15th at 9:00 AM"
+        )
+        XCTAssertEqual(
+            normalizedWhitespace(AidenScheduledTaskPresentation.cadence(schedule: "0 9 1 6 *", locale: locale)),
             "Custom schedule"
         )
         XCTAssertEqual(
@@ -631,6 +639,37 @@ final class AidenScheduledTaskTests: XCTestCase {
         XCTAssertFalse(AidenScheduledTasksModel.isAmbiguous(AidenRemoteClientError.missingCredential))
         XCTAssertFalse(AidenScheduledTasksModel.isAmbiguous(AidenRemoteClientError.missingTrustConfiguration))
         XCTAssertFalse(AidenScheduledTasksModel.isAmbiguous(AidenRemoteClientError.installationChanged))
+    }
+
+    func testScheduledCadenceRoundTripsDesktopCronPresetsAndManualDefault() {
+        let cases: [(String, AidenScheduledCadence.Kind)] = [
+            ("*/15 * * * *", .minutes),
+            ("30 * * * *", .hourly),
+            ("0 8 * * *", .daily),
+            ("0 9 * * 1-5", .weekdays),
+            ("45 16 * * 5", .weekly),
+            ("15 10 1 * *", .monthly),
+            ("0 9 1,15 * *", .custom),
+        ]
+        for (cron, expectedKind) in cases {
+            let parsed = AidenScheduledCadence.parse(cron: cron)
+            XCTAssertEqual(parsed.kind, expectedKind, "Unexpected cadence kind for \(cron)")
+            XCTAssertEqual(parsed.cronExpression, cron, "Cron did not round-trip for \(cron)")
+        }
+
+        let sundaySeven = AidenScheduledCadence.parse(cron: "0 9 * * 7")
+        XCTAssertEqual(sundaySeven.kind, .weekly)
+        XCTAssertEqual(sundaySeven.weekday, 0)
+        XCTAssertEqual(sundaySeven.cronExpression, "0 9 * * 0")
+
+        XCTAssertEqual(AidenScheduledCadence.parse(cron: "+5 * * * *").kind, .custom)
+        XCTAssertEqual(AidenScheduledCadence.parse(cron: "-0 9 * * *").kind, .custom)
+
+        let manual = AidenScheduledTaskDraft.newManualDefault(timezone: "America/New_York")
+        XCTAssertEqual(manual.schedule, "0 9 * * 1-5")
+        XCTAssertEqual(manual.timezone, "America/New_York")
+        XCTAssertEqual(AidenScheduledTaskSuggestion.defaultAskAidenPrompt, "Let’s start a scheduled task")
+        XCTAssertEqual(AidenScheduledTaskSuggestion.all.count, 3)
     }
 
     private static let taskJSON = #"{"id":"task-1","revision":"rev_task_1","name":"Daily","enabled":true,"schedule":"0 8 * * *","timezone":"UTC","mode":"llm","permission":"read-only","providerId":"provider-1","modelId":"model-1","prompt":"Summarize","notify":true,"running":false,"createdAt":"2026-08-19T12:00:00.000Z","updatedAt":"2026-08-19T12:00:00.000Z"}"#

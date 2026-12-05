@@ -19,6 +19,10 @@ struct AidenChatsTabView: View {
     let onOpen: (AidenAppRoute) -> Void
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var viewportHeight: CGFloat = 0
 
     private var entries: [AidenChatListEntry] {
         AidenChatsList.entries(snapshots: Array(store.snapshots.values), hiddenMachines: store.hiddenMachines)
@@ -34,11 +38,15 @@ struct AidenChatsTabView: View {
                 // Under Home's header the empty state is a row, so it never
                 // lies over the greeting. Sized to its content: a greedy
                 // ContentUnavailableView in a self-sizing row never settles.
-                emptyState(isEmpty: entries.isEmpty)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                if hasNoComputers || (entries.isEmpty && store.listState != .loading) {
+                    emptyState(isEmpty: entries.isEmpty)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, emptyStateTopPadding)
+                        .padding(.bottom, AidenSpacing.xxl)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
             }
             if store.listState == .loading, entries.isEmpty, !hasNoComputers {
                 AidenChatListSkeleton(rowCount: 6, accessibilityText: "Loading chats")
@@ -73,7 +81,20 @@ struct AidenChatsTabView: View {
         .refreshable {
             if let onRefresh { await onRefresh() } else { await store.refreshAll() }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if height > 0 { viewportHeight = height }
+        }
         .navigationTitle("Chats")
+    }
+
+    private var emptyStateTopPadding: CGFloat {
+        guard !dynamicTypeSize.isAccessibilitySize,
+              verticalSizeClass != .compact,
+              horizontalSizeClass != .regular,
+              viewportHeight > 0 else {
+            return AidenSpacing.xl
+        }
+        return min(max(AidenSpacing.xl, viewportHeight * 0.16), 132)
     }
 
     @ViewBuilder

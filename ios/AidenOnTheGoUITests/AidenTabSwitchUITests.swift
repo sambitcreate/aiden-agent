@@ -58,8 +58,19 @@ final class AidenTabSwitchUITests: XCTestCase {
             for title in Self.order {
                 choose(title, in: app)
                 XCTAssertTrue(AidenStateMatrix.tabRoot(title, in: app).waitForExistence(timeout: 2), "\(title) didn't open")
+                let dockButtons = AidenStateMatrix.dock(in: app).descendants(matching: .button).allElementsBoundByIndex
+                XCTAssertEqual(
+                    dockButtons.count,
+                    3,
+                    "The dock exposed stray accessibility buttons outside its three tabs: \(dockButtons.map { "\($0.identifier):\($0.label)" })"
+                )
                 let barTitle = title == "Inbox" ? "Chats" : title
-                XCTAssertTrue(AidenStateMatrix.dockTab(barTitle, in: app).isSelected, "The dock didn't choose \(barTitle)")
+                let barTab = AidenStateMatrix.dockTab(barTitle, in: app)
+                XCTAssertTrue(barTab.isSelected, "The dock didn't choose \(barTitle)")
+                XCTAssertTrue(
+                    barTab.label == barTitle || barTab.label.hasPrefix("\(barTitle), "),
+                    "The icon-only \(barTitle) tab lost its accessible name: '\(barTab.label)'"
+                )
                 XCTAssertTrue(showsRows(app), "\(title) opened without its rows")
                 XCTAssertEqual(loadingPlaceholdersOnScreen(in: app), [], "\(title) opened still loading")
             }

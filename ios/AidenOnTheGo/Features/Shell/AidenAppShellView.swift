@@ -173,6 +173,7 @@ final class AidenAppShellParts {
         let search: AidenSearchModel
         let listScroll: AidenListScrollPlaces
         let offlineNotices: AidenOfflineNoticeDismissals
+        let dockScrub: AidenDockScrubCoordinator
         let workspaceSettings: AidenWorkspaceSettingsSheet
     }
 
@@ -351,6 +352,7 @@ struct AidenAppShellView: View {
                 search: search,
                 listScroll: AidenListScrollPlaces(),
                 offlineNotices: AidenOfflineNoticeDismissals(),
+                dockScrub: AidenDockScrubCoordinator(),
                 workspaceSettings: AidenWorkspaceSettingsSheet()
             )
         }
@@ -467,12 +469,16 @@ struct AidenAppShellView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
                   let screen = (note.object as? UIScreen) ?? window.scene?.screen else { return }
-            keyboardIsUp = AidenTabChrome.keyboardTakesBottomEdge(
+            let next = AidenTabChrome.keyboardTakesBottomEdge(
                 keyboard: frame, screen: screen.bounds,
                 window: window.frame(in: screen.coordinateSpace) ?? screen.bounds)
+            // Ignore keyboard appearances belonging to the modal drawer (e.g.
+            // drawer Search) so the pushed screen behind it never jumps.
+            if next && (drawerIsOpen || drawerCoverIsUp) { return }
+            updateKeyboardIsUp(next, from: note)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardIsUp = false
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+            updateKeyboardIsUp(false, from: note)
         }
         // A new tab view each time the display opens or closes, as at launch.
         // A closed iPhone Duo's side rail reads the showing tab's Back and
@@ -725,16 +731,27 @@ struct AidenAppShellView: View {
         }
     }
 
-    /// The dock under one screen. It reads the chosen tab and the Inbox's
-    /// count itself, so a tab change redraws the docks and not the lists
-    /// they sit under.
+    /// The bottom chrome under one screen: the dock and, on Home at compact
+    /// width, Home's composer and running accessory. It reads the chosen tab,
+    /// the Inbox's counts, and Home's composer expansion itself, so those
+    /// changes redraw this bar and not the shell or the lists it sits under.
     private struct DockBar: View {
         let shell: AidenAppShellView
+        let tab: AidenAppTab
         let route: AidenAppRoute?
         let keyboardIsUp: Bool
 
+        @State private var isComposerExpanded = false
+        @State private var suppressesTabBar = false
+
         var body: some View {
-            shell.dockBar(under: route, keyboardIsUp: keyboardIsUp)
+            shell.dockBar(
+                for: tab,
+                under: route,
+                keyboardIsUp: keyboardIsUp,
+                isComposerExpanded: $isComposerExpanded,
+                suppressesTabBar: $suppressesTabBar
+            )
         }
     }
 
@@ -806,7 +823,7 @@ struct AidenAppShellView: View {
             screen: { route, keepsTabs in
                 AnyView(screen(for: route, keepsTabs: keepsTabs))
             },
-            dock: { route in AnyView(DockBar(shell: self, route: route, keyboardIsUp: keyboardIsUp)) }
+            dock: { route in AnyView(DockBar(shell: self, tab: tab, route: route, keyboardIsUp: keyboardIsUp)) }
         )
     }
 
@@ -919,7 +936,7 @@ struct AidenAppShellView: View {
         }
         .toolbar(tabChrome == .dock ? .hidden : .automatic, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsHome, !hasNoComputers {
+            if tabChrome == .system, showsHome, !hasNoComputers {
                 AidenHomeComposerSlot(flow: newWork, model: homeComposer, liveVoice: coordinator)
                     .padding(.horizontal, AidenSpacing.m)
                     .padding(.bottom, AidenSpacing.s)
@@ -1004,54 +1021,100 @@ struct AidenAppShellView: View {
 
     // MARK: Compact chrome
 
-    /// The running chats and the dock under a stack's list (`route` nil) or a
-    /// screen pushed over it, at compact width outside a conversation and
-    /// while the keyboard is down.
+    /// The unified bottom chrome under a stack's list (`route` nil) or a screen
+    /// pushed over it at compact width: running accessory, Home's composer (on
+    /// Chats root only), and the dock, coordinated through `AidenBottomChromePlan`
+    /// so Home's composer stays mounted while the dock yields to the keyboard.
     @ViewBuilder
-    private func dockBar(under route: AidenAppRoute?, keyboardIsUp: Bool) -> some View {
-        if AidenTabChrome.showsDock(
+    private func dockBar(
+        for tab: AidenAppTab,
+        under route: AidenAppRoute?,
+        keyboardIsUp: Bool,
+        isComposerExpanded: Binding<Bool>,
+        suppressesTabBar: Binding<Bool>
+    ) -> some View {
+        let plan = AidenBottomChromePlan.resolve(
             besideList: navigation.besideList,
+            tab: tab,
             showsConversation: route?.isConversation == true,
-            keyboardIsUp: keyboardIsUp
-        ) {
-            VStack(spacing: AidenSpacing.s) {
-                if runningHome == .accessory {
-                    AidenRunningAccessoryHost(store: inboxStore, onOpen: openRow) { activeSheet = .runningChats }
-                }
-                AidenDockHost(
-                    selection: navigation.tab,
-                    needsYouCount: inboxStore.needsYouCount,
-                    isAtRoot: route == nil,
-                    onSelect: { tab in
-                        if tab != navigation.tab.barTab {
-                            AidenTabSwitchProbe.shared.began(to: tab.rawValue)
-                            coordinator.haptics.play(.selection, scope: newWork.hapticScope)
-                        }
-                        navigation.selectFromDock(tab)
-                    },
-                    recents: { tab in
-                        // Read on the tap that opens the list, never as the dock draws.
-                        let archive = coordinator.workspaceArchiveStore
-                        return AidenDockRecents.list(
-                            for: tab,
-                            store: inboxStore,
-                            isArchived: { archive.isArchived(workspaceID: $1, instanceID: $0) },
-                            canStart: !hasNoComputers && !newWork.isUnavailable(offeringHidden: tab == .workspaces)
+            isAtRoot: route == nil,
+            keyboardIsUp: keyboardIsUp,
+            hasNoComputers: hasNoComputers,
+            runningHome: runningHome,
+            isComposerExpanded: isComposerExpanded.wrappedValue,
+            suppressesTabBar: suppressesTabBar.wrappedValue
+        )
+        if plan.showsTabBar || plan.showsHomeComposer || plan.showsRunningAccessory {
+            let scrubCoordinator = built.dockScrub
+            AidenGlassContainer(spacing: AidenSpacing.xs) {
+                VStack(spacing: 0) {
+                    if plan.showsRunningAccessory {
+                        AidenRunningAccessoryHost(store: inboxStore, onOpen: openRow) { activeSheet = .runningChats }
+                            .padding(.bottom, AidenSpacing.s)
+                    }
+                    if plan.showsHomeComposer {
+                        AidenHomeComposerSlot(
+                            flow: newWork,
+                            model: homeComposer,
+                            liveVoice: coordinator,
+                            isDrawerOpen: drawerIsOpen || drawerCoverIsUp,
+                            onExpandedChange: { isComposerExpanded.wrappedValue = $0 },
+                            onSuppressTabBarChange: { suppressesTabBar.wrappedValue = $0 }
                         )
-                    },
-                    onOpen: { tab, route in
-                        switch tab {
-                        case .chats:
-                            openFromHome(route)
-                        case .inbox:
-                            openRow(route)
-                        case .bots, .workspaces:
-                            navigation.pick(route, fromListOf: tab)
-                            hideOverlaidList(on: tab)
-                        }
-                    },
-                    onFooter: { AidenDockRecents.start($0, with: newWork) }
-                )
+                        .padding(.horizontal, AidenSpacing.m)
+                        .padding(.bottom, plan.showsTabBar ? AidenSpacing.l : AidenSpacing.s)
+                    }
+                    if plan.showsTabBar {
+                        AidenDockHost(
+                            selection: navigation.tab,
+                            needsYouCount: inboxStore.needsYouCount,
+                            isAtRoot: route == nil,
+                            onSelect: { tab in
+                                if tab != navigation.tab.barTab {
+                                    AidenTabSwitchProbe.shared.began(to: tab.rawValue)
+                                    if !scrubCoordinator.isRecentCommit(for: tab) {
+                                        coordinator.haptics.play(.selection, scope: newWork.hapticScope)
+                                    }
+                                }
+                                navigation.selectFromDock(tab)
+                            },
+                            scrubCoordinator: scrubCoordinator,
+                            onScrubHoverChanged: {
+                                coordinator.haptics.play(.selection, scope: newWork.hapticScope)
+                            },
+                            recents: { tab in
+                                // Read on the tap that opens the list, never as the dock draws.
+                                let archive = coordinator.workspaceArchiveStore
+                                return AidenDockRecents.list(
+                                    for: tab,
+                                    store: inboxStore,
+                                    isArchived: { archive.isArchived(workspaceID: $1, instanceID: $0) },
+                                    canStart: !hasNoComputers && !newWork.isUnavailable(offeringHidden: tab == .workspaces)
+                                )
+                            },
+                            onOpen: { tab, route in
+                                switch tab {
+                                case .chats:
+                                    openFromHome(route)
+                                case .inbox:
+                                    openRow(route)
+                                case .bots, .workspaces:
+                                    navigation.pick(route, fromListOf: tab)
+                                    hideOverlaidList(on: tab)
+                                }
+                            },
+                            onFooter: { AidenDockRecents.start($0, with: newWork) }
+                        )
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .contentShape(Rectangle())
+                .background(alignment: .bottom) {
+                    if route == nil {
+                        AidenBottomChromeFadeBackdrop(preservesAurora: tab == .chats)
+                    }
+                }
+                .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: plan.showsTabBar)
             }
         }
     }
@@ -1255,7 +1318,29 @@ struct AidenAppShellView: View {
         )
     }
 
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func updateKeyboardIsUp(_ next: Bool, from note: Notification) {
+        guard keyboardIsUp != next else { return }
+        let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        let clampedDuration = min(max(duration, 0.16), 0.35)
+        withAnimation(reduceMotion ? nil : .smooth(duration: clampedDuration)) {
+            keyboardIsUp = next
+        }
+    }
+
     private func openDrawer() {
+        // Resign any active composer keyboard synchronously before presenting
+        // the full-screen drawer cover so UIKit doesn't stall mounting the
+        // cover or shift the bottom chrome mid-slide.
+        dismissKeyboard()
+        if keyboardIsUp {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) {
+                keyboardIsUp = false
+            }
+        }
         drawerReveal.isTracking = false
         drawerIsOpen = true
         if drawerCoverIsUp {
@@ -1310,6 +1395,12 @@ struct AidenAppShellView: View {
             )
         } ?? false
         if staysOpen {
+            dismissKeyboard()
+            if keyboardIsUp {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
+                    keyboardIsUp = false
+                }
+            }
             drawerReveal.settle(open: true, reduceMotion: reduceMotion)
         } else {
             closeDrawer(refocusingMenu: false)
@@ -1390,7 +1481,12 @@ struct AidenAppShellView: View {
         case .appearance:
             AidenAppearancePage(appearance: appearance)
         case .scheduled:
-            AidenScheduledTasksView(coordinator: coordinator)
+            AidenScheduledTasksView(
+                coordinator: coordinator,
+                onAskAiden: { target, prefill in
+                    await startScheduledTaskDraft(prefill: prefill, on: target)
+                }
+            )
         case .usage:
             AidenUsagePage(coordinator: coordinator)
         case .catchUpFinished(let ending):
@@ -1412,6 +1508,30 @@ struct AidenAppShellView: View {
     private func markViewed(_ id: AidenHostObjectID?) {
         guard let id else { return }
         inboxStore.homeModel(for: id.instanceId)?.markViewed(chatID: id.objectId)
+    }
+
+    /// Starts a new no-workspace ("Just chat") chat on `target` with its
+    /// composer prefilled and focused for Scheduled Tasks' "Ask Aiden" flow.
+    private func startScheduledTaskDraft(prefill: String, on target: AidenNewWorkTarget) async -> String? {
+        let outcome = await newWork.startDraftChat(prefill, on: target)
+        guard !Task.isCancelled else { return nil }
+        switch outcome {
+        case .started(let id):
+            let receipt = newWork.receipt(for: id)
+            if let receipt {
+                let home = inboxStore.homeModel(for: id.instanceId)
+                home?.accept(receipt)
+                home?.markViewed(chatID: receipt.id)
+            }
+            chatScreens.screen(for: id, receipt: receipt).chat.queueComposerFocus()
+            navigation.open(.chat(id), on: .chats)
+            hideOverlaidList(on: .chats)
+            return nil
+        case .needsChoice:
+            return String(localized: "That computer can’t start a chat without a workspace yet. Choose a workspace from New chat instead.")
+        case .failed(let reason):
+            return reason
+        }
     }
 
     private func open(_ request: AidenNavigationRequest) {
@@ -1922,6 +2042,7 @@ private struct AidenListTab<List: View>: View {
             // so Home's composer sat under the dock (iOS 27 simulator). Its
             // content keeps clear of it and scrolls under its edge effect.
             list(nil)
+                .contentMargins(.bottom, AidenBottomChromeFadeBackdrop.featherHeight, for: .scrollContent)
                 .environment(\.aidenListScroll, AidenListScrollKeeping(places: scrollPlaces, tab: tab))
                 .toolbar(.hidden, for: .tabBar)
                 .background { AidenTabDeckBacking() }
@@ -2330,6 +2451,51 @@ private struct AidenWindowReader: UIViewRepresentable {
             }
             #endif
             return false
+        }
+    }
+}
+
+/// Progressive translucent blur + soft canvas veil pushed above the root-list
+/// bottom chrome so scrolled rows dissolve smoothly above the floating pills,
+/// composer, and borderless dock while letting Home's ambient aurora breathe
+/// through. Skipped on pushed screens and under Reduce Transparency.
+private struct AidenBottomChromeFadeBackdrop: View {
+    let preservesAurora: Bool
+
+    @Environment(\.aidenPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    /// Height the top blur feather extends above the bottom bar; matched by
+    /// `.contentMargins(.bottom, featherHeight, for: .scrollContent)` on root
+    /// lists so the final row can always scroll clear of it.
+    static let featherHeight: CGFloat = 28
+
+    var body: some View {
+        if !reduceTransparency {
+            let tintOpacity: Double = preservesAurora ? 0.58 : 0.78
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                palette.canvas.opacity(tintOpacity)
+            }
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black.opacity(0.68), location: 0.55),
+                            .init(color: .black, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: Self.featherHeight)
+                    Rectangle().fill(.black)
+                }
+            }
+            .padding(.top, -Self.featherHeight)
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 }

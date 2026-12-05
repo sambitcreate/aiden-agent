@@ -2905,20 +2905,6 @@ final class AidenShellUITests: XCTestCase {
             }
         ),
         AuditAllowance(
-            // The dock names its chosen tab beside the icon, and keeps its
-            // height as the system tab bar did: its text stops growing at
-            // xxxLarge, past which the name gives way to the pill alone, and a
-            // held press shows the tab in the Large Content Viewer. VoiceOver
-            // reads every tab whole. Only one of the three names, inside the dock.
-            reason: "Text size of the dock's chosen tab name",
-            ceiling: ["inbox": 1, "bots": 1, "machines": 1, "machine editor": 1, "settings": 1],
-            matches: { finding in
-                guard finding.type == .dynamicType, let frame = finding.frame,
-                      let dock = finding.dock, dock.contains(frame) else { return false }
-                return ["Chats", "Bots", "Workspaces"].contains(finding.label)
-            }
-        ),
-        AuditAllowance(
             // "Nearly passed" is 3:1 or better, short of 4.5:1. Settings, Machines
             // and the machine editor are Forms drawn in the system's own
             // secondary label colour (headers, footers, a row's second line),

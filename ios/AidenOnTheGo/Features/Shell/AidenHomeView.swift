@@ -573,11 +573,12 @@ final class AidenHomeComposerModel {
     }
 
     /// Chooses where the machine's next chat starts: a folder's id, or nil
-    /// for Just chat. A new folder starts without a new worktree.
+    /// for Just chat. Picking any checkout (including re-picking the current
+    /// main folder) clears "New worktree".
     func choose(folder workspaceId: String?, on instanceId: String) {
+        startsInNewWorktree = false
         guard folders[instanceId] != workspaceId else { return }
         folders[instanceId] = workspaceId
-        startsInNewWorktree = false
         defaults.set(folders, forKey: Self.foldersKey)
     }
 
@@ -766,81 +767,216 @@ struct AidenHomeComposerSlot: View {
     /// Revision 72: with it, an empty field offers a Live call in Send's place
     /// while the picked computer is connected and offers one.
     var liveVoice: AidenRemoteCoordinator? = nil
+    /// Suppresses keyboard-open reactions when the modal drawer is covering the
+    /// screen (for example, while typing in the drawer's Search field).
+    var isDrawerOpen: Bool = false
+    /// Reports when the composer expands (chips shown or voice recording), so
+    /// the unified bottom chrome can coordinate the dock's visibility.
+    var onExpandedChange: ((Bool) -> Void)? = nil
+    /// Keeps the dock hidden across the workspace-sheet round trip when the
+    /// sheet opened from an active composer, preventing a dock flash on dismiss.
+    var onSuppressTabBarChange: ((Bool) -> Void)? = nil
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
-    /// The keyboard is up: the person has opened the composer.
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.aidenTabPresence) private var tabPresence
+    /// This composer's own text input is focused (software or hardware keyboard).
     @State private var isComposing = false
+    @State private var isOnScreen = false
     @State private var showsEnvironment = false
+    /// Restores composer selection when dismissing the workspace picker opened
+    /// from an active composer, so picking a folder keeps the user in flow.
+    @State private var restoreFocusAfterEnvironment = false
+    @State private var placeholderIndex = 0
+    @State private var placeholderOpacity: Double = 1
     @State private var live = AidenLiveVoiceLauncher()
+    /// Loaded Git worktree lists keyed by `"\(instanceId):\(workspaceId)"`.
+    @State private var worktreesByWorkspace: [String: [AidenGitWorktree]] = [:]
 
     var body: some View {
         let picker = flow.homePicker
         let liveTarget = liveVoice.flatMap { AidenLiveVoiceTarget.picked(by: picker, in: $0) }
-        AidenComposerSurface(
-            session: model.session,
-            config: .home(),
-            controls: AidenComposerControls(
-                // Only "no computer to ask" disables these; a machine still
-                // connecting or a chat still being made never does.
-                canSend: model.session.hasContent && hasMachine,
-                sendLabel: String(localized: "Start chat"),
-                micIsEnabled: hasMachine,
-                micLabel: String(localized: "New voice chat"),
-                micHint: String(localized: "Starts a chat you talk to."),
-                idleAction: liveTarget.map(AidenLiveVoiceLauncher.idleAction(for:))
-            ),
-            onSend: { model.send(using: flow) },
-            onStop: nil,
-            onToggleVoice: { AidenForegroundIntentRouter.shared.submit(homeAction: .newChatVoice) },
-            onIdleAction: liveTarget.flatMap { target in
-                liveVoice.map { coordinator in { live.open(target, coordinator: coordinator) } }
-            },
-            accessory: { accessory(picker) }
-        )
-        // A container of its own, so the status and notice keep their own
-        // identifiers instead of taking this one.
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("home.composer")
+        let chipsVisible = showsChips(picker)
+        let worktreeTaskKey = worktreeLoadKey(picker, chipsVisible: chipsVisible)
+
+        VStack(alignment: .leading, spacing: AidenSpacing.s) {
+            if chipsVisible {
+                chipRow(picker)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+            }
+            AidenComposerSurface(
+                session: model.session,
+                config: .home(
+                    placeholder: AidenHomeComposerPlaceholder.prompt(at: placeholderIndex),
+                    placeholderOpacity: placeholderOpacity
+                ),
+                controls: AidenComposerControls(
+                    // Only "no computer to ask" disables these; a machine still
+                    // connecting or a chat still being made never does.
+                    canSend: model.session.hasContent && hasMachine,
+                    sendLabel: String(localized: "Start chat"),
+                    micIsEnabled: hasMachine,
+                    micLabel: String(localized: "New voice chat"),
+                    micHint: String(localized: "Starts a chat you talk to."),
+                    idleAction: liveTarget.map(AidenLiveVoiceLauncher.idleAction(for:))
+                ),
+                onSend: { model.send(using: flow) },
+                onStop: nil,
+                onToggleVoice: { AidenForegroundIntentRouter.shared.submit(homeAction: .newChatVoice) },
+                onIdleAction: liveTarget.flatMap { target in
+                    liveVoice.map { coordinator in { live.open(target, coordinator: coordinator) } }
+                },
+                onFocusChange: { focused in
+                    if focused && isDrawerOpen { return }
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
+                        isComposing = focused
+                    }
+                },
+                accessory: { statusAccessory(picker) }
+            )
+            // A container of its own, so the status and notice keep their own
+            // identifiers instead of taking this one.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("home.composer")
+        }
         .aidenLiveVoiceCover(live)
         .task(id: liveTarget) {
             if let liveVoice { live.openDemoOnLaunch(liveTarget, coordinator: liveVoice) }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: showsChips(picker))
+        .task(id: worktreeTaskKey) {
+            await loadGitWorktreesIfNeeded(for: picker, chipsVisible: chipsVisible)
+        }
+        .task(id: shouldCyclePlaceholder) {
+            if placeholderOpacity < 1 {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                    placeholderOpacity = 1
+                }
+            }
+            guard shouldCyclePlaceholder else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3.6))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    placeholderOpacity = 0
+                }
+                try? await Task.sleep(for: .milliseconds(360))
+                guard !Task.isCancelled else { return }
+                placeholderIndex = (placeholderIndex + 1) % AidenHomeComposerPlaceholder.prompts.count
+                withAnimation(.easeInOut(duration: 0.40)) {
+                    placeholderOpacity = 1
+                }
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.26), value: chipsVisible)
         .onChange(of: model.session.text) { model.textChanged() }
-        .onAppear { model.aim(picker) }
-        .onChange(of: picker.machines(includingHidden: false).map(\.id)) { model.aim(picker) }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            isComposing = true
+        .onAppear {
+            isOnScreen = true
+            model.aim(picker)
+            onExpandedChange?(isActivelyComposing)
+            onSuppressTabBarChange?(suppressesTabBar)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+        .onDisappear {
+            isOnScreen = false
             isComposing = false
+            restoreFocusAfterEnvironment = false
+            onExpandedChange?(false)
+            onSuppressTabBarChange?(false)
         }
-        .sheet(isPresented: $showsEnvironment) {
-            AidenHomeEnvironmentSheet(flow: flow, model: model, picker: picker)
+        .onChange(of: isActivelyComposing) { _, isActive in
+            onExpandedChange?(isActive)
         }
+        .onChange(of: suppressesTabBar) { _, suppressed in
+            onSuppressTabBarChange?(suppressed)
+        }
+        .onChange(of: isDrawerOpen) { _, drawerOpen in
+            if drawerOpen && isComposing {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) {
+                    isComposing = false
+                }
+            }
+        }
+        .onChange(of: picker.machines(includingHidden: false).map(\.id)) { model.aim(picker) }
+        .sheet(isPresented: $showsEnvironment, onDismiss: {
+            let shouldRestore = restoreFocusAfterEnvironment
+            restoreFocusAfterEnvironment = false
+            guard shouldRestore, tabPresence.isShowing, isOnScreen, !isDrawerOpen else { return }
+            model.session.raiseKeyboard()
+        }) {
+            AidenHomeEnvironmentSheet(
+                flow: flow,
+                model: model,
+                picker: picker,
+                worktreesByWorkspace: $worktreesByWorkspace
+            )
+        }
+    }
+
+    private var suppressesTabBar: Bool {
+        showsEnvironment && restoreFocusAfterEnvironment
+    }
+
+    private var shouldCyclePlaceholder: Bool {
+        hasMachine
+            && isOnScreen
+            && scenePhase == .active
+            && !voiceOverEnabled
+            && !isComposing
+            && !showsEnvironment
+            && !model.session.hasContent
+            && !model.session.isRecording
+            && !reduceMotion
+            && tabPresence.isShowing
     }
 
     private var hasMachine: Bool { !flow.homePicker.machines(includingHidden: false).isEmpty }
 
-    /// Where the chat runs shows once the person opens the composer, and stays
-    /// while there's something to send or a place other than the default.
+    private var isActivelyComposing: Bool {
+        hasMachine && (isComposing || showsEnvironment || model.session.isRecording)
+    }
+
+    /// Floating workspace and worktree pills appear only while the composer is
+    /// selected (or while its workspace picker sheet is open from it).
     private func showsChips(_ picker: AidenNewWorkPicker) -> Bool {
         guard hasMachine else { return false }
-        return isComposing || showsEnvironment || model.session.hasContent
-            || model.sendFolder(on: picker.target?.instanceId, using: flow) != nil
+        return isComposing || showsEnvironment
+    }
+
+    private func worktreeCacheKey(instanceId: String, workspaceId: String) -> String {
+        "\(instanceId):\(workspaceId)"
+    }
+
+    private func worktreeLoadKey(_ picker: AidenNewWorkPicker, chipsVisible: Bool) -> String? {
+        guard chipsVisible,
+              let instanceId = picker.target?.instanceId,
+              let folder = model.sendFolder(on: instanceId, using: flow) else { return nil }
+        let offersNew = flow.homeOffersNewWorktree(in: folder.id, on: instanceId)
+        guard AidenHomeWorktreeOptions.isGitWorkspace(folder, offersNewWorktree: offersNew) else { return nil }
+        return worktreeCacheKey(instanceId: instanceId, workspaceId: folder.id)
+    }
+
+    private func loadGitWorktreesIfNeeded(for picker: AidenNewWorkPicker, chipsVisible: Bool) async {
+        guard chipsVisible,
+              let instanceId = picker.target?.instanceId,
+              let folder = model.sendFolder(on: instanceId, using: flow) else { return }
+        let cacheKey = worktreeCacheKey(instanceId: instanceId, workspaceId: folder.id)
+        guard worktreesByWorkspace[cacheKey] == nil else { return }
+        let offersNew = flow.homeOffersNewWorktree(in: folder.id, on: instanceId)
+        guard AidenHomeWorktreeOptions.isGitWorkspace(folder, offersNewWorktree: offersNew) else { return }
+        guard let list = await flow.homeGitWorktrees(for: folder.id, on: instanceId), !Task.isCancelled else { return }
+        worktreesByWorkspace[cacheKey] = list
+        for item in list {
+            worktreesByWorkspace[worktreeCacheKey(instanceId: instanceId, workspaceId: item.id)] = list
+        }
     }
 
     @ViewBuilder
-    private func accessory(_ picker: AidenNewWorkPicker) -> some View {
+    private func statusAccessory(_ picker: AidenNewWorkPicker) -> some View {
         let line = model.notice ?? model.status
-        let chips = showsChips(picker)
-        if chips || picker.refusalMessage != nil || line != nil {
+        if picker.refusalMessage != nil || line != nil {
             VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                if chips {
-                    chipRow(picker)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
                 if let refusal = picker.refusalMessage {
                     Text(refusal)
                         .font(.caption)
@@ -871,30 +1007,56 @@ struct AidenHomeComposerSlot: View {
 
     private func chipRow(_ picker: AidenNewWorkPicker) -> some View {
         let instanceId = picker.target?.instanceId
+        let folders = flow.homeFolders(on: instanceId)
         let folder = model.sendFolder(on: instanceId, using: flow)
-        let offersWorktree = flow.homeOffersNewWorktree(in: folder?.id, on: instanceId)
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: AidenSpacing.s) {
-                environmentChip(picker, folder: folder)
-                if offersWorktree { worktreeChip }
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                environmentChip(picker, folder: folder)
-                if offersWorktree { worktreeChip }
+        let remoteWorktrees = instanceId.flatMap { inst in
+            folder.flatMap { worktreesByWorkspace[worktreeCacheKey(instanceId: inst, workspaceId: $0.id)] }
+        }
+        let worktreeOptions = folder.flatMap { selected in
+            AidenHomeWorktreeOptions.resolve(
+                selected: selected,
+                folders: folders,
+                remoteWorktrees: remoteWorktrees,
+                offersNewWorktree: { flow.homeOffersNewWorktree(in: $0, on: instanceId) },
+                startsInNewWorktree: model.startsInNewWorktree
+            )
+        }
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                    environmentChip(picker, folder: folder, worktreeOptions: worktreeOptions)
+                    if let worktreeOptions, let instanceId {
+                        worktreeChip(worktreeOptions, instanceId: instanceId)
+                    }
+                }
+            } else {
+                HStack(spacing: AidenSpacing.s) {
+                    environmentChip(picker, folder: folder, worktreeOptions: worktreeOptions)
+                    if let worktreeOptions, let instanceId {
+                        worktreeChip(worktreeOptions, instanceId: instanceId)
+                    }
+                }
             }
         }
     }
 
-    private func environmentChip(_ picker: AidenNewWorkPicker, folder: AidenWorkspace?) -> some View {
-        let place = folder?.name ?? AidenHomeEnvironmentCopy.justChat
+    private func environmentChip(
+        _ picker: AidenNewWorkPicker,
+        folder: AidenWorkspace?,
+        worktreeOptions: AidenHomeWorktreeOptions?
+    ) -> some View {
+        let place = worktreeOptions?.workspacePillTitle ?? folder?.name ?? AidenHomeEnvironmentCopy.justChat
         let title = picker.showsPicker
             ? picker.pickedMachine.map { "\($0.label.name) · \(place)" } ?? place
             : place
-        return Button { showsEnvironment = true } label: {
+        return Button {
+            restoreFocusAfterEnvironment = isComposing
+            showsEnvironment = true
+        } label: {
             AidenHomeChipLabel(
                 systemImage: folder == nil ? "bubble.left" : "folder",
                 title: title,
-                isOn: false,
+                isOn: folder != nil,
                 showsDisclosure: true
             )
         }
@@ -909,24 +1071,221 @@ struct AidenHomeComposerSlot: View {
         .accessibilityIdentifier("home.composer.environment")
     }
 
-    private var worktreeChip: some View {
-        @Bindable var model = model
-        return Button { model.startsInNewWorktree.toggle() } label: {
+    private func worktreeChip(_ options: AidenHomeWorktreeOptions, instanceId: String) -> some View {
+        Menu {
+            Section(String(localized: "Worktree")) {
+                if let primary = options.primary {
+                    Button {
+                        model.choose(folder: primary.id, on: instanceId)
+                    } label: {
+                        let subtitle = primary.branch.isEmpty ? String(localized: "Main checkout") : primary.branch
+                        if !options.startsInNewWorktree && options.selectedId == primary.id {
+                            Label("\(primary.name) (\(subtitle))", systemImage: "checkmark")
+                        } else {
+                            Label("\(primary.name) (\(subtitle))", systemImage: "folder")
+                        }
+                    }
+                }
+                ForEach(options.existingWorktrees) { worktree in
+                    Button {
+                        model.choose(folder: worktree.id, on: instanceId)
+                    } label: {
+                        let label = worktree.branch.isEmpty
+                            ? worktree.name
+                            : "\(worktree.name) · \(worktree.branch)"
+                        if !options.startsInNewWorktree && options.selectedId == worktree.id {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Label(label, systemImage: "arrow.triangle.branch")
+                        }
+                    }
+                }
+            }
+            if options.canCreateNewWorktree {
+                Divider()
+                Button {
+                    if let primaryId = options.primary?.id {
+                        model.choose(folder: primaryId, on: instanceId)
+                    }
+                    model.startsInNewWorktree = true
+                } label: {
+                    if options.startsInNewWorktree {
+                        Label(AidenNewWorktreeCopy.toggle, systemImage: "checkmark")
+                    } else {
+                        Label(AidenNewWorktreeCopy.toggle, systemImage: "plus")
+                    }
+                }
+            }
+        } label: {
             AidenHomeChipLabel(
-                systemImage: model.startsInNewWorktree ? "checkmark.circle.fill" : "arrow.triangle.branch",
-                title: AidenNewWorktreeCopy.toggle,
-                isOn: model.startsInNewWorktree,
-                showsDisclosure: false
+                systemImage: options.startsInNewWorktree ? "plus.circle.fill" : "arrow.triangle.branch",
+                title: options.pillTitle,
+                isOn: options.isHighlighted,
+                showsDisclosure: true
             )
         }
         .buttonStyle(.plain)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
-        .accessibilityLabel(Text(AidenNewWorktreeCopy.toggle))
-        .accessibilityValue(Text(model.startsInNewWorktree ? "On" : "Off"))
-        .accessibilityAddTraits(model.startsInNewWorktree ? [.isButton, .isSelected] : .isButton)
-        .accessibilityHint(Text(AidenNewWorktreeCopy.hint))
+        .accessibilityLabel(Text(String(localized: "Worktree")))
+        .accessibilityValue(Text(options.pillTitle))
+        .accessibilityHint(Text(String(localized: "Chooses an existing worktree or starts this chat in a new one.")))
         .accessibilityIdentifier("home.composer.worktree")
+    }
+}
+
+/// Resolves the Git worktree choices for Home's floating pills and environment
+/// sheet from the selected workspace, known folders, and loaded worktrees.
+struct AidenHomeWorktreeOptions: Equatable {
+    let selectedId: String
+    let primary: AidenGitWorktree?
+    let existingWorktrees: [AidenGitWorktree]
+    let canCreateNewWorktree: Bool
+    let startsInNewWorktree: Bool
+    let workspacePillTitle: String
+    let pillTitle: String
+    let isHighlighted: Bool
+
+    static func isGitWorkspace(_ workspace: AidenWorkspace, offersNewWorktree: Bool) -> Bool {
+        if workspace.git?.isRepo == false { return false }
+        return workspace.git?.isRepo == true
+            || workspace.isManagedWorktree
+            || workspace.branchName != nil
+            || workspace.git?.branch != nil
+            || offersNewWorktree
+    }
+
+    static func resolve(
+        selected: AidenWorkspace,
+        folders: [AidenWorkspace],
+        remoteWorktrees: [AidenGitWorktree]?,
+        offersNewWorktree: (String) -> Bool,
+        startsInNewWorktree: Bool
+    ) -> Self? {
+        let selectedOffersNew = offersNewWorktree(selected.id)
+        guard isGitWorkspace(selected, offersNewWorktree: selectedOffersNew) else { return nil }
+
+        let folderIDs = Set(folders.map(\.id))
+        let registeredRemote = remoteWorktrees?.filter { folderIDs.isEmpty || folderIDs.contains($0.id) }
+
+        let primary: AidenGitWorktree? = {
+            if let remotePrimary = registeredRemote?.first(where: { !$0.managed }) {
+                return remotePrimary
+            }
+            if !selected.isManagedWorktree {
+                return AidenGitWorktree(
+                    id: selected.id,
+                    name: selected.name,
+                    branch: selected.branchName ?? selected.git?.branch ?? "",
+                    managed: false
+                )
+            }
+            if let repo = selected.repositoryName,
+               let sibling = folders.first(where: { !$0.isManagedWorktree && ($0.repositoryName == repo || $0.name == repo) }) {
+                return AidenGitWorktree(
+                    id: sibling.id,
+                    name: sibling.name,
+                    branch: sibling.branchName ?? sibling.git?.branch ?? "",
+                    managed: false
+                )
+            }
+            return nil
+        }()
+
+        let existingWorktrees: [AidenGitWorktree] = {
+            if let registeredRemote {
+                return registeredRemote.filter { $0.id != primary?.id }
+            }
+            let repoKey = selected.repositoryName ?? (!selected.isManagedWorktree ? selected.name : nil)
+            var result = folders.compactMap { folder -> AidenGitWorktree? in
+                guard folder.isManagedWorktree else { return nil }
+                if folder.id == selected.id {
+                    return AidenGitWorktree(
+                        id: folder.id,
+                        name: folder.name,
+                        branch: folder.branchName ?? folder.git?.branch ?? "",
+                        managed: true
+                    )
+                }
+                guard let repoKey,
+                      folder.repositoryName == repoKey else { return nil }
+                return AidenGitWorktree(
+                    id: folder.id,
+                    name: folder.name,
+                    branch: folder.branchName ?? folder.git?.branch ?? "",
+                    managed: true
+                )
+            }
+            if selected.isManagedWorktree && !result.contains(where: { $0.id == selected.id }) {
+                result.insert(
+                    AidenGitWorktree(
+                        id: selected.id,
+                        name: selected.name,
+                        branch: selected.branchName ?? selected.git?.branch ?? "",
+                        managed: true
+                    ),
+                    at: 0
+                )
+            }
+            return result
+        }()
+
+        let newWorktreeBaseId = primary?.id ?? selected.id
+        let canCreateNewWorktree = offersNewWorktree(newWorktreeBaseId)
+        let activeNewWorktree = startsInNewWorktree && canCreateNewWorktree
+
+        let workspacePillTitle: String = {
+            if selected.isManagedWorktree {
+                return primary?.name ?? selected.repositoryName ?? selected.name
+            }
+            return selected.name
+        }()
+
+        let pillTitle: String = {
+            if activeNewWorktree {
+                return AidenNewWorktreeCopy.toggle
+            }
+            if selected.isManagedWorktree {
+                return selected.branchName ?? selected.git?.branch ?? selected.name
+            }
+            if let branch = selected.branchName ?? selected.git?.branch, !branch.isEmpty {
+                return branch
+            }
+            if let primaryBranch = primary?.branch, !primaryBranch.isEmpty {
+                return primaryBranch
+            }
+            return String(localized: "Main")
+        }()
+
+        return Self(
+            selectedId: selected.id,
+            primary: primary,
+            existingWorktrees: existingWorktrees,
+            canCreateNewWorktree: canCreateNewWorktree,
+            startsInNewWorktree: activeNewWorktree,
+            workspacePillTitle: workspacePillTitle,
+            pillTitle: pillTitle,
+            isHighlighted: activeNewWorktree || selected.isManagedWorktree
+        )
+    }
+
+    /// Case-insensitive workspace filter for the Home environment sheet.
+    static func matchingFolders(_ folders: [AidenWorkspace], query: String) -> [AidenWorkspace] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return folders }
+        return folders.filter { folder in
+            folder.name.localizedCaseInsensitiveContains(trimmed)
+                || (folder.repositoryName?.localizedCaseInsensitiveContains(trimmed) == true)
+                || (folder.branchName?.localizedCaseInsensitiveContains(trimmed) == true)
+                || (folder.git?.branch?.localizedCaseInsensitiveContains(trimmed) == true)
+        }
+    }
+
+    static func matchesJustChat(query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        return AidenHomeEnvironmentCopy.justChat.localizedCaseInsensitiveContains(trimmed)
+            || AidenHomeEnvironmentCopy.justChatDetail.localizedCaseInsensitiveContains(trimmed)
     }
 }
 
@@ -936,8 +1295,7 @@ enum AidenHomeEnvironmentCopy {
     static let justChatDetail = String(localized: "Work without a folder")
 }
 
-/// A small filled capsule inside the composer: the composer is already glass,
-/// so its chips sit on a soft fill rather than glass of their own.
+/// Floating Liquid Glass pill positioned above Home's composer when open.
 struct AidenHomeChipLabel: View {
     let systemImage: String
     let title: String
@@ -964,30 +1322,46 @@ struct AidenHomeChipLabel: View {
         .font(.footnote.weight(.medium))
         .foregroundStyle(palette.foreground)
         .padding(.horizontal, AidenSpacing.m)
-        .frame(minHeight: 32)
-        .background(Capsule().fill(isOn ? palette.accent.opacity(0.14) : palette.foreground.opacity(0.06)))
+        .frame(minHeight: 34)
+        .aidenChromeGlass(isInteractive: true, in: Capsule())
     }
 }
 
-/// Where Home's next chat runs: the computer, when there's more than one, the
-/// folder (or Just chat), and whether it starts in a new worktree.
+/// Where Home's next chat runs: the computer, when there's more than one, a
+/// searchable list of folders (or Just chat), and Git worktree choices.
 struct AidenHomeEnvironmentSheet: View {
     let flow: AidenNewWorkChatFlow
     let model: AidenHomeComposerModel
     let picker: AidenNewWorkPicker
+    @Binding var worktreesByWorkspace: [String: [AidenGitWorktree]]
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aidenPalette) private var palette
+    @State private var searchText = ""
 
     private var instanceId: String? { picker.target?.instanceId }
 
     var body: some View {
         @Bindable var model = model
         let folders = flow.homeFolders(on: instanceId)
+        let filteredFolders = AidenHomeWorktreeOptions.matchingFolders(folders, query: searchText)
+        let showsJustChat = AidenHomeWorktreeOptions.matchesJustChat(query: searchText)
         let chosen = model.sendFolder(on: instanceId, using: flow)
+        let remoteWorktrees = instanceId.flatMap { inst in
+            chosen.flatMap { worktreesByWorkspace["\(inst):\($0.id)"] }
+        }
+        let worktreeOptions = chosen.flatMap { selected in
+            AidenHomeWorktreeOptions.resolve(
+                selected: selected,
+                folders: folders,
+                remoteWorktrees: remoteWorktrees,
+                offersNewWorktree: { flow.homeOffersNewWorktree(in: $0, on: instanceId) },
+                startsInNewWorktree: model.startsInNewWorktree
+            )
+        }
         NavigationStack {
             List {
-                if picker.showsPicker {
+                if picker.showsPicker, searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section("Computer") {
                         ForEach(picker.machines) { machine in
                             machineRow(machine)
@@ -995,33 +1369,75 @@ struct AidenHomeEnvironmentSheet: View {
                     }
                 }
                 Section("Folder") {
-                    placeRow(
-                        title: AidenHomeEnvironmentCopy.justChat,
-                        detail: AidenHomeEnvironmentCopy.justChatDetail,
-                        systemImage: "bubble.left",
-                        isChosen: chosen == nil,
-                        identifier: "home.environment.justChat"
-                    ) { choose(nil) }
-                    ForEach(folders) { folder in
+                    if showsJustChat {
+                        placeRow(
+                            title: AidenHomeEnvironmentCopy.justChat,
+                            detail: AidenHomeEnvironmentCopy.justChatDetail,
+                            systemImage: "bubble.left",
+                            isChosen: chosen == nil,
+                            identifier: "home.environment.justChat"
+                        ) { choose(nil) }
+                    }
+                    ForEach(filteredFolders) { folder in
                         placeRow(
                             title: folder.name,
                             detail: detail(for: folder),
-                            systemImage: folder.hasFolder ? "folder" : "tray",
+                            systemImage: folder.isManagedWorktree ? "arrow.triangle.branch" : folder.hasFolder ? "folder" : "tray",
                             isChosen: chosen?.id == folder.id,
                             identifier: "home.environment.folder.\(folder.id)"
                         ) { choose(folder.id) }
                     }
                 }
-                if flow.homeOffersNewWorktree(in: chosen?.id, on: instanceId) {
+                if let worktreeOptions,
+                   searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   (worktreeOptions.primary != nil && !worktreeOptions.existingWorktrees.isEmpty)
+                       || worktreeOptions.canCreateNewWorktree {
                     Section {
-                        Toggle(AidenNewWorktreeCopy.toggle, isOn: $model.startsInNewWorktree)
+                        if let primary = worktreeOptions.primary, !worktreeOptions.existingWorktrees.isEmpty {
+                            placeRow(
+                                title: primary.name,
+                                detail: primary.branch.isEmpty ? String(localized: "Main checkout") : primary.branch,
+                                systemImage: "folder",
+                                isChosen: !worktreeOptions.startsInNewWorktree && chosen?.id == primary.id,
+                                identifier: "home.environment.worktree.main"
+                            ) { choose(primary.id) }
+                            ForEach(worktreeOptions.existingWorktrees) { worktree in
+                                placeRow(
+                                    title: worktree.name,
+                                    detail: worktree.branch.isEmpty ? nil : worktree.branch,
+                                    systemImage: "arrow.triangle.branch",
+                                    isChosen: !worktreeOptions.startsInNewWorktree && chosen?.id == worktree.id,
+                                    identifier: "home.environment.worktree.\(worktree.id)"
+                                ) { choose(worktree.id) }
+                            }
+                        }
+                        if worktreeOptions.canCreateNewWorktree {
+                            Toggle(AidenNewWorktreeCopy.toggle, isOn: Binding(
+                                get: { model.startsInNewWorktree },
+                                set: { isOn in
+                                    if isOn, let primaryId = worktreeOptions.primary?.id, let instanceId {
+                                        model.choose(folder: primaryId, on: instanceId)
+                                    }
+                                    model.startsInNewWorktree = isOn
+                                }
+                            ))
                             .tint(palette.accent)
                             .accessibilityIdentifier("home.environment.worktree")
+                        }
+                    } header: {
+                        Text(String(localized: "Worktree"))
                     } footer: {
-                        Text(AidenNewWorktreeCopy.hint)
+                        if worktreeOptions.canCreateNewWorktree {
+                            Text(AidenNewWorktreeCopy.hint)
+                        }
                     }
                 }
             }
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: Text(String(localized: "Search workspaces"))
+            )
             .navigationTitle(AidenHomeEnvironmentCopy.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1032,6 +1448,21 @@ struct AidenHomeEnvironmentSheet: View {
             }
             .task(id: instanceId) {
                 if let instanceId { await flow.refreshHomeFolders(on: instanceId) }
+            }
+            .task(id: chosen?.id) {
+                guard let instanceId, let chosen else { return }
+                let cacheKey = "\(instanceId):\(chosen.id)"
+                guard worktreesByWorkspace[cacheKey] == nil,
+                      AidenHomeWorktreeOptions.isGitWorkspace(
+                        chosen,
+                        offersNewWorktree: flow.homeOffersNewWorktree(in: chosen.id, on: instanceId)
+                      ),
+                      let list = await flow.homeGitWorktrees(for: chosen.id, on: instanceId),
+                      !Task.isCancelled else { return }
+                worktreesByWorkspace[cacheKey] = list
+                for item in list {
+                    worktreesByWorkspace["\(instanceId):\(item.id)"] = list
+                }
             }
         }
         .presentationDetents([.medium, .large])
