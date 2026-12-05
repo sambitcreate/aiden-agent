@@ -33,7 +33,15 @@ as 9.0(1) says): 49 crates, 7 feature crates and 3 apps (`aiden-desktop`, `aiden
 
 Next milestone: close the v0.1 gate (port the 29 pending files, wire the partial cores and the
 124 excluded cases, capture React references for the non-design surfaces, run the Linux
-container), then v0.2 (section 10). Section 8.3 and `rust/apps/aiden-desktop/README.md` list
+container), then v0.2 (section 10).
+
+**Resume here (paused 2026-12-05):** the gate work is split into 16 packages in 2 waves in
+[`rust-rune-port/phase2-v01-gate-packages.md`](rust-rune-port/phase2-v01-gate-packages.md).
+Wave 1 builders were stopped mid-work; their partial edits are in the commit
+"WIP: phase 2 wave 1 partial edits". It may not build or pass tests. Start by running
+`cargo test --workspace --locked` in `rust/`, then finish wave 1 package by package (each gets
+2 adversarial reviews and fixes), then wave 2, then a 4-reviewer final pass. Shared builds use
+only `rust/target`; never a per-agent `CARGO_TARGET_DIR` (it filled the disk once). Section 8.3 and `rust/apps/aiden-desktop/README.md` list
 the known v0.1 gaps. Run instructions are in `rust/README.md`.
 
 This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
