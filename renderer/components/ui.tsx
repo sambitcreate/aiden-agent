@@ -2781,7 +2781,7 @@ export function RadioGroupItem({
     <RadioGroupPrimitive.Item
       ref={ref}
       className={cn(
-        "grid size-4 place-items-center rounded-full border-0 bg-tertiary outline-none transition-[background-color,box-shadow,opacity] duration-(--motion-duration) ease-standard hover:bg-secondary focus-visible:outline-none data-[state=checked]:bg-fill-accent disabled:pointer-events-none disabled:opacity-45",
+        "grid size-4 place-items-center rounded-full border-0 bg-control-hover shadow-control-pressed outline-none transition-[background-color,box-shadow,opacity] duration-(--motion-duration) ease-standard hover:bg-control-active focus-visible:outline-none data-[state=checked]:bg-fill-accent data-[state=checked]:shadow-control disabled:pointer-events-none disabled:opacity-45",
         className,
       )}
       {...props}
