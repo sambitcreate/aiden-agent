@@ -7,6 +7,7 @@ import type { WorkflowFlowNode } from "../flow-adapter-core";
 import { STALE_LABEL, ownValue } from "../run-view-core";
 import { ImageNodeFrame } from "./node-frame";
 import { NodePorts } from "./node-ports";
+import { ResilientImage } from "../resilient-image";
 import { openContextMenuFromKeyboard } from "../../lib/keyboard-context-menu";
 
 const GALLERY_LIMIT = 4;
@@ -22,7 +23,7 @@ export interface OutputImageActions {
 
 function Thumbnail({ image, index, url, name, more, actions }: { image: OutputRef; index: number; url?: string; name: string; more: number; actions?: OutputImageActions }) {
   const media = url ? (
-    <img src={url} alt={more > 0 ? "" : name} width={image.width} height={image.height} draggable={false} />
+    <ResilientImage src={url} alt={more > 0 ? "" : name} width={image.width} height={image.height} draggable={false} />
   ) : (
     <div className="image-gallery-placeholder" role="img" aria-label={`${name}, loading`} />
   );

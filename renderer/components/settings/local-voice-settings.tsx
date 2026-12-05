@@ -139,14 +139,16 @@ function EngineStatus() {
   }
   if (status.isError || (status.data && !status.data.ready)) {
     return (
-      <Callout color="red">
-        <Text variant="small-strong" color="red">
-          On-device engine unavailable
-        </Text>
-        <Text variant="small" color="secondary">
-          {status.data?.error ?? (status.error instanceof Error ? status.error.message : "The speech engine failed to load.")}
-        </Text>
-      </Callout>
+      <div className="p-4">
+        <Callout color="red">
+          <Text variant="small-strong" color="status-red">
+            On-device engine unavailable
+          </Text>
+          <Text variant="small" color="secondary">
+            {status.data?.error ?? (status.error instanceof Error ? status.error.message : "The speech engine failed to load.")}
+          </Text>
+        </Callout>
+      </div>
     );
   }
   return (
@@ -205,7 +207,7 @@ function FasterModelOffer({ inUse, faster, chosen, onBusyChange }: { inUse: Loca
       description={`${faster.description} ${faster.sizeLabel} download.`}
     >
       {percentage === null ? (
-        <Button variant="filled" onClick={() => void upgrade()}>
+        <Button size="small" variant="filled" onClick={() => void upgrade()}>
           <Download />
           Download and Use
         </Button>
@@ -214,7 +216,7 @@ function FasterModelOffer({ inUse, faster, chosen, onBusyChange }: { inUse: Loca
           <Text variant="small" color="secondary" className="tabular-nums">
             Downloading… {percentage}%
           </Text>
-          <Button variant="transparent" onClick={() => void localVoiceApi.cancelDownload(faster.id)}>
+          <Button size="small" variant="transparent" onClick={() => void localVoiceApi.cancelDownload(faster.id)}>
             Cancel
           </Button>
         </div>
@@ -253,9 +255,11 @@ function ActiveModel({ onManage }: { onManage: () => void }) {
   return (
     <>
       {installedCount === 0 ? (
-        <Callout color="blue">
-          <Text variant="small">No on-device models yet. Download one to start transcribing locally.</Text>
-        </Callout>
+        <div className="px-4 py-3">
+          <Callout color="blue">
+            <Text variant="small">No on-device models yet. Download one to start transcribing locally.</Text>
+          </Callout>
+        </div>
       ) : (
         <Field label="Active model" description="Used when you dictate with the on-device provider.">
           <Text variant="small-strong">
@@ -265,7 +269,7 @@ function ActiveModel({ onManage }: { onManage: () => void }) {
       )}
       {inUse && faster ? <FasterModelOffer inUse={inUse} faster={faster} chosen={active !== undefined} onBusyChange={setUpgrading} /> : null}
       <Field label="Models" description="Download, remove, and choose your on-device transcription model.">
-        <Button variant="filled" onClick={onManage}>
+        <Button size="small" variant="filled" onClick={onManage}>
           <Settings2 />
           Manage Models
         </Button>
@@ -280,14 +284,12 @@ export function LocalVoiceSettings() {
   if (managing) return <ModelManagerView onBack={() => setManaging(false)} />;
 
   return (
-    <div className="flex flex-col gap-6">
-      <FieldSet title="On-device engine">
-        <EngineStatus />
-        <ActiveModel onManage={() => setManaging(true)} />
-        <LoadInAdvance />
-        <IdleUnload />
-        <TrimSilence />
-      </FieldSet>
-    </div>
+    <FieldSet title="On-device engine">
+      <EngineStatus />
+      <ActiveModel onManage={() => setManaging(true)} />
+      <LoadInAdvance />
+      <IdleUnload />
+      <TrimSilence />
+    </FieldSet>
   );
 }

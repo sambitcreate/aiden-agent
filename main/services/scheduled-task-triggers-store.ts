@@ -127,7 +127,12 @@ function isTriggerTask(task: ScheduledTask): task is TriggerTask {
 }
 
 function fingerprintOf(task: TriggerTask): string {
-  return JSON.stringify({ trigger: task.trigger, prompt: task.prompt ?? "", enabled: task.enabled });
+  return JSON.stringify({
+    trigger: task.trigger,
+    prompt: task.prompt ?? "",
+    enabled: task.enabled,
+    ...(task.scriptBinding ? { scriptBinding: task.scriptBinding } : {}),
+  });
 }
 
 function parseFingerprint(value: string): { trigger?: ScheduledTaskTrigger; prompt?: string; enabled?: boolean } {

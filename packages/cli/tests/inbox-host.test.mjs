@@ -253,6 +253,13 @@ test("a desktop paired before host grants existed picks them up without pairing 
   for (const token of ["phone-run-control-v1", "chat-read-state-v1", "chat-triage-v1"]) assert.ok(phoneServer.features.includes(token), `${token} in ${phoneServer.features}`);
   for (const token of ["host-events-v1", "run-control-v1", "chat-run-input-v1", "chat-question-prompts-v1"]) assert.equal(phoneServer.features.includes(token), false, token);
   assert.deepEqual(["runs:observe", "runs:control"].filter((grant) => phoneServer.serverCapabilities.includes(grant)), ["runs:observe", "runs:control"]);
+  // Workflow resume runs only in a turn that calls `resume_workflow`, and this
+  // host's chat turns declare no subagent tool: it shows workflows but never
+  // offers to resume one, and the route answers 404 instead of reporting a resume.
+  assert.ok(phoneServer.serverCapabilities.includes("agents:workflows-v1"), `agents:workflows-v1 in ${phoneServer.serverCapabilities}`);
+  assert.equal(phoneServer.serverCapabilities.includes("agents:workflow-resume-v1"), false);
+  assert.equal((await phone.request("/device/capabilities", "POST", { accepts: ["agents:workflow-resume-v1"] })).status, 404);
+  assert.equal((await phone.request("/chats/chat-1/workflows/wf-1/resume", "POST", {}, "resume-grants-test-001")).status, 404);
   const phoneUpgrade = await phone.request("/device/capabilities", "POST", { accepts: ["runs:observe", "runs:control"] });
   assert.equal(phoneUpgrade.status, 200, JSON.stringify(phoneUpgrade));
   assert.equal((await phone.request("/host/events")).status, 403);

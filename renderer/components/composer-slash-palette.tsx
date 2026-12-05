@@ -40,7 +40,6 @@ import { titleRanges } from "../lib/text-match";
 import { revealInList } from "../lib/reveal-in-list";
 import { useDebouncedAnnouncement } from "../lib/use-debounced-announcement";
 import { MatchText } from "./match-text";
-import { usePresence } from "../lib/use-presence";
 
 export const COMPOSER_SLASH_PALETTE_ID = "composer-slash-palette";
 export const COMPOSER_SLASH_RETRY_ID = "slash-option-skills-retry";
@@ -97,29 +96,7 @@ interface ComposerSlashPaletteProps {
   presenceRef?: React.Ref<HTMLDivElement>;
 }
 
-export function ComposerSlashPalettePresence({
-  present,
-  immediate = false,
-  children,
-}: {
-  present: boolean;
-  immediate?: boolean;
-  children: React.ReactElement<ComposerSlashPaletteProps> | null;
-}) {
-  const lastContentRef = React.useRef(children);
-  const ref = React.useRef<HTMLDivElement>(null);
-  const { rendered, exiting } = usePresence(present, ref);
-  React.useLayoutEffect(() => {
-    if (present && children) lastContentRef.current = children;
-  }, [children, present]);
-
-  // An immediate close (a command ran, the draft was sent) skips the exit.
-  if (!rendered || (!present && immediate)) return null;
-  const content = present ? children : lastContentRef.current;
-  return content
-    ? React.cloneElement(content, { presenceState: exiting ? "exiting" : "visible", presenceRef: ref })
-    : null;
-}
+export { ComposerPopoverPresence as ComposerSlashPalettePresence } from "./composer-presence";
 
 function sourceLabel(source: Extract<SlashResult, { kind: "skill" }>["skill"]["source"]): string {
   return source === "configured" ? "Configured" : source === "workspace" ? "Workspace" : "Global";
@@ -193,7 +170,7 @@ export function ComposerSlashPalette({
           else if (unavailableReason) setAnnouncement(unavailableReason);
         }}
         className={cn(
-          "flex min-h-10 cursor-default items-center gap-2 rounded-menu px-2.5 py-1.5 outline-none transition-colors duration-100",
+          "flex min-h-10 cursor-default items-center gap-2 rounded-menu px-2.5 py-1.5 outline-none transition-colors duration-(--motion-duration) ease-standard",
           selected && available && "bg-control",
           !selected && available && "hover:bg-list-hover",
           !available && "opacity-45",
@@ -201,14 +178,14 @@ export function ComposerSlashPalette({
       >
         <span
           className={cn(
-            "grid size-7 shrink-0 place-items-center text-secondary transition-colors duration-100",
+            "grid size-7 shrink-0 place-items-center text-secondary transition-colors duration-(--motion-duration) ease-standard",
             selected && available && "text-primary",
           )}
         >
-          <Icon aria-hidden="true" className="size-[18px]" />
+          <Icon aria-hidden="true" className="size-4.5" />
         </span>
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
-          <span className="truncate text-regular-strong text-primary">
+          <span className="truncate text-strong font-medium text-primary">
             <MatchText text={title} ranges={titleRanges(title, query)} />
           </span>
           {metadata ? (
@@ -279,7 +256,7 @@ export function ComposerSlashPalette({
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={onRetrySkills}
                 className={cn(
-                  "flex min-h-11 w-full cursor-default items-center gap-2.5 rounded-lg px-2.5 text-left text-small text-secondary hover:bg-list-hover",
+                  "flex min-h-11 w-full cursor-default items-center gap-2.5 rounded-menu px-2.5 text-left text-small text-secondary hover:bg-list-hover",
                   activeId === COMPOSER_SLASH_RETRY_ID && "bg-list-selection",
                 )}
               >

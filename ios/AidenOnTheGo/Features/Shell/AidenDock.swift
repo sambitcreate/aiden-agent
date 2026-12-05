@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Which tab chrome the shell draws. On a stack (an iPhone in either
 /// orientation, a closed iPhone Duo, a narrow iPad window) the system tab bar
@@ -49,6 +50,194 @@ enum AidenTabChrome: Equatable {
     }
 }
 
+/// Which bottom chrome pieces belong on screen for the current compact shell state.
+struct AidenBottomChromePlan: Equatable {
+    let showsTabBar: Bool
+    let showsHomeComposer: Bool
+    let showsRunningAccessory: Bool
+
+    static func resolve(
+        besideList: Bool,
+        tab: AidenAppTab,
+        showsConversation: Bool,
+        isAtRoot: Bool,
+        keyboardIsUp: Bool,
+        hasNoComputers: Bool,
+        runningHome: AidenRunningHome,
+        isComposerExpanded: Bool,
+        suppressesTabBar: Bool = false
+    ) -> Self {
+        let isDock = AidenTabChrome.resolve(besideList: besideList) == .dock
+        let showsHomeComposer = isDock && isAtRoot && tab == .chats && !hasNoComputers
+        return Self(
+            showsTabBar: AidenTabChrome.showsDock(
+                besideList: besideList,
+                showsConversation: showsConversation,
+                keyboardIsUp: keyboardIsUp || suppressesTabBar
+            ),
+            showsHomeComposer: showsHomeComposer,
+            showsRunningAccessory: isDock
+                && runningHome == .accessory
+                && !showsConversation
+                && !keyboardIsUp
+                && !(showsHomeComposer && isComposerExpanded)
+        )
+    }
+}
+
+/// Non-observed reference box shared across the shell's docks so a scrub commit
+/// from the departing stack suppresses a duplicate flight animation and duplicate
+/// selection haptic on the arriving stack's dock.
+@MainActor
+final class AidenDockScrubCoordinator {
+    private var lastCommit: (tab: AidenAppTab, at: ContinuousClock.Instant)?
+
+    func recordCommit(of tab: AidenAppTab, at now: ContinuousClock.Instant = .now) {
+        lastCommit = (tab.barTab, now)
+    }
+
+    func isRecentCommit(for tab: AidenAppTab, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let lastCommit, lastCommit.tab == tab.barTab else { return false }
+        return now - lastCommit.at < .milliseconds(500)
+    }
+}
+
+/// Pure geometry, suppression, and loupe-state helpers for horizontal scrubbing across the dock.
+enum AidenDockScrubbing {
+    /// Tap suppression window after a scrub ends, preventing a trailing Button
+    /// tap on the same lift from double-firing selection or opening recents.
+    static let postScrubTapSuppression: Duration = .milliseconds(300)
+
+    /// Resolves the tab whose slot centre is nearest to `x`.
+    static func tab(atX x: CGFloat, frames: [AidenAppTab: CGRect]) -> AidenAppTab? {
+        frames.min { abs($0.value.midX - x) < abs($1.value.midX - x) }?.key
+    }
+
+    /// Keeps `x` exact within `minX...maxX` and applies rubber-band damping beyond either end.
+    static func clampedCenterX(
+        _ x: CGFloat,
+        minX: CGFloat,
+        maxX: CGFloat,
+        rubberBandFactor: CGFloat = 0.25
+    ) -> CGFloat {
+        let lower = min(minX, maxX)
+        let upper = max(minX, maxX)
+        if x < lower {
+            return lower - (lower - x) * rubberBandFactor
+        }
+        if x > upper {
+            return upper + (x - upper) * rubberBandFactor
+        }
+        return x
+    }
+
+    /// Computes the loupe capsule width from rest width, lift, and horizontal velocity.
+    static func lensWidth(
+        baseWidth: CGFloat,
+        velocityX: CGFloat,
+        lift: CGFloat,
+        reduceMotion: Bool
+    ) -> CGFloat {
+        guard !reduceMotion else { return baseWidth }
+        return baseWidth + lift * 6 + min(18, abs(velocityX) * 0.018)
+    }
+
+    /// Returns `true` when a Button tap arrives inside the post-scrub suppression window.
+    static func shouldSuppressTap(now: ContinuousClock.Instant, lastScrubEndedAt: ContinuousClock.Instant?) -> Bool {
+        guard let lastScrubEndedAt else { return false }
+        return now - lastScrubEndedAt < postScrubTapSuppression
+    }
+}
+
+/// Pure loupe lifecycle state shared by `AidenDock` and unit tests.
+struct AidenDockLoupeState: Equatable {
+    enum DragLock: Equatable {
+        case undecided
+        case horizontal
+        case vertical
+    }
+
+    enum SelectionOutcome: Equatable {
+        case snap
+        case animateFlight
+    }
+
+    /// Nil at rest so the pill derives its X directly from measured slot frames.
+    var centerX: CGFloat? = nil
+    var lift: CGFloat = 0
+    var velocityX: CGFloat = 0
+    var dragLock: DragLock = .undecided
+    var hoveredTab: AidenAppTab? = nil
+    var lastScrubEndedAt: ContinuousClock.Instant? = nil
+
+    var isActive: Bool {
+        lift > 0.01 || dragLock == .horizontal || centerX != nil
+    }
+
+    mutating func handleSelectionChange(
+        targetX: CGFloat?,
+        isShowing: Bool,
+        isDeparting: Bool = false,
+        wasScrubCommitted: Bool,
+        reduceMotion: Bool
+    ) -> SelectionOutcome {
+        if (!isShowing && !isDeparting) || wasScrubCommitted || reduceMotion || targetX == nil {
+            resetToRest()
+            return .snap
+        }
+        lift = 1
+        centerX = targetX
+        return .animateFlight
+    }
+
+    mutating func finishSettle() {
+        lift = 0
+        velocityX = 0
+        centerX = nil
+    }
+
+    mutating func resetToRest() {
+        lift = 0
+        velocityX = 0
+        centerX = nil
+        dragLock = .undecided
+        hoveredTab = nil
+    }
+}
+
+/// Even-odd inverse capsule mask for bisecting outline and filled icons during
+/// loupe flight/scrubbing without an offscreen `destinationOut` compositing group.
+private struct AidenDockLensCutout: Shape {
+    var centerX: CGFloat
+    var midY: CGFloat
+    var width: CGFloat
+    var height: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
+        get { AnimatablePair(centerX, AnimatablePair(width, height)) }
+        set {
+            centerX = newValue.first
+            width = newValue.second.first
+            height = newValue.second.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        let lensRect = CGRect(
+            x: centerX - width * 0.5,
+            y: midY - height * 0.5,
+            width: width,
+            height: height
+        )
+        path.addRoundedRect(
+            in: lensRect,
+            cornerSize: CGSize(width: height * 0.5, height: height * 0.5)
+        )
+        return path
+    }
+}
+
 extension AidenAppTab {
     /// The tab's name, as the system tab bar and the dock show it.
     var title: String {
@@ -60,13 +249,23 @@ extension AidenAppTab {
         }
     }
 
-    /// The dock's line icon, the same chosen or not: the pill marks the choice.
+    /// The dock's outline icon, shown outside the active loupe.
     var dockSymbol: String {
         switch self {
         case .chats: "bubble"
         case .bots: AidenChromeSymbols.bots
         case .workspaces: AidenChromeSymbols.workspaces
         case .inbox: AidenChromeSymbols.inbox
+        }
+    }
+
+    /// The dock's filled icon, illuminated inside the loupe over the chosen or hovered tab.
+    var selectedDockSymbol: String {
+        switch self {
+        case .chats: "bubble.fill"
+        case .bots: AidenChromeSymbols.botsFill
+        case .workspaces: AidenChromeSymbols.workspacesFill
+        case .inbox: AidenChromeSymbols.inboxFill
         }
     }
 
@@ -88,30 +287,45 @@ extension AidenAppTab {
     }
 }
 
-/// The compact-width tab dock (concept 02): bare line icons spread along the
-/// bottom edge, the chosen one in a neutral pill with its name beside the
-/// icon, and a dot on Chats while chats wait in its Inbox. It sits in each screen's
-/// bottom bar, so the content above keeps clear of it and scrolls under the
-/// bar's soft edge.
+/// The compact-width borderless tab dock: three centered icon-only tabs with a
+/// calm neutral resting pill and a Clear Liquid Glass loupe that lifts during
+/// tap transitions and horizontal scrubbing, plus a dot on Chats while chats
+/// wait in its Inbox.
 ///
-/// VoiceOver reads it as a tab bar: each tab says its name, whether it's
-/// chosen and, for the Inbox, how many chats need the person.
+/// VoiceOver reads it as a tab bar with exactly three buttons: each tab says
+/// its name, whether it's chosen and, for Chats, how many chats need the person.
 ///
 /// It takes plain values and compares equal on them, so a shell that redraws
-/// for something else leaves it alone (`.equatable()`). `onSelect` is not
-/// compared: give it a closure whose behaviour depends only on those values
-/// and on references that outlive the dock.
+/// for something else leaves it alone (`.equatable()`). Closures and the scrub
+/// coordinator are not compared.
 struct AidenDock: View, Equatable {
     let selection: AidenAppTab
     let needsYouCount: Int
     /// What a tap on the chosen tab does, as VoiceOver's hint for it.
-    var chosenTabHint: String?
+    var chosenTabHint: String? = nil
+    /// Shared across the shell's tab docks so scrub commits suppress duplicate
+    /// flight animation on the arriving dock.
+    var scrubCoordinator: AidenDockScrubCoordinator? = nil
+    /// Fired when horizontal scrubbing crosses into a different tab slot.
+    var onScrubHoverChanged: (() -> Void)? = nil
     let onSelect: (AidenAppTab) -> Void
 
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.aidenTabPresence) private var tabPresence
     @ScaledMetric(relativeTo: .subheadline) private var scaledIconSize: CGFloat = 20
-    @Namespace private var pill
+
+    @State private var slotFrames: [AidenAppTab: CGRect] = [:]
+    @State private var loupe = AidenDockLoupeState()
+    @State private var settleTask: Task<Void, Never>? = nil
+
+    private static let trackCoordinateSpace = "aiden.dock.track"
+    private static let targetSlotWidth: CGFloat = 86
+    private static let targetTrackWidth: CGFloat = targetSlotWidth * CGFloat(AidenAppTab.barTabs.count)
+    private static let restingPillWidth: CGFloat = 66
+    private static let restingPillHeight: CGFloat = 41
+    private static let settleDelay: Duration = .milliseconds(180)
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.selection == rhs.selection
@@ -123,78 +337,159 @@ struct AidenDock: View, Equatable {
     /// clamp doesn't reach, so it stops where the clamp does (xxxLarge).
     private var iconSize: CGFloat { min(scaledIconSize, 27) }
 
-    /// The pill's slide and the name's fade, one spring for both: quick,
-    /// and settled without a bounce by the time the tab under it has come up.
-    static let selectionSpring = Animation.spring(response: 0.24, dampingFraction: 0.88)
+    /// The loupe's flight and snap spring: quick and settled without overshoot.
+    static let selectionSpring = Animation.spring(response: 0.24, dampingFraction: 0.86)
+
+    private var basePillWidth: CGFloat {
+        let slotWidth = slotFrames.values.first?.width ?? Self.targetSlotWidth
+        return min(Self.restingPillWidth, slotWidth)
+    }
+
+    private var currentLensWidth: CGFloat {
+        AidenDockScrubbing.lensWidth(
+            baseWidth: basePillWidth,
+            velocityX: loupe.velocityX,
+            lift: loupe.lift,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    private var currentLensHeight: CGFloat {
+        Self.restingPillHeight + (reduceMotion ? 0 : loupe.lift * 5)
+    }
+
+    private var trackMidY: CGFloat {
+        slotFrames[selection.barTab]?.midY ?? (AidenSettingsTokens.minimumHitSize * 0.5)
+    }
+
+    private var currentCenterX: CGFloat? {
+        loupe.centerX ?? slotFrames[selection.barTab]?.midX
+    }
+
+    private var showsDynamicLoupeMask: Bool {
+        loupe.isActive && slotFrames.count == AidenAppTab.barTabs.count
+    }
 
     var body: some View {
-        // Past a size where the chosen tab's name fits, the pill alone marks
-        // it, and a held press shows the name large.
-        ViewThatFits(in: .horizontal) {
-            row(namesChosenTab: true)
-            row(namesChosenTab: false)
-        }
-        .padding(.horizontal, AidenSpacing.xl)
-        .padding(.vertical, AidenSpacing.xs)
-        // A bar keeps its height; held presses show the large version.
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .animation(reduceMotion ? nil : Self.selectionSpring, value: selection)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isTabBar)
-        .accessibilityIdentifier("aiden.dock")
+        track
+            .frame(maxWidth: Self.targetTrackWidth)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, AidenSpacing.s)
+            .padding(.vertical, AidenSpacing.xs)
+            // A bar keeps its height; held presses show the large version.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .background {
+                if reduceTransparency {
+                    palette.canvas
+                        .overlay(alignment: .top) {
+                            Rectangle()
+                                .fill(AidenSettingsTokens.separator(palette))
+                                .frame(height: 0.5)
+                        }
+                        .ignoresSafeArea(edges: .bottom)
+                }
+            }
+            .accessibilityRepresentation {
+                HStack(spacing: 0) {
+                    ForEach(AidenAppTab.barTabs, id: \.self) { tab in
+                        let isSelected = tab == selection.barTab
+                        Button {
+                            onSelect(tab)
+                        } label: {
+                            Text(accessibilityName(of: tab))
+                                .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+                        }
+                        .accessibilityLabel(Text(accessibilityName(of: tab)))
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityHint(Text(isSelected ? chosenTabHint ?? "" : ""))
+                        .accessibilityInputLabels([Text(tab.title)])
+                        .accessibilityShowsLargeContentViewer {
+                            if tab.usesCustomDockSymbol {
+                                Label(tab.title, image: tab.dockSymbol)
+                            } else {
+                                Label(tab.title, systemImage: tab.dockSymbol)
+                            }
+                        }
+                        .accessibilityIdentifier("aiden.dock.\(tab.rawValue)")
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isTabBar)
+                .accessibilityIdentifier("aiden.dock")
+            }
+            .onChange(of: selection.barTab) { oldBarTab, newBarTab in
+                handleSelectionChange(from: oldBarTab, to: newBarTab)
+            }
+            .onAppear {
+                if settleTask == nil, loupe.lift != 0 {
+                    resetLoupeImmediately()
+                }
+            }
+            .onDisappear {
+                settleTask?.cancel()
+                settleTask = nil
+                resetLoupeImmediately()
+            }
     }
 
-    private func row(namesChosenTab: Bool) -> some View {
+    private var track: some View {
         HStack(spacing: 0) {
             ForEach(AidenAppTab.barTabs, id: \.self) { tab in
-                if tab != AidenAppTab.barTabs.first {
-                    Spacer(minLength: 0)
-                }
-                item(tab, showsName: namesChosenTab && tab == selection.barTab, namesChosenTab: namesChosenTab)
+                tabButton(tab)
             }
         }
-    }
-
-    private func item(_ tab: AidenAppTab, showsName: Bool, namesChosenTab: Bool) -> some View {
-        let isSelected = tab == selection.barTab
-        return Button {
-            onSelect(tab)
-        } label: {
-            HStack(spacing: 6) {
-                (tab.usesCustomDockSymbol ? Image(tab.dockSymbol) : Image(systemName: tab.dockSymbol))
-                    .font(.system(size: iconSize, weight: .medium))
-                    .frame(width: iconSize + 2, height: iconSize + 2)
-                    .overlay(alignment: .topTrailing) {
-                        if tab == .chats, needsYouCount > 0 {
-                            Circle()
-                                .fill(palette.danger)
-                                .frame(width: 8, height: 8)
-                                .offset(x: 3, y: -2)
-                        }
-                    }
-                if showsName {
-                    Text(tab.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .transition(.opacity)
-                }
-            }
-            .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
-            .padding(.horizontal, AidenSpacing.l)
-            .frame(minWidth: AidenSettingsTokens.minimumHitSize, minHeight: AidenSettingsTokens.minimumHitSize)
-            .background {
-                if isSelected {
+        .gesture(AidenDockHorizontalPanGesture(
+            onChanged: handlePanChanged,
+            onEnded: handlePanEnded,
+            onCancelled: cancelScrub
+        ))
+        .background {
+            // Resting calm pill + continuously interpolated lifted loupe behind
+            // the buttons. Every fill, rim, and shadow scales smoothly with
+            // `loupe.lift` (zero discrete glass-effect threshold pop or
+            // optical refraction smear across tab crossfades), and plain shapes
+            // carry no accessibility elements under `.isTabBar`.
+            if let centerX = currentCenterX {
+                let lift = reduceTransparency ? 0 : loupe.lift
+                ZStack {
                     Capsule()
                         .fill(AidenListRowBackground.selectedFill(palette))
-                        // One pill slides between the tabs. ViewThatFits
-                        // builds both rows, so each has its own.
-                        .matchedGeometryEffect(id: namesChosenTab ? "pill.named" : "pill", in: pill)
+                        .frame(width: currentLensWidth, height: currentLensHeight)
+                        .opacity(1 - lift * 0.45)
+
+                    if !reduceTransparency {
+                        Capsule()
+                            .fill(palette.raised.opacity(0.68 * lift))
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(palette.foreground.opacity(0.08 * lift), lineWidth: 0.75)
+                            }
+                            .frame(width: currentLensWidth, height: currentLensHeight)
+                            .shadow(color: palette.foreground.opacity(0.09 * lift), radius: 8, y: 3)
+                    }
                 }
+                .position(x: centerX, y: trackMidY)
+                .environment(\.layoutDirection, .leftToRight)
+                .allowsHitTesting(false)
             }
-            .contentShape(Capsule())
+        }
+        .coordinateSpace(name: Self.trackCoordinateSpace)
+    }
+
+    private func tabButton(_ tab: AidenAppTab) -> some View {
+        let isSelected = tab == selection.barTab
+        return Button {
+            handleTap(tab)
+        } label: {
+            tabButtonLabel(tab, isSelected: isSelected)
         }
         .buttonStyle(AidenDockItemButtonStyle())
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(Self.trackCoordinateSpace))
+        } action: { rect in
+            guard rect.width > 0 else { return }
+            slotFrames[tab] = rect
+        }
         // In a tab bar the tab's value is whether it's chosen, so the Chats
         // tab's count rides in its name ("Chats, 3 chats need you"); Voice Control
         // still answers to the bare name.
@@ -211,12 +506,272 @@ struct AidenDock: View, Equatable {
         }
         .accessibilityIdentifier("aiden.dock.\(tab.rawValue)")
     }
+
+    /// Both icon states live inside the Button's own label so SwiftUI collapses
+    /// them into one accessible tab button and press feedback covers active and
+    /// inactive tabs alike. At rest, renders a single unmasked glyph with zero
+    /// offscreen passes; during loupe flight/scrubbing, bisects outline vs filled
+    /// cleanly with an even-odd path mask.
+    @ViewBuilder
+    private func tabButtonLabel(_ tab: AidenAppTab, isSelected: Bool) -> some View {
+        ZStack {
+            if showsDynamicLoupeMask, let centerX = currentCenterX, let slot = slotFrames[tab] {
+                let localX = centerX - slot.minX
+                let localY = slot.height * 0.5
+                let width = currentLensWidth
+                let height = currentLensHeight
+
+                ZStack {
+                    tabGlyph(tab, filled: false)
+                        .foregroundStyle(palette.secondary)
+                        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+                        .mask {
+                            AidenDockLensCutout(centerX: localX, midY: localY, width: width, height: height)
+                                .fill(style: FillStyle(eoFill: true))
+                        }
+
+                    tabGlyph(tab, filled: true)
+                        .foregroundStyle(palette.foreground)
+                        .scaleEffect(reduceMotion ? 1 : (1 + 0.08 * loupe.lift))
+                        .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+                        .mask {
+                            Capsule()
+                                .frame(width: width, height: height)
+                                .position(x: localX, y: localY)
+                        }
+                }
+                .environment(\.layoutDirection, .leftToRight)
+            } else {
+                tabGlyph(tab, filled: isSelected)
+                    .foregroundStyle(isSelected ? palette.foreground : palette.secondary)
+                    .frame(maxWidth: .infinity, minHeight: AidenSettingsTokens.minimumHitSize)
+            }
+        }
+        .overlay {
+            if tab == .chats, needsYouCount > 0 {
+                // Kept outside the glyph scale so the unread dot never shows a double edge.
+                Color.clear
+                    .frame(width: iconSize + 2, height: iconSize + 2)
+                    .overlay(alignment: .topTrailing) {
+                        Circle()
+                            .fill(palette.danger)
+                            .frame(width: 8, height: 8)
+                            .offset(x: 3, y: -2)
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func tabGlyph(_ tab: AidenAppTab, filled: Bool) -> some View {
+        let symbol = filled ? tab.selectedDockSymbol : tab.dockSymbol
+        return (tab.usesCustomDockSymbol ? Image(decorative: symbol) : Image(systemName: symbol))
+            .font(.system(size: iconSize, weight: .medium))
+            .frame(width: iconSize + 2, height: iconSize + 2)
+            .accessibilityHidden(true)
+    }
+
+    private func handleTap(_ tab: AidenAppTab) {
+        if AidenDockScrubbing.shouldSuppressTap(now: .now, lastScrubEndedAt: loupe.lastScrubEndedAt) {
+            return
+        }
+        onSelect(tab)
+    }
+
+    private func handleSelectionChange(from oldBarTab: AidenAppTab, to newBarTab: AidenAppTab) {
+        settleTask?.cancel()
+        settleTask = nil
+
+        let targetX = slotFrames[newBarTab]?.midX
+        let wasScrubCommitted = scrubCoordinator?.isRecentCommit(for: newBarTab) == true
+        let isDeparting = tabPresence.tab?.barTab == oldBarTab
+
+        if (!tabPresence.isShowing && !isDeparting) || wasScrubCommitted || reduceMotion || targetX == nil {
+            _ = loupe.handleSelectionChange(
+                targetX: targetX,
+                isShowing: tabPresence.isShowing,
+                isDeparting: isDeparting,
+                wasScrubCommitted: wasScrubCommitted,
+                reduceMotion: reduceMotion
+            )
+            return
+        }
+
+        // Anchor the start position to the departing slot before animating so
+        // both the departing and arriving docks interpolate in lockstep across
+        // `AidenTabDeck`'s crossfade without double-pill ghosting.
+        if loupe.centerX == nil {
+            loupe.centerX = slotFrames[oldBarTab]?.midX
+        }
+
+        let outcome = withAnimation(Self.selectionSpring) {
+            loupe.handleSelectionChange(
+                targetX: targetX,
+                isShowing: tabPresence.isShowing,
+                isDeparting: isDeparting,
+                wasScrubCommitted: wasScrubCommitted,
+                reduceMotion: reduceMotion
+            )
+        }
+        guard outcome == .animateFlight else { return }
+
+        settleTask = Task { @MainActor in
+            try? await Task.sleep(for: Self.settleDelay)
+            guard !Task.isCancelled, loupe.dragLock != .horizontal else { return }
+            withAnimation(Self.selectionSpring) {
+                loupe.finishSettle()
+            }
+            settleTask = nil
+        }
+    }
+
+    private func handlePanChanged(locationX: CGFloat, velocityX: CGFloat) {
+        if loupe.dragLock != .horizontal {
+            loupe.dragLock = .horizontal
+            loupe.lastScrubEndedAt = nil
+            settleTask?.cancel()
+            settleTask = nil
+            loupe.hoveredTab = selection.barTab
+            if !reduceMotion {
+                withAnimation(Self.selectionSpring) {
+                    loupe.lift = 1
+                }
+            } else {
+                loupe.lift = 0
+            }
+        }
+
+        let centers = slotFrames.values.map(\.midX)
+        guard let minX = centers.min(), let maxX = centers.max() else { return }
+
+        let clampedX = AidenDockScrubbing.clampedCenterX(locationX, minX: minX, maxX: maxX)
+        loupe.centerX = clampedX
+        loupe.velocityX = reduceMotion ? 0 : velocityX
+
+        if let nextHovered = AidenDockScrubbing.tab(atX: clampedX, frames: slotFrames),
+           nextHovered != loupe.hoveredTab {
+            loupe.hoveredTab = nextHovered
+            onScrubHoverChanged?()
+        }
+    }
+
+    private func handlePanEnded() {
+        let wasHorizontal = loupe.dragLock == .horizontal
+        let finalHovered = loupe.hoveredTab
+        loupe.dragLock = .undecided
+        loupe.hoveredTab = nil
+
+        guard wasHorizontal else { return }
+
+        loupe.lastScrubEndedAt = .now
+        let targetTab = finalHovered ?? selection.barTab
+        let didChangeTab = targetTab != selection.barTab
+
+        if didChangeTab {
+            scrubCoordinator?.recordCommit(of: targetTab)
+        }
+
+        let snapX = slotFrames[targetTab]?.midX
+        if reduceMotion {
+            loupe.resetToRest()
+        } else {
+            withAnimation(Self.selectionSpring) {
+                loupe.centerX = didChangeTab ? snapX : nil
+                loupe.lift = 0
+                loupe.velocityX = 0
+            }
+        }
+
+        if didChangeTab {
+            onSelect(targetTab)
+            Task { @MainActor in
+                loupe.finishSettle()
+            }
+        }
+    }
+
+    private func cancelScrub() {
+        let wasHorizontal = loupe.dragLock == .horizontal
+        loupe.dragLock = .undecided
+        loupe.hoveredTab = nil
+        guard wasHorizontal else { return }
+
+        loupe.lastScrubEndedAt = .now
+        if reduceMotion {
+            loupe.resetToRest()
+        } else {
+            withAnimation(Self.selectionSpring) {
+                loupe.finishSettle()
+            }
+        }
+    }
+
+    private func resetLoupeImmediately() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            loupe.resetToRest()
+        }
+    }
 }
 
 extension AidenDock {
     func accessibilityName(of tab: AidenAppTab) -> String {
         guard let count = tab.accessibilityCount(needsYou: needsYouCount) else { return tab.title }
         return "\(tab.title), \(count)"
+    }
+}
+
+/// Horizontal pan recognizer for scrubbing across dock slots. Using UIKit's
+/// `UIPanGestureRecognizer` via `UIGestureRecognizerRepresentable` keeps
+/// horizontal scrubbing completely clear of vertical scrolls, button taps, and
+/// SwiftUI's gesture-synthesized accessibility buttons.
+private struct AidenDockHorizontalPanGesture: UIGestureRecognizerRepresentable {
+    let onChanged: (CGFloat, CGFloat) -> Void
+    let onEnded: () -> Void
+    let onCancelled: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            return abs(velocity.x) > abs(velocity.y)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.cancelsTouchesInView = true
+        recognizer.delegate = context.coordinator
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        switch recognizer.state {
+        case .began, .changed:
+            let location = context.converter.location(in: .named("aiden.dock.track"))
+            let velocityX = recognizer.velocity(in: recognizer.view).x
+            onChanged(location.x, velocityX)
+        case .ended:
+            onEnded()
+        case .cancelled, .failed:
+            onCancelled()
+        default:
+            break
+        }
     }
 }
 

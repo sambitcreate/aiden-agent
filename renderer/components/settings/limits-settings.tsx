@@ -110,12 +110,12 @@ export function LimitsSettings() {
   const nothingCosts = !showSpending && providers.isSuccess && settings.data !== undefined;
 
   return (
-    <div className="flex flex-col gap-6">
+    <div>
       <AutomaticCompactionGroup />
       <PromptCacheGroup />
       <CompactionBudgetGroup />
       {settings.isError ? (
-        <Callout color="red" role="alert">
+        <Callout color="red" role="alert" className="mb-7">
           Couldn’t load your limits, so they can’t be changed right now.
         </Callout>
       ) : null}
@@ -139,7 +139,7 @@ export function LimitsSettings() {
               if (isUsageLimitWaitHours(hours)) void setWaitHours(hours);
             }}
           >
-            <SelectTrigger aria-label="Longest wait for a usage limit" className="justify-self-end sm:max-w-48">
+            <SelectTrigger size="small" aria-label="Longest wait for a usage limit" className="justify-self-end @[540px]:max-w-48">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -194,7 +194,7 @@ export function LimitsSettings() {
                 if (Number.isInteger(day)) setMonthStartDay(day);
               }}
             >
-              <SelectTrigger aria-label="The day a Bot’s month starts" className="justify-self-end sm:max-w-48">
+              <SelectTrigger size="small" aria-label="The day a Bot’s month starts" className="justify-self-end @[540px]:max-w-48">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

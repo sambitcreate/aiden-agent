@@ -8,7 +8,7 @@
 
 import { isRecord } from "../../main/shared/guards.js";
 
-export const AGENT_NOTICE_SOURCES = ["background_job", "pull_request", "check", "check_back", "schedule", "goal", "chat"] as const;
+export const AGENT_NOTICE_SOURCES = ["background_job", "pull_request", "check", "check_back", "schedule", "goal", "chat", "subagent"] as const;
 export type AgentNoticeSource = (typeof AGENT_NOTICE_SOURCES)[number];
 
 /** How the card reads at a glance. */

@@ -71,6 +71,9 @@ async function mountRoutedChatPane(
   const { router, queryClient } = await import("./router");
 
   installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
     "chats:get": (id) => chatReadResponse(String(id)),
     "chats:list": () => [],
     "chats:markRead": () => true,
@@ -86,10 +89,7 @@ async function mountRoutedChatPane(
     "remote:runtimeLoaded": () => false,
     "remote:getPendingApproval": () => null,
     "remote:getPendingQuestion": () => null,
-    "settings:get": () => null,
-    "shortcut:get": () => null,
     "tts:status": () => null,
-    "app:renderer-ready": () => null,
     ...handlers,
   });
 

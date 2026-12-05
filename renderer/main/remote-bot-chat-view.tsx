@@ -7,14 +7,15 @@ import * as React from "react";
 import { useReportGoalView } from "../lib/use-report-goal-view";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Ellipsis, Loader2, Pause, Play, Square } from "lucide-react";
+import { Ellipsis, Pause, Play, Square } from "lucide-react";
+import { returnFocus } from "../lib/focus-return";
 import { BotAvatar as BotAvatarMark } from "../components/bot-avatar";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
 import { AccessRequestCard } from "../components/bots/access-request-card";
 import { HandoffCard, handoffNoNoteComposerText } from "../components/bots/handoff-card";
 import { PlanCard } from "../components/bots/plan-card";
 import { handoffTakenKey, useHandoffTaken } from "../components/bots/handoff-taken";
-import { NeedsYouAnnouncer, NeedsYouFocusScope, NeedsYouHeader, needsYouSlotState, type NeedsYouItem } from "../components/bots/needs-you-slot";
+import { NeedsYouAnnouncer, NeedsYouFocusScope, NeedsYouSlotBody, needsYouSlotState, type NeedsYouItem } from "../components/bots/needs-you-slot";
 import { Composer } from "../components/composer";
 import { MessageAttachmentPreviewProvider } from "../components/message-attachments";
 import {
@@ -39,6 +40,7 @@ import { hostServesBotHandoffs, hostSharesBotSessions, remoteBotSessionGapDescri
 import { useRemoteBotSession } from "../lib/hosts/use-remote-bot-session";
 import { browserApi, peerHostsApi } from "../lib/ipc";
 import type { Attachment } from "../lib/types";
+import { textAttachmentBody } from "../shared/attachment-contract";
 import type { AskUserQuestionResponseV1 } from "../shared/ask-user-question";
 import { DEFAULT_BOT_AVATAR, botChatActivityOnDevice, isBotAvatar, showsBotToolActivity, type BotAvatar } from "../shared/bots";
 import { useAppearancePreference } from "../lib/use-appearance-preference";
@@ -71,14 +73,6 @@ import { BotPausedNotice, botPausedText } from "./bots/bot-paused-card";
 import { BotStatusLine } from "./bots/bot-status-line";
 import { useChatFind } from "../components/chat-find-bar";
 import { useRemoteBotImages, useRemoteBotPhoto } from "../lib/hosts/remote-images";
-
-/** Text files ride along in the message, as in a local Bot chat. */
-function attachmentText(attachments: readonly Attachment[]): string {
-  return attachments
-    .filter((attachment) => attachment.kind === "text" && attachment.text)
-    .map((attachment) => `\n\n${attachment.name}:\n${attachment.text}`)
-    .join("");
-}
 
 function botName(feed: PeerHostFeedSnapshot | null | undefined, botId: string): string | null {
   const row = feed?.bots.find((bot) => bot.id === botId);
@@ -259,7 +253,7 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
     // The row leaves the page, so keyboard focus moves on first: the next Remove, else the composer.
     const removes = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-bot-queued-remove]"));
     const next = removes[removes.indexOf(button) + 1];
-    (next ?? composerRef.current)?.focus();
+    returnFocus([next, composerRef.current]);
     setRemoving((ids) => new Set(ids).add(submissionId));
     try {
       const outcome = await peerHostsApi.call(hostId, {
@@ -475,7 +469,7 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
       toast.error(`Update Aiden on ${hostName} to send photos to ${name}.`);
       throw new Error("photos unsupported");
     }
-    const fullText = `${text}${attachmentText(attachments)}`;
+    const fullText = `${text}${textAttachmentBody(attachments)}`;
     const identity = photoIdentity(images);
     const echoId = mintPeerIdempotencyKey();
     const echo: BotPendingSend = {
@@ -857,18 +851,10 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
   const footer = (
     <NeedsYouFocusScope currentKey={slot.current?.key} className="flex flex-col">
       <NeedsYouAnnouncer slot={slot} />
-      {slot.count > 0 || approvalStatus.status ? (
-        <div className="aiden-dock-inset chat-content-column flex flex-col gap-2 pb-2" data-needs-you-slot>
-          <NeedsYouHeader slot={slot} />
-          {slot.current?.render ? (
-            <div key={slot.current.key} className="contents" data-needs-you-card>
-              {slot.current.render()}
-            </div>
-          ) : !slot.current && approvalStatus.status ? (
-            <ApprovalStatusLine status={approvalStatus.status} />
-          ) : null}
-        </div>
-      ) : null}
+      <NeedsYouSlotBody
+        slot={slot}
+        fallback={approvalStatus.status ? <ApprovalStatusLine status={approvalStatus.status} /> : null}
+      />
       {question && askingQuestion ? (
         <>
           <div className="contents" data-needs-you-card>
@@ -910,7 +896,7 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
           hasMessages={snapshot.entries.length > 0}
           historyEntries={composerHistory}
           chatId={`remote-bot:${hostId}:${botId}`}
-          placeholder={handoff && !noteRefused ? "Add a note and send to mark it done" : `Ask ${name}`}
+          placeholder={handoff && !noteRefused ? "Add a note and send to mark it done" : `Message ${name}`}
           onSend={(text, attachments) => (handoff ? answerHandoffWithNote(handoff, text, attachments) : send(text, attachments))}
           {...(steerAndQueue && !handoff
             ? {
@@ -954,7 +940,6 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
         ) : (
           <div className="flex justify-center">
             <Button variant="muted" size="small" disabled={loadingOlder} onClick={() => void loadOlder()} data-remote-load-older="true">
-              {loadingOlder ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
               Load older messages
             </Button>
           </div>
@@ -1027,7 +1012,7 @@ function RemoteBotMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button iconOnly variant="transparent" size="small" aria-label={`More for ${name}`} disabled={disabled}>
+        <Button iconOnly variant="bar" size="small" aria-label={`More for ${name}`} disabled={disabled}>
           <Ellipsis />
         </Button>
       </DropdownMenuTrigger>

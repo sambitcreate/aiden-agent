@@ -105,15 +105,15 @@ export function KeyboardShortcutsDialog({
         void navigate(settingsLocation("shortcut", router.state.location));
       }}
     >
-      <label className="mb-4 flex h-9 items-center gap-2 rounded-control border border-field bg-background px-3 focus-within:bg-input">
-        <Search aria-hidden="true" className="size-4 text-tertiary" />
+      <label className="mb-4 flex min-h-9 items-center gap-2 rounded-control bg-input px-3 transition-colors duration-(--motion-duration) ease-standard focus-within:bg-control">
+        <Search aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
         <Input
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Search keys…"
           aria-label="Search keyboard shortcuts"
-          className="h-full border-0 bg-transparent px-0 hover:border-0 focus:border-0 focus:bg-transparent"
+          className="h-full border-0 bg-transparent px-0 shadow-none focus:bg-transparent"
         />
       </label>
       {/* A steady height, so the dialog doesn't jump while the search narrows it. */}

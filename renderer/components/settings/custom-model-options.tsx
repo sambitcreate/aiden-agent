@@ -1,7 +1,7 @@
 import * as React from "react";
 import {
   Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem,
-  Field, FieldSet, Input, Select, SelectContent, SelectItem,
+  Field, Input, Select, SelectContent, SelectItem,
   SelectTrigger, SelectValue, Switch, Text,
 } from "../ui";
 import type { ModelInfo, ProviderModelMetadata } from "../../lib/types";
@@ -76,8 +76,8 @@ export function CustomModelOptionsEditor({
           ...overrides,
         };
         return (
-          <details key={id} className="settings-card min-w-0 rounded-card bg-well">
-            <summary className="cursor-pointer break-words px-4 py-3 text-small-strong text-primary">
+          <details key={id} className="settings-card @container min-w-0 rounded-card bg-well">
+            <summary className="break-words px-4 py-3 text-small-strong text-primary">
               {metadata[id]?.name ?? info?.[id]?.name ?? id}
               <Text as="span" variant="small" color="tertiary" className="mt-1 block font-normal">
                 {effective.vision === true && overrides.maxImages !== 0 ? "Images enabled" : "Text only"}
@@ -85,7 +85,7 @@ export function CustomModelOptionsEditor({
                 {overrides.contextLength ? ` · ${new Intl.NumberFormat().format(overrides.contextLength)} tokens` : ""}
               </Text>
             </summary>
-            <FieldSet className="mb-0">
+            <div className="min-w-0">
               {(
                 [
                   ["vision", "Vision"],
@@ -129,7 +129,7 @@ export function CustomModelOptionsEditor({
                     onChange(id, next);
                   }}
                 >
-                  <SelectTrigger aria-label={`${id}: Effort request format`}>
+                  <SelectTrigger size="small" aria-label={`${id}: Effort request format`}>
                     <SelectValue>{overrides.effortControl === "glm" ? "GLM / vLLM" : overrides.effortControl === "openai" ? "OpenAI-compatible" : "Not configured"}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
@@ -205,15 +205,17 @@ export function CustomModelOptionsEditor({
                   />
                 </Field>
               ))}
-              <Button
-                size="small"
-                variant="transparent"
-                disabled={disabled || !metadata[id]?.overrides}
-                onClick={() => onChange(id, undefined)}
-              >
-                Use detected capabilities
-              </Button>
-            </FieldSet>
+              <div className="px-4 py-3">
+                <Button
+                  size="small"
+                  variant="transparent"
+                  disabled={disabled || !metadata[id]?.overrides}
+                  onClick={() => onChange(id, undefined)}
+                >
+                  Use detected capabilities
+                </Button>
+              </div>
+            </div>
           </details>
         );
       })}

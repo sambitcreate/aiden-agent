@@ -7,6 +7,15 @@ import kotlinx.serialization.encodeToString
 import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigation
 import sbtbiswas.AidenOnTheGo.models.AidenAgentNavigationScope
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgent
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentAcceptanceStatus
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentEffort
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentWatchdogStatus
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentWorkflowIsolation
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentWorkflowLaneStatus
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentExecution
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentMilestone
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentQuestionKind
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentState
 import java.time.Instant
 import kotlinx.serialization.json.JsonObject
@@ -15,8 +24,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -24,6 +35,7 @@ import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.chat.AidenTaskStepBar
 import sbtbiswas.AidenOnTheGo.features.chat.AidenTaskStepTone
 import sbtbiswas.AidenOnTheGo.models.AidenChatAgentRole
+import sbtbiswas.AidenOnTheGo.models.AidenChatAgentWorktreeDisposition
 import sbtbiswas.AidenOnTheGo.models.AidenChatProgressCodec
 import sbtbiswas.AidenOnTheGo.models.AidenChatTaskStatus
 import sbtbiswas.AidenOnTheGo.models.AidenProgressFencing
@@ -249,6 +261,102 @@ class AidenChatProgressTest {
         assertEquals(AidenChatAgentRole.IMPLEMENTER, agents.agents.first().role)
         assertEquals(2, agents.agents[1].depth)
         assertEquals(2, agents.previousTurns.size)
+        assertNull(agents.agents.first().worktree)
+    }
+
+    @Test
+    fun agentWorktreesDecodeSharedFixtureAndRejectUnsafeFields() {
+        val section = fixtureRoot().getValue("agentWorktrees").jsonObject
+        assertEquals("agents:worktrees", section.getValue("capability").jsonPrimitive.content)
+        val rosterJson = section.getValue("agentRoster").jsonObject
+        val roster = AidenChatProgressCodec.parseAgentRoster(rosterJson)
+        val worktree = requireNotNull(roster.agents.single().worktree)
+        assertEquals("aiden/subagent-wt-01", worktree.branch)
+        assertEquals(AidenChatAgentWorktreeDisposition.RETAINED_DIRTY, worktree.disposition)
+        assertEquals(2L, worktree.changedFileCount)
+        assertEquals(1L, worktree.aheadCommitCount)
+        assertEquals(listOf("src/alpha.ts", "src/beta.ts"), worktree.changedFiles)
+        assertFalse(worktree.truncated)
+
+        val agentObj = rosterJson.getValue("agents").jsonArray.single().jsonObject
+        val wtObj = agentObj.getValue("worktree").jsonObject
+        val badWorktrees = listOf(
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("branch", "-flag") },
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("changedFiles", buildJsonArray { add(JsonPrimitive("/etc/passwd")) }) },
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("changedFiles", buildJsonArray { add(JsonPrimitive("../escape.ts")) }) },
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("worktreePath", "/tmp/host") },
+            buildJsonObject { wtObj.forEach { (k, v) -> put(k, v) }; put("changedFileCount", 5); put("truncated", false) },
+        )
+        for (bad in badWorktrees) {
+            val mutated = buildJsonObject {
+                rosterJson.forEach { (k, v) -> put(k, v) }
+                put("agents", buildJsonArray {
+                    add(buildJsonObject {
+                        agentObj.forEach { (k, v) -> put(k, v) }
+                        put("worktree", bad)
+                    })
+                })
+            }
+            assertThrows(AidenRemoteContractException::class.java) {
+                AidenChatProgressCodec.parseAgentRoster(mutated)
+            }
+        }
+    }
+
+    @Test
+    fun agentBackgroundDecodesSharedFixtureAndRejectsInvalidExecution() {
+        val section = fixtureRoot().getValue("agentBackground").jsonObject
+        assertEquals("agents:background-v1", section.getValue("capability").jsonPrimitive.content)
+        val rosterJson = section.getValue("agentRoster").jsonObject
+        val roster = AidenChatProgressCodec.parseAgentRoster(rosterJson)
+        val agent = roster.agents.single()
+        assertEquals(AidenChatAgentExecution.BACKGROUND, agent.execution)
+        assertEquals(AidenChatAgentState.RUNNING, agent.state)
+
+        val agentObj = rosterJson.getValue("agents").jsonArray.single().jsonObject
+        val mutated = buildJsonObject {
+            rosterJson.forEach { (k, v) -> put(k, v) }
+            put("agents", buildJsonArray {
+                add(buildJsonObject {
+                    agentObj.forEach { (k, v) -> put(k, v) }
+                    put("execution", "detached")
+                })
+            })
+        }
+        assertThrows(AidenRemoteContractException::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(mutated)
+        }
+    }
+
+    @Test
+    fun agentControlDecodesSharedFixture() {
+        val section = fixtureRoot().getValue("agentControl").jsonObject
+        assertEquals("agents:control-v1", section.getValue("capability").jsonPrimitive.content)
+        assertEquals(
+            "Focus on the migration tests first.",
+            section.getValue("steerRequest").jsonObject.getValue("instruction").jsonPrimitive.content
+        )
+        assertEquals(
+            true,
+            section.getValue("discardWorktreeRequest").jsonObject.getValue("confirmed").jsonPrimitive.content.toBooleanStrict()
+        )
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster").jsonObject)
+        assertEquals(AidenChatAgentExecution.BACKGROUND, roster.agents.single().execution)
+    }
+
+    @Test
+    fun agentQuestionsDecodesSharedFixture() {
+        val section = fixtureRoot().getValue("agentQuestions").jsonObject
+        assertEquals("agents:questions-v1", section.getValue("capability").jsonPrimitive.content)
+        assertEquals(
+            "Use the staging migration path.",
+            section.getValue("answerRequest").jsonObject.getValue("reply").jsonPrimitive.content
+        )
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster").jsonObject)
+        val pending = requireNotNull(roster.agents.single().pendingQuestion)
+        assertEquals("question_fixture_01", pending.questionId)
+        assertEquals(AidenChatAgentQuestionKind.INTERVIEW_REQUEST, pending.kind)
+        assertEquals(2, pending.options?.size)
     }
 
     @Test
@@ -502,6 +610,231 @@ class AidenChatProgressTest {
         """.trimIndent()
         assertThrows(AidenRemoteContractException.InvalidJson::class.java) {
             AidenSSEParser.decodeStreamEvent(unknownWithoutTerminal.toByteArray())
+        }
+    }
+
+    @Test
+    fun agentAcceptanceDecodesSharedFixtureAndRejectsUnknownAcceptanceStatus() {
+        val section = fixtureRoot().getValue("agentAcceptance").jsonObject
+        assertEquals("agents:acceptance-v1", section.getValue("capability").jsonPrimitive.content)
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        val agent = roster.agents.single()
+        assertEquals(AidenChatAgentAcceptanceStatus.ACCEPTED, agent.acceptanceStatus)
+        assertTrue(agent.milestones?.contains(AidenChatAgentMilestone.VERIFYING) == true)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val first = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            first.forEach { (k, v) -> put(k, v) }
+                            put("acceptanceStatus", "bogus_status")
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
+
+    @Test
+    fun agentCustomDecodesSharedFixtureAndRejectsUnsafeAgentName() {
+        val section = fixtureRoot().getValue("agentCustom").jsonObject
+        assertEquals("agents:custom-v1", section.getValue("capability").jsonPrimitive.content)
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        val agent = roster.agents.single()
+        assertEquals("security-auditor", agent.agentName)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val first = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            first.forEach { (k, v) -> put(k, v) }
+                            put("agentName", "../Bad Name")
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
+
+    @Test
+    fun agentUsageDecodesSharedFixtureAndRejectsInvalidUsage() {
+        val section = fixtureRoot().getValue("agentUsage").jsonObject
+        assertEquals("agents:usage-v1", section.getValue("capability").jsonPrimitive.content)
+        assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains("modelResponseAliases"))
+        assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains("modelScope"))
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        val agent = roster.agents.single()
+        assertEquals("Claude Sonnet 4.6", agent.modelLabel)
+        assertEquals(AidenChatAgentEffort.HIGH, agent.effort)
+        assertEquals(4200L, agent.usage?.inputTokens)
+        assertEquals(1200L, agent.usage?.outputTokens)
+        assertEquals(8400L, agent.usage?.cacheReadTokens)
+        assertEquals(400L, agent.usage?.cacheWriteTokens)
+        assertEquals(3L, agent.usage?.turns)
+        assertEquals(0.0215, requireNotNull(agent.usage?.estimatedCostUsd), 1e-9)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val first = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            first.forEach { (k, v) ->
+                                if (k == "usage") {
+                                    put(k, buildJsonObject {
+                                        v.jsonObject.forEach { (uk, uv) -> put(uk, uv) }
+                                        put("estimatedCostUsd", -0.1)
+                                    })
+                                } else {
+                                    put(k, v)
+                                }
+                            }
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
+
+    @Test
+    fun agentWatchdogDecodesSharedFixtureAndRejectsInvalidStatus() {
+        val section = fixtureRoot().getValue("agentWatchdog").jsonObject
+        assertEquals("agents:watchdog-v1", section.getValue("capability").jsonPrimitive.content)
+        for (key in listOf("watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason")) {
+            assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains(key))
+        }
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        val agent = roster.agents.single()
+        assertEquals(AidenChatAgentWatchdogStatus.PASSED, agent.watchdogStatus)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val first = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            first.forEach { (k, v) -> put(k, v) }
+                            put("watchdogStatus", "approved")
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
+
+    @Test
+    fun agentWorkflowsDecodesSharedFixtureAndRejectsInvalidStatus() {
+        val section = fixtureRoot().getValue("agentWorkflows").jsonObject
+        assertEquals("agents:workflows-v1", section.getValue("capability").jsonPrimitive.content)
+        for (key in listOf("skipReason", "stageHandoff", "handoffText", "workflowHandoff")) {
+            assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains(key))
+        }
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        assertEquals(2, roster.agents.size)
+        val first = roster.agents[0]
+        assertEquals("lane-api", first.workflow?.laneId)
+        assertEquals(AidenChatAgentWorkflowIsolation.LANE_WORKTREE, first.workflow?.isolation)
+        assertEquals(
+            listOf(
+                AidenChatAgentMilestone.WORKFLOW_STARTED,
+                AidenChatAgentMilestone.READING,
+                AidenChatAgentMilestone.STAGE_COMPLETED
+            ),
+            first.milestones
+        )
+        val second = roster.agents[1]
+        assertEquals(AidenChatAgentWorkflowLaneStatus.SKIPPED, second.workflow?.laneStatus)
+        assertEquals("implement", second.workflow?.blockedByStageKey)
+        assertEquals(listOf(AidenChatAgentMilestone.STAGE_SKIPPED), second.milestones)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val agent0 = value.jsonArray.first().jsonObject
+                        val wf0 = agent0.getValue("workflow").jsonObject
+                        add(buildJsonObject {
+                            agent0.forEach { (k, v) ->
+                                if (k == "workflow") {
+                                    put(k, buildJsonObject {
+                                        wf0.forEach { (wk, wv) -> put(wk, wv) }
+                                        put("laneStatus", "paused")
+                                    })
+                                } else {
+                                    put(k, v)
+                                }
+                            }
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
+        }
+    }
+
+    @Test
+    fun agentWorkflowResumeDecodesSharedFixtureAndRejectsInvalidFlag() {
+        val section = fixtureRoot().getValue("agentWorkflowResume").jsonObject
+        assertEquals("agents:workflow-resume-v1", section.getValue("capability").jsonPrimitive.content)
+        for (key in listOf(
+            "replaySummary", "replayStructuredOutputJson", "definitionDigest",
+            "worktreeHeadSha", "activeClaim", "sanitizedPayloadJson", "reusableAuthority"
+        )) {
+            assertTrue(AidenRemoteProtocol.FORBIDDEN_WIRE_KEYS.contains(key))
+        }
+        val roster = AidenChatProgressCodec.parseAgentRoster(section.getValue("agentRoster"))
+        assertEquals(1, roster.agents.size)
+        val first = roster.agents[0]
+        assertEquals(true, first.canResumeWorkflow)
+        assertEquals(listOf(AidenChatAgentMilestone.STAGE_REUSED), first.milestones)
+        assertEquals("wf_fixture_01", first.workflow?.workflowId)
+
+        val badRoster = buildJsonObject {
+            section.getValue("agentRoster").jsonObject.forEach { (key, value) ->
+                if (key == "agents") {
+                    put(key, buildJsonArray {
+                        val agent0 = value.jsonArray.first().jsonObject
+                        add(buildJsonObject {
+                            agent0.forEach { (k, v) ->
+                                if (k == "canResumeWorkflow") put(k, "yes") else put(k, v)
+                            }
+                        })
+                    })
+                } else {
+                    put(key, value)
+                }
+            }
+        }
+        assertThrows(AidenRemoteContractException.UnsafePayloadField::class.java) {
+            AidenChatProgressCodec.parseAgentRoster(badRoster)
         }
     }
 }

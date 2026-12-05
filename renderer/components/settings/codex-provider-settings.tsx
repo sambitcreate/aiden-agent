@@ -339,11 +339,11 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
       tabIndex={-1}
       role="group"
       aria-labelledby={cardTitleId}
-      className="rounded-card bg-well outline-none focus-visible:bg-list-selection focus-visible:outline-none"
+      className="@container rounded-card bg-well outline-none focus-visible:bg-list-selection focus-visible:outline-none"
     >
-      <div className="flex flex-col gap-3 px-3.5 py-3 sm:flex-row sm:items-start">
+      <div className="flex flex-col gap-3 px-4 py-3 @[540px]:flex-row @[540px]:items-start">
         <div className="flex min-w-0 flex-1 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-control bg-well text-secondary">
+          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
             <ProviderIcon
               providerId="openai-codex"
               providerLabel="ChatGPT / Codex"
@@ -378,7 +378,7 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
             </Text>
           </div>
         </div>
-        <div className="flex w-full flex-wrap justify-start gap-2 sm:w-auto sm:shrink-0 sm:justify-end">
+        <div className="flex w-full flex-wrap justify-start gap-2 @[540px]:w-auto @[540px]:shrink-0 @[540px]:justify-end">
           {status.isError ? (
             <Button
               variant="transparent"
@@ -389,7 +389,7 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
               onClick={() => void retryProviderStatus()}
             >
               <RefreshCw
-                className={`size-4 ${status.isFetching ? "animate-spin" : ""}`}
+                className={`size-4 ${status.isFetching ? "motion-safe:animate-spin" : ""}`}
                 aria-hidden
               />
             </Button>
@@ -446,7 +446,7 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
                 ) : waitingForUser ? (
                   <MessageSquareCode className="size-4 shrink-0" aria-hidden />
                 ) : (
-                  <LoaderCircle className="size-4 shrink-0 animate-spin" aria-hidden />
+                  <LoaderCircle className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden />
                 )}
                 <span id={authStepMessageId}>{authView.message}</span>
               </div>
@@ -522,7 +522,7 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
                 role="group"
                 aria-labelledby={authStepMessageId}
                 aria-describedby={promptFailure ? promptFailureId : undefined}
-                className="grid gap-2 sm:grid-cols-2"
+                className="grid gap-2 @[540px]:grid-cols-2"
               >
                 {prompt.options.map((option, index) => (
                   <button
@@ -531,7 +531,7 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
                     type="button"
                     disabled={responding}
                     onClick={() => void respond(prompt, option.id)}
-                    className="rounded-control bg-popover px-3 py-2 text-left outline-none transition-[background-color,box-shadow,opacity] duration-150 ease-out hover:bg-control focus-visible:bg-list-selection focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
+                    className="bg-popover px-3 py-2 text-left transition-colors duration-(--motion-duration) ease-standard hover:bg-control focus-visible:bg-list-selection disabled:pointer-events-none disabled:opacity-45"
                   >
                     <Text variant="small-strong" as="span" className="block">
                       {option.label}
@@ -548,7 +548,7 @@ export function CodexProviderSettings({ layer = "default" }: { layer?: DialogLay
 
             {prompt && prompt.type !== "select" ? (
               <form
-                className="flex flex-col gap-2 sm:flex-row"
+                className="flex flex-col gap-2 @[540px]:flex-row"
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (promptValue.length > 0) void respond(prompt, promptValue);

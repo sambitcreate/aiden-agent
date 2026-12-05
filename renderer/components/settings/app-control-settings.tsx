@@ -76,7 +76,7 @@ export function AppControlSettings() {
               void save({ appControlPolicy: value as AppControlPolicy });
             }}
           >
-            <SelectTrigger aria-label="Agent app actions">
+            <SelectTrigger size="small" aria-label="Agent app actions">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -102,7 +102,7 @@ export function AppControlSettings() {
         </Field>
       </FieldSet>
       {error ? (
-        <div role="alert" className="mt-2 flex items-center gap-2 text-small text-secondary">
+        <div role="alert" className="mb-7 flex items-center gap-2 text-small text-status-red">
           {error}
           <Button
             size="small"

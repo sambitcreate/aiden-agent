@@ -53,8 +53,8 @@ export function ForkMessageButton({ action, kind, className }: ForkMessageButton
       data-fork-action={kind}
       className={cn(
         "inline-flex items-center gap-1 rounded-pill px-1.5 py-1 text-tertiary outline-none",
-        "transition-[background-color,box-shadow,color] duration-150 ease-out hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection focus-visible:outline-none",
-        "aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:text-tertiary aria-disabled:[&>svg]:opacity-50",
+        "transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection",
+        "aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:text-tertiary aria-disabled:[&>svg]:opacity-45",
         className,
       )}
     >

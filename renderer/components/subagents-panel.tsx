@@ -29,6 +29,7 @@ import {
   type SubagentDetailAnnouncementState,
 } from "../lib/subagent-panel-state";
 import type { SubagentEffectActivityV1, SubagentRunSnapshot } from "../shared/subagent-runs";
+import type { SubagentPendingEscalationView } from "../shared/subagent-escalations";
 import { SubagentMark, subagentStateLabel } from "./subagent-chips";
 import { SubagentDetail } from "./subagent-detail";
 import { SubagentHelperChat, type SubagentHelperChatApproval } from "./subagent-helper-chat";
@@ -94,6 +95,20 @@ export interface SubagentsPanelProps {
   onSelectedRunChange?: (runId: string) => void;
   onRetryDetail?: (runId: string) => void;
   onStopRun?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  onSteerRun?: (run: SubagentRunSnapshot, instruction: string) => Promise<void> | void;
+  onDetachRun?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  onRetryRun?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  onResumeWorkflow?: (workflowId: string) => Promise<void> | void;
+  resumingWorkflowIds?: readonly string[];
+  onDiscardWorktree?: (run: SubagentRunSnapshot) => Promise<void> | void;
+  onReadWorktreeDiff?: (
+    run: SubagentRunSnapshot,
+  ) => Promise<import("../lib/ipc").SubagentWorktreeDiffResult>;
+  pendingEscalations?: readonly SubagentPendingEscalationView[];
+  onAnswerEscalation?: (
+    escalation: SubagentPendingEscalationView,
+    reply: string,
+  ) => Promise<void> | void;
   stopPendingRunIds?: readonly string[];
   stopErrorsByRunId?: Readonly<Record<string, string>>;
   onDetailAnnouncement?: (ownerKey: string, message: string) => void;
@@ -205,6 +220,15 @@ function OwnedSubagentsPanel({
   onSelectedRunChange,
   onRetryDetail,
   onStopRun,
+  onSteerRun,
+  onDetachRun,
+  onRetryRun,
+  onResumeWorkflow,
+  resumingWorkflowIds = [],
+  onDiscardWorktree,
+  onReadWorktreeDiff,
+  pendingEscalations = [],
+  onAnswerEscalation,
   stopPendingRunIds = [],
   stopErrorsByRunId = {},
   onDetailAnnouncement,
@@ -245,6 +269,10 @@ function OwnedSubagentsPanel({
   const detailSnapshot = matchingDetailSnapshot(selectedRun, selectedRunSnapshot);
   const hasActiveRuns = splitSubagentRunViews(runs).active.length > 0;
   const stopPendingRunIdSet = React.useMemo(() => new Set(stopPendingRunIds), [stopPendingRunIds]);
+  const resumingWorkflowIdSet = React.useMemo(
+    () => new Set(resumingWorkflowIds),
+    [resumingWorkflowIds],
+  );
   const presentationByRunId = React.useMemo(
     () =>
       new Map<string, SubagentRunPresentation>(
@@ -492,6 +520,15 @@ function OwnedSubagentsPanel({
           onStop={onStopRun}
           stopPending={selectedStopPending}
           stopError={selectedStopError}
+          onSteer={onSteerRun}
+          onDetach={onDetachRun}
+          onRetry={onRetryRun}
+          onDiscardWorktree={onDiscardWorktree}
+          onReadWorktreeDiff={onReadWorktreeDiff}
+          pendingEscalation={
+            pendingEscalations.find((entry) => entry.runId === detailSnapshot.runId) ?? null
+          }
+          onAnswerEscalation={onAnswerEscalation}
           onAskRetry={helperChat.onAskRetry}
           onExpand={
             helperChat.onExpand
@@ -598,6 +635,8 @@ function OwnedSubagentsPanel({
             runs={runs}
             selectedRunId={selection}
             onSelect={selectRun}
+            onResumeWorkflow={onResumeWorkflow}
+            resumingWorkflowIds={resumingWorkflowIdSet}
             presentationByRunId={presentationByRunId}
             contextUsageByRunId={activeContextUsage}
             className="flex-1"
@@ -609,6 +648,8 @@ function OwnedSubagentsPanel({
             runs={runs}
             selectedRunId={selection}
             onSelect={selectRun}
+            onResumeWorkflow={onResumeWorkflow}
+            resumingWorkflowIds={resumingWorkflowIdSet}
             presentationByRunId={presentationByRunId}
             contextUsageByRunId={activeContextUsage}
             className="max-h-44 shrink-0 border-b border-separator"

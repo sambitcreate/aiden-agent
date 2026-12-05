@@ -43,7 +43,7 @@ export function ThinkingControl<TLevel extends GenerationThinkingLevel>({
         aria-label={`${providerLabel} thinking level`}
         aria-disabled={disabled || undefined}
         aria-describedby={reason ? reasonId : undefined}
-        className="absolute bottom-0 right-0 z-20 flex min-w-18 flex-col items-stretch overflow-hidden rounded-dialog bg-transparent p-0.5 transition-[background-color,box-shadow] duration-150 ease-out group-hover/thinking:bg-popover group-hover/thinking:shadow-control-hover group-focus-within/thinking:bg-popover group-focus-within/thinking:shadow-control-hover"
+        className="absolute bottom-0 right-0 z-20 flex min-w-18 flex-col items-stretch overflow-visible rounded-dialog bg-transparent p-0.5 transition-[background-color,box-shadow] duration-(--motion-duration) ease-standard group-hover/thinking:bg-popover group-hover/thinking:shadow-popover group-focus-within/thinking:bg-popover group-focus-within/thinking:shadow-popover"
       >
         {levels.map((value, index) => {
           const selected = value === level;
@@ -101,7 +101,7 @@ export function ThinkingControl<TLevel extends GenerationThinkingLevel>({
                 radios?.[nextIndex]?.focus();
               }}
               className={cn(
-                "flex h-7 w-full items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-pill px-3 text-regular outline-none transition-[max-height,background-color,box-shadow,color,opacity] duration-150 ease-out focus-visible:outline-none aria-disabled:cursor-default",
+                "flex min-h-7 w-full items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-pill px-3 text-regular outline-none transition-[max-height,background-color,box-shadow,color,opacity] duration-(--motion-duration) ease-standard focus-visible:outline-none aria-disabled:cursor-default [--keyboard-focus-offset:-2px]",
                 selected
                   ? "max-h-7 bg-transparent text-primary group-hover/thinking:bg-popover group-hover/thinking:shadow-control group-focus-within/thinking:bg-popover group-focus-within/thinking:shadow-control"
                   : "pointer-events-none max-h-0 text-tertiary opacity-0 group-hover/thinking:pointer-events-auto group-hover/thinking:max-h-7 group-hover/thinking:opacity-100 group-focus-within/thinking:pointer-events-auto group-focus-within/thinking:max-h-7 group-focus-within/thinking:opacity-100 hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection",

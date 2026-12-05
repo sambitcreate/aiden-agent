@@ -901,3 +901,40 @@ test("Phase 6a (S410): shownComponentCards and withRemovedComponentCards mirror 
   assert.equal(capped.removedComponentCards?.length, 200);
   assert.equal(capped.removedComponentCards?.[0], many[5]);
 });
+
+test("H7: readyForDev round-trips on app, component, and file frames; malformed stamps drop without dropping the frame; notes ignore it", () => {
+  const stamp = {
+    markedAt: "2026-12-04T12:00:00.000Z",
+    markedBy: "person",
+    fingerprint: "component|apps/web|src/Button.canvas.tsx#Primary|400x240|dark",
+  };
+  const { doc, dropped } = parsed(
+    canvas({
+      frames: [
+        componentFrame({ id: "c-ready", readyForDev: stamp }),
+        componentFrame({ id: "c-bad-ready", readyForDev: { markedAt: "not-a-date", markedBy: "person" } }),
+        {
+          id: "f-ready",
+          kind: "file",
+          title: "Landing",
+          path: "design/landing.html",
+          x: 0,
+          y: 0,
+          w: 640,
+          h: 480,
+          createdBy: "person",
+          readyForDev: { markedAt: "2026-12-04T12:00:00.000Z", markedBy: "aiden" },
+        },
+        frame({ id: "note-with-ready", readyForDev: stamp }),
+      ],
+    }),
+  );
+  assert.equal(dropped, 0);
+  assert.deepEqual(doc.frames.find((entry) => entry.id === "c-ready")?.readyForDev, stamp);
+  assert.equal(doc.frames.find((entry) => entry.id === "c-bad-ready")?.readyForDev, undefined);
+  assert.deepEqual(doc.frames.find((entry) => entry.id === "f-ready")?.readyForDev, {
+    markedAt: "2026-12-04T12:00:00.000Z",
+    markedBy: "aiden",
+  });
+  assert.equal(doc.frames.find((entry) => entry.id === "note-with-ready")?.readyForDev, undefined);
+});

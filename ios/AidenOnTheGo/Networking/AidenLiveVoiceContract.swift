@@ -36,7 +36,7 @@ enum AidenLiveVoiceWire {
     }
 
     fileprivate static func rejectUnknownKeys(_ decoder: Decoder, allowed: Set<String>, label: String) throws {
-        let keys = try decoder.container(keyedBy: AidenBotDynamicCodingKey.self).allKeys
+        let keys = try decoder.container(keyedBy: AidenDynamicCodingKey.self).allKeys
         if keys.contains(where: { !allowed.contains($0.stringValue) }) {
             throw AidenRemoteContractError.unsafePayloadField(label)
         }

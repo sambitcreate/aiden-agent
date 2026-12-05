@@ -15,14 +15,7 @@ import { HYBRID_TAP_THRESHOLD_MS } from "../../renderer/shared/dictation-prefere
 import { MAX_TIMER_DELAY_MS, transcriptionBudgetMs } from "../../renderer/lib/dictation-operation-gate.js";
 import type { DictationHistoryPolicy } from "../../renderer/shared/dictation-history.js";
 import type { DictationHistoryRecord } from "./dictation-history-core.js";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
+import { deferred } from "../shared/async-test-support.js";
 
 function dormantTimer(): NodeJS.Timeout {
   const timer = setTimeout(() => {}, 60_000);

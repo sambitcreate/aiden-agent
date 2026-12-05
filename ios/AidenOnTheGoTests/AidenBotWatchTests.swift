@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -724,6 +725,38 @@ final class AidenBotWatchTests: XCTestCase {
         XCTAssertTrue(actions.isEmpty)
         XCTAssertTrue(model.uncertain)
         XCTAssertTrue(model.message?.contains("Inspect") == true)
+    }
+
+    /// Drafts saved by earlier builds stay readable: the file is named by the
+    /// SHA-256 hex of the host, then of `device|bot`, and holds a version 1
+    /// envelope of scope and state.
+    func testDraftFileKeepsItsPathAndEnvelopeAcrossBuilds() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "watch-format-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AidenBotWatchDraftStore(root: root)
+        let scope = AidenBotWatchDraftStore.Scope(instanceID: "host-1", deviceID: "phone-1", botID: bot)
+        func hex(_ value: String) -> String {
+            SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let expected = root.appending(path: hex("host-1"), directoryHint: .isDirectory)
+            .appending(path: "\(hex("phone-1|" + bot)).json")
+        XCTAssertEqual(store.fileURL(scope).standardizedFileURL, expected.standardizedFileURL)
+
+        var draft = AidenBotWatchDraft(); draft.name = "Keep me"
+        let legacy: [String: Any] = [
+            "version": 1,
+            "scope": ["instanceID": "host-1", "deviceID": "phone-1", "botID": bot],
+            "state": ["draft": try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft))],
+        ]
+        try FileManager.default.createDirectory(at: expected.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: legacy).write(to: expected)
+        XCTAssertEqual(try store.load(scope)?.draft?.name, "Keep me")
+
+        try store.save(.init(draft: draft, baseline: nil, pending: nil, pendingSince: nil), scope: scope)
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: expected)) as? [String: Any])
+        XCTAssertEqual(Set(written.keys), ["version", "scope", "state"])
+        XCTAssertEqual(written["version"] as? Int, 1)
+        XCTAssertEqual(written["scope"] as? [String: String], ["instanceID": "host-1", "deviceID": "phone-1", "botID": bot])
     }
 
     func testCorruptRetentionFailsClosedInsteadOfMintingAnotherMutation() async throws {

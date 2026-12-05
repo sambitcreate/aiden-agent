@@ -4,6 +4,7 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMe
 import type { WorkflowSummary } from "../shared/images/schema";
 import { imageCountLabel, relativeTime } from "./gallery-core";
 import type { WorkflowImageSummary } from "./library-core";
+import { ResilientImage } from "./resilient-image";
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
@@ -35,7 +36,7 @@ function WorkflowCard({
     <li className="image-workflow-card">
       <div className="image-workflow-card-media">
         {summary?.latest.thumbUrl ? (
-          <img src={summary.latest.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false} />
+          <ResilientImage src={summary.latest.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false} iconClassName="size-6" />
         ) : (
           <ImageIcon aria-hidden="true" className="size-6 text-tertiary" />
         )}
@@ -45,14 +46,14 @@ function WorkflowCard({
           {/* The whole card opens the workflow (the button's hit area covers it); its name is the title alone. */}
           <button
             type="button"
-            className="image-workflow-card-open truncate text-left text-strong text-primary"
+            className="image-workflow-card-open truncate text-left text-strong font-medium text-primary"
             aria-describedby={meta ? metaId : undefined}
             onClick={() => actions.open(workflow)}
           >
             {workflow.title}
           </button>
           {/* A non-breaking space keeps the card's height while the gallery loads. */}
-          <Text id={metaId} variant="small" color="secondary" truncate>{meta ?? " "}</Text>
+          <Text id={metaId} variant="small" color="secondary" className="tabular-nums" truncate>{meta ?? " "}</Text>
         </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

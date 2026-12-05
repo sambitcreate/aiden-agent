@@ -44,7 +44,7 @@ function QuickChatRoot() {
   return (
     <QueryClientProvider client={queryClient}>
       <AppCapabilitiesProvider capabilities={capabilities}>
-        <TooltipProvider delayDuration={350}>
+        <TooltipProvider>
           <FloatingChatApp />
           <Toaster
             position="bottom-center"

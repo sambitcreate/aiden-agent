@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
+  accumulateSubagentRunUsage,
   adaptSubagentRunSnapshotV2ToV1,
   MAX_SUBAGENT_ACTIVITY_CHARS,
   MAX_SUBAGENT_ERROR_CHARS,
@@ -12,9 +13,11 @@ import {
   SUBAGENT_RUN_SNAPSHOT_VERSION,
   parseSubagentRunSnapshotV1,
   parseSubagentRunSnapshotV2,
+  subagentPendingQuestionActivity,
   type SubagentRunSnapshotV1,
   type SubagentRunSnapshotV2,
   type SubagentRunState,
+  type SubagentRunUsageSummaryV2,
   type SubagentMilestoneKind,
   type SubagentProjectionNoticeKind,
 } from "../../../renderer/shared/subagent-runs.js";
@@ -208,6 +211,16 @@ function safeToolMilestone(toolName: string): {
         activity: "Preparing a delegation",
         milestone: "inspecting",
       };
+    case "contact_supervisor":
+      return {
+        activity: "Contacting supervisor",
+        milestone: "inspecting",
+      };
+    case "submit_result":
+      return {
+        activity: "Submitting structured result",
+        milestone: "inspecting",
+      };
     default:
       // A child's only `<server>__<tool>` names are its scoped MCP tools.
       return toolName.includes("__")
@@ -241,6 +254,7 @@ function stateForResult(result: SubagentTaskResult): SubagentRunState {
  */
 export class SubagentEventProjector {
   private readonly records = new Map<string, SubagentRunSnapshotV1>();
+  private readonly usageByRunId = new Map<string, SubagentRunUsageSummaryV2>();
   private readonly durableLiveMilestones = new Map<string, number>();
   private readonly contextWindows = new Map<string, number | undefined>();
   private readonly now: () => number;
@@ -329,6 +343,55 @@ export class SubagentEventProjector {
     });
   }
 
+  verifying(runId: string, activity = "Verifying acceptance checks"): void {
+    const current = this.require(runId);
+    if (current.finishedAt !== undefined) return;
+    this.update(runId, {
+      activity: boundedSingleLineProjection(activity, MAX_SUBAGENT_ACTIVITY_CHARS).text || "Verifying acceptance checks",
+    });
+  }
+
+  /**
+   * Persist a non-terminal `needs_attention` transition (for example a live
+   * `contact_supervisor` `interview_request`), normalizing the question via
+   * `subagentPendingQuestionActivity` (≤160 chars single-line redacted).
+   */
+  needsAttention(runId: string, question: string): void {
+    const current = this.require(runId);
+    if (current.finishedAt !== undefined) return;
+    this.update(
+      runId,
+      {
+        activity: subagentPendingQuestionActivity(question),
+      },
+      undefined,
+      true,
+    );
+  }
+
+  /** Clear pending-question activity once answered or timed out. */
+  resumedFromAttention(runId: string, activity = "Continuing work"): void {
+    const current = this.require(runId);
+    if (current.finishedAt !== undefined || current.state !== "running") return;
+    this.update(
+      runId,
+      {
+        activity: bounded(activity, MAX_SUBAGENT_ACTIVITY_CHARS) || "Continuing work",
+      },
+      undefined,
+      true,
+    );
+  }
+
+  /** Non-blocking progress activity update from `contact_supervisor({ kind: "progress_update" })`. */
+  activityUpdated(runId: string, activity: string): void {
+    const current = this.require(runId);
+    if (current.finishedAt !== undefined || current.state !== "running") return;
+    const safeActivity = subagentPendingQuestionActivity(activity);
+    if (safeActivity === current.activity) return;
+    this.update(runId, { activity: safeActivity }, undefined, false);
+  }
+
   turnStarted(runId: string): void {
     const current = this.require(runId);
     this.update(runId, { turns: current.turns + 1 }, undefined, false);
@@ -367,13 +430,30 @@ export class SubagentEventProjector {
     });
   }
 
+  usageForRun(runId: string): SubagentRunUsageSummaryV2 | undefined {
+    const entry = this.usageByRunId.get(runId);
+    return entry ? { ...entry } : undefined;
+  }
+
   usage(runId: string, message: AssistantMessage): void {
     const current = this.require(runId);
-    const reported = reportedTokens(message.usage)?.total ?? 0;
+    const breakdown = reportedTokens(message.usage);
+    const reported = breakdown?.total ?? 0;
     this.publishContextUsage(current, reported);
     const tokens = Number.isSafeInteger(reported)
       ? reported
       : Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(reported)));
+    if (breakdown) {
+      const nextUsage = accumulateSubagentRunUsage(this.usageByRunId.get(runId), {
+        inputTokens: breakdown.input,
+        outputTokens: breakdown.output,
+        cacheReadTokens: breakdown.cacheRead,
+        cacheWriteTokens: breakdown.cacheWrite,
+        turns: 1,
+        estimatedCostUsd: message.usage?.cost?.total,
+      });
+      this.usageByRunId.set(runId, nextUsage);
+    }
     this.update(
       runId,
       {
@@ -385,6 +465,25 @@ export class SubagentEventProjector {
   }
 
   finish(runId: string, result: SubagentTaskResult): void {
+    if (result.usage) {
+      const existing = this.usageByRunId.get(runId);
+      const merged: SubagentRunUsageSummaryV2 = {
+        inputTokens: Math.max(existing?.inputTokens ?? 0, result.usage.inputTokens),
+        outputTokens: Math.max(existing?.outputTokens ?? 0, result.usage.outputTokens),
+        cacheReadTokens: Math.max(existing?.cacheReadTokens ?? 0, result.usage.cacheReadTokens),
+        cacheWriteTokens: Math.max(existing?.cacheWriteTokens ?? 0, result.usage.cacheWriteTokens),
+        turns: Math.max(existing?.turns ?? 0, result.usage.turns),
+        ...(existing?.estimatedCostUsd !== undefined || result.usage.estimatedCostUsd !== undefined
+          ? {
+              estimatedCostUsd: Math.max(
+                existing?.estimatedCostUsd ?? 0,
+                result.usage.estimatedCostUsd ?? 0,
+              ),
+            }
+          : {}),
+      };
+      this.usageByRunId.set(runId, merged);
+    }
     const current = this.require(runId);
     const now = this.now();
     const warningProjection = result.warning

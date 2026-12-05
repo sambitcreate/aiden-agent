@@ -145,7 +145,7 @@ export function RemoteConnectionPopover({
           <Smartphone />
           <span
             aria-hidden="true"
-            className={`absolute bottom-1 right-1 size-2 rounded-full ring-2 ring-sidebar ${statusTone}`}
+            className={`absolute bottom-1 right-1 size-2 rounded-pill ring-2 ring-sidebar ${statusTone}`}
           />
         </Button>
       </PopoverTrigger>
@@ -162,10 +162,10 @@ export function RemoteConnectionPopover({
               <Text variant="strong">Device connections</Text>
               <Text as="p" variant="small" color="secondary" className="mt-0.5">{summary}</Text>
             </div>
-            <span className={`mt-1.5 size-2.5 shrink-0 rounded-full ${statusTone}`} aria-hidden="true" />
+            <span className={`mt-1.5 size-2.5 shrink-0 rounded-pill ${statusTone}`} aria-hidden="true" />
           </div>
           {snapshot?.status.error ? (
-            <Text as="p" variant="small" color="secondary" className="mt-2 text-red">
+            <Text as="p" variant="small" color="red" className="mt-2">
               {snapshot.status.error}
             </Text>
           ) : null}
@@ -185,11 +185,11 @@ export function RemoteConnectionPopover({
               <DeviceGroup label="Inactive" devices={groups.inactive} state="inactive" />
               {groups.previous.length > 0 ? (
                 <details className="group mt-1">
-                  <summary className="flex cursor-default list-none items-center justify-between rounded-lg px-2 py-2 text-small-strong text-tertiary outline-none hover:bg-list-hover focus-visible:bg-list-selection [&::-webkit-details-marker]:hidden">
+                  <summary className="flex cursor-default list-none items-center justify-between rounded-menu px-2 py-2 text-small-strong text-tertiary outline-none hover:bg-list-hover focus-visible:bg-list-selection [&::-webkit-details-marker]:hidden">
                     <span>Previous</span>
                     <span className="flex items-center gap-1.5">
                       {groups.previous.length}
-                      <ChevronDown className="size-3.5 transition-transform duration-150 group-open:rotate-180" />
+                      <ChevronDown className="size-3.5 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180" />
                     </span>
                   </summary>
                   {groups.previous.map((device) => (

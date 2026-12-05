@@ -26,7 +26,7 @@ import { usePresence } from "../lib/use-presence";
 const TICKER_ROWS = 3;
 
 function toneClass(tone: ActivityLine["tone"]): string {
-  if (tone === "error") return "text-red";
+  if (tone === "error") return "text-status-red";
   if (tone === "warning") return "text-support-warning";
   return "text-secondary";
 }
@@ -249,7 +249,7 @@ export function ActivityFeed({
           if (open) noteCollapse();
           setChoice(!open);
         }}
-        className={`transcript-sticky-header -mx-1.5 flex min-w-0 list-none gap-2 rounded-control px-1.5 py-0.5 outline-none transition-colors focus-visible:outline-none ${
+        className={`transcript-sticky-header -mx-1.5 flex min-w-0 list-none gap-2 rounded-control px-1.5 py-0.5 outline-none transition-colors ${
           showTicker ? "items-end" : "items-center"
         }`}
       >
