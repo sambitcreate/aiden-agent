@@ -2185,6 +2185,17 @@ const destructiveHighlightClass =
   "data-[highlighted]:bg-fill-danger data-[highlighted]:text-fill-danger-foreground";
 const menuItemClass =
   "relative flex min-h-7 cursor-default select-none items-center gap-2 rounded-lg px-2 py-1 text-regular outline-none transition-colors duration-(--motion-duration) ease-standard data-[highlighted]:bg-fill-accent data-[highlighted]:text-fill-accent-foreground data-[highlighted]:**:text-current data-[disabled]:pointer-events-none data-[disabled]:opacity-45";
+type MenuItemColorProps = { icon?: string; color?: string };
+// Red rows ask for confirmation under Live and keep their red when highlighted.
+function menuItemTone(color: string | undefined, className: string | undefined) {
+  const destructive = color === "red" || color === "status-red";
+  return {
+    "data-live-guard": destructive ? ("confirm" as const) : undefined,
+    className: cn(menuItemClass, color === "red" && "text-red",
+      color === "status-red" && "text-status-red",
+      destructive && destructiveHighlightClass, className),
+  };
+}
 
 export function DropdownMenu(props: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
   return <DropdownMenuPrimitive.Root {...props} {...useRootLayer(props, "menu")} />;
@@ -2265,24 +2276,8 @@ export function DropdownMenuItem({
   color,
   ref,
   ...props
-}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.Item> & {
-  icon?: string;
-  color?: string;
-}) {
-  return (
-    <DropdownMenuPrimitive.Item
-      ref={ref}
-      data-live-guard={color === "red" || color === "status-red" ? "confirm" : undefined}
-      className={cn(
-        menuItemClass,
-        color === "red" && "text-red",
-        color === "status-red" && "text-status-red",
-        (color === "red" || color === "status-red") && destructiveHighlightClass,
-        className,
-      )}
-      {...props}
-    />
-  );
+}: React.ComponentPropsWithRef<typeof DropdownMenuPrimitive.Item> & MenuItemColorProps) {
+  return <DropdownMenuPrimitive.Item ref={ref} {...menuItemTone(color, className)} {...props} />;
 }
 // A submenu row: its trigger highlights while the submenu is open, and its
 // chevron points the way the submenu opens.
@@ -2600,24 +2595,8 @@ export function ContextMenuItem({
   color,
   ref,
   ...props
-}: React.ComponentPropsWithRef<typeof ContextMenuPrimitive.Item> & {
-  icon?: string;
-  color?: string;
-}) {
-  return (
-    <ContextMenuPrimitive.Item
-      ref={ref}
-      data-live-guard={color === "red" || color === "status-red" ? "confirm" : undefined}
-      className={cn(
-        menuItemClass,
-        color === "red" && "text-red",
-        color === "status-red" && "text-status-red",
-        (color === "red" || color === "status-red") && destructiveHighlightClass,
-        className,
-      )}
-      {...props}
-    />
-  );
+}: React.ComponentPropsWithRef<typeof ContextMenuPrimitive.Item> & MenuItemColorProps) {
+  return <ContextMenuPrimitive.Item ref={ref} {...menuItemTone(color, className)} {...props} />;
 }
 
 export const ContextMenuSub = ContextMenuPrimitive.Sub;
