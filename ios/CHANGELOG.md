@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **2026-12-05 — Dock tabs answer Voice Control on iOS 26.** Each dock tab's accessibility frame is again the slot it's drawn in. On iOS 26 the frames had spread past the narrower dock, so "Tap Workspaces" in Voice Control, and UI tests, landed beside the tab. VoiceOver names, the chosen state and hints are unchanged. No Remote wire or revision change.
+
 - **2026-12-04 — Seamless desktop ↔ mobile sync (Remote revision 74).**
   - Negotiates the two phone-only opt-in capabilities `inbox:events` and `runs:prompt-snapshot` (batched alongside other advertised opt-ins) when the paired computer offers them.
   - **Direct pending prompt snapshots (`runs:prompt-snapshot`):** Inbox prompt cards fetch pending approvals and questions in a single JSON call (`GET /chats/{chatId}/runs/current/prompt`) with no SSE stream and no 250 ms silence settle delay; computers on revision <= 72 keep the existing `/chats/{chatId}/runs/current/events` SSE path unchanged.
