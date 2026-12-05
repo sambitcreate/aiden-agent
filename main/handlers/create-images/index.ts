@@ -4,6 +4,7 @@ import { createImagesRuntime } from "../../services/create-images/main.js";
 import { rendererDocumentOwner } from "../../services/renderer-document-owner.js";
 import { createImagesEnabled } from "../../services/studio/feature-flags.js";
 import { studioAssetGrants } from "../../services/studio-assets/main.js";
+import { showItemInFolderWithFallback } from "../../services/reveal-in-folder.js";
 import { readPickedImage, registerCreateImagesHandlers } from "./register.js";
 
 const DRAG_ICON_EDGE = 64;
@@ -68,7 +69,9 @@ export function registerCreateImagesIpc(): void {
         return true;
       },
       downloadsFolder: () => app.getPath("downloads"),
-      showItemInFolder: (file) => shell.showItemInFolder(file),
+      showItemInFolder: (file) => {
+        void showItemInFolderWithFallback(file).catch(() => undefined);
+      },
       openFolder: async (folder) => {
         const failure = await shell.openPath(folder);
         if (failure) throw new Error(failure);

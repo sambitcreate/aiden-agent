@@ -157,6 +157,8 @@
         "main/services/sqlite-reclamation.test.ts",
         "main/services/durable-jobs/worker.test.ts",
         "main/services/external-editors.test.ts",
+        "main/services/reveal-in-folder.test.ts",
+        "main/services/linux-background-tray.test.ts",
         "main/services/foundation-models-connection-core.test.ts",
         "main/services/foundation-models-connection.test.ts",
         "main/services/gemini-live-transcription-core.test.ts",

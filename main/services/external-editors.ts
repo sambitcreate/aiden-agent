@@ -23,12 +23,27 @@ export interface ApplicationCandidate {
   bundleId?: string;
 }
 
+export type LinuxTerminalId =
+  | "terminal"
+  | "foot"
+  | "ghostty"
+  | "alacritty"
+  | "kitty"
+  | "wezterm";
+
 export interface ResolvedExternalEditor extends ExternalEditor {
   appPath: string;
   launch:
     | { kind: "bundle"; bundleId: string }
     | { kind: "executable"; executablePath: string }
     | { kind: "flatpak"; executablePath: string; applicationId: string }
+    | { kind: "terminal"; terminalId: LinuxTerminalId; executablePath: string }
+    | {
+        kind: "terminal-tui";
+        terminalId: LinuxTerminalId;
+        terminalPath: string;
+        executablePath: string;
+      }
     | { kind: "file-manager" };
 }
 
@@ -237,6 +252,62 @@ export const EXTERNAL_EDITOR_DEFINITIONS = [
     priority: 91,
   },
   {
+    id: "nvim",
+    label: "Neovim",
+    bundleIds: [],
+    applicationNames: [],
+    priority: 95,
+  },
+  {
+    id: "yazi",
+    label: "Yazi",
+    bundleIds: [],
+    applicationNames: [],
+    priority: 96,
+  },
+  {
+    id: "terminal",
+    label: "Terminal",
+    bundleIds: [],
+    applicationNames: [],
+    priority: 100,
+  },
+  {
+    id: "foot",
+    label: "Foot",
+    bundleIds: [],
+    applicationNames: [],
+    priority: 101,
+  },
+  {
+    id: "ghostty",
+    label: "Ghostty",
+    bundleIds: [],
+    applicationNames: [],
+    priority: 102,
+  },
+  {
+    id: "alacritty",
+    label: "Alacritty",
+    bundleIds: [],
+    applicationNames: [],
+    priority: 103,
+  },
+  {
+    id: "kitty",
+    label: "Kitty",
+    bundleIds: [],
+    applicationNames: [],
+    priority: 104,
+  },
+  {
+    id: "wezterm",
+    label: "WezTerm",
+    bundleIds: [],
+    applicationNames: [],
+    priority: 105,
+  },
+  {
     id: "finder",
     label: "Finder",
     bundleIds: ["com.apple.finder"],
@@ -266,6 +337,7 @@ const LINUX_EXECUTABLES: Readonly<Record<string, readonly string[]>> = {
   "vscode-insiders": ["code-insiders"],
   vscodium: ["codium"],
   zed: ["zed", "zeditor"],
+  antigravity: ["antigravity"],
   windsurf: ["windsurf"],
   kiro: ["kiro"],
   trae: ["trae"],
@@ -283,7 +355,35 @@ const LINUX_EXECUTABLES: Readonly<Record<string, readonly string[]>> = {
   webstorm: ["webstorm", "webstorm.sh"],
   "sublime-text": ["subl", "sublime_text"],
   opencode: ["opencode"],
+  "t3-code": ["t3-code", "t3code"],
 };
+
+const LINUX_TERMINAL_ORDER: readonly LinuxTerminalId[] = [
+  "terminal",
+  "foot",
+  "ghostty",
+  "alacritty",
+  "kitty",
+  "wezterm",
+];
+
+const LINUX_TERMINAL_EXECUTABLES: Readonly<Record<LinuxTerminalId, readonly string[]>> = {
+  terminal: ["xdg-terminal-exec"],
+  foot: ["foot"],
+  ghostty: ["ghostty"],
+  alacritty: ["alacritty"],
+  kitty: ["kitty"],
+  wezterm: ["wezterm"],
+};
+
+const LINUX_TERMINAL_TUI_EXECUTABLES: Readonly<Record<string, readonly string[]>> = {
+  nvim: ["nvim"],
+  yazi: ["yazi"],
+};
+
+function isLinuxTerminalId(value: string): value is LinuxTerminalId {
+  return Object.prototype.hasOwnProperty.call(LINUX_TERMINAL_EXECUTABLES, value);
+}
 
 const LINUX_FLATPAKS: Readonly<Record<string, readonly string[]>> = {
   vscode: ["com.visualstudio.code"],
@@ -319,12 +419,18 @@ function runFile(file: string, args: readonly string[]): Promise<string> {
   });
 }
 
-function launchDetached(file: string, args: readonly string[]): Promise<void> {
+function launchDetached(
+  file: string,
+  args: readonly string[],
+  options: { cwd?: string } = {},
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(file, [...args], {
       detached: true,
       stdio: "ignore",
+      shell: false,
       windowsHide: true,
+      ...(options.cwd ? { cwd: options.cwd } : {}),
     });
     child.once("error", reject);
     child.once("spawn", () => {
@@ -332,6 +438,39 @@ function launchDetached(file: string, args: readonly string[]): Promise<void> {
       resolve();
     });
   });
+}
+
+export function buildLinuxTerminalArguments(
+  terminalId: LinuxTerminalId,
+  folderPath: string,
+  command?: readonly string[],
+): string[] {
+  const targetDir = path.resolve(folderPath);
+  const hasCommand = Boolean(command && command.length > 0);
+  switch (terminalId) {
+    case "terminal":
+      return hasCommand ? [`--dir=${targetDir}`, "--", ...command!] : [`--dir=${targetDir}`];
+    case "foot":
+      return hasCommand
+        ? ["--working-directory", targetDir, "--", ...command!]
+        : ["--working-directory", targetDir];
+    case "ghostty":
+      return hasCommand
+        ? [`--working-directory=${targetDir}`, "-e", ...command!]
+        : [`--working-directory=${targetDir}`];
+    case "alacritty":
+      return hasCommand
+        ? ["--working-directory", targetDir, "-e", ...command!]
+        : ["--working-directory", targetDir];
+    case "kitty":
+      return hasCommand
+        ? ["--directory", targetDir, "--", ...command!]
+        : ["--directory", targetDir];
+    case "wezterm":
+      return hasCommand
+        ? ["start", "--cwd", targetDir, "--", ...command!]
+        : ["start", "--cwd", targetDir];
+  }
 }
 
 function normalize(value: string | undefined): string {
@@ -493,34 +632,61 @@ export function linuxExecutableSearchPaths(
   ].filter((entry, index, values) => Boolean(entry) && values.indexOf(entry) === index);
 }
 
+async function findLinuxExecutable(
+  executables: readonly string[],
+  searchPaths: readonly string[],
+): Promise<string | null> {
+  for (const root of searchPaths) {
+    // Ignore cwd/relative PATH entries: a workspace must not supply its own editor launcher.
+    if (!path.isAbsolute(root)) continue;
+    // PATH directory order wins; alias order only breaks ties within a directory.
+    for (const executable of executables) {
+      const executablePath = path.join(root, executable);
+      try {
+        if (!(await fs.stat(executablePath)).isFile()) continue;
+        await fs.access(executablePath, fsConstants.X_OK);
+        return executablePath;
+      } catch {
+        // Missing or non-executable entries must not shadow a later installed launcher.
+      }
+    }
+  }
+  return null;
+}
+
 export async function resolveInstalledLinuxEditors(
   definitions: readonly ExternalEditorDefinition[] = EXTERNAL_EDITOR_DEFINITIONS,
   searchPaths: readonly string[] = linuxExecutableSearchPaths(),
   flatpak?: LinuxFlatpakInstallation,
 ): Promise<Array<Omit<ResolvedExternalEditor, "iconDataUrl">>> {
+  const terminalPaths = new Map<LinuxTerminalId, string>();
+  await Promise.all(
+    LINUX_TERMINAL_ORDER.map(async (terminalId) => {
+      const found = await findLinuxExecutable(LINUX_TERMINAL_EXECUTABLES[terminalId], searchPaths);
+      if (found) terminalPaths.set(terminalId, found);
+    }),
+  );
+  const preferredTerminalId = LINUX_TERMINAL_ORDER.find((terminalId) =>
+    terminalPaths.has(terminalId),
+  );
+  const preferredTerminalPath = preferredTerminalId
+    ? terminalPaths.get(preferredTerminalId)
+    : undefined;
+
   const resolved = await Promise.all(
-    definitions
-      .filter((definition) => LINUX_EXECUTABLES[definition.id])
-      .map(async (definition) => {
-        for (const root of searchPaths) {
-          // Ignore cwd/relative PATH entries: a workspace must not supply its own editor launcher.
-          if (!path.isAbsolute(root)) continue;
-          // PATH directory order wins; alias order only breaks ties within a directory.
-          for (const executable of LINUX_EXECUTABLES[definition.id] ?? []) {
-            const executablePath = path.join(root, executable);
-            try {
-              if (!(await fs.stat(executablePath)).isFile()) continue;
-              await fs.access(executablePath, fsConstants.X_OK);
-              return {
-                id: definition.id,
-                label: definition.label,
-                appPath: executablePath,
-                launch: { kind: "executable" as const, executablePath },
-              };
-            } catch {
-              // Missing or non-executable entries must not shadow a later installed launcher.
-            }
-          }
+    definitions.map(async (definition) => {
+      if (LINUX_EXECUTABLES[definition.id]) {
+        const executablePath = await findLinuxExecutable(
+          LINUX_EXECUTABLES[definition.id]!,
+          searchPaths,
+        );
+        if (executablePath) {
+          return {
+            id: definition.id,
+            label: definition.label,
+            appPath: executablePath,
+            launch: { kind: "executable" as const, executablePath },
+          };
         }
         const applicationId = (LINUX_FLATPAKS[definition.id] ?? []).find((candidate) =>
           flatpak?.applicationIds.has(candidate),
@@ -538,7 +704,45 @@ export async function resolveInstalledLinuxEditors(
           };
         }
         return null;
-      }),
+      }
+
+      if (LINUX_TERMINAL_TUI_EXECUTABLES[definition.id]) {
+        if (!preferredTerminalId || !preferredTerminalPath) return null;
+        const executablePath = await findLinuxExecutable(
+          LINUX_TERMINAL_TUI_EXECUTABLES[definition.id]!,
+          searchPaths,
+        );
+        if (!executablePath) return null;
+        return {
+          id: definition.id,
+          label: definition.label,
+          appPath: executablePath,
+          launch: {
+            kind: "terminal-tui" as const,
+            terminalId: preferredTerminalId,
+            terminalPath: preferredTerminalPath,
+            executablePath,
+          },
+        };
+      }
+
+      if (isLinuxTerminalId(definition.id)) {
+        const executablePath = terminalPaths.get(definition.id);
+        if (!executablePath) return null;
+        return {
+          id: definition.id,
+          label: definition.label,
+          appPath: executablePath,
+          launch: {
+            kind: "terminal" as const,
+            terminalId: definition.id,
+            executablePath,
+          },
+        };
+      }
+
+      return null;
+    }),
   );
   return resolved.filter((editor): editor is NonNullable<typeof editor> => editor !== null);
 }
@@ -719,6 +923,25 @@ const defaultOpenDependencies: OpenFolderInEditorDependencies = {
       ]);
       return;
     }
+    if (editor.launch.kind === "terminal") {
+      await launchDetached(
+        editor.launch.executablePath,
+        buildLinuxTerminalArguments(editor.launch.terminalId, folderPath),
+        { cwd: folderPath },
+      );
+      return;
+    }
+    if (editor.launch.kind === "terminal-tui") {
+      await launchDetached(
+        editor.launch.terminalPath,
+        buildLinuxTerminalArguments(editor.launch.terminalId, folderPath, [
+          editor.launch.executablePath,
+          folderPath,
+        ]),
+        { cwd: folderPath },
+      );
+      return;
+    }
     throw new Error("The selected application cannot be launched directly.");
   },
 };
@@ -748,7 +971,9 @@ export async function openFolderInExternalEditor(
       editorId !== "finder" &&
       editorId !== "file-manager" &&
       !LINUX_EXECUTABLES[editorId] &&
-      !LINUX_FLATPAKS[editorId]
+      !LINUX_FLATPAKS[editorId] &&
+      !isLinuxTerminalId(editorId) &&
+      !LINUX_TERMINAL_TUI_EXECUTABLES[editorId]
     ) {
       throw new Error(`Opening ${definition.label} from Aiden is not supported on Linux.`);
     }

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AppWindow, ChevronDown, Folder } from "lucide-react";
+import { AppWindow, ChevronDown, Folder, Terminal } from "lucide-react";
 import {
   Button,
   DropdownMenu,
@@ -24,6 +24,15 @@ interface OpenInEditorPickerProps {
   folderPath?: string;
 }
 
+const TERMINAL_EDITOR_IDS = new Set([
+  "terminal",
+  "foot",
+  "ghostty",
+  "alacritty",
+  "kitty",
+  "wezterm",
+]);
+
 function EditorIcon({ editor, className }: { editor: ExternalEditor; className: string }) {
   if (editor.iconDataUrl) {
     return (
@@ -36,7 +45,12 @@ function EditorIcon({ editor, className }: { editor: ExternalEditor; className: 
       />
     );
   }
-  const Icon = editor.id === "finder" || editor.id === "file-manager" ? Folder : AppWindow;
+  const Icon =
+    editor.id === "finder" || editor.id === "file-manager"
+      ? Folder
+      : TERMINAL_EDITOR_IDS.has(editor.id)
+        ? Terminal
+        : AppWindow;
   return <Icon aria-hidden="true" className={className} />;
 }
 

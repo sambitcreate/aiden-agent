@@ -538,18 +538,11 @@ function RootContent() {
       const notice = goalSettleNotification(queryClient.getQueryData<GoalView | null>(key), goal);
       queryClient.setQueryData(key, goal);
       if (!notice || windowShowsChat({ focused: document.hasFocus(), pathname: goalPathnameRef.current }, chatId)) return;
-      try {
-        if (typeof Notification === "undefined") return;
-        const notification = new Notification(notice.title, { body: notice.body });
-        notification.onclick = () => {
-          window.focus();
-          void navigate({ to: "/chat/$chatId", params: { chatId } });
-        };
-      } catch {
+      void chatsApi.notifyGoal(chatId, notice.title, notice.body).catch(() => {
         // A notification the system refuses is not worth a second message.
-      }
+      });
     });
-  }, [navigate, queryClient]);
+  }, [queryClient]);
   // A goal the agent suggested, or the suggestion answered: the card updates without a re-read.
   React.useEffect(
     () => chatsApi.onGoalProposalChanged((chatId, proposal) => queryClient.setQueryData(queryKeys.chatGoalProposal(chatId), proposal)),

@@ -224,3 +224,52 @@ test("macOS browser discovery keeps Application Support regardless of Linux over
     assert.deepEqual(sources.map((source) => source.path), [expected]);
   });
 });
+
+test("Linux discovers upstream Chromium alongside Chrome and tracks Chromium running state", async () => {
+  await withBrowserProfiles(async ({ home, xdg, chrome, addProfile }) => {
+    const expectedChrome = await addProfile(chrome, "google-chrome");
+    const expectedChromium = await addProfile(xdg, "chromium");
+    await addProfile(chrome, "chromium");
+    const sources = await browserImportSources({
+      platform: "linux",
+      home,
+      env: { XDG_CONFIG_HOME: xdg, CHROME_CONFIG_HOME: chrome },
+      readRunningBrowsers: async () => new Set(["Chromium"]),
+    });
+    assert.deepEqual(
+      sources.map(({ browser, path: file, running }) => ({ browser, path: file, running })),
+      [
+        { browser: "Chrome", path: expectedChrome, running: false },
+        { browser: "Chromium", path: expectedChromium, running: true },
+      ],
+    );
+  });
+});
+
+test("Linux default ~/.config/chromium and macOS Chromium profiles are discovered", async () => {
+  await withBrowserProfiles(async ({ home, addProfile }) => {
+    const linuxChromium = await addProfile(path.join(home, ".config"), "chromium");
+    const linuxSources = await browserImportSources({
+      platform: "linux",
+      home,
+      env: {},
+      readRunningBrowsers: noRunningBrowsers,
+    });
+    assert.deepEqual(
+      linuxSources.map(({ browser, path: file }) => ({ browser, path: file })),
+      [{ browser: "Chromium", path: linuxChromium }],
+    );
+
+    const macChromium = await addProfile(path.join(home, "Library/Application Support"), "Chromium");
+    const macSources = await browserImportSources({
+      platform: "darwin",
+      home,
+      env: {},
+      readRunningBrowsers: noRunningBrowsers,
+    });
+    assert.deepEqual(
+      macSources.map(({ browser, path: file }) => ({ browser, path: file })),
+      [{ browser: "Chromium", path: macChromium }],
+    );
+  });
+});

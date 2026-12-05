@@ -447,3 +447,14 @@ test("Linux discovery keeps retrying when avahi-publish-service exits, warns onc
   }
   assert.equal(warnings.match(/avahi-publish-service exited/g)?.length, 1, "the exit is reported once, not on every retry");
 });
+
+test("linuxMdnsInstallHint gives distro-aware Arch/Omarchy, Fedora, Debian, and fallback guidance", async () => {
+  const { linuxMdnsInstallHint } = await import("../dist/parity-test-api.js");
+  assert.match(linuxMdnsInstallHint('ID=omarchy\nID_LIKE="arch"\n'), /pacman -S avahi nss-mdns.*avahi-daemon/u);
+  assert.match(linuxMdnsInstallHint("ID=arch\n"), /pacman -S avahi nss-mdns.*avahi-daemon/u);
+  assert.match(linuxMdnsInstallHint("ID=fedora\n"), /dnf install avahi avahi-tools/u);
+  assert.match(linuxMdnsInstallHint("ID=ubuntu\nID_LIKE=debian\n"), /apt install avahi-daemon avahi-utils/u);
+  const fallback = linuxMdnsInstallHint("");
+  assert.match(fallback, /apt install avahi-daemon avahi-utils/u);
+  assert.match(fallback, /pacman -S avahi nss-mdns/u);
+});

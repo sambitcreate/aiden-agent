@@ -9,6 +9,7 @@ import { resolveExternalWorkspaceDocument } from "../services/browser/external-d
 import { dismissBrowserMenu, popupBrowserMenu } from "../services/browser/popup-menu.js";
 import type { BrowserCommand, BrowserMenuItem } from "../../renderer/shared/browser.js";
 import { findBrowserRecording, readBrowserRecording } from "../services/browser/recordings.js";
+import { showItemInFolderWithFallback } from "../services/reveal-in-folder.js";
 
 export function registerBrowserHandlers(): void {
   ipcMain.handle("browser:popup-menu", (event, id: string, point: { x: number; y: number }, items: BrowserMenuItem[]) => {
@@ -72,7 +73,7 @@ export function registerBrowserHandlers(): void {
     if (typeof recordingId !== "string") throw new Error("A recording id is required.");
     const recording = await findBrowserRecording(app.getPath("userData"), recordingId);
     if (!recording) throw new Error("This recording is no longer on this computer.");
-    shell.showItemInFolder(recording.path);
+    await showItemInFolderWithFallback(recording.path);
   });
   ipcMain.handle("browser:link-preference", (event) => {
     rendererDocumentOwner(event, () => new Error("Link settings require the active application document."));

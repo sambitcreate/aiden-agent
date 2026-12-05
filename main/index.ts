@@ -12,7 +12,7 @@ import {
   shell,
   webFrameMain,
 } from "./platform.js";
-import { Menu, nativeImage, nativeTheme, session, type IpcMainInvokeEvent } from "electron";
+import { Menu, Tray, nativeImage, nativeTheme, session, type IpcMainInvokeEvent } from "electron";
 import { claimDefaultSessionWebRequest } from "./services/default-session-web-request.js";
 import { claimDefaultSessionPermissions } from "./services/default-session-permissions.js";
 import * as fsp from "node:fs/promises";
@@ -45,6 +45,7 @@ import {
   stopInboxDockBadge,
 } from "./services/inbox-dock-badge-main.js";
 import { applyDockIcon } from "./services/dock-icon.js";
+import { createLinuxBackgroundTrayController } from "./services/linux-background-tray.js";
 import { chatReadMarkers } from "./services/chat-read-markers-main.js";
 import { browserLocalServers, externalUrl } from "./services/browser/core.js";
 import { devicesEnabled } from "./services/devices/feature-flag.js";
@@ -505,6 +506,7 @@ function cleanupApplication(): void {
   disposeAppUpdateStateSubscription();
   appUpdateService.dispose();
   disposeShortcut();
+  linuxBackgroundTray.dispose();
   peekLoadedSubsystem("dictation")?.disposeDictation();
   peekLoadedSubsystem("quickChatWindow")?.destroyQuickChat();
   peekLoadedSubsystem("botBubblesWindow")?.destroyBotBubbleOverlays();
@@ -1901,7 +1903,28 @@ async function revealExistingMainWindow(existingWindow: BrowserWindow): Promise<
   if (existingWindow.isDestroyed() || mainWindow !== existingWindow) return;
   existingWindow.show();
   existingWindow.focus();
+  linuxBackgroundTray.hide();
 }
+
+const linuxBackgroundTray = createLinuxBackgroundTrayController({
+  createTray: () => {
+    const rawIcon = nativeImage.createFromPath(applicationIconPath(false));
+    const trayIcon = rawIcon.isEmpty()
+      ? nativeImage.createEmpty()
+      : rawIcon.resize({ width: 22, height: 22 });
+    return new Tray(trayIcon);
+  },
+  buildMenu: (template) => Menu.buildFromTemplate(template),
+  onOpen: () => {
+    showMainWindow();
+  },
+  onQuit: () => {
+    app.quit();
+  },
+  onError: (error) => {
+    logger.warn("electron-lifecycle", "Linux background tray could not be updated.", error);
+  },
+});
 
 async function createMainWindow(
   options: { startupAdmissionHeld?: boolean } = {},
@@ -1974,6 +1997,7 @@ async function createMainWindow(
   resetRendererReadiness();
 
   const createdWindow = mainWindow;
+  linuxBackgroundTray.hide();
   // Aiden never uses WebRTC, but a live design canvas frame or a chat's
   // generated UI runs its own script here, and Electron ignores the guest CSP's
   // `webrtc 'block'`, so such a page could send STUN or TURN over UDP to a host
@@ -2642,6 +2666,8 @@ if (!ownsSingleInstanceLock) {
       )
     ) {
       app.quit();
+    } else if (process.platform === "linux" && backgroundServiceRunning) {
+      linuxBackgroundTray.show();
     }
   });
 

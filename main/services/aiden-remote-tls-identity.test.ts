@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { loadOrCreateAidenRemoteTlsIdentity, classifyAidenRemoteTlsEndpointFailure, AidenRemoteTlsEndpointError, fetchTlsServerSpkiSha256 } from "./aiden-remote-tls-identity.js";
+import { loadOrCreateAidenRemoteTlsIdentity, resolveOpensslPath, classifyAidenRemoteTlsEndpointFailure, AidenRemoteTlsEndpointError, fetchTlsServerSpkiSha256 } from "./aiden-remote-tls-identity.js";
 
 async function temporaryDirectory(): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-tls-"));
@@ -132,4 +132,21 @@ test("invalid TLS endpoints fail closed without opening a socket", async () => {
     fetchTlsServerSpkiSha256("aiden.tailnet.ts.net", 0),
     (error: unknown) => error instanceof AidenRemoteTlsEndpointError && error.code === "invalid_endpoint",
   );
+});
+
+test("resolveOpensslPath prefers an executable default path and falls back to PATH openssl", async () => {
+  const directory = await temporaryDirectory();
+  try {
+    const executable = path.join(directory, "openssl");
+    await fs.writeFile(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    assert.equal(await resolveOpensslPath(undefined, executable), executable);
+    assert.equal(await resolveOpensslPath("/custom/openssl", executable), "/custom/openssl");
+
+    const nonExecutable = path.join(directory, "openssl-noexec");
+    await fs.writeFile(nonExecutable, "not executable", { mode: 0o644 });
+    assert.equal(await resolveOpensslPath(undefined, nonExecutable), "openssl");
+    assert.equal(await resolveOpensslPath(undefined, path.join(directory, "missing")), "openssl");
+  } finally {
+    await fs.rm(directory, { force: true, recursive: true });
+  }
 });
