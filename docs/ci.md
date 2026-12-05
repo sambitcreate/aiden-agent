@@ -360,8 +360,10 @@ stalls or times out mid-phase, `scripts/ci-timings.mjs` reads those lines from
 the failing job's log and surfaces the phase sequence—marking any unfinished
 phase as **stalled**—in the **First failure** block. Job logs always contain
 ANSI colour codes, so the log fetch passes `gh api --allow-escape-sequences`
-(gh 2.97 and later otherwise refuse the response, even into a pipe) and strips
-the codes before parsing. API/reporting failure
+(gh 2.97 and later otherwise refuse the response, even into a pipe). Because
+those logs are PR-controlled, the script strips every terminal control (CSI,
+OSC, DCS and other string controls, 8-bit C1 forms, and stray C0/C1 bytes)
+before parsing, so none reaches the step summary or stdout. API/reporting failure
 cannot fail `CI required`. Test lanes also write elapsed summaries.
 
 The September 21 sample of ten successful PR runs had a 25m43s median completion,

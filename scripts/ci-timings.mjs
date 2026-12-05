@@ -11,7 +11,18 @@ const COLLECT_BUDGET_MS = 180_000;
 const MAX_CLOCK_SKEW_SECONDS = 5;
 const MAX_LOG_LINE_LENGTH = 4096;
 const MAX_FAILED_TEST_LENGTH = 200;
-const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, "gu");
+// Job logs are PR-controlled, so every terminal control is removed before parsing or output:
+// CSI (ESC [ … final), string controls OSC/DCS/SOS/PM/APC (ESC ] P X ^ _ … BEL or ST), the
+// 8-bit C1 forms of all of these, any other ESC sequence, and the remaining C0/C1 controls.
+const TERMINAL_CONTROL = new RegExp(
+  [
+    "(?:\\u001b\\[|\\u009b)[0-?]*[ -/]*[@-~]",
+    "(?:\\u001b[\\]PX^_]|[\\u0090\\u0098\\u009d\\u009e\\u009f])[^\\u0007\\u001b\\u009c]*(?:\\u0007|\\u001b\\\\|\\u009c)?",
+    "\\u001b[ -/]*[0-~]?",
+    "[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]",
+  ].join("|"),
+  "gu",
+);
 const GENERIC_ANNOTATION = /^(?:Process completed with exit code\b|Error$)/iu;
 
 function seconds(start, end) {
@@ -54,12 +65,13 @@ function cleanLogLine(line) {
   return line
     .replace(/\r$/u, "")
     .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /u, "")
-    .replace(ANSI_ESCAPE, "");
+    .replace(TERMINAL_CONTROL, "");
 }
 
 function sanitizeInline(value) {
   const collapsed = String(value)
     .replace(/[\r\n\t]+/gu, " ")
+    .replace(TERMINAL_CONTROL, "")
     .replace(/\s+/gu, " ")
     .trim();
   if (!collapsed) return null;

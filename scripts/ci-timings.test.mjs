@@ -993,7 +993,10 @@ test("collectReport reads real colourised job logs the way gh >= 2.97 serves the
     "2026-11-24T10:02:30.000Z \u001b[36;1mnpm run test:e2e:ci -- --shard=2/5\u001b[0m",
     "2026-11-24T10:03:00.000Z # [phase] e2e / launch: started",
     "2026-11-24T10:03:02.000Z # [phase] e2e / launch: 2000ms (ok)",
-    "2026-11-24T10:05:10.000Z   \u001b[31m1) tests/e2e/design-live-directions.spec.ts:339:1 › C: Adopt v2 ───\u001b[39m",
+    // PR-controlled output can also carry OSC (title, hyperlink, clipboard), DCS, and 8-bit C1
+    // controls; none of them may reach the report.
+    "2026-11-24T10:04:00.000Z \u001b]0;pwned\u0007\u001b]52;c;ZXZpbA==\u001b\\\u001bPq#0\u001b\\\u009b2J\u0085",
+    "2026-11-24T10:05:10.000Z   \u001b[31m1) tests/e2e/design-live-directions.spec.ts:339:1 › \u001b]8;;https://example.invalid\u0007C: Adopt v2\u001b]8;;\u0007 ───\u001b[39m",
   ].join("\n");
   // Mirrors gh >= 2.97: `gh api` exits 1 on a response with terminal escape sequences, even
   // when stdout is a pipe, unless --allow-escape-sequences is passed.
@@ -1027,4 +1030,12 @@ test("collectReport reads real colourised job logs the way gh >= 2.97 serves the
   );
   assert.match(report, /\*\*Phases:\*\* e2e \/ launch 2(?:000ms|\.0s|s) \(ok\)/u);
   assert.equal(report.includes("\u001b"), false);
+  assert.equal(
+    [...report].some((char) => {
+      const code = char.codePointAt(0);
+      return (code < 0x20 && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f);
+    }),
+    false,
+  );
+  assert.doesNotMatch(report, /pwned|ZXZpbA|example\.invalid/u);
 });
