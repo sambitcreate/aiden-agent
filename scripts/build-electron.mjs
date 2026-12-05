@@ -1,6 +1,6 @@
 /* global console, URL */
 import { build } from "esbuild";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
@@ -104,6 +104,16 @@ export function electronBuildOptions({ production = false, analytics } = {}) {
     },
     {
       ...common,
+      entryPoints: ["main/services/subagents/workflow-script-worker.ts"],
+      outfile: "build/main/workflow-script-host.cjs",
+      format: "cjs",
+      // Self-contained CJS bundle with `acorn` inlined (only Node builtins remain external),
+      // so `utilityProcess.fork` inside `app.asar` (`OnlyLoadAppFromAsar: true`) and Node 22
+      // `--permission --allow-worker --allow-fs-read=<bundleDir>` both load cleanly.
+      external: [],
+    },
+    {
+      ...common,
       entryPoints: ["main/services/local-speech-worker.ts"],
       outfile: "build/main/local-speech-worker.js",
       format: "esm",
@@ -140,6 +150,28 @@ export function electronBuildOptions({ production = false, analytics } = {}) {
   ];
 }
 
+/**
+ * Fails when splitting emitted a zero-byte `.js` chunk. esbuild gives a module
+ * with no code of its own (a pure `export { … } from` re-export) its own empty
+ * chunk once several entry graphs share it; the package verifier then rejects
+ * that file because a zero-byte ASAR entry is not a bounded packed module.
+ * Import the real module directly instead of through the re-export.
+ */
+export function assertNoEmptyMainChunks(outdir = "build/main") {
+  if (!existsSync(outdir)) return;
+  const empty = readdirSync(outdir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".js"))
+    .filter((entry) => statSync(path.join(outdir, entry.name)).size === 0)
+    .map((entry) => entry.name)
+    .sort();
+  if (empty.length > 0) {
+    throw new Error(
+      `Main-process build emitted empty chunk(s): ${empty.join(", ")}. ` +
+        "A module that only re-exports another module was split on its own; import the source module directly.",
+    );
+  }
+}
+
 export async function buildElectronBundles({ production = false, analytics, mainOutdir = "build/main" } = {}) {
   cleanMainBuildOutput(mainOutdir);
   await Promise.all(
@@ -158,6 +190,7 @@ export async function buildElectronBundles({ production = false, analytics, main
       return build(options);
     }),
   );
+  assertNoEmptyMainChunks(mainOutdir);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

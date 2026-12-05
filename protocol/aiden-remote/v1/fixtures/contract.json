@@ -1,5 +1,5 @@
 {
-  "contractRevision": 72,
+  "contractRevision": 73,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -2303,7 +2303,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 72,
+    "contractRevision": 73,
     "pairingRequests": true
   },
   "hostFeedEvents": [
@@ -8046,5 +8046,448 @@
         "reason": "user"
       }
     ]
+  },
+  "agentWorktrees": {
+    "capability": "agents:worktrees",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 3,
+      "updatedAt": "2026-11-30T12:01:09.000Z",
+      "agents": [
+        {
+          "agentId": "agent_fixture_wt_01",
+          "depth": 1,
+          "revision": 5,
+          "role": "implementer",
+          "label": "Apply isolated refactor",
+          "taskPreview": "Implementer task",
+          "state": "completed",
+          "startedAt": "2026-11-30T12:00:01.000Z",
+          "updatedAt": "2026-11-30T12:01:08.000Z",
+          "finishedAt": "2026-11-30T12:01:08.000Z",
+          "modelId": "model_fixture",
+          "turns": 4,
+          "tools": 6,
+          "tokens": 5100,
+          "worktree": {
+            "branch": "aiden/subagent-wt-01",
+            "disposition": "retained_dirty",
+            "changedFileCount": 2,
+            "aheadCommitCount": 1,
+            "changedFiles": [
+              "src/alpha.ts",
+              "src/beta.ts"
+            ],
+            "truncated": false,
+            "statLine": "2 files changed, 14 insertions(+), 3 deletions(-)"
+          }
+        }
+      ]
+    }
+  },
+  "agentBackground": {
+    "capability": "agents:background-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 4,
+      "updatedAt": "2026-11-30T12:02:00.000Z",
+      "agents": [
+        {
+          "agentId": "agent_fixture_bg_01",
+          "depth": 1,
+          "revision": 3,
+          "role": "implementer",
+          "label": "Run background migration",
+          "taskPreview": "Implementer task",
+          "state": "running",
+          "activity": "Inspecting workspace",
+          "startedAt": "2026-11-30T12:01:30.000Z",
+          "updatedAt": "2026-11-30T12:02:00.000Z",
+          "modelId": "model_fixture",
+          "turns": 2,
+          "tools": 3,
+          "tokens": 2400,
+          "execution": "background"
+        }
+      ]
+    }
+  },
+  "agentControl": {
+    "capability": "agents:control-v1",
+    "steerRequest": {
+      "instruction": "Focus on the migration tests first."
+    },
+    "discardWorktreeRequest": {
+      "confirmed": true
+    },
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 5,
+      "updatedAt": "2026-11-30T12:02:10.000Z",
+      "agents": [
+        {
+          "agentId": "agent_fixture_bg_01",
+          "depth": 1,
+          "revision": 4,
+          "role": "implementer",
+          "label": "Run background migration",
+          "taskPreview": "Implementer task",
+          "state": "running",
+          "activity": "Inspecting workspace",
+          "startedAt": "2026-11-30T12:01:30.000Z",
+          "updatedAt": "2026-11-30T12:02:10.000Z",
+          "modelId": "model_fixture",
+          "turns": 2,
+          "tools": 4,
+          "tokens": 2600,
+          "execution": "background"
+        }
+      ]
+    }
+  },
+  "agentQuestions": {
+    "capability": "agents:questions-v1",
+    "answerRequest": {
+      "reply": "Use the staging migration path."
+    },
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 6,
+      "updatedAt": "2026-11-30T12:03:00.000Z",
+      "agents": [
+        {
+          "agentId": "agent_fixture_bg_01",
+          "depth": 1,
+          "revision": 5,
+          "role": "implementer",
+          "label": "Run background migration",
+          "taskPreview": "Implementer task",
+          "state": "needs_attention",
+          "activity": "Waiting for your answer",
+          "startedAt": "2026-11-30T12:01:30.000Z",
+          "updatedAt": "2026-11-30T12:03:00.000Z",
+          "modelId": "model_fixture",
+          "turns": 3,
+          "tools": 5,
+          "tokens": 3100,
+          "execution": "background",
+          "pendingQuestion": {
+            "questionId": "question_fixture_01",
+            "kind": "interview_request",
+            "summary": "Should the migration target staging or production?",
+            "options": [
+              "Use the staging migration path.",
+              "Hold off until review."
+            ],
+            "askedAt": "2026-11-30T12:03:00.000Z",
+            "expiresAt": "2026-11-30T12:33:00.000Z"
+          }
+        }
+      ]
+    }
+  },
+  "agentAcceptance": {
+    "capability": "agents:acceptance-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 7,
+      "updatedAt": "2026-11-30T12:04:00.000Z",
+      "agents": [
+        {
+          "agentId": "agent_fixture_bg_01",
+          "depth": 1,
+          "revision": 6,
+          "role": "implementer",
+          "label": "Run background migration",
+          "taskPreview": "Implementer task",
+          "state": "completed",
+          "activity": "Verifying work",
+          "startedAt": "2026-11-30T12:01:30.000Z",
+          "updatedAt": "2026-11-30T12:04:00.000Z",
+          "finishedAt": "2026-11-30T12:04:00.000Z",
+          "modelId": "model_fixture",
+          "turns": 4,
+          "tools": 6,
+          "tokens": 4200,
+          "milestones": [
+            "reading",
+            "verifying"
+          ],
+          "execution": "background",
+          "acceptanceStatus": "accepted"
+        }
+      ]
+    }
+  },
+  "agentCustom": {
+    "capability": "agents:custom-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 7,
+      "updatedAt": "2026-06-15T12:04:00.000Z",
+      "agents": [
+        {
+          "agentId": "agt_fixture_custom_01",
+          "depth": 1,
+          "revision": 4,
+          "role": "reviewer",
+          "label": "Audit auth boundaries",
+          "taskPreview": "Reviewer task",
+          "state": "running",
+          "activity": "Inspecting",
+          "startedAt": "2026-06-15T12:03:00.000Z",
+          "updatedAt": "2026-06-15T12:04:00.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 2,
+          "tools": 4,
+          "tokens": 640,
+          "milestones": [
+            "reading"
+          ],
+          "execution": "background",
+          "agentName": "security-auditor"
+        }
+      ]
+    }
+  },
+  "agentUsage": {
+    "capability": "agents:usage-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 8,
+      "updatedAt": "2026-06-15T12:05:00.000Z",
+      "agents": [
+        {
+          "agentId": "agt_fixture_usage_01",
+          "depth": 1,
+          "revision": 5,
+          "role": "implementer",
+          "label": "Apply auth fix",
+          "taskPreview": "Implementer task",
+          "state": "completed",
+          "activity": "Done",
+          "startedAt": "2026-06-15T12:03:00.000Z",
+          "updatedAt": "2026-06-15T12:05:00.000Z",
+          "finishedAt": "2026-06-15T12:05:00.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 3,
+          "tools": 6,
+          "tokens": 14200,
+          "milestones": [
+            "reading",
+            "composing"
+          ],
+          "execution": "background",
+          "modelLabel": "Claude Sonnet 4.6",
+          "effort": "high",
+          "usage": {
+            "inputTokens": 4200,
+            "outputTokens": 1200,
+            "cacheReadTokens": 8400,
+            "cacheWriteTokens": 400,
+            "turns": 3,
+            "estimatedCostUsd": 0.0215
+          }
+        }
+      ]
+    }
+  },
+  "agentWatchdog": {
+    "capability": "agents:watchdog-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 9,
+      "updatedAt": "2026-06-15T12:06:00.000Z",
+      "agents": [
+        {
+          "agentId": "agt_fixture_watchdog_01",
+          "depth": 1,
+          "revision": 6,
+          "role": "implementer",
+          "label": "Verify auth fix",
+          "taskPreview": "Implementer task",
+          "state": "completed",
+          "activity": "Done",
+          "startedAt": "2026-06-15T12:04:00.000Z",
+          "updatedAt": "2026-06-15T12:06:00.000Z",
+          "finishedAt": "2026-06-15T12:06:00.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 3,
+          "tools": 6,
+          "tokens": 14200,
+          "milestones": [
+            "reading",
+            "verifying",
+            "composing"
+          ],
+          "execution": "background",
+          "acceptanceStatus": "accepted",
+          "watchdogStatus": "passed"
+        }
+      ]
+    }
+  },
+  "agentWorkflows": {
+    "capability": "agents:workflows-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 10,
+      "updatedAt": "2026-06-15T12:08:00.000Z",
+      "agents": [
+        {
+          "agentId": "agt_fixture_workflow_01",
+          "depth": 1,
+          "revision": 4,
+          "role": "implementer",
+          "label": "Build API lane",
+          "taskPreview": "Implementer task",
+          "state": "completed",
+          "activity": "Stage completed",
+          "startedAt": "2026-06-15T12:06:00.000Z",
+          "updatedAt": "2026-06-15T12:07:00.000Z",
+          "finishedAt": "2026-06-15T12:07:00.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 2,
+          "tools": 3,
+          "tokens": 6400,
+          "milestones": [
+            "workflow_started",
+            "reading",
+            "stage_completed"
+          ],
+          "execution": "foreground",
+          "workflow": {
+            "workflowId": "wf_fixture_01",
+            "workflowLabel": "Release Checks",
+            "laneId": "lane-api",
+            "laneLabel": "API lane",
+            "laneIndex": 0,
+            "stageKey": "implement",
+            "stageIndex": 0,
+            "stageCount": 2,
+            "laneStatus": "completed",
+            "isolation": "lane-worktree"
+          }
+        },
+        {
+          "agentId": "agt_fixture_workflow_02",
+          "depth": 1,
+          "revision": 1,
+          "role": "reviewer",
+          "label": "Review API lane",
+          "taskPreview": "Reviewer task",
+          "state": "stopped",
+          "activity": "Stage skipped",
+          "startedAt": "2026-06-15T12:07:30.000Z",
+          "updatedAt": "2026-06-15T12:07:30.000Z",
+          "finishedAt": "2026-06-15T12:07:30.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 0,
+          "tools": 0,
+          "tokens": 0,
+          "milestones": [
+            "stage_skipped"
+          ],
+          "execution": "foreground",
+          "workflow": {
+            "workflowId": "wf_fixture_01",
+            "workflowLabel": "Release Checks",
+            "laneId": "lane-api",
+            "laneLabel": "API lane",
+            "laneIndex": 0,
+            "stageKey": "review",
+            "stageIndex": 1,
+            "stageCount": 2,
+            "laneStatus": "skipped",
+            "blockedByStageKey": "implement",
+            "isolation": "lane-worktree"
+          }
+        }
+      ]
+    }
+  },
+  "agentWorkflowResume": {
+    "capability": "agents:workflow-resume-v1",
+    "agentRoster": {
+      "version": 1,
+      "chatId": "chat_fixture_01",
+      "turnId": "turn_fixture_01",
+      "availability": "ready",
+      "epoch": "epoch_fixture_01",
+      "revision": 11,
+      "updatedAt": "2026-06-15T12:09:00.000Z",
+      "agents": [
+        {
+          "agentId": "agt_fixture_workflow_resume_01",
+          "depth": 1,
+          "revision": 2,
+          "role": "implementer",
+          "label": "Build API lane",
+          "taskPreview": "Implementer task",
+          "state": "interrupted",
+          "activity": "Stage reused",
+          "startedAt": "2026-06-15T12:08:00.000Z",
+          "updatedAt": "2026-06-15T12:09:00.000Z",
+          "finishedAt": "2026-06-15T12:09:00.000Z",
+          "modelId": "claude-sonnet-4-6",
+          "turns": 0,
+          "tools": 0,
+          "tokens": 0,
+          "milestones": [
+            "stage_reused"
+          ],
+          "execution": "foreground",
+          "workflow": {
+            "workflowId": "wf_fixture_01",
+            "workflowLabel": "Release Checks",
+            "laneId": "lane-api",
+            "laneLabel": "API lane",
+            "laneIndex": 0,
+            "stageKey": "implement",
+            "stageIndex": 0,
+            "stageCount": 2,
+            "laneStatus": "completed",
+            "isolation": "lane-worktree"
+          },
+          "canResumeWorkflow": true
+        }
+      ]
+    }
   }
 }

@@ -21,7 +21,7 @@ export type SubagentSnapshotRole = "scout" | "planner" | "reviewer" | "implement
  * Renderer-safe activity facts. These values are deliberately closed and
  * contain no tool names, arguments, results, commands, or filesystem data.
  */
-export const SUBAGENT_MILESTONE_KINDS = [
+export const SUBAGENT_V1_MILESTONE_KINDS = [
   "reading",
   "listing",
   "matching",
@@ -29,7 +29,143 @@ export const SUBAGENT_MILESTONE_KINDS = [
   "inspecting",
   "composing",
 ] as const;
+export type SubagentMilestoneKindV1 = (typeof SUBAGENT_V1_MILESTONE_KINDS)[number];
+
+export const SUBAGENT_WORKFLOW_MILESTONE_KINDS = [
+  "workflow_started",
+  "stage_completed",
+  "lane_blocked",
+  "stage_skipped",
+  "stage_reused",
+] as const;
+export type SubagentWorkflowMilestoneKind = (typeof SUBAGENT_WORKFLOW_MILESTONE_KINDS)[number];
+
+export const SUBAGENT_MILESTONE_KINDS = [
+  ...SUBAGENT_V1_MILESTONE_KINDS,
+  "verifying",
+  ...SUBAGENT_WORKFLOW_MILESTONE_KINDS,
+] as const;
 export type SubagentMilestoneKind = (typeof SUBAGENT_MILESTONE_KINDS)[number];
+
+export const SUBAGENT_WORKFLOW_LANE_STATUSES = [
+  "running",
+  "completed",
+  "blocked",
+  "failed",
+  "skipped",
+] as const;
+export type SubagentWorkflowLaneStatus = (typeof SUBAGENT_WORKFLOW_LANE_STATUSES)[number];
+const WORKFLOW_LANE_STATUSES = new Set<string>(SUBAGENT_WORKFLOW_LANE_STATUSES);
+
+export const SUBAGENT_WORKFLOW_ISOLATIONS = ["shared", "lane-worktree"] as const;
+export type SubagentWorkflowIsolation = (typeof SUBAGENT_WORKFLOW_ISOLATIONS)[number];
+const WORKFLOW_ISOLATIONS = new Set<string>(SUBAGENT_WORKFLOW_ISOLATIONS);
+
+export const MAX_SUBAGENT_WORKFLOW_LANES = 8;
+export const MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE = 8;
+export const MAX_SUBAGENT_WORKFLOW_ID_CHARS = 64;
+export const MAX_SUBAGENT_WORKFLOW_LABEL_CHARS = 120;
+export const MAX_SUBAGENT_WORKFLOW_SKIP_REASON_CHARS = 240;
+
+/** Closed renderer-safe declarative workflow/lane stage metadata (Slice D1); stripped on V1 rollback. */
+export interface SubagentWorkflowMetaV1 {
+  workflowId: string;
+  workflowLabel?: string;
+  laneId: string;
+  laneLabel?: string;
+  laneIndex: number;
+  stageKey: string;
+  stageIndex: number;
+  stageCount: number;
+  laneStatus: SubagentWorkflowLaneStatus;
+  blockedByStageKey?: string;
+  skipReason?: string;
+  isolation?: SubagentWorkflowIsolation;
+}
+
+export function isSubagentWorkflowLaneStatus(value: unknown): value is SubagentWorkflowLaneStatus {
+  return typeof value === "string" && WORKFLOW_LANE_STATUSES.has(value);
+}
+
+export function isSubagentWorkflowIsolation(value: unknown): value is SubagentWorkflowIsolation {
+  return typeof value === "string" && WORKFLOW_ISOLATIONS.has(value);
+}
+
+export function isSubagentWorkflowMilestoneKind(
+  value: unknown,
+): value is SubagentWorkflowMilestoneKind {
+  return (
+    value === "workflow_started" ||
+    value === "stage_completed" ||
+    value === "lane_blocked" ||
+    value === "stage_skipped" ||
+    value === "stage_reused"
+  );
+}
+
+/** Closed renderer-safe acceptance outcome for V2 runs (Track B, Slice B2). */
+export const SUBAGENT_ACCEPTANCE_STATUSES = [
+  "pending",
+  "pending_review",
+  "accepted",
+  "rejected",
+] as const;
+export type SubagentAcceptanceStatus = (typeof SUBAGENT_ACCEPTANCE_STATUSES)[number];
+const ACCEPTANCE_STATUSES = new Set<string>(SUBAGENT_ACCEPTANCE_STATUSES);
+
+export function isSubagentAcceptanceStatus(value: unknown): value is SubagentAcceptanceStatus {
+  return typeof value === "string" && ACCEPTANCE_STATUSES.has(value);
+}
+
+/**
+ * Monotonic lifecycle fence for acceptance status on V2 snapshots:
+ * `undefined -> pending | pending_review | accepted | rejected`,
+ * `pending -> pending | pending_review | accepted | rejected`,
+ * `pending_review -> pending_review | accepted | rejected`,
+ * terminal acceptance (`accepted` | `rejected`) is immutable.
+ */
+export function subagentAcceptanceStatusProgresses(
+  current: SubagentAcceptanceStatus | undefined,
+  next: SubagentAcceptanceStatus | undefined,
+): boolean {
+  if (current === undefined) return true;
+  if (next === undefined) return false;
+  if (current === next) return true;
+  if (current === "pending") {
+    return next === "pending_review" || next === "accepted" || next === "rejected";
+  }
+  if (current === "pending_review") {
+    return next === "accepted" || next === "rejected";
+  }
+  return false;
+}
+
+export const SUBAGENT_WATCHDOG_STATUSES = [
+  "passed",
+  "concern",
+  "blocked",
+  "unavailable",
+] as const;
+export type SubagentWatchdogStatus = (typeof SUBAGENT_WATCHDOG_STATUSES)[number];
+const WATCHDOG_STATUSES = new Set<string>(SUBAGENT_WATCHDOG_STATUSES);
+
+export function isSubagentWatchdogStatus(value: unknown): value is SubagentWatchdogStatus {
+  return typeof value === "string" && WATCHDOG_STATUSES.has(value);
+}
+
+/**
+ * Watchdog status may appear during mid-run or boundary review and transition
+ * between verdicts as the run progresses (e.g., `"concern"` -> `"passed"` after
+ * fixing, or `"passed"` -> `"blocked"` / `"unavailable"` on later edits), but
+ * once recorded it may never disappear.
+ */
+export function subagentWatchdogStatusProgresses(
+  current: SubagentWatchdogStatus | undefined,
+  next: SubagentWatchdogStatus | undefined,
+): boolean {
+  if (current === undefined) return true;
+  return next !== undefined;
+}
 
 export const SUBAGENT_PROJECTION_NOTICE_KINDS = [
   "task_truncated",
@@ -156,6 +292,7 @@ const RUN_STATES = new Set<SubagentRunState>([
   ...SUBAGENT_TERMINAL_STATES,
 ]);
 const ROLES = new Set<SubagentSnapshotRole>(["scout", "planner", "reviewer", "implementer"]);
+const V1_MILESTONE_KINDS = new Set<SubagentMilestoneKindV1>(SUBAGENT_V1_MILESTONE_KINDS);
 const MILESTONE_KINDS = new Set<SubagentMilestoneKind>(SUBAGENT_MILESTONE_KINDS);
 const PROJECTION_NOTICE_KINDS = new Set<SubagentProjectionNoticeKind>(
   SUBAGENT_PROJECTION_NOTICE_KINDS,
@@ -320,7 +457,7 @@ export function parseSubagentRunSnapshotV1(value: unknown): SubagentRunSnapshotV
         value.milestones.some(
           (milestone) =>
             typeof milestone !== "string" ||
-            !MILESTONE_KINDS.has(milestone as SubagentMilestoneKind),
+            !V1_MILESTONE_KINDS.has(milestone as SubagentMilestoneKindV1),
         ))) ||
     (value.projectionNotices !== undefined &&
       (!Array.isArray(value.projectionNotices) ||
@@ -607,9 +744,504 @@ export function subagentPendingQuestion(
 }
 
 export const SUBAGENT_RUN_SNAPSHOT_VERSION_V2 = 2 as const;
+export const MAX_SUBAGENT_WORKTREE_SUMMARY_FILES = 50;
+export const MAX_SUBAGENT_WORKTREE_BRANCH_CHARS = 120;
+export const MAX_SUBAGENT_WORKTREE_STAT_LINE_CHARS = 160;
+export const MAX_SUBAGENT_WORKTREE_PATH_CHARS = 240;
+
+export const SUBAGENT_WORKTREE_DISPOSITIONS = [
+  "active",
+  "cleaned",
+  "retained_dirty",
+  "retained_commits",
+  "discarded",
+] as const;
+export type SubagentWorktreeDisposition = (typeof SUBAGENT_WORKTREE_DISPOSITIONS)[number];
+const WORKTREE_DISPOSITIONS = new Set<string>(SUBAGENT_WORKTREE_DISPOSITIONS);
+
+/**
+ * Renderer- and Remote-safe summary of a subagent's managed Git worktree.
+ * Never carries host filesystem paths (`worktreePath`, `worktreeGitDir`,
+ * `repositoryPath`, `folderPath`), ownership tokens, or device/inode numbers.
+ */
+export interface SubagentWorktreeSummary {
+  branch: string;
+  disposition: SubagentWorktreeDisposition;
+  changedFileCount: number;
+  aheadCommitCount: number;
+  changedFiles: string[];
+  truncated?: true;
+  statLine?: string;
+}
+
+const WORKTREE_SUMMARY_REQUIRED_KEYS = new Set([
+  "branch",
+  "disposition",
+  "changedFileCount",
+  "aheadCommitCount",
+  "changedFiles",
+]);
+const WORKTREE_SUMMARY_OPTIONAL_KEYS = new Set(["truncated", "statLine"]);
+
+function isSafeRelativeWorktreePath(value: unknown): value is string {
+  if (!safeText(value, MAX_SUBAGENT_WORKTREE_PATH_CHARS)) return false;
+  if (
+    value.startsWith("/") ||
+    value.startsWith("~") ||
+    value.startsWith("\\") ||
+    /^[A-Za-z]:/u.test(value) ||
+    value.includes("\\")
+  ) {
+    return false;
+  }
+  const segments = value.split("/");
+  return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
+export function parseSubagentWorktreeSummary(
+  value: unknown,
+): SubagentWorktreeSummary | undefined {
+  const record = snapshotPlainDataRecord(value);
+  if (
+    !record ||
+    !hasExactKeys(record, WORKTREE_SUMMARY_REQUIRED_KEYS, WORKTREE_SUMMARY_OPTIONAL_KEYS)
+  ) {
+    return undefined;
+  }
+  const {
+    branch,
+    disposition,
+    changedFileCount,
+    aheadCommitCount,
+    changedFiles,
+    truncated,
+    statLine,
+  } = record;
+  if (
+    !safeText(branch, MAX_SUBAGENT_WORKTREE_BRANCH_CHARS) ||
+    branch.startsWith("-") ||
+    branch.includes("..") ||
+    branch.includes("@{") ||
+    /\s/u.test(branch) ||
+    typeof disposition !== "string" ||
+    !WORKTREE_DISPOSITIONS.has(disposition) ||
+    !nonNegativeInteger(changedFileCount) ||
+    !nonNegativeInteger(aheadCommitCount) ||
+    !Array.isArray(changedFiles) ||
+    changedFiles.length > MAX_SUBAGENT_WORKTREE_SUMMARY_FILES ||
+    changedFiles.length > changedFileCount ||
+    changedFiles.some((entry) => !isSafeRelativeWorktreePath(entry)) ||
+    new Set(changedFiles).size !== changedFiles.length ||
+    (truncated !== undefined && truncated !== true) ||
+    (changedFileCount > changedFiles.length && truncated !== true) ||
+    (statLine !== undefined && !safeText(statLine, MAX_SUBAGENT_WORKTREE_STAT_LINE_CHARS))
+  ) {
+    return undefined;
+  }
+  return {
+    branch,
+    disposition: disposition as SubagentWorktreeDisposition,
+    changedFileCount,
+    aheadCommitCount,
+    changedFiles: [...(changedFiles as string[])],
+    ...(truncated === true ? { truncated: true as const } : {}),
+    ...(statLine !== undefined ? { statLine } : {}),
+  };
+}
+
 export type SubagentRunStateV2 = SubagentRunState | "needs_attention" | "stopped" | "unknown";
 export type SubagentExecutionModeV2 = "foreground" | "background";
 export type SubagentContextModeV2 = "fresh" | "fork";
+
+export const MAX_CUSTOM_SUBAGENT_NAME_CHARS = 64;
+const SAFE_CUSTOM_SUBAGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+
+export function isSafeCustomSubagentName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= MAX_CUSTOM_SUBAGENT_NAME_CHARS &&
+    SAFE_CUSTOM_SUBAGENT_NAME.test(value)
+  );
+}
+
+export const MAX_SUBAGENT_USAGE_TOKEN_COUNT = 1_000_000_000_000;
+export const MAX_SUBAGENT_USAGE_TURNS = 10_000;
+export const MAX_SUBAGENT_USAGE_COST_USD = 100_000;
+
+/** Bounded numeric-only per-run token, cache, turn, and cost breakdown (Slice C3). */
+export interface SubagentRunUsageSummaryV2 {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  turns: number;
+  estimatedCostUsd?: number;
+}
+
+const USAGE_REQUIRED_KEYS = [
+  "inputTokens",
+  "outputTokens",
+  "cacheReadTokens",
+  "cacheWriteTokens",
+  "turns",
+] as const;
+const USAGE_OPTIONAL_KEYS = ["estimatedCostUsd"] as const;
+
+export function parseSubagentRunUsageSummaryV2(
+  value: unknown,
+): SubagentRunUsageSummaryV2 | undefined {
+  const record = snapshotPlainDataRecord(value);
+  if (!record || !hasExactKeys(record, USAGE_REQUIRED_KEYS, USAGE_OPTIONAL_KEYS)) {
+    return undefined;
+  }
+  const {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    turns,
+    estimatedCostUsd,
+  } = record;
+  if (
+    !nonNegativeInteger(inputTokens) ||
+    inputTokens > MAX_SUBAGENT_USAGE_TOKEN_COUNT ||
+    !nonNegativeInteger(outputTokens) ||
+    outputTokens > MAX_SUBAGENT_USAGE_TOKEN_COUNT ||
+    !nonNegativeInteger(cacheReadTokens) ||
+    cacheReadTokens > MAX_SUBAGENT_USAGE_TOKEN_COUNT ||
+    !nonNegativeInteger(cacheWriteTokens) ||
+    cacheWriteTokens > MAX_SUBAGENT_USAGE_TOKEN_COUNT ||
+    !nonNegativeInteger(turns) ||
+    turns > MAX_SUBAGENT_USAGE_TURNS
+  ) {
+    return undefined;
+  }
+  let normalizedCost: number | undefined;
+  if (estimatedCostUsd !== undefined) {
+    if (
+      typeof estimatedCostUsd !== "number" ||
+      !Number.isFinite(estimatedCostUsd) ||
+      estimatedCostUsd < 0 ||
+      Object.is(estimatedCostUsd, -0) ||
+      estimatedCostUsd > MAX_SUBAGENT_USAGE_COST_USD
+    ) {
+      return undefined;
+    }
+    normalizedCost = Math.round(estimatedCostUsd * 1_000_000) / 1_000_000;
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    turns,
+    ...(normalizedCost !== undefined ? { estimatedCostUsd: normalizedCost } : {}),
+  };
+}
+
+export function subagentRunUsageTotalTokens(usage: SubagentRunUsageSummaryV2): number {
+  return (
+    usage.inputTokens +
+    usage.outputTokens +
+    usage.cacheReadTokens +
+    usage.cacheWriteTokens
+  );
+}
+
+/**
+ * Monotonically merge a newer usage reading over any prior persisted usage so
+ * terminal snapshots never regress counters or drop an earlier cost estimate.
+ */
+export function mergeMonotonicSubagentRunUsage(
+  current: SubagentRunUsageSummaryV2 | undefined,
+  next: SubagentRunUsageSummaryV2,
+): SubagentRunUsageSummaryV2 {
+  if (!current) return { ...next };
+  const mergedCost =
+    current.estimatedCostUsd !== undefined || next.estimatedCostUsd !== undefined
+      ? Math.max(current.estimatedCostUsd ?? 0, next.estimatedCostUsd ?? 0)
+      : undefined;
+  return {
+    inputTokens: Math.max(current.inputTokens, next.inputTokens),
+    outputTokens: Math.max(current.outputTokens, next.outputTokens),
+    cacheReadTokens: Math.max(current.cacheReadTokens, next.cacheReadTokens),
+    cacheWriteTokens: Math.max(current.cacheWriteTokens, next.cacheWriteTokens),
+    turns: Math.max(current.turns, next.turns),
+    ...(mergedCost !== undefined ? { estimatedCostUsd: mergedCost } : {}),
+  };
+}
+
+/** Extract a numeric usage delta from a Pi `AssistantMessage`-shaped object. */
+export function subagentRunUsageDeltaFromAssistantMessage(
+  message: unknown,
+): {
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly turns?: number;
+  readonly estimatedCostUsd?: number;
+} | undefined {
+  if (!message || typeof message !== "object") return undefined;
+  const usage = (message as { usage?: unknown }).usage;
+  if (!usage || typeof usage !== "object") return undefined;
+  const u = usage as {
+    input?: unknown;
+    output?: unknown;
+    cacheRead?: unknown;
+    cacheWrite?: unknown;
+    cost?: { total?: unknown } | unknown;
+  };
+  const costTotal =
+    u.cost && typeof u.cost === "object"
+      ? (u.cost as { total?: unknown }).total
+      : undefined;
+  return {
+    inputTokens: typeof u.input === "number" ? u.input : undefined,
+    outputTokens: typeof u.output === "number" ? u.output : undefined,
+    cacheReadTokens: typeof u.cacheRead === "number" ? u.cacheRead : undefined,
+    cacheWriteTokens: typeof u.cacheWrite === "number" ? u.cacheWrite : undefined,
+    turns: 1,
+    estimatedCostUsd: typeof costTotal === "number" ? costTotal : undefined,
+  };
+}
+
+/**
+ * Pure monotonic accumulator for per-run numeric usage from local Pi
+ * `AssistantMessage.usage` blocks. Never contacts `models.dev`; strips
+ * non-finite, negative, or out-of-bounds values cleanly.
+ */
+export function accumulateSubagentRunUsage(
+  current: SubagentRunUsageSummaryV2 | undefined,
+  delta: {
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly cacheReadTokens?: number;
+    readonly cacheWriteTokens?: number;
+    readonly turns?: number;
+    readonly estimatedCostUsd?: number;
+  },
+): SubagentRunUsageSummaryV2 {
+  const clampInt = (prev: number, add: number | undefined, max: number): number => {
+    const inc =
+      typeof add === "number" && Number.isFinite(add) && add > 0 ? Math.floor(add) : 0;
+    return Math.min(max, prev + inc);
+  };
+  const inputTokens = clampInt(current?.inputTokens ?? 0, delta.inputTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
+  const outputTokens = clampInt(current?.outputTokens ?? 0, delta.outputTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
+  const cacheReadTokens = clampInt(current?.cacheReadTokens ?? 0, delta.cacheReadTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
+  const cacheWriteTokens = clampInt(current?.cacheWriteTokens ?? 0, delta.cacheWriteTokens, MAX_SUBAGENT_USAGE_TOKEN_COUNT);
+  const turns = clampInt(current?.turns ?? 0, delta.turns, MAX_SUBAGENT_USAGE_TURNS);
+  const costAdd =
+    typeof delta.estimatedCostUsd === "number" &&
+    Number.isFinite(delta.estimatedCostUsd) &&
+    delta.estimatedCostUsd > 0
+      ? delta.estimatedCostUsd
+      : undefined;
+  const rawCost =
+    current?.estimatedCostUsd !== undefined || costAdd !== undefined
+      ? Math.min(MAX_SUBAGENT_USAGE_COST_USD, (current?.estimatedCostUsd ?? 0) + (costAdd ?? 0))
+      : undefined;
+  const estimatedCostUsd =
+    rawCost !== undefined ? Math.round(rawCost * 1_000_000) / 1_000_000 : undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    turns,
+    ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
+  };
+}
+
+export function subagentRunUsageProgresses(
+  current: SubagentRunUsageSummaryV2 | undefined,
+  next: SubagentRunUsageSummaryV2 | undefined,
+): boolean {
+  if (!current) return true;
+  if (!next) return false;
+  return (
+    next.inputTokens >= current.inputTokens &&
+    next.outputTokens >= current.outputTokens &&
+    next.cacheReadTokens >= current.cacheReadTokens &&
+    next.cacheWriteTokens >= current.cacheWriteTokens &&
+    next.turns >= current.turns &&
+    (current.estimatedCostUsd === undefined ||
+      (next.estimatedCostUsd !== undefined && next.estimatedCostUsd >= current.estimatedCostUsd))
+  );
+}
+
+function sameParsedUsageSummary(
+  left: SubagentRunUsageSummaryV2 | undefined,
+  right: SubagentRunUsageSummaryV2 | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.inputTokens === right.inputTokens &&
+    left.outputTokens === right.outputTokens &&
+    left.cacheReadTokens === right.cacheReadTokens &&
+    left.cacheWriteTokens === right.cacheWriteTokens &&
+    left.turns === right.turns &&
+    left.estimatedCostUsd === right.estimatedCostUsd
+  );
+}
+
+const WORKFLOW_META_REQUIRED_KEYS = [
+  "workflowId",
+  "laneId",
+  "laneIndex",
+  "stageKey",
+  "stageIndex",
+  "stageCount",
+  "laneStatus",
+] as const;
+const WORKFLOW_META_OPTIONAL_KEYS = [
+  "workflowLabel",
+  "laneLabel",
+  "blockedByStageKey",
+  "skipReason",
+  "isolation",
+] as const;
+
+function isSafeWorkflowIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= MAX_SUBAGENT_WORKFLOW_ID_CHARS &&
+    isSafeSubagentIdentifier(value)
+  );
+}
+
+function isSafeWorkflowSingleLineText(value: unknown, maxChars: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= maxChars &&
+    value.trim() === value &&
+    !/[\r\n]/u.test(value) &&
+    sanitizeSubagentSnapshotText(value) === value
+  );
+}
+
+export function parseSubagentWorkflowMetaV1(
+  value: unknown,
+): SubagentWorkflowMetaV1 | undefined {
+  const record = snapshotPlainDataRecord(value);
+  if (
+    !record ||
+    !hasExactKeys(record, WORKFLOW_META_REQUIRED_KEYS, WORKFLOW_META_OPTIONAL_KEYS)
+  ) {
+    return undefined;
+  }
+  const {
+    workflowId,
+    workflowLabel,
+    laneId,
+    laneLabel,
+    laneIndex,
+    stageKey,
+    stageIndex,
+    stageCount,
+    laneStatus,
+    blockedByStageKey,
+    skipReason,
+    isolation,
+  } = record;
+  if (
+    !isSafeWorkflowIdentifier(workflowId) ||
+    !isSafeWorkflowIdentifier(laneId) ||
+    !isSafeWorkflowIdentifier(stageKey) ||
+    !nonNegativeInteger(laneIndex) ||
+    laneIndex >= MAX_SUBAGENT_WORKFLOW_LANES ||
+    !nonNegativeInteger(stageCount) ||
+    stageCount < 1 ||
+    stageCount > MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE ||
+    !nonNegativeInteger(stageIndex) ||
+    stageIndex >= stageCount ||
+    !isSubagentWorkflowLaneStatus(laneStatus) ||
+    (workflowLabel !== undefined &&
+      !isSafeWorkflowSingleLineText(workflowLabel, MAX_SUBAGENT_WORKFLOW_LABEL_CHARS)) ||
+    (laneLabel !== undefined &&
+      !isSafeWorkflowSingleLineText(laneLabel, MAX_SUBAGENT_WORKFLOW_LABEL_CHARS)) ||
+    (blockedByStageKey !== undefined && !isSafeWorkflowIdentifier(blockedByStageKey)) ||
+    (skipReason !== undefined &&
+      !isSafeWorkflowSingleLineText(skipReason, MAX_SUBAGENT_WORKFLOW_SKIP_REASON_CHARS)) ||
+    (isolation !== undefined && !isSubagentWorkflowIsolation(isolation))
+  ) {
+    return undefined;
+  }
+  return {
+    workflowId,
+    ...(workflowLabel !== undefined ? { workflowLabel } : {}),
+    laneId,
+    ...(laneLabel !== undefined ? { laneLabel } : {}),
+    laneIndex,
+    stageKey,
+    stageIndex,
+    stageCount,
+    laneStatus,
+    ...(blockedByStageKey !== undefined ? { blockedByStageKey } : {}),
+    ...(skipReason !== undefined ? { skipReason } : {}),
+    ...(isolation !== undefined ? { isolation } : {}),
+  };
+}
+
+export function sameSubagentWorkflowIdentity(
+  left: SubagentWorkflowMetaV1 | undefined,
+  right: SubagentWorkflowMetaV1 | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.workflowId === right.workflowId &&
+    left.workflowLabel === right.workflowLabel &&
+    left.laneId === right.laneId &&
+    left.laneLabel === right.laneLabel &&
+    left.laneIndex === right.laneIndex &&
+    left.stageKey === right.stageKey &&
+    left.stageIndex === right.stageIndex &&
+    left.stageCount === right.stageCount &&
+    left.isolation === right.isolation
+  );
+}
+
+export function subagentWorkflowMetaProgresses(
+  current: SubagentWorkflowMetaV1 | undefined,
+  next: SubagentWorkflowMetaV1 | undefined,
+): boolean {
+  if (!current && !next) return true;
+  if (!current || !next) return false;
+  if (!sameSubagentWorkflowIdentity(current, next)) return false;
+  if (current.laneStatus !== "running" && next.laneStatus !== current.laneStatus) {
+    return false;
+  }
+  if (
+    current.blockedByStageKey !== undefined &&
+    next.blockedByStageKey !== current.blockedByStageKey
+  ) {
+    return false;
+  }
+  if (current.skipReason !== undefined && next.skipReason !== current.skipReason) {
+    return false;
+  }
+  return true;
+}
+
+function sameParsedWorkflowMeta(
+  left: SubagentWorkflowMetaV1 | undefined,
+  right: SubagentWorkflowMetaV1 | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    sameSubagentWorkflowIdentity(left, right) &&
+    left.laneStatus === right.laneStatus &&
+    left.blockedByStageKey === right.blockedByStageKey &&
+    left.skipReason === right.skipReason
+  );
+}
 
 export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "version" | "state"> {
   version: typeof SUBAGENT_RUN_SNAPSHOT_VERSION_V2;
@@ -620,6 +1252,18 @@ export interface SubagentRunSnapshotV2 extends Omit<SubagentRunSnapshotV1, "vers
   execution: SubagentExecutionModeV2;
   context: SubagentContextModeV2;
   authorityRevision: number;
+  worktreeSummary?: SubagentWorktreeSummary;
+  acceptanceStatus?: SubagentAcceptanceStatus;
+  /** Closed opt-in second-model watchdog status (Slice B4); stripped on V1 rollback. */
+  watchdogStatus?: SubagentWatchdogStatus;
+  /** Sanitized custom Markdown agent slug when launched via an approved custom agent. */
+  agentName?: string;
+  /** Bounded numeric-only token, cache, turn, and cost breakdown (Slice C3). */
+  usage?: SubagentRunUsageSummaryV2;
+  /** Closed declarative workflow/lane stage metadata (Slice D1); stripped on V1 rollback. */
+  workflow?: SubagentWorkflowMetaV1;
+  /** True when the workflow owning this stage may be resumed explicitly (Slice D3); stripped on V1 rollback. */
+  canResumeWorkflow?: boolean;
 }
 
 export type SubagentRunSnapshot = SubagentRunSnapshotV1 | SubagentRunSnapshotV2;
@@ -635,6 +1279,13 @@ const V2_OPTIONAL_SNAPSHOT_KEYS = new Set([
   ...OPTIONAL_SNAPSHOT_KEYS,
   "parentRunId",
   "retryOfRunId",
+  "worktreeSummary",
+  "acceptanceStatus",
+  "watchdogStatus",
+  "agentName",
+  "usage",
+  "workflow",
+  "canResumeWorkflow",
 ]);
 export const SUBAGENT_V2_ACTIVE_STATES: ReadonlySet<SubagentRunStateV2> = new Set([
   ...SUBAGENT_ACTIVE_STATES,
@@ -690,7 +1341,17 @@ function v2BaseProjection(
     turns: value.turns,
     tools: value.tools,
     tokens: value.tokens,
-    ...(value.milestones === undefined ? {} : { milestones: value.milestones }),
+    ...(value.milestones === undefined
+      ? {}
+      : {
+          milestones: Array.isArray(value.milestones)
+            ? value.milestones.filter(
+                (milestone) =>
+                  typeof milestone === "string" &&
+                  V1_MILESTONE_KINDS.has(milestone as SubagentMilestoneKindV1),
+              )
+            : value.milestones,
+        }),
     ...(value.projectionNotices === undefined
       ? {}
       : { projectionNotices: value.projectionNotices }),
@@ -719,8 +1380,39 @@ function parseSubagentRunSnapshotV2Parts(
     authorityRevision,
     parentRunId,
     retryOfRunId,
+    worktreeSummary: rawWorktreeSummary,
+    acceptanceStatus: rawAcceptanceStatus,
+    watchdogStatus: rawWatchdogStatus,
+    agentName: rawAgentName,
+    usage: rawUsage,
+    workflow: rawWorkflow,
+    canResumeWorkflow: rawCanResumeWorkflow,
+    milestones: rawMilestones,
   } = value;
+  const worktreeSummary =
+    rawWorktreeSummary === undefined
+      ? undefined
+      : parseSubagentWorktreeSummary(rawWorktreeSummary);
+  const usageSummary =
+    rawUsage === undefined ? undefined : parseSubagentRunUsageSummaryV2(rawUsage);
+  const workflowMeta =
+    rawWorkflow === undefined ? undefined : parseSubagentWorkflowMetaV1(rawWorkflow);
   if (
+    (rawWorktreeSummary !== undefined && !worktreeSummary) ||
+    (rawUsage !== undefined && !usageSummary) ||
+    (rawWorkflow !== undefined && !workflowMeta) ||
+    (rawCanResumeWorkflow !== undefined && typeof rawCanResumeWorkflow !== "boolean") ||
+    (rawAcceptanceStatus !== undefined && !isSubagentAcceptanceStatus(rawAcceptanceStatus)) ||
+    (rawWatchdogStatus !== undefined && !isSubagentWatchdogStatus(rawWatchdogStatus)) ||
+    (rawAgentName !== undefined && !isSafeCustomSubagentName(rawAgentName)) ||
+    (rawMilestones !== undefined &&
+      (!Array.isArray(rawMilestones) ||
+        rawMilestones.length > MAX_SUBAGENT_MILESTONES ||
+        rawMilestones.some(
+          (milestone) =>
+            typeof milestone !== "string" ||
+            !MILESTONE_KINDS.has(milestone as SubagentMilestoneKind),
+        ))) ||
     version !== SUBAGENT_RUN_SNAPSHOT_VERSION_V2 ||
     typeof rawState !== "string" ||
     !V2_STATES.has(rawState as SubagentRunStateV2) ||
@@ -754,10 +1446,13 @@ function parseSubagentRunSnapshotV2Parts(
   }
   const v1 = parseSubagentRunSnapshotV1(projection);
   if (!v1) return undefined;
+  const v2Milestones =
+    rawMilestones === undefined ? undefined : [...(rawMilestones as SubagentMilestoneKind[])];
   return {
     v1,
     v2: {
       ...v1,
+      ...(v2Milestones === undefined ? {} : { milestones: v2Milestones }),
       version: SUBAGENT_RUN_SNAPSHOT_VERSION_V2,
       state,
       ...(parentRunId === undefined ? {} : { parentRunId }),
@@ -766,6 +1461,19 @@ function parseSubagentRunSnapshotV2Parts(
       execution: execution as SubagentExecutionModeV2,
       context: context as SubagentContextModeV2,
       authorityRevision,
+      ...(worktreeSummary === undefined ? {} : { worktreeSummary }),
+      ...(rawAcceptanceStatus === undefined
+        ? {}
+        : { acceptanceStatus: rawAcceptanceStatus as SubagentAcceptanceStatus }),
+      ...(rawWatchdogStatus === undefined
+        ? {}
+        : { watchdogStatus: rawWatchdogStatus as SubagentWatchdogStatus }),
+      ...(rawAgentName === undefined ? {} : { agentName: rawAgentName as string }),
+      ...(usageSummary === undefined ? {} : { usage: usageSummary }),
+      ...(workflowMeta === undefined ? {} : { workflow: workflowMeta }),
+      ...(rawCanResumeWorkflow === undefined
+        ? {}
+        : { canResumeWorkflow: rawCanResumeWorkflow as boolean }),
     },
   };
 }
@@ -819,6 +1527,8 @@ export function sameSubagentRunSnapshotIdentity(
         current.depth === next.depth &&
         current.execution === next.execution &&
         current.context === next.context &&
+        current.agentName === next.agentName &&
+        sameSubagentWorkflowIdentity(current.workflow, next.workflow) &&
         sameOptionalIdentifier(current.parentRunId, next.parentRunId) &&
         sameOptionalIdentifier(current.retryOfRunId, next.retryOfRunId)))
   );
@@ -851,6 +1561,62 @@ export function subagentRunStateProgresses(
   return next !== "queued" && next !== "starting";
 }
 
+function subagentWorktreeDispositionAdvances(
+  current: SubagentWorktreeDisposition,
+  next: SubagentWorktreeDisposition,
+): boolean {
+  if (current === "active") {
+    return (
+      next === "cleaned" ||
+      next === "retained_dirty" ||
+      next === "retained_commits" ||
+      next === "discarded"
+    );
+  }
+  if (current === "retained_dirty" || current === "retained_commits") {
+    return next === "discarded";
+  }
+  return false;
+}
+
+function subagentTerminalWorktreeSummaryAdvances(
+  current: SubagentRunSnapshotV2,
+  next: SubagentRunSnapshotV2,
+): boolean {
+  if (
+    SUBAGENT_V2_ACTIVE_STATES.has(current.state) ||
+    current.state !== next.state ||
+    !current.worktreeSummary ||
+    !next.worktreeSummary ||
+    current.worktreeSummary.branch !== next.worktreeSummary.branch ||
+    !subagentWorktreeDispositionAdvances(
+      current.worktreeSummary.disposition,
+      next.worktreeSummary.disposition,
+    )
+  ) {
+    return false;
+  }
+  return (
+    next.updatedAt === current.updatedAt &&
+    current.activity === next.activity &&
+    current.finishedAt === next.finishedAt &&
+    current.turns === next.turns &&
+    current.tools === next.tools &&
+    current.tokens === next.tokens &&
+    current.latestText === next.latestText &&
+    current.terminalMarkdown === next.terminalMarkdown &&
+    current.error === next.error &&
+    sameParsedSnapshotArrays(current.milestones, next.milestones) &&
+    sameParsedSnapshotArrays(current.projectionNotices, next.projectionNotices) &&
+    sameParsedSnapshotArrays(current.warnings, next.warnings) &&
+    current.acceptanceStatus === next.acceptanceStatus &&
+    current.watchdogStatus === next.watchdogStatus &&
+    current.canResumeWorkflow === next.canResumeWorkflow &&
+    sameParsedUsageSummary(current.usage, next.usage) &&
+    sameParsedWorkflowMeta(current.workflow, next.workflow)
+  );
+}
+
 /**
  * Shared monotonic field and state progression check for parsed snapshots of
  * the same version. Callers that distinguish revision regressions from
@@ -862,6 +1628,13 @@ export function subagentRunSnapshotProgresses(
   options: SubagentRunStateProgressionOptions = {},
 ): boolean {
   if (current.version !== next.version) return false;
+  if (
+    current.version === 2 &&
+    next.version === 2 &&
+    !SUBAGENT_V2_ACTIVE_STATES.has(current.state)
+  ) {
+    return subagentTerminalWorktreeSummaryAdvances(current, next);
+  }
   const currentMilestones = current.milestones ?? [];
   const nextMilestones = next.milestones ?? [];
   return (
@@ -876,6 +1649,12 @@ export function subagentRunSnapshotProgresses(
       next.projectionNotices,
       isSubagentRunStateTerminal(next.state),
     ) &&
+    (current.version !== 2 ||
+      (next.version === 2 &&
+        subagentAcceptanceStatusProgresses(current.acceptanceStatus, next.acceptanceStatus) &&
+        subagentWatchdogStatusProgresses(current.watchdogStatus, next.watchdogStatus) &&
+        subagentRunUsageProgresses(current.usage, next.usage) &&
+        subagentWorkflowMetaProgresses(current.workflow, next.workflow))) &&
     subagentRunStateProgresses(current.state, next.state, options)
   );
 }
@@ -887,6 +1666,23 @@ function sameParsedSnapshotArrays<T>(
   if (left === right) return true;
   if (!left || !right || left.length !== right.length) return false;
   return left.every((item, index) => item === right[index]);
+}
+
+function sameParsedWorktreeSummary(
+  left: SubagentWorktreeSummary | undefined,
+  right: SubagentWorktreeSummary | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.branch === right.branch &&
+    left.disposition === right.disposition &&
+    left.changedFileCount === right.changedFileCount &&
+    left.aheadCommitCount === right.aheadCommitCount &&
+    left.truncated === right.truncated &&
+    left.statLine === right.statLine &&
+    sameParsedSnapshotArrays(left.changedFiles, right.changedFiles)
+  );
 }
 
 function sameParsedSubagentRunSnapshot(
@@ -908,7 +1704,15 @@ function sameParsedSubagentRunSnapshot(
     current.error === next.error &&
     sameParsedSnapshotArrays(current.milestones, next.milestones) &&
     sameParsedSnapshotArrays(current.projectionNotices, next.projectionNotices) &&
-    sameParsedSnapshotArrays(current.warnings, next.warnings)
+    sameParsedSnapshotArrays(current.warnings, next.warnings) &&
+    (current.version !== 2 ||
+      (next.version === 2 &&
+        current.acceptanceStatus === next.acceptanceStatus &&
+        current.watchdogStatus === next.watchdogStatus &&
+        current.canResumeWorkflow === next.canResumeWorkflow &&
+        sameParsedUsageSummary(current.usage, next.usage) &&
+        sameParsedWorkflowMeta(current.workflow, next.workflow) &&
+        sameParsedWorktreeSummary(current.worktreeSummary, next.worktreeSummary)))
   );
 }
 

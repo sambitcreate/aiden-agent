@@ -16,6 +16,7 @@ test("a helper row in the chat card opens that helper's chat in the side panel",
       {
         name: "subagent",
         arguments: {
+          execution: "foreground",
           tasks: [{ role: "scout", label: "Read the notes", task: "E2E helper chat child task" }],
         },
       },
@@ -118,7 +119,9 @@ test("the parent answers a steer while a scout works, then receives the scout's 
   const fastTask = "E2E check the notes index first";
   const fastScout = lmStudio.enqueueStreamedReply!(fastTask);
   lmStudio.enqueueToolScenario!({
-    prompt, calls: [{ name: "subagent", arguments: { tasks: [
+    // Steering the parent while its scouts work needs a turn that waits on
+    // them; workspace chats run new helpers in the background by default.
+    prompt, calls: [{ name: "subagent", arguments: { execution: "foreground", tasks: [
       { role: "scout", label: "Notes index", task: fastTask },
       { role: "scout", label: "Build notes", task },
     ] } }],
