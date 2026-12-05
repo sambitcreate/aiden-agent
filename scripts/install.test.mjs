@@ -948,6 +948,14 @@ if format_desktop_exec "/home/a=b/.local/bin/aiden-agent" >/dev/null; then
 else
   printf 'equals=rejected\n'
 fi
+for control in tab cr; do
+  if [ "$control" = tab ]; then candidate=$(printf '/home/a\tb/.local/bin/aiden-agent'); else candidate=$(printf '/home/a\rb/.local/bin/aiden-agent'); fi
+  if format_desktop_exec "$candidate" >/dev/null; then
+    printf '%s=accepted\n' "$control"
+  else
+    printf '%s=rejected\n' "$control"
+  fi
+done
 `);
   const { stdout } = await execFileAsync(shell, [harness, ...paths]);
   const lines = stdout.split("\n");
@@ -955,6 +963,8 @@ fi
     assert.deepEqual(decodeDesktopExec(lines[index]), [candidate, "%U"], lines[index]);
   }
   assert.equal(lines[paths.length], "equals=rejected");
+  assert.equal(lines[paths.length + 1], "tab=rejected");
+  assert.equal(lines[paths.length + 2], "cr=rejected");
 });
 
 test("is_arch_linux recognizes Arch and Omarchy derivatives without false positives", async () => {

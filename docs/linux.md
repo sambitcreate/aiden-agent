@@ -50,8 +50,8 @@ An AppImage install also writes
 `~/.local/share`), then refreshes the
 desktop and icon caches when `update-desktop-database` or
 `gtk-update-icon-cache` is installed. It refuses symlinked or directory
-destinations, and skips the desktop entry when the home path contains `=`,
-which desktop entries cannot launch. When neither `fusermount3` nor
+destinations, and skips the desktop entry when the home path contains `=` or a control
+character such as a tab, which desktop entries cannot launch. When neither `fusermount3` nor
 `fusermount` is found, it prints how to install FUSE (`sudo pacman -S fuse3` on
 Arch) or use `--appimage-extract-and-run`. `--plan` and `--download-only` never
 touch these files.

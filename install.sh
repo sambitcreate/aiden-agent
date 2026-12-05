@@ -137,11 +137,13 @@ is_arch_linux() {
 
 # Desktop-entry string unescaping runs before Exec unquoting, so a literal
 # backslash, double quote, dollar, or backtick inside the quoted path needs
-# two backslash layers. The spec forbids "=" in the executable path.
+# two backslash layers. The spec forbids "=" in the executable path and raw
+# control characters (tab, carriage return, ...) in any string value, so such
+# paths get no desktop entry.
 format_desktop_exec() {
   path_value=$1
   case "$path_value" in
-    *=*) return 1 ;;
+    *=* | *[[:cntrl:]]*) return 1 ;;
   esac
   case "$path_value" in
     *[![:alnum:]_./+:@-]*)
@@ -529,7 +531,7 @@ EOF
       if [ "$desktop_installed" = true ]; then
         printf 'Installed desktop entry at %s\n' "$desktop_file"
       else
-        printf 'Note: skipped the desktop entry because %s contains "=", which desktop entries cannot launch.\n' "$launcher"
+        printf 'Note: skipped the desktop entry because the launcher path contains "=" or a control character, which desktop entries cannot launch.\n'
       fi
       if [ "$icon_installed" = true ]; then
         printf 'Installed icon at %s\n' "$icon_destination"
