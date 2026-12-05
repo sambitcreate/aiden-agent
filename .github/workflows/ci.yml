@@ -604,17 +604,6 @@ jobs:
             -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
             CODE_SIGNING_ALLOWED=NO
           status="ok"
-      - name: Boot iPhone simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / simulator boot"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcrun simctl bootstatus '${{ steps.simulator.outputs.udid }}' -b
-          status="ok"
       # One simulator, no clones. On the 3-core, 7 GB hosted runner two clones
       # took 6-9 minutes to boot, stalled whole test processes for minutes, and
       # sometimes never launched, which hung the step until the job timed out.
@@ -777,17 +766,6 @@ jobs:
             -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
             -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
             CODE_SIGNING_ALLOWED=NO
-          status="ok"
-      - name: Boot iPhone simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / simulator boot"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcrun simctl bootstatus '${{ steps.simulator.outputs.udid }}' -b
           status="ok"
       # One simulator, no clones. On the 3-core, 7 GB hosted runner two clones
       # took 6-9 minutes to boot, stalled whole test processes for minutes, and

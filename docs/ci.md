@@ -112,16 +112,17 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
   non-blocking `ios-27` preview) resolves Swift packages into a cached directory
   keyed on `Package.resolved`, builds for testing once for the generic device
-  and once for the simulator, explicitly boots the selected iPhone simulator
-  (`xcrun simctl bootstatus ... -b`), runs unit `test-without-building` against
+  and once for the simulator, lets `xcodebuild` boot the selected iPhone
+  simulator (a separate `simctl bootstatus -b` step made the shell UI smoke
+  miss its New chat button), runs unit `test-without-building` against
   the shared DerivedData on one simulator with parallel clones off, and then runs the
   selected simulator UI suites (`AidenShellUITests` launch/search smokes plus the
   offline `AidenSandboxedHTMLUITests`, `AidenWorkspaceHTMLUITests`, and
   `AidenAgentSliderUITests` classes). `AidenBotUXUITests` and every other
   `AidenShellUITests` scenario method stay in `manualIosUiTests` so `jobs.ios`
   stays within its 50-minute budget. Both `ios` and `ios-27` emit named
-  `[phase]` timings (`build (device)`, `build (simulator)`, `simulator boot`,
-  `test (unit)`, `test (shell UI)`) so a stall shows which phase hung. iOS-only changes also run shipping and
+  `[phase]` timings (`build (device)`, `build (simulator)`, `test (unit)`,
+  `test (shell UI)`) so a stall shows which phase hung. iOS-only changes also run shipping and
   TestFlight policies in that job; full desktop runs execute them through the
   preserved regression lane.
 - Four desktop lanes use `scripts/ci-test-registry.json`. GitHub allows five
@@ -351,8 +352,8 @@ Named `[phase]` timings identify where a slow or stalled run stopped:
   via `renderServerVisualImage`'s `onPhase` hook): `browser launch`, `page ready`,
   `screenshot`, and `close`.
 - iOS build and simulator jobs (`ios` and `ios-27` in `.github/workflows/ci.yml`):
-  `build (device)`, `build (simulator)`, `simulator boot`, `test (unit)`, and
-  `test (shell UI)`.
+  `build (device)`, `build (simulator)`, `test (unit)`, and `test (shell UI)`;
+  `xcodebuild` boots the simulator inside `test (unit)`.
 
 Each phase logs `[phase] <scope> / <phase>: started` before work begins and
 `[phase] <scope> / <phase>: <duration> (ok|failed)` on completion. If a job
