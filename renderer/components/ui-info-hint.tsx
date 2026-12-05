@@ -75,8 +75,9 @@ export function InfoHint({
           aria-expanded={open}
           aria-describedby={open ? contentId : undefined}
           data-slot="info-hint"
+          data-shape="circle"
           className={cn(
-            "inline-grid size-[1.125rem] shrink-0 cursor-default place-items-center rounded-full text-tertiary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-control hover:text-primary aria-expanded:bg-control aria-expanded:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+            "inline-grid size-[1.125rem] shrink-0 cursor-default place-items-center rounded-pill text-tertiary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-control hover:text-primary aria-expanded:bg-control aria-expanded:text-primary",
             className,
           )}
           onPointerEnter={(event) => {
@@ -135,7 +136,7 @@ export function InfoHint({
               timerRef.current = setTimeout(hide, CLOSE_DELAY_MS);
             }
           }}
-          className="info-hint-content z-[70] max-w-64 origin-[var(--radix-popover-content-transform-origin)] rounded-popover bg-popover px-3 py-2.5 text-small text-secondary shadow-popover outline-none [&_b]:font-semibold [&_b]:text-primary [&_p+p]:mt-1.5"
+          className="info-hint-content z-(--z-toast) max-w-64 origin-[var(--radix-popover-content-transform-origin)] rounded-popover bg-popover px-3 py-2.5 text-small text-secondary shadow-popover outline-none [&_b]:font-semibold [&_b]:text-primary [&_p+p]:mt-1.5"
         >
           {children}
         </PopoverPrimitive.Content>

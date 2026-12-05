@@ -6,7 +6,7 @@
 
 import * as React from "react";
 import { ArrowDown, ArrowUp, KeyRound, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { Badge, Button, Field, Input, RadioGroup, RadioGroupItem, Text } from "../ui";
+import { Badge, Button, Field, Input, RadioChoiceCard, RadioGroup, Text } from "../ui";
 import { webSearchApi } from "../../lib/ipc";
 import {
   formatWebSearchKeyPoolCooldown,
@@ -97,7 +97,7 @@ export function WebSearchKeyPoolList({
               event.preventDefault();
               onMove(index, event.key === "ArrowUp" ? -1 : 1);
             }}
-            className="group flex min-w-0 items-center gap-2 rounded-control bg-well px-2.5 py-2 outline-none transition-colors duration-150 ease-out hover:bg-list-hover focus-visible:bg-input focus-visible:shadow-control motion-reduce:transition-none"
+            className="group flex min-w-0 items-center gap-2 rounded-control bg-well px-2.5 py-2 outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-input [--keyboard-focus-offset:-2px] motion-reduce:transition-none"
           >
             <span
               aria-hidden="true"
@@ -315,7 +315,7 @@ export function WebSearchKeyPoolEditor({
           </Text>
         )}
         <form
-          className="mt-1 grid gap-2 min-[540px]:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)_auto]"
+          className="mt-1 grid gap-2 @[540px]:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)_auto]"
           onSubmit={(event) => {
             event.preventDefault();
             void addKey();
@@ -330,7 +330,7 @@ export function WebSearchKeyPoolEditor({
             maxLength={48}
             aria-label={`${providerLabel} key label`}
             disabled={busy || full}
-            className="h-10 w-full"
+            className="w-full"
           />
           <Input
             type="password"
@@ -341,13 +341,12 @@ export function WebSearchKeyPoolEditor({
             spellCheck={false}
             aria-label={`${providerLabel} API key to add`}
             disabled={busy || full}
-            className="h-10 w-full"
+            className="w-full"
           />
           <Button
             type="submit"
             variant="accent"
             size="small"
-            className="h-10"
             disabled={!keyDraft.trim() || busy || full || state === null}
           >
             <Plus className="size-3.5" />
@@ -355,7 +354,7 @@ export function WebSearchKeyPoolEditor({
           </Button>
         </form>
         {state ? (
-          <Text as="p" variant="small" color="tertiary">
+          <Text as="p" variant="small" color="tertiary" className="tabular-nums">
             {state.entries.length} of {state.maxEntries} keys. Cooldowns reset when Aiden restarts.
           </Text>
         ) : null}
@@ -382,25 +381,14 @@ export function WebSearchKeyPoolEditor({
             disabled={busy}
           >
             {strategyOptions(use).map((option) => (
-              <label
+              <RadioChoiceCard
                 key={option.value}
                 htmlFor={`web-search-${providerId}-rotation-${option.value}`}
-                className="flex cursor-default items-start gap-2.5 rounded-control bg-well px-3 py-2.5 transition-colors duration-150 hover:bg-list-hover has-[[data-state=checked]]:bg-accent/5 motion-reduce:transition-none"
-              >
-                <RadioGroupItem
-                  id={`web-search-${providerId}-rotation-${option.value}`}
-                  value={option.value}
-                  className="mt-0.5 shrink-0"
-                />
-                <span className="min-w-0">
-                  <Text as="span" variant="small-strong" className="block">
-                    {option.title}
-                  </Text>
-                  <Text as="span" variant="small" color="secondary" className="mt-0.5 block">
-                    {option.description}
-                  </Text>
-                </span>
-              </label>
+                value={option.value}
+                title={option.title}
+                description={option.description}
+                radioProps={{ id: `web-search-${providerId}-rotation-${option.value}` }}
+              />
             ))}
           </RadioGroup>
         </Field>

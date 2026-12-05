@@ -269,7 +269,7 @@ function HttpPresetSetupDialog({
         <span className="flex items-center gap-2.5">
           <span
             aria-hidden
-            className="flex size-7 shrink-0 items-center justify-center rounded-md bg-well text-strong"
+            className="flex size-7 shrink-0 items-center justify-center rounded-control bg-control text-primary"
           >
             <McpPresetIcon presetId={preset.id} name={preset.name} className="size-3.5" />
           </span>
@@ -347,8 +347,8 @@ function HttpPresetSetupDialog({
           </Field>
         ) : null}
 
-        <details className="px-4 py-3">
-          <summary className="cursor-pointer rounded-control text-small-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring">Connection details</summary>
+        <details className="relative after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden">
+          <summary className="px-4 py-3 text-small-strong text-primary">Connection details</summary>
         <Field label="Name">
           <Input
             value={name}
@@ -378,7 +378,7 @@ function HttpPresetSetupDialog({
               href={preset.docsUrl}
               target="_blank"
               rel="noreferrer"
-              className="w-fit rounded-control text-small text-tertiary underline decoration-separator underline-offset-2 hover:text-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring"
+              className="w-fit rounded-xs text-small text-tertiary underline decoration-separator underline-offset-2 hover:text-secondary"
             >
               How to turn it on
             </a>

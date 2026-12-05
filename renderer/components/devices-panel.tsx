@@ -353,6 +353,7 @@ function DeviceList({
         <Button
           variant="transparent"
           size="small"
+          iconOnly
           aria-label="Refresh simulators"
           title="Refresh simulators and emulators on this Mac and paired Macs"
           disabled={pending !== null}
@@ -411,7 +412,7 @@ export function DevicesPanelView({
   if (!state && error) {
     return (
       <Empty icon={<TriangleAlert aria-hidden />} title="Couldn’t check simulator setup">
-        <Text variant="small" className="text-red" role="alert">
+        <Text variant="small" color="status-red" role="alert">
           {error}
         </Text>
         {onRetryLoad ? (
@@ -437,7 +438,7 @@ export function DevicesPanelView({
     state.hosts.some((host) => (host.kind === "peer" && host.status === "ready") || host.kind === "ssh");
   const status = peerReady ? "ready" : state.hostStatus;
   const errorLine = error ? (
-    <Text variant="small" className="text-red" role="alert">
+    <Text variant="small" color="status-red" role="alert">
       {error}
     </Text>
   ) : null;

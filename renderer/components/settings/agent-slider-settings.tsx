@@ -856,7 +856,7 @@ function StopRow({
           value={value}
           onChange={(event) => onLabelChange(event.currentTarget.value)}
           onBlur={onLabelBlur}
-          className="h-7 w-36 min-w-0 shrink"
+          className="w-36 min-w-0 shrink"
         />
         {isHome ? (
           <Text as="span" variant="small" color="tertiary">

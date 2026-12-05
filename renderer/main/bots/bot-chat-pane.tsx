@@ -27,6 +27,7 @@ import { SafeMessageBubble } from "../../components/message-bubble";
 import { MessageAttachmentPreviewProvider } from "../../components/message-attachments";
 import { insertTextIntoTextarea } from "../../lib/composer-type-focus";
 import { composerHistoryFromBotEntries } from "../../lib/composer-history";
+import { returnFocus } from "../../lib/focus-return";
 import { AlertDialog, Button, Callout, EmptyState, ScrollArea, Text, toast } from "../../components/ui";
 import { BotNoticeCard } from "../../components/bots/bot-notice-card";
 import { botListLocation } from "../../lib/bot-routes";
@@ -314,7 +315,7 @@ function useSendMorph(
         margin: "0",
         boxSizing: "border-box",
         pointerEvents: "none",
-        zIndex: "60",
+        zIndex: "var(--z-overlay)",
         font: style.font,
         color: style.color,
         letterSpacing: style.letterSpacing,
@@ -652,7 +653,7 @@ export function BotChatPane({ botId }: { botId: string }) {
             onOpenProfile={() => panel.show("advanced", { botId: current.id })}
           />
         ) : bot.isLoading ? (
-          <span className="block h-4 w-28 rounded-full bg-control motion-safe:animate-pulse" aria-hidden="true" />
+          <span className="block h-4 w-28 rounded-pill bg-control motion-safe:animate-pulse" aria-hidden="true" />
         ) : (
           "Bot"
         )
@@ -1019,7 +1020,7 @@ export function BotChatPane({ botId }: { botId: string }) {
     // The row leaves the page, so keyboard focus moves on first: the next Remove, else the composer.
     const removes = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-bot-queued-remove]"));
     const next = removes[removes.indexOf(button) + 1];
-    (next ?? composerRef.current)?.focus();
+    returnFocus([next, composerRef.current]);
     setRemoving((ids) => new Set(ids).add(submissionId));
     try {
       const result = await botsApi.withdraw(current.id, submissionId);
@@ -1349,7 +1350,7 @@ export function BotChatPane({ botId }: { botId: string }) {
           hasMessages={snapshot.entries.length > 0}
           historyEntries={composerHistory}
           chatId={`bot:${current.id}`}
-          placeholder={handoff && !noteRefused ? "Add a note and send to mark it done" : `Ask ${current.name}`}
+          placeholder={handoff && !noteRefused ? "Add a note and send to mark it done" : `Message ${current.name}`}
           onSend={(text, attachments) =>
             handoff ? answerHandoffWithNote(handoff, text, attachments) : send(text, attachments)
           }
@@ -1475,12 +1476,20 @@ export function BotChatPane({ botId }: { botId: string }) {
         />
       ) : null}
       {status === "paused" ? <BotPausedCard bot={current} /> : null}
-      {savedResumes.error && <Text as="p" variant="small" role="alert" className="px-4 py-3">{savedResumes.error}</Text>}
+      {savedResumes.error && (
+        <Callout color="red" role="alert">
+          <Text as="p" variant="small" color="status-red">{savedResumes.error}</Text>
+        </Callout>
+      )}
       {/* A saved Resume belongs to the interrupted turn, so it shows with that card too. */}
-      {(status === "saved_resume" || (status === "interrupted" && savedResumes.rows.length > 0)) && <div className="space-y-2 px-4 py-3">
-        <Text as="p" variant="small" color="secondary" role="status">A saved Resume request is awaiting confirmation. Retry keeps its original request and cost acknowledgement.</Text>
-        {savedResumes.rows.map((attempt) => <Button key={attempt.requestId} size="small" disabled={resumeSending} onClick={() => void performResume(attempt, true)}>Retry saved Resume</Button>)}
-      </div>}
+      {(status === "saved_resume" || (status === "interrupted" && savedResumes.rows.length > 0)) && (
+        <Callout role="status" className="space-y-2">
+          <Text as="p" variant="small" color="secondary">A saved Resume request is awaiting confirmation. Retry keeps its original request and cost acknowledgement.</Text>
+          <div className="flex flex-wrap gap-2">
+            {savedResumes.rows.map((attempt) => <Button key={attempt.requestId} size="small" disabled={resumeSending} onClick={() => void performResume(attempt, true)}>Retry saved Resume</Button>)}
+          </div>
+        </Callout>
+      )}
       {status === "plan" && plan ? renderPlanCard(plan) : null}
       <AlertDialog open={costConsent !== null} onOpenChange={(open) => { if (!open) setCostConsent(null); }} title={`Resume ${current.name} with an unconfirmed charge?`} description={BOT_UNKNOWN_COST_CONFIRMATION} confirmLabel="Resume" onConfirm={() => {
         const consent = costConsent; setCostConsent(null);

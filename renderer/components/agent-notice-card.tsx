@@ -39,7 +39,7 @@ export function AgentNoticeCard({ notice, content, imageScope }: { notice: Agent
     <div className="flex w-full" data-agent-notice={notice.source} data-tone={notice.tone}>
       <div
         className={cn(
-          "flex w-full min-w-0 flex-col rounded-xl px-3 py-2",
+          "flex w-full min-w-0 flex-col rounded-card px-3 py-2",
           notice.tone === "success"
             ? "bg-status-green-surface"
             : notice.tone === "failure"
@@ -82,7 +82,7 @@ export function AgentNoticeCard({ notice, content, imageScope }: { notice: Agent
             Details
             <ChevronDown
               aria-hidden="true"
-              className={cn("size-3.5 transition-transform duration-200 ease-standard motion-reduce:transition-none", open && "rotate-180")}
+              className={cn("size-3.5 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none", open && "rotate-180")}
             />
           </Button>
         </div>

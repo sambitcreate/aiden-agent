@@ -2,7 +2,8 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 
-import { Button, Input, Switch, Text, toast } from "../ui";
+import { Button, Switch, Text, toast } from "../ui";
+import { ListSearchField } from "../list-search-field";
 import { settingsApi } from "../../lib/ipc";
 import { createModelEntries } from "../../lib/model-picker-data";
 import { queryKeys, useSettings } from "../../lib/queries";
@@ -162,20 +163,22 @@ export function ProviderModelVisibility({
 
       {expanded && !policyHidden ? (
         <div id={`model-visibility-controls-${provider.id}`} className="mt-2 grid gap-2">
-          <Input
+          <ListSearchField
+            noun={`${provider.label} models`}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={setQuery}
             placeholder="Search models"
-            aria-label={`Search ${provider.label} models`}
+            fullWidth
+            clearable
           />
           <div className="max-h-72 overflow-y-auto rounded-card bg-well">
             {filtered.length > 0 ? (
-              filtered.map((entry, index) => {
+              filtered.map((entry) => {
                 const visible = !isModelHidden(hidden, provider.id, entry.model);
                 return (
                   <label
                     key={entry.value}
-                    className={`flex min-h-11 items-center gap-3 px-3 py-2 ${index > 0 ? "border-t border-separator" : ""}`}
+                    className="relative flex min-h-11 items-center gap-3 px-4 py-2 after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden"
                   >
                     <span className="min-w-0 flex-1">
                       <Text variant="small" as="span" truncate title={entry.model}>
@@ -183,11 +186,11 @@ export function ProviderModelVisibility({
                       </Text>
                       {entry.label !== entry.model ? (
                         <Text
-                          variant="small"
+                          variant="mini"
                           color="tertiary"
                           as="span"
                           truncate
-                          className="mt-0.5 block text-mini"
+                          className="mt-0.5 block"
                           title={entry.model}
                         >
                           {entry.model}

@@ -31,7 +31,8 @@ import {
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { cn } from "../../lib/ui-utils";
-import { MoreHorizontal, Plus, Search } from "lucide-react";
+import { ListSearchField } from "../list-search-field";
+import { MoreHorizontal, Plus } from "lucide-react";
 import { mcpApi } from "../../lib/ipc";
 import {
   mcpConnectionChanged,
@@ -524,22 +525,22 @@ export function McpSettings() {
                 <p>Need something else? Add a custom connector for any MCP server.</p>
               </InfoHint>
             </div>
-            <label className="flex h-10 items-center gap-2 rounded-control border border-field bg-input px-3 transition-[background-color,box-shadow] duration-150 ease-out focus-within:bg-popover motion-reduce:transition-none">
-              <Search aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-              <input
-                type="search"
+            <div
+              onKeyDownCapture={(event) => {
+                if (!isEscapeKey(event)) return;
+                event.preventDefault();
+                setSearch("");
+              }}
+            >
+              <ListSearchField
+                noun="connectors"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                onKeyDown={(event) => {
-                  if (!isEscapeKey(event)) return;
-                  event.preventDefault();
-                  setSearch("");
-                }}
+                onChange={setSearch}
                 placeholder="Search connectors and apps…"
-                aria-label="Search connectors"
-                className="h-full min-w-0 flex-1 bg-transparent text-regular text-primary outline-none placeholder:text-secondary"
+                fullWidth
+                clearable
               />
-            </label>
+            </div>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter connectors by category">
               {(["all", ...CONNECTOR_CATEGORIES] as const).map((option) => (
                 <Button
@@ -554,7 +555,7 @@ export function McpSettings() {
                 </Button>
               ))}
             </div>
-            <Text variant="small" color="tertiary" aria-live="polite">
+            <Text variant="small" color="tertiary" aria-live="polite" className="tabular-nums">
               {narrowed ? `${results.length} connector${results.length === 1 ? "" : "s"}` : null}
             </Text>
             <div className="settings-plugin-grid" id="connector-directory-list">
@@ -757,12 +758,12 @@ function ConnectorCard({
     >
       <div
         aria-hidden
-        className="flex size-12 shrink-0 items-center justify-center self-start rounded-card bg-well text-large-strong text-primary"
+        className="flex size-12 shrink-0 items-center justify-center self-start rounded-card bg-control text-large-strong text-primary"
       >
         <McpPresetIcon presetId={entry.id} name={entry.name} className="size-6" />
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <Text variant="strong" id={`${connectorCardId(entry.id)}-name`}>{entry.name}</Text>
+        <Text variant="strong" truncate title={entry.name} id={`${connectorCardId(entry.id)}-name`}>{entry.name}</Text>
         <Text variant="small" color="secondary" className="block">
           {entry.tagline}
         </Text>
