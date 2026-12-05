@@ -242,7 +242,9 @@ test("read grants block real direct and nested codemode mutations while reads an
           ]);
           const { harness, root } = await openBotHarness({
             botId: "ada",
-            deps: recordingDeps({ tools: tools.map((entry) => ({ ...entry, replay: "safe" as const })) }),
+            deps: recordingDeps({
+              tools: tools.map((entry) => ({ ...entry, replay: "safe" as const })),
+            }),
             fauxModels: faux,
             ctx,
           });

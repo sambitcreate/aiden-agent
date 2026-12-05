@@ -35,7 +35,11 @@ import type {
   WebSearchFetch,
 } from "./web-search-provider-registry.js";
 import type { WebSearchResolvedExistingAuth } from "./web-search-auth-reuse.js";
-import { adapterTestSupport, fixture, oversizedStreamResponse } from "./web-search-adapter-test-support.js";
+import {
+  adapterTestSupport,
+  fixture,
+  oversizedStreamResponse,
+} from "./web-search-adapter-test-support.js";
 
 const PRIVATE_KEY = "wave1-provider-key-4e3d9c";
 const PRIVATE_BODY = "WAVE1_PRIVATE_UPSTREAM_BODY_4e3d9c";

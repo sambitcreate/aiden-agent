@@ -22,7 +22,6 @@ const ONE_PIXEL_PNG = Buffer.from(
 );
 const tempDirs = createTempDirRegistry();
 
-
 async function storageRoot(): Promise<string> {
   const directory = await tempDirs.create("aiden-image-artifacts-");
   return directory;

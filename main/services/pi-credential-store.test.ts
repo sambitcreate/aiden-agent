@@ -58,7 +58,6 @@ const bundled = build({
 
 const tempDirs = createTempDirRegistry();
 
-
 async function harness() {
   const userData = await tempDirs.create("aiden-pi-wiring-");
   const safeStorage = {

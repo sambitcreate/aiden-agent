@@ -104,7 +104,6 @@ test("an artifact-only assistant reply is visible terminal output", () => {
   assert.equal(generationHasVisibleOutput("Done", 0), true);
 });
 
-
 async function workspace(): Promise<string> {
   const directory = await tempDirs.create("aiden-display-image-");
   return directory;

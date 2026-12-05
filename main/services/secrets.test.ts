@@ -69,7 +69,6 @@ const bundled = build({
 
 const tempDirs = createTempDirRegistry();
 
-
 function fakeSafeStorage(): FakeSafeStorage {
   return {
     available: true,
