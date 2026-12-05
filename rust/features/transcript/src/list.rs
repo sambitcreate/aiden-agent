@@ -563,12 +563,14 @@ pub fn sync<H: TranscriptHost>(host: &mut H) -> Option<f64> {
     });
     let texts = if plan.live_visible { live_text_rows(&snap) } else { Vec::new() };
     let ui = host.transcript_ui_mut();
+    let mut advanced = BTreeSet::new();
     if let Some(key) = &live_key {
         for (part, content, closed) in texts {
             let doc = text_doc_key(key, &part);
             let input =
                 RevealGateInput { content: &content, complete: snap.stream_complete, closed, reduced_motion: reduced };
             ui.advance_reveal(&doc, input, now);
+            advanced.insert(doc);
         }
         if let Some((key, reasoning)) = reasoning_live {
             let line = aiden_transcript_core::reasoning::latest_reasoning_line(&reasoning);
@@ -596,6 +598,13 @@ pub fn sync<H: TranscriptHost>(host: &mut H) -> Option<f64> {
     ui.reasoning.retain(|k, _| keep(k));
     ui.activity_choice.retain(|k, _| keep(k));
     ui.reveal.retain(|k, _| keep(k));
+    // A gate no longer fed by a live stream keeps its released text but has nothing left to
+    // time: a stale wake here would wake an idle window every frame.
+    for (doc, reveal) in &mut ui.reveal {
+        if !advanced.contains(doc) {
+            reveal.wake = None;
+        }
+    }
     ui.code_previews.retain(|(k, _)| keep(k));
     ui.tick(now)
 }

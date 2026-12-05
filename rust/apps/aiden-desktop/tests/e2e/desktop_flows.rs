@@ -515,3 +515,26 @@ fn e2e_stored_messages_with_unknown_parts_stay_in_the_transcript() {
         assert_eq!(message.content.as_ref() as &str, text);
     }
 }
+
+/// rust-only: once a reply has streamed and its toasts are gone, the app's `poll` stops asking
+/// for frames, so an idle window does not redraw.
+#[test]
+fn e2e_idle_app_stops_redrawing_after_a_reply() {
+    let mut app = launched();
+    app.send("Hello from the Rust harness");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    app.wait_for_toasts_to_clear();
+    app.advance_clock(5_000);
+    let frames: Vec<bool> = (0..10).map(|_| app.poll_idle()).collect();
+    assert_eq!(frames, vec![false; 10], "an idle app must not keep asking for frames");
+}
+
+/// rust-only: a freshly launched app with nothing streaming does not redraw while idle.
+#[test]
+fn e2e_idle_app_stops_redrawing_after_launch() {
+    let mut app = launched();
+    app.wait_for_toasts_to_clear();
+    app.advance_clock(5_000);
+    let frames: Vec<bool> = (0..10).map(|_| app.poll_idle()).collect();
+    assert_eq!(frames, vec![false; 10], "an idle app must not keep asking for frames");
+}

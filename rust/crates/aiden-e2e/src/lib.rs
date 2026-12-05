@@ -566,6 +566,16 @@ impl AppHarness {
         assert!(self.state().toasts.ids().is_empty(), "toasts did not clear: {:?}", self.state().live_toasts());
     }
 
+    /// Runs the app's `poll` once with nothing new delivered and reports whether it asked for a
+    /// redraw. An idle app must answer false, or the window redraws every frame.
+    pub fn poll_idle(&mut self) -> bool {
+        self.clock.advance(16);
+        let now = self.h.now_ms() + 16.0;
+        let mut changed = false;
+        self.h.update(|s, tx| changed = aiden_desktop::poll(s, now, tx));
+        changed
+    }
+
     /// `assertNoPersistedProviderCredentials`.
     #[track_caller]
     pub fn assert_no_persisted_provider_credentials(&self) {
