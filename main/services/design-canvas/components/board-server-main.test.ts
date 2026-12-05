@@ -13,7 +13,11 @@ import type { DesignJobView } from "../../follow-through/background-jobs.js";
 import { DesignAppConsent } from "../app-server/app-consent.js";
 import { createDesignAppRecords } from "../app-server/app-records.js";
 import type { DetectedApp } from "../app-server/app-server-core.js";
-import { createDesignBoardServers, workspaceBoardCacheDir, type DesignBoardServersDeps } from "./board-server-main.js";
+import {
+  createDesignBoardServers,
+  workspaceBoardCacheDir,
+  type DesignBoardServersDeps,
+} from "./board-server-main.js";
 
 async function tempDir(prefix: string): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), prefix));
@@ -75,7 +79,8 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
   let nextJobId = 1;
   let consentCalls = 0;
   let consentAnswer: "allow" | "decline" = "allow";
-  let socketReplies: Map<string, { ok: true; sockets: Array<{ address: string; port: number }> }> = new Map();
+  let socketReplies: Map<string, { ok: true; sockets: Array<{ address: string; port: number }> }> =
+    new Map();
   let runtimeResult: Awaited<ReturnType<DesignBoardServersDeps["resolveRuntime"]>> = {
     ok: true,
     runtime: "app-vite",
@@ -98,7 +103,12 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
     scripts: ["dev"],
     usesReact: true,
     installed: true,
-    packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+    packageManager: {
+      name: "npm",
+      source: "lockfile",
+      lockfile: "package-lock.json",
+      lockfileLevelsUp: 0,
+    },
   };
 
   const server = createDesignBoardServers({
@@ -116,7 +126,10 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
           outputBytes: 0,
           exitCode: null,
         } as unknown as DesignJobView;
-        jobs.set(id, { view, tail: `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n` });
+        jobs.set(id, {
+          view,
+          tail: `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n`,
+        });
         socketReplies.set(id, { ok: true, sockets: [{ address: "127.0.0.1", port: 5174 }] });
         return view;
       },
@@ -148,7 +161,8 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
         jobListener = null;
       };
     },
-    detect: async () => ({ apps: [detectedApp], candidates: [detectedApp], rootConfig: null } as never),
+    detect: async () =>
+      ({ apps: [detectedApp], candidates: [detectedApp], rootConfig: null }) as never,
     resolveRuntime: async () => runtimeResult,
     fingerprint: async () => ({
       fingerprint: fpValue,
@@ -197,7 +211,13 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
 
   // Pre-card refusal (node-too-old) refuses BEFORE raising any consent card
   runtimeResult = { ok: false, problem: "node-too-old", required: ">=22.12.0", found: "22.10.0" };
-  const refused = await server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  const refused = await server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: makeFakeOwner(),
+  });
   assert.equal(refused.problem?.problem, "node-too-old");
   assert.equal(consentCalls, 0, "no consent card on pre-card refusal");
 
@@ -211,11 +231,21 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
     viteMajor: 8,
     reactMajor: 19,
   };
-  const started = await server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  const started = await server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: makeFakeOwner(),
+  });
   assert.equal(consentCalls, 1);
   assert.equal(started.phase, "running");
   assert.equal(started.origin, "http://127.0.0.1:5174");
-  assert.deepEqual(server.boardForOrigin("http://127.0.0.1:5174"), { workspaceId: "ws-1", appRoot: ".", server: "board" });
+  assert.deepEqual(server.boardForOrigin("http://127.0.0.1:5174"), {
+    workspaceId: "ws-1",
+    appRoot: ".",
+    server: "board",
+  });
   assert.equal(server.isBoardOrigin("http://127.0.0.1:5174"), true);
 
   // Cache folder exists under userData keyed by hash(workspaceId) (m-G, R3 note 4)
@@ -235,14 +265,24 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
 
   // Second explicit start with unchanged fingerprint skips consent card!
   visibleCount = 1;
-  const restarted = await server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  const restarted = await server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: makeFakeOwner(),
+  });
   assert.equal(consentCalls, 1, "unchanged fingerprint skips consent card");
   assert.equal(restarted.phase, "running");
 
   // Delete the workspace folder on disk BEFORE forgetWorkspace (R3 note 4!)
   await rm(ws, { recursive: true, force: true });
   await server.forgetWorkspace("ws-1");
-  assert.equal(existsSync(wsCacheDir), false, "userData board cache deleted even when workspace folder is already gone");
+  assert.equal(
+    existsSync(wsCacheDir),
+    false,
+    "userData board cache deleted even when workspace folder is already gone",
+  );
   assert.equal(await records.boardConsentOf("ws-1", "."), undefined);
   void jobListener;
   assert.ok(stoppedJobs.length >= 2);
@@ -276,7 +316,13 @@ async function makeLifecycleHarness(
 
   const records = createDesignAppRecords(() => path.join(userData, "design-app-records.json"));
   if (opts.seedConsent !== false) {
-    await records.approveBoardShown("ws-1", ".", { runtime: "app-vite", installShown: false }, "fp-1", "fp-1");
+    await records.approveBoardShown(
+      "ws-1",
+      ".",
+      { runtime: "app-vite", installShown: false },
+      "fp-1",
+      "fp-1",
+    );
   }
 
   const detectedApp: DetectedApp = {
@@ -289,7 +335,12 @@ async function makeLifecycleHarness(
     scripts: ["dev"],
     usesReact: true,
     installed: true,
-    packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+    packageManager: {
+      name: "npm",
+      source: "lockfile",
+      lockfile: "package-lock.json",
+      lockfileLevelsUp: 0,
+    },
   };
 
   let startDesignCalls = 0;
@@ -349,7 +400,8 @@ async function makeLifecycleHarness(
       },
       async designSockets(jobIds) {
         const out = new Map();
-        for (const id of jobIds) out.set(id, { ok: true, sockets: [{ address: "127.0.0.1", port: 5174 }] });
+        for (const id of jobIds)
+          out.set(id, { ok: true, sockets: [{ address: "127.0.0.1", port: 5174 }] });
         return out;
       },
       async readDesignLog(jobId) {
@@ -363,7 +415,8 @@ async function makeLifecycleHarness(
         jobListener = null;
       };
     },
-    detect: async () => ({ apps: [detectedApp], candidates: [detectedApp], rootConfig: null } as never),
+    detect: async () =>
+      ({ apps: [detectedApp], candidates: [detectedApp], rootConfig: null }) as never,
     resolveRuntime: async () => ({
       ok: true,
       runtime: "app-vite",
@@ -463,18 +516,33 @@ test("Main m2 + m3 + m4: spoofed READY port is ignored until exact port arrives;
   h.setOnJobStarted((id) => jobStarted.resolve(id));
   h.setNextTail(`AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5173","port":5173}\n`);
 
-  const startP = h.server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: h.owner });
+  const startP = h.server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: h.owner,
+  });
   const jobId = await jobStarted.promise;
   await Promise.resolve();
-  assert.equal(h.server.statusOf("ws-1", ".")?.phase, "starting", "spoofed port 5173 must not mark board running");
+  assert.equal(
+    h.server.statusOf("ws-1", ".")?.phase,
+    "starting",
+    "spoofed port 5173 must not mark board running",
+  );
 
   h.jobs.get(jobId)!.tail += `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n`;
   const running = await startP;
   assert.equal(running.phase, "running");
   assert.equal(running.port, 5174);
 
-  h.jobs.get(jobId)!.tail += `SyntaxError: unexpected token\nAIDEN_BOARD_ERROR {"problem":"board-config-load-failed","reason":"bad syntax"}\n`;
-  h.jobs.get(jobId)!.view = { ...h.jobs.get(jobId)!.view, state: "exited", exitCode: 1 } as unknown as DesignJobView;
+  h.jobs.get(jobId)!.tail +=
+    `SyntaxError: unexpected token\nAIDEN_BOARD_ERROR {"problem":"board-config-load-failed","reason":"bad syntax"}\n`;
+  h.jobs.get(jobId)!.view = {
+    ...h.jobs.get(jobId)!.view,
+    state: "exited",
+    exitCode: 1,
+  } as unknown as DesignJobView;
   h.jobListener?.(h.jobs.get(jobId)!.view);
   assert.equal(h.server.statusOf("ws-1", ".")?.phase, "crashed");
   assert.equal(h.server.statusOf("ws-1", ".")?.problem?.problem, "board-config-load-failed");
@@ -488,24 +556,46 @@ test("Main M6 (deterministic): admission.signal abort and restart during startin
 
   const job1Started = makeDeferred<string>();
   h.setOnJobStarted((id) => job1Started.resolve(id));
-  const abortedStart = h.server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: h.owner });
+  const abortedStart = h.server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: h.owner,
+  });
   const job1Id = await job1Started.promise;
   assert.equal(h.server.statusOf("ws-1", ".")?.phase, "starting");
   h.admissionController.abort();
   const afterAbort = await abortedStart;
-  assert.equal(afterAbort.phase, "stopped", "admission.signal abort must leave board stopped, not crashed");
+  assert.equal(
+    afterAbort.phase,
+    "stopped",
+    "admission.signal abort must leave board stopped, not crashed",
+  );
   assert.ok(h.stoppedJobs.includes(job1Id));
 
   h.resetAdmission();
   const job2Started = makeDeferred<string>();
   h.setOnJobStarted((id) => job2Started.resolve(id));
-  const stuckStart = h.server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: h.owner });
+  const stuckStart = h.server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: h.owner,
+  });
   const job2Id = await job2Started.promise;
   assert.equal(h.server.statusOf("ws-1", ".")?.phase, "starting");
 
   h.setOnJobStarted(null);
   h.setNextTail(`AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n`);
-  const restarted = await h.server.restart({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: h.owner });
+  const restarted = await h.server.restart({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: h.owner,
+  });
   await stuckStart;
   assert.equal(restarted.phase, "running");
   assert.ok(h.stoppedJobs.includes(job2Id), "restart during starting stopped stale job");
@@ -516,7 +606,13 @@ test("Main m1-R2 + m6: stop() cancels pending consent card without wiping rememb
 
   // 1) stop() during pending consent aborts attempt signal -> closes consent card cleanly
   const consentReady = h.waitForPhase("consent");
-  const start1 = h.server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: h.owner });
+  const start1 = h.server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: h.owner,
+  });
   await consentReady;
   assert.equal(h.sentConsents.filter((c) => c.channel === "designApp:consent").length, 1);
   await h.server.stop("ws-1", ".");
@@ -526,7 +622,13 @@ test("Main m1-R2 + m6: stop() cancels pending consent card without wiping rememb
 
   // 2) Person declines -> remembered decline survives stop() / restart(by: "aiden") without re-prompting!
   const consentReady2 = h.waitForPhase("consent");
-  const start2 = h.server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: h.owner });
+  const start2 = h.server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: h.owner,
+  });
   await consentReady2;
   const consentMsgs = h.sentConsents.filter((c) => c.channel === "designApp:consent");
   const reqPayload = consentMsgs[consentMsgs.length - 1]!.payload as { requestId: string };
@@ -534,7 +636,9 @@ test("Main m1-R2 + m6: stop() cancels pending consent card without wiping rememb
   const declinedStatus = await start2;
   assert.equal(declinedStatus.problem?.problem, "consent-declined");
 
-  const promptsBeforeRestart = h.sentConsents.filter((c) => c.channel === "designApp:consent").length;
+  const promptsBeforeRestart = h.sentConsents.filter(
+    (c) => c.channel === "designApp:consent",
+  ).length;
   const afterAidenRestart = await h.server.restart({
     chatId: "c1",
     workspaceId: "ws-1",
@@ -542,7 +646,11 @@ test("Main m1-R2 + m6: stop() cancels pending consent card without wiping rememb
     by: "aiden",
     owner: h.owner,
   });
-  assert.equal(afterAidenRestart.problem?.problem, "consent-declined", "m1-R2: stopOne inside restart must not wipe declined");
+  assert.equal(
+    afterAidenRestart.problem?.problem,
+    "consent-declined",
+    "m1-R2: stopOne inside restart must not wipe declined",
+  );
   assert.equal(
     h.sentConsents.filter((c) => c.channel === "designApp:consent").length,
     promptsBeforeRestart,
@@ -560,19 +668,35 @@ test("Main m4-R2 + M6: forgetWorkspace during deferred choosePort (pre-job) and 
     },
   });
 
-  const startPreJob = h.server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: h.owner });
+  const startPreJob = h.server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: h.owner,
+  });
   await portEntered.promise;
   const forgetP = h.server.forgetWorkspace("ws-1");
   portGate.resolve(5174);
   await Promise.all([forgetP, startPreJob]);
   assert.equal(h.startDesignCalls, 0, "abort during choosePort must never spawn a job");
-  assert.equal(existsSync(workspaceBoardCacheDir(h.userData, "ws-1")), false, "cache dir must not remain after forgetWorkspace");
+  assert.equal(
+    existsSync(workspaceBoardCacheDir(h.userData, "ws-1")),
+    false,
+    "cache dir must not remain after forgetWorkspace",
+  );
   assert.equal(h.server.statusOf("ws-1", "."), undefined);
 
   const h2 = await makeLifecycleHarness(t);
   const started = makeDeferred<string>();
   h2.setOnJobStarted((id) => started.resolve(id));
-  const forgetStart = h2.server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: h2.owner });
+  const forgetStart = h2.server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: h2.owner,
+  });
   const jobId = await started.promise;
   await h2.server.forgetWorkspace("ws-1");
   await forgetStart;
@@ -593,7 +717,13 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
 
   const records = createDesignAppRecords(() => path.join(userData, "design-app-records.json"));
   // Pre-seed stored consent WITH installShown: true and matching fingerprint & runtime!
-  await records.approveBoardShown("ws-1", ".", { runtime: "bundled-vite", installShown: true }, "fp-next", "fp-next");
+  await records.approveBoardShown(
+    "ws-1",
+    ".",
+    { runtime: "bundled-vite", installShown: true },
+    "fp-next",
+    "fp-next",
+  );
 
   const nextApp: DetectedApp = {
     root: ".",
@@ -605,7 +735,12 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
     scripts: ["dev"],
     usesReact: true,
     installed: true,
-    packageManager: { name: "npm", source: "lockfile", lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+    packageManager: {
+      name: "npm",
+      source: "lockfile",
+      lockfile: "package-lock.json",
+      lockfileLevelsUp: 0,
+    },
   };
 
   const fakeSpec = {
@@ -633,7 +768,9 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
       startDesign(input) {
         const cfgIdx = input.argv.args.indexOf("--config");
         if (cfgIdx >= 0) {
-          spawnedConfigJson = JSON.parse(readFileSync(input.argv.args[cfgIdx + 1]!, "utf8")) as Record<string, unknown>;
+          spawnedConfigJson = JSON.parse(
+            readFileSync(input.argv.args[cfgIdx + 1]!, "utf8"),
+          ) as Record<string, unknown>;
         }
         const id = "next-job-1";
         const view = {
@@ -647,7 +784,10 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
           outputBytes: 0,
           exitCode: null,
         } as unknown as DesignJobView;
-        jobs.set(id, { view, tail: `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n` });
+        jobs.set(id, {
+          view,
+          tail: `AIDEN_BOARD_READY {"origin":"http://127.0.0.1:5174","port":5174}\n`,
+        });
         return view;
       },
       async stopDesign(jobId) {
@@ -657,11 +797,17 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
       },
       getDesign: (jobId) => jobs.get(jobId)?.view,
       designTail: (jobId) => jobs.get(jobId)?.tail ?? "",
-      designSockets: async (ids) => new Map(ids.map((id) => [id, { ok: true, sockets: [{ pid: 1234, address: "127.0.0.1", port: 5174 }] }])),
+      designSockets: async (ids) =>
+        new Map(
+          ids.map((id) => [
+            id,
+            { ok: true, sockets: [{ pid: 1234, address: "127.0.0.1", port: 5174 }] },
+          ]),
+        ),
       readDesignLog: async () => ({ text: "", from: 0, next: 0, end: 0, truncated: false }),
     },
     onJobChange: () => () => {},
-    detect: async () => ({ apps: [nextApp], candidates: [nextApp], rootConfig: null } as never),
+    detect: async () => ({ apps: [nextApp], candidates: [nextApp], rootConfig: null }) as never,
     resolveRuntime: async () => ({
       ok: true,
       runtime: "bundled-vite",
@@ -734,7 +880,13 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
   t.after(() => server.dispose());
 
   // 1) Even with stored consent (installShown: true + matching fp), needsInstall: true MUST prompt with reason: "install"!
-  const declined = await server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  const declined = await server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: makeFakeOwner(),
+  });
   assert.equal(declined.problem?.problem, "consent-declined");
   assert.equal(consentRequests.length, 1);
   assert.equal(consentRequests[0]!.reason, "install");
@@ -745,7 +897,13 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
 
   // 2) Allowing installs and spawns with mode: "bundled-vite" + shimsDir + reactPluginEntry + runtimeNodeModulesDir
   consentAnswer = "allow";
-  const running = await server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  const running = await server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: makeFakeOwner(),
+  });
   assert.equal(running.phase, "running");
   assert.equal(running.runtime, "bundled-vite");
   assert.equal(installCalls, 1);
@@ -760,7 +918,17 @@ test("6b M1: bundled-vite always prompts with installCommand + packages when nee
   // 3) M1 readiness flip: runtime reported ready before card (so card skipped), then verifyBundledRuntimeReady returns false -> refuse interrupted, NEVER install!
   runtimeNeedsInstall = false;
   verifyFlipToNotReady = true;
-  const flipped = await server.start({ chatId: "c1", workspaceId: "ws-1", appRoot: ".", by: "person", owner: makeFakeOwner() });
+  const flipped = await server.start({
+    chatId: "c1",
+    workspaceId: "ws-1",
+    appRoot: ".",
+    by: "person",
+    owner: makeFakeOwner(),
+  });
   assert.equal(flipped.problem?.problem, "interrupted");
-  assert.equal(installCalls, 1, "readiness flip without installCommand card must never run installer");
+  assert.equal(
+    installCalls,
+    1,
+    "readiness flip without installCommand card must never run installer",
+  );
 });

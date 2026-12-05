@@ -162,10 +162,7 @@ export async function resolveWorkspaceLspBinary(
     ) {
       const localBin = path.join(realNodeModules, ".bin", LSP_BINARY_NAME);
       const realBin = await fs.realpath(localBin);
-      if (
-        isPathInsideDir(realNodeModules, realBin) &&
-        (await isExecutableRegularFile(realBin))
-      ) {
+      if (isPathInsideDir(realNodeModules, realBin) && (await isExecutableRegularFile(realBin))) {
         return { binaryPath: realBin, source: "workspace" };
       }
     }
@@ -216,9 +213,7 @@ async function readContainedLspFile(
     realParent = await fs.realpath(parentDir);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    return code === "ENOENT"
-      ? { kind: "missing" }
-      : { kind: "skipped", reason: "io_error" };
+    return code === "ENOENT" ? { kind: "missing" } : { kind: "skipped", reason: "io_error" };
   }
 
   if (realParent !== realWorkspaceRoot && !isPathInsideDir(realWorkspaceRoot, realParent)) {
@@ -416,10 +411,7 @@ function encodeJsonRpcFrame(payload: Record<string, unknown>): Buffer {
   return Buffer.concat([header, body]);
 }
 
-function signalProcessGroup(
-  child: ChildProcessWithoutNullStreams,
-  signal: NodeJS.Signals,
-): void {
+function signalProcessGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
   if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
     try {
       process.kill(-child.pid, signal);
@@ -529,10 +521,7 @@ export async function runWorkspaceLspPrepass(
     50,
     Math.min(LSP_PREPASS_TIMEOUT_MS, Math.floor(input.timeoutMs ?? LSP_PREPASS_TIMEOUT_MS)),
   );
-  const settleMs = Math.max(
-    0,
-    Math.min(500, Math.floor(input.settleMs ?? DEFAULT_LSP_SETTLE_MS)),
-  );
+  const settleMs = Math.max(0, Math.min(500, Math.floor(input.settleMs ?? DEFAULT_LSP_SETTLE_MS)));
   const startedAt = Date.now();
   const remainingMs = (): number => Math.max(0, timeoutMs - (Date.now() - startedAt));
 
@@ -606,7 +595,13 @@ export async function runWorkspaceLspPrepass(
     });
 
     const sendMessage = (payload: Record<string, unknown>): boolean => {
-      if (!child || childExited || abortedOrFailed || child.stdin.destroyed || !child.stdin.writable) {
+      if (
+        !child ||
+        childExited ||
+        abortedOrFailed ||
+        child.stdin.destroyed ||
+        !child.stdin.writable
+      ) {
         return false;
       }
       try {
@@ -661,7 +656,8 @@ export async function runWorkspaceLspPrepass(
           isPlainJsonObject(message.params)
         ) {
           const params = message.params;
-          const uri = hasOwn(params, "uri") && typeof params.uri === "string" ? params.uri : undefined;
+          const uri =
+            hasOwn(params, "uri") && typeof params.uri === "string" ? params.uri : undefined;
           if (!uri || !openedUris.has(uri) || !uriToRelativePath.has(uri)) {
             return;
           }
@@ -736,7 +732,11 @@ export async function runWorkspaceLspPrepass(
       resolveExit?.();
     });
 
-    const awaitRpc = (id: number, payload: Record<string, unknown>, maxWaitMs: number): Promise<boolean> => {
+    const awaitRpc = (
+      id: number,
+      payload: Record<string, unknown>,
+      maxWaitMs: number,
+    ): Promise<boolean> => {
       if (abortedOrFailed || childExited || maxWaitMs <= 0) {
         return Promise.resolve(false);
       }
@@ -774,7 +774,12 @@ export async function runWorkspaceLspPrepass(
     }> => {
       const diagnosticsByUri = new Map<string, RawLspDiagnostic[]>();
       const reportedUris = new Set<string>();
-      if (expectedVersionByUri.size === 0 || abortedOrFailed || childExited || phaseTimeoutMs <= 0) {
+      if (
+        expectedVersionByUri.size === 0 ||
+        abortedOrFailed ||
+        childExited ||
+        phaseTimeoutMs <= 0
+      ) {
         return { diagnosticsByUri, reportedUris, completed: expectedVersionByUri.size === 0 };
       }
 

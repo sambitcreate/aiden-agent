@@ -18,7 +18,10 @@ test("hybrid applies only when the shortcut can report releases", () => {
   assert.equal(resolveDictationActivationMode(hybrid), "hybrid");
   assert.equal(resolveDictationActivationMode(hybrid, false), "toggle");
   assert.equal(
-    resolveDictationActivationMode({ dictationHoldToTalk: false, dictationActivationMode: "hybrid" }),
+    resolveDictationActivationMode({
+      dictationHoldToTalk: false,
+      dictationActivationMode: "hybrid",
+    }),
     "toggle",
     "a portal that could not bind a hold shortcut falls back to toggle",
   );
@@ -71,6 +74,9 @@ test("the Linux paste method defaults to Ctrl+V and rejects unknown methods", ()
   assert.deepEqual(parseDictationPreferencePatch({ dictationLinuxPasteMethod: "super-v" }), {
     dictationLinuxPasteMethod: "super-v",
   });
-  assert.throws(() => parseDictationPreferencePatch({ dictationLinuxPasteMethod: "middle-click" }), /Linux paste method/);
+  assert.throws(
+    () => parseDictationPreferencePatch({ dictationLinuxPasteMethod: "middle-click" }),
+    /Linux paste method/,
+  );
   assert.throws(() => parseDictationPreferencePatch({ dictationLinuxPasteMethod: null }));
 });

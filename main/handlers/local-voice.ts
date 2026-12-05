@@ -25,7 +25,10 @@ import { asString } from "../shared/guards.js";
 import { pcm16FromIpc } from "./voice-codec.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { localLivePreviews } from "../services/local-speech-live.js";
-import { finishStreamOrBatch, MAX_LIVE_PREVIEW_PUSH_SAMPLES } from "../services/local-speech-live-core.js";
+import {
+  finishStreamOrBatch,
+  MAX_LIVE_PREVIEW_PUSH_SAMPLES,
+} from "../services/local-speech-live-core.js";
 
 const activeLocalTranscriptions = new Map<
   string,
@@ -121,7 +124,9 @@ export function registerLocalVoiceHandlers(): void {
               status,
             }),
           )
-          .catch((error: unknown) => logger.warn("local-speech", "Could not record voice usage.", error));
+          .catch((error: unknown) =>
+            logger.warn("local-speech", "Could not record voice usage.", error),
+          );
       };
       try {
         const transcript = await finishStreamOrBatch(
@@ -130,7 +135,11 @@ export function registerLocalVoiceHandlers(): void {
           () => transcribeLocalPcm16(samples, parsedModelId, controller.signal),
           {
             signal: controller.signal,
-            onFallback: () => logger.info("local-speech", "The live stream had no result; decoding the dictation in batch."),
+            onFallback: () =>
+              logger.info(
+                "local-speech",
+                "The live stream had no result; decoding the dictation in batch.",
+              ),
           },
         );
         recordUsage("completed");
@@ -159,7 +168,11 @@ export function registerLocalVoiceHandlers(): void {
       event,
       () => new Error("Live dictation text must come from the active application document."),
     );
-    localLivePreviews.push(owner, asString(sessionId, "sessionId"), pcm16FromIpc(pcm, MAX_LIVE_PREVIEW_PUSH_SAMPLES));
+    localLivePreviews.push(
+      owner,
+      asString(sessionId, "sessionId"),
+      pcm16FromIpc(pcm, MAX_LIVE_PREVIEW_PUSH_SAMPLES),
+    );
   });
   ipcMain.handle("voice:localLiveStop", (event, sessionId: unknown) => {
     const owner = rendererDocumentOwner(

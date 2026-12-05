@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,10 +19,7 @@ import { resolveSubagentAcceptancePolicy } from "../subagent-acceptance-core.js"
 import { evaluateSubagentAcceptanceGate } from "../subagent-acceptance-gate.js";
 import { runSubagentChild } from "../subagent-child-runner.js";
 import type { ResolvedModelRuntime } from "../../model-runtime-core.js";
-import {
-  MAX_LSP_FILE_BYTES,
-  MAX_LSP_FILES,
-} from "./lsp-prepass-core.js";
+import { MAX_LSP_FILE_BYTES, MAX_LSP_FILES } from "./lsp-prepass-core.js";
 import {
   createLspJsonRpcFrameDecoder,
   FIXED_LSP_STANDARD_PATH,
@@ -478,7 +485,10 @@ setInterval(() => {}, 1000);
       }
       if (stat !== undefined) {
         // The command name may hold spaces or parentheses; the state follows the last ")".
-        const state = stat.slice(stat.lastIndexOf(")") + 2).trim().split(" ")[0];
+        const state = stat
+          .slice(stat.lastIndexOf(")") + 2)
+          .trim()
+          .split(" ")[0];
         return state !== "Z" && state !== "X" && state !== "x";
       }
     }
@@ -496,7 +506,11 @@ setInterval(() => {}, 1000);
   while (isAlive(dump.grandchildPid) && Date.now() < grandchildDeadline) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  assert.equal(isAlive(dump.grandchildPid), false, "stubborn LSP grandchild in process group must be killed");
+  assert.equal(
+    isAlive(dump.grandchildPid),
+    false,
+    "stubborn LSP grandchild in process group must be killed",
+  );
 
   // AbortSignal cancels immediately and cleans up.
   const controller = new AbortController();
@@ -608,11 +622,16 @@ test("end-to-end: runSubagentChild snapshots baseline before write and acceptanc
             label: "write_file",
             description: "write",
             parameters: {} as never,
-            execute: async () => ({ content: [{ type: "text" as const, text: "ok" }], details: null }),
+            execute: async () => ({
+              content: [{ type: "text" as const, text: "ok" }],
+              details: null,
+            }),
           },
         ],
         outboundApprovalBindings: [],
-        workspaceWriteApprovalBindings: [{ toolName: "write_file" as const, operation: "write" as const }],
+        workspaceWriteApprovalBindings: [
+          { toolName: "write_file" as const, operation: "write" as const },
+        ],
         mcpMutationApprovalBindings: [],
         shellApprovalBindings: [],
       }),
@@ -844,7 +863,10 @@ test("end-to-end: runSubagentChild snapshots baseline before write and acceptanc
           const writeTool = tools.find((tool) => tool.name === "write_file");
           assert.ok(writeTool);
           await assert.rejects(() =>
-            writeTool.execute("tc-deny", { path: "src/feature.ts", content: "export const b = NEW_ERR;\n" }),
+            writeTool.execute("tc-deny", {
+              path: "src/feature.ts",
+              content: "export const b = NEW_ERR;\n",
+            }),
           );
           const msg = {
             role: "assistant",

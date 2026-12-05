@@ -29,7 +29,11 @@ function subject() {
 }
 
 test("choosing an on-device model or provider loads it ahead of dictation", async () => {
-  for (const patch of [{ localVoiceModel: "parakeet-v3" }, { voiceProvider: "local" as const }, { localVoicePreload: true }]) {
+  for (const patch of [
+    { localVoiceModel: "parakeet-v3" },
+    { voiceProvider: "local" as const },
+    { localVoicePreload: true },
+  ]) {
     const { apply, calls } = subject();
     await apply(patch);
     assert.ok(calls.includes("preloadLocalVoice"), JSON.stringify(patch));
@@ -44,7 +48,11 @@ test("switching back to Automatic loads the on-device model too", async () => {
 });
 
 test("unrelated changes and turning Load in advance off load nothing", async () => {
-  for (const patch of [{ localVoicePreload: false }, { voiceTrimSilence: false }, { localVoiceIdleUnloadMinutes: 5 }]) {
+  for (const patch of [
+    { localVoicePreload: false },
+    { voiceTrimSilence: false },
+    { localVoiceIdleUnloadMinutes: 5 },
+  ]) {
     const { apply, calls } = subject();
     await apply(patch);
     assert.equal(calls.includes("preloadLocalVoice"), false, JSON.stringify(patch));
@@ -58,7 +66,10 @@ test("a new idle period restarts the unload countdown", async () => {
 });
 
 test("changing dictation History settings prunes it at once; other changes leave it alone", async () => {
-  for (const patch of [{ dictationHistoryRetention: "off" as const }, { dictationHistoryAudio: "none" as const }]) {
+  for (const patch of [
+    { dictationHistoryRetention: "off" as const },
+    { dictationHistoryAudio: "none" as const },
+  ]) {
     const { apply, calls } = subject();
     await apply(patch);
     assert.ok(calls.includes("applyDictationHistory"), JSON.stringify(patch));

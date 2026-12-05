@@ -33,7 +33,11 @@ import {
 } from "../app-server/app-consent.js";
 import { exposedSockets, lastLines, launchEnvironment } from "../app-server/app-launch-core.js";
 import type { DesignAppRecords } from "../app-server/app-records.js";
-import { FRAMEWORKS, type DetectedApp, type WebAppDetection } from "../app-server/app-server-core.js";
+import {
+  FRAMEWORKS,
+  type DetectedApp,
+  type WebAppDetection,
+} from "../app-server/app-server-core.js";
 import {
   DESIGN_APP_EXPOSURE_FAILURES,
   DESIGN_APP_LOG_MAX_BYTES,
@@ -72,7 +76,11 @@ export function workspaceBoardCacheDir(userDataDir: string, workspaceId: string)
 }
 
 /** Per-app cache dir inside `workspaceBoardCacheDir`. */
-export function appBoardCacheDir(userDataDir: string, workspaceId: string, appRoot: string): string {
+export function appBoardCacheDir(
+  userDataDir: string,
+  workspaceId: string,
+  appRoot: string,
+): string {
   const appHash = createHash("sha256").update(appRoot).digest("hex").slice(0, 16);
   return path.join(workspaceBoardCacheDir(userDataDir, workspaceId), appHash);
 }
@@ -82,10 +90,23 @@ export interface DesignBoardServersDeps {
   onJobChange(listener: (view: DesignJobView) => void): () => void;
   detect(workspaceRoot: string): Promise<WebAppDetection>;
   resolveRuntime(workspaceRoot: string, app: DetectedApp): Promise<BoardRuntimeResult>;
-  fingerprint(workspaceRoot: string, appRoot: string, options?: BoardSurfaceOptions): Promise<BoardSurfaceRead | BoardSurfaceProblem>;
-  discoverSetup(workspaceRoot: string, appRoot: string): Promise<{ setupFile?: string; setupError?: "board-setup-duplicate-react"; entries?: string[] }>;
+  fingerprint(
+    workspaceRoot: string,
+    appRoot: string,
+    options?: BoardSurfaceOptions,
+  ): Promise<BoardSurfaceRead | BoardSurfaceProblem>;
+  discoverSetup(
+    workspaceRoot: string,
+    appRoot: string,
+  ): Promise<{
+    setupFile?: string;
+    setupError?: "board-setup-duplicate-react";
+    entries?: string[];
+  }>;
   dirsUnchanged?(dirs: BoardSurfaceRead["dirs"]): Promise<boolean>;
-  installBundledRuntime?(input: InstallBundledBoardRuntimeInput): Promise<BundledRuntimeInstallResult>;
+  installBundledRuntime?(
+    input: InstallBundledBoardRuntimeInput,
+  ): Promise<BundledRuntimeInstallResult>;
   verifyBundledRuntimeReady?(
     runtimeDir: string,
     spec: Pick<BundledRunnerSpec, "lockHash" | "viteVersion" | "pluginReactVersion">,
@@ -96,7 +117,10 @@ export interface DesignBoardServersDeps {
   records: DesignAppRecords;
   choosePort(input: { sticky?: number; fallback: number }): Promise<number>;
   consent: Pick<DesignAppConsent, "request" | "forgetDecline" | "closeAll" | "isDeclined">;
-  views: { visible(workspaceId: string): number; onPresence(listener: (workspaceId: string, visibleCount: number) => void): () => void };
+  views: {
+    visible(workspaceId: string): number;
+    onPresence(listener: (workspaceId: string, visibleCount: number) => void): () => void;
+  };
   workspace(workspaceId: string): Promise<DesignWorkspace | undefined>;
   gate: Pick<WorkspaceMutationGate, "admit">;
   recoveryReady: Promise<boolean>;
@@ -143,7 +167,11 @@ export interface DesignBoardServers {
     owner?: DesignAppConsentOwner;
     signal?: AbortSignal;
   }): Promise<DesignBoardStatus>;
-  logs(workspaceId: string, appRoot: string, options?: { after?: number; maxBytes?: number }): Promise<DesignAppLogs>;
+  logs(
+    workspaceId: string,
+    appRoot: string,
+    options?: { after?: number; maxBytes?: number },
+  ): Promise<DesignAppLogs>;
   /** Running board origin lookup (M5, S408). Returns undefined once stopped. */
   boardForOrigin(origin: string): BoardOriginInfo | undefined;
   /** True for any board origin started during this session, even after stopping (S29, M5). */
@@ -190,7 +218,10 @@ function boardFrameworkLabel(app: Pick<DetectedApp, "framework" | "mock">): stri
   return FRAMEWORKS.find((spec) => spec.id === app.framework)?.label ?? "Vite";
 }
 
-function parseReadyOrigin(tail: string, expectedPort: number): { origin: string; port: number } | null {
+function parseReadyOrigin(
+  tail: string,
+  expectedPort: number,
+): { origin: string; port: number } | null {
   const lines = tail.split(/\r?\n/u);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i] ?? "";
@@ -198,7 +229,10 @@ function parseReadyOrigin(tail: string, expectedPort: number): { origin: string;
     const at = line.indexOf(marker);
     if (at >= 0) {
       try {
-        const parsed = JSON.parse(line.slice(at + marker.length)) as { origin?: unknown; port?: unknown };
+        const parsed = JSON.parse(line.slice(at + marker.length)) as {
+          origin?: unknown;
+          port?: unknown;
+        };
         if (
           typeof parsed.origin === "string" &&
           typeof parsed.port === "number" &&
@@ -226,9 +260,18 @@ function parseBoardError(tail: string): DesignAppProblem | null {
     const at = line.indexOf(marker);
     if (at >= 0) {
       try {
-        const parsed = JSON.parse(line.slice(at + marker.length)) as { problem?: unknown; reason?: unknown };
-        if (parsed.problem === "board-config-refused" || parsed.problem === "board-config-load-failed") {
-          return { problem: parsed.problem, ...(typeof parsed.reason === "string" ? { reason: parsed.reason } : {}) };
+        const parsed = JSON.parse(line.slice(at + marker.length)) as {
+          problem?: unknown;
+          reason?: unknown;
+        };
+        if (
+          parsed.problem === "board-config-refused" ||
+          parsed.problem === "board-config-load-failed"
+        ) {
+          return {
+            problem: parsed.problem,
+            ...(typeof parsed.reason === "string" ? { reason: parsed.reason } : {}),
+          };
         }
       } catch {
         // ignore
@@ -306,7 +349,15 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     const key = keyOf(workspaceId, appRoot);
     let state = boards.get(key);
     if (!state) {
-      state = { workspaceId, appRoot, runtime: "app-vite", phase: "stopped", since: now(), revision: 0, exposureFailures: 0 };
+      state = {
+        workspaceId,
+        appRoot,
+        runtime: "app-vite",
+        phase: "stopped",
+        since: now(),
+        revision: 0,
+        exposureFailures: 0,
+      };
       boards.set(key, state);
     }
     return state;
@@ -329,7 +380,10 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     await rm(file, { force: true }).catch(() => undefined);
   };
 
-  const stopOne = async (state: BoardState, reason?: DesignAppProblem): Promise<DesignBoardStatus> => {
+  const stopOne = async (
+    state: BoardState,
+    reason?: DesignAppProblem,
+  ): Promise<DesignBoardStatus> => {
     // M6 + m1-R2: aborting `attemptAbort` cancels any in-flight start or consent card
     // via its AbortSignal without wiping remembered "Not now" declines (`closeAll` stays in `forgetWorkspace`).
     state.attemptAbort?.abort();
@@ -351,7 +405,9 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
 
   const schedulePoll = () => {
     if (disposed) return;
-    const active = [...boards.values()].filter((b) => (b.phase === "starting" || b.phase === "running") && b.jobId);
+    const active = [...boards.values()].filter(
+      (b) => (b.phase === "starting" || b.phase === "running") && b.jobId,
+    );
     if (active.length === 0) {
       if (pollTimer !== null) {
         timers.clear(pollTimer);
@@ -360,7 +416,9 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       return;
     }
     if (pollTimer !== null) return;
-    const interval = active.some((b) => b.phase === "starting") ? DESIGN_APP_POLL_STARTING_MS : DESIGN_APP_POLL_RUNNING_MS;
+    const interval = active.some((b) => b.phase === "starting")
+      ? DESIGN_APP_POLL_STARTING_MS
+      : DESIGN_APP_POLL_RUNNING_MS;
     pollTimer = unrefIfHandle(
       timers.set(() => {
         pollTimer = null;
@@ -373,7 +431,9 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
     if (disposed || polling) return;
     polling = true;
     try {
-      const active = [...boards.values()].filter((b) => (b.phase === "starting" || b.phase === "running") && b.jobId);
+      const active = [...boards.values()].filter(
+        (b) => (b.phase === "starting" || b.phase === "running") && b.jobId,
+      );
       if (active.length === 0) return;
       const jobIds = active.map((b) => b.jobId!);
       const socketsMap = await deps.jobs.designSockets(jobIds);
@@ -436,7 +496,10 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         presenceTimers.delete(workspaceId);
         if (deps.views.visible(workspaceId) > 0) return;
         for (const state of [...boards.values()]) {
-          if (state.workspaceId === workspaceId && (state.phase === "running" || state.phase === "starting")) {
+          if (
+            state.workspaceId === workspaceId &&
+            (state.phase === "running" || state.phase === "starting")
+          ) {
             void stopOne(state);
           }
         }
@@ -463,10 +526,13 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
 
     const aborted = () => attempt.signal.aborted || state.forgotten === true || disposed;
     const refuse = (problem: DesignAppProblem): DesignBoardStatus =>
-      aborted() ? toPublic(state) : setState(state, { phase: "stopped", origin: undefined, port: undefined, problem });
+      aborted()
+        ? toPublic(state)
+        : setState(state, { phase: "stopped", origin: undefined, port: undefined, problem });
 
     try {
-      if (!enabled() || (platform !== "darwin" && platform !== "linux")) return refuse({ problem: "unavailable" });
+      if (!enabled() || (platform !== "darwin" && platform !== "linux"))
+        return refuse({ problem: "unavailable" });
       // Main M3 (D5): desktop-only check MUST run BEFORE stored board consent so a remote/missing owner can never start a board.
       const isRemoteOwner = input.owner?.kind === "remote";
       if (!isDesktopOwner(input.owner)) {
@@ -477,7 +543,8 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
 
       const ws = await deps.workspace(input.workspaceId);
       if (aborted()) return toPublic(state);
-      if (!ws?.path || ws.permission === "none" || ws.permission === "read-only") return refuse({ problem: "no-access" });
+      if (!ws?.path || ws.permission === "none" || ws.permission === "read-only")
+        return refuse({ problem: "no-access" });
 
       const detection = await deps.detect(ws.path);
       if (aborted()) return toPublic(state);
@@ -496,7 +563,8 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       }
 
       state.runtime = runtime.runtime;
-      state.runtimeLockHash = runtime.runtime === "bundled-vite" ? runtime.spec.lockHash : undefined;
+      state.runtimeLockHash =
+        runtime.runtime === "bundled-vite" ? runtime.spec.lockHash : undefined;
 
       const setupInfo = await deps.discoverSetup(ws.path, input.appRoot);
       if (aborted()) return toPublic(state);
@@ -574,7 +642,10 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         const saved = await deps.records.approveBoardShown(
           input.workspaceId,
           input.appRoot,
-          { runtime: runtime.runtime, installShown: showInstall || existingConsent?.installShown === true },
+          {
+            runtime: runtime.runtime,
+            installShown: showInstall || existingConsent?.installShown === true,
+          },
           surface.fingerprint,
           currentSurface.fingerprint,
         );
@@ -628,8 +699,15 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
               exitCode: undefined,
             });
             const { env: baseEnv, providerKeys } = deps.launchEnv();
-            const installBinDirs = [path.dirname(runtime.node), ...(runtime.npm ? [path.dirname(runtime.npm)] : [])];
-            const installEnv = launchEnvironment(baseEnv, { binDirs: installBinDirs, providerKeys, platform });
+            const installBinDirs = [
+              path.dirname(runtime.node),
+              ...(runtime.npm ? [path.dirname(runtime.npm)] : []),
+            ];
+            const installEnv = launchEnvironment(baseEnv, {
+              binDirs: installBinDirs,
+              providerKeys,
+              platform,
+            });
             const installed = await installer({
               userDataDir: deps.userDataDir(),
               spec: runtime.spec,
@@ -688,8 +766,18 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         }
 
         const { env: baseEnv, providerKeys } = deps.launchEnv();
-        const env = launchEnvironment(baseEnv, { binDirs: [path.dirname(runtime.node)], providerKeys, platform });
-        setState(state, { phase: "starting", startedBy: input.by, problem: undefined, tail: undefined, exitCode: undefined });
+        const env = launchEnvironment(baseEnv, {
+          binDirs: [path.dirname(runtime.node)],
+          providerKeys,
+          platform,
+        });
+        setState(state, {
+          phase: "starting",
+          startedBy: input.by,
+          problem: undefined,
+          tail: undefined,
+          exitCode: undefined,
+        });
 
         let job: DesignJobView;
         try {
@@ -843,8 +931,14 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       const state = boards.get(keyOf(workspaceId, appRoot));
       const jobId = state?.jobId ?? state?.lastJobId;
       if (!jobId) return { text: "", from: 0, next: 0, end: 0, truncated: false };
-      const maxBytes = Math.min(DESIGN_APP_LOG_MAX_BYTES, Math.max(1, options.maxBytes ?? DESIGN_APP_LOG_MAX_BYTES));
-      const read = await deps.jobs.readDesignLog(jobId, { after: Math.max(0, options.after ?? 0), maxBytes });
+      const maxBytes = Math.min(
+        DESIGN_APP_LOG_MAX_BYTES,
+        Math.max(1, options.maxBytes ?? DESIGN_APP_LOG_MAX_BYTES),
+      );
+      const read = await deps.jobs.readDesignLog(jobId, {
+        after: Math.max(0, options.after ?? 0),
+        maxBytes,
+      });
       return { run: jobId, ...read };
     },
     boardForOrigin(origin) {
@@ -882,7 +976,9 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
         presenceTimers.delete(workspaceId);
       }
       deps.consent.closeAll(`${workspaceId}\0`);
-      const matching = [...boards.entries()].filter(([, state]) => state.workspaceId === workspaceId);
+      const matching = [...boards.entries()].filter(
+        ([, state]) => state.workspaceId === workspaceId,
+      );
       const pendingRuns: Array<Promise<DesignBoardStatus>> = [];
       for (const [, state] of matching) {
         state.forgotten = true;
@@ -898,7 +994,10 @@ export function createDesignBoardServers(deps: DesignBoardServersDeps): DesignBo
       }
       await deps.records.forgetWorkspace(workspaceId);
       // m-G, R3 note 4: keyed by hash(workspaceId), so cleanup works even if workspace folder is gone.
-      await rm(workspaceBoardCacheDir(deps.userDataDir(), workspaceId), { recursive: true, force: true }).catch(() => undefined);
+      await rm(workspaceBoardCacheDir(deps.userDataDir(), workspaceId), {
+        recursive: true,
+        force: true,
+      }).catch(() => undefined);
     },
     async stopAll() {
       deps.cancelRuntimeInstalls?.();

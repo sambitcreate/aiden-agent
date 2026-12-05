@@ -12,7 +12,9 @@ export async function seedInstalledFakeHub(
   const installDir = path.join(baseDir, "tools", "expo-device-hub", hubVersion);
   const entryDir = path.join(installDir, "node_modules", "expo-device-hub", "dist", "server");
   await mkdir(entryDir, { recursive: true });
-  const fakeHub = pathToFileURL(path.join(REPOSITORY_ROOT, "tests", "e2e", "device-hub-fake.mjs")).href;
+  const fakeHub = pathToFileURL(
+    path.join(REPOSITORY_ROOT, "tests", "e2e", "device-hub-fake.mjs"),
+  ).href;
   await writeFile(path.join(entryDir, "cli.mjs"), `import ${JSON.stringify(fakeHub)};\n`);
   await writeFile(path.join(installDir, ".install-complete"), `${hubVersion}\n`);
   await writeFile(

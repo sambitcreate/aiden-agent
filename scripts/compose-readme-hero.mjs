@@ -9,14 +9,22 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "@playwright/test";
 
-const [desktopPath, phonePath, botsPhonePath, outPath = "docs/assets/aiden-agent-app.png"] = process.argv.slice(2);
+const [desktopPath, phonePath, botsPhonePath, outPath = "docs/assets/aiden-agent-app.png"] =
+  process.argv.slice(2);
 if (!desktopPath || !phonePath || !botsPhonePath) {
-  console.error("Usage: node scripts/compose-readme-hero.mjs <desktop-window.png> <phone.png> <phone-bots.png> [out.png]");
+  console.error(
+    "Usage: node scripts/compose-readme-hero.mjs <desktop-window.png> <phone.png> <phone-bots.png> [out.png]",
+  );
   process.exit(2);
 }
 
-const dataUrl = async (file) => `data:image/png;base64,${(await readFile(file)).toString("base64")}`;
-const [desktop, phone, botsPhone] = await Promise.all([dataUrl(desktopPath), dataUrl(phonePath), dataUrl(botsPhonePath)]);
+const dataUrl = async (file) =>
+  `data:image/png;base64,${(await readFile(file)).toString("base64")}`;
+const [desktop, phone, botsPhone] = await Promise.all([
+  dataUrl(desktopPath),
+  dataUrl(phonePath),
+  dataUrl(botsPhonePath),
+]);
 
 // Canvas in CSS pixels; rendered at 2x. The desktop capture is the page at
 // 1512×945 CSS pixels; the window frame and traffic lights are drawn here.
@@ -49,7 +57,10 @@ const html = `<!doctype html><html><head><style>
 
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 2 });
+  const page = await browser.newPage({
+    viewport: { width: WIDTH, height: HEIGHT },
+    deviceScaleFactor: 2,
+  });
   await page.setContent(html, { waitUntil: "load" });
   await page.screenshot({ path: outPath, omitBackground: false });
   console.log(`Wrote ${path.resolve(outPath)}`);

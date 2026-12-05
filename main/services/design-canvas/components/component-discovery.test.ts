@@ -35,19 +35,43 @@ test("discovers *.canvas.{tsx,jsx}, skips excluded/hidden/symlink dirs, and flag
     path.join(ws, "src", "ui", "Button.canvas.tsx"),
     `export const meta = { title: "Buttons", width: 320, height: 180 };\nexport function Primary() { return <button>Don't</button>; }\nexport const Secondary = () => <button>Two</button>;\n`,
   );
-  await writeFile(path.join(ws, "src", "Badge.canvas.jsx"), `export function Default() { return <span>Badge</span>; }\n`);
-  await writeFile(path.join(ws, "src", "Broken.canvas.tsx"), `export function Unclosed() { const s = "oops; }`);
-  await writeFile(path.join(ws, "src", "Huge.canvas.tsx"), `export function Big() { return <div>${"x".repeat(260 * 1024)}</div>; }\n`);
+  await writeFile(
+    path.join(ws, "src", "Badge.canvas.jsx"),
+    `export function Default() { return <span>Badge</span>; }\n`,
+  );
+  await writeFile(
+    path.join(ws, "src", "Broken.canvas.tsx"),
+    `export function Unclosed() { const s = "oops; }`,
+  );
+  await writeFile(
+    path.join(ws, "src", "Huge.canvas.tsx"),
+    `export function Big() { return <div>${"x".repeat(260 * 1024)}</div>; }\n`,
+  );
   // Excluded locations
-  await writeFile(path.join(ws, "node_modules", "pkg", "Skip.canvas.tsx"), `export function Skip() { return <div />; }\n`);
-  await writeFile(path.join(ws, ".git", "Skip.canvas.tsx"), `export function Skip() { return <div />; }\n`);
-  await writeFile(path.join(ws, "dist", "Skip.canvas.tsx"), `export function Skip() { return <div />; }\n`);
+  await writeFile(
+    path.join(ws, "node_modules", "pkg", "Skip.canvas.tsx"),
+    `export function Skip() { return <div />; }\n`,
+  );
+  await writeFile(
+    path.join(ws, ".git", "Skip.canvas.tsx"),
+    `export function Skip() { return <div />; }\n`,
+  );
+  await writeFile(
+    path.join(ws, "dist", "Skip.canvas.tsx"),
+    `export function Skip() { return <div />; }\n`,
+  );
   // Symlink escape
-  await writeFile(path.join(outside, "Secret.canvas.tsx"), `export function Secret() { return <div />; }\n`);
+  await writeFile(
+    path.join(outside, "Secret.canvas.tsx"),
+    `export function Secret() { return <div />; }\n`,
+  );
   await symlink(path.join(outside, "Secret.canvas.tsx"), path.join(ws, "src", "Link.canvas.tsx"));
   await symlink(outside, path.join(ws, "src", "link-dir"));
   // Valid setup file
-  await writeFile(path.join(ws, ".aiden", "canvas", "setup.tsx"), `export default function Setup({ children }: any) { return children; }\n`);
+  await writeFile(
+    path.join(ws, ".aiden", "canvas", "setup.tsx"),
+    `export default function Setup({ children }: any) { return children; }\n`,
+  );
 
   const result = await discoverComponents(ws, ".");
   assert.equal(result.ok, true);
@@ -79,9 +103,18 @@ test("workspace-root setup fallback succeeds only when react realpath matches, e
   await mkdir(path.join(ws, "apps", "web", "src"), { recursive: true });
   await mkdir(path.join(ws, ".aiden", "canvas"), { recursive: true });
   await mkdir(path.join(ws, "node_modules", "react"), { recursive: true });
-  await writeFile(path.join(ws, "node_modules", "react", "package.json"), JSON.stringify({ name: "react", version: "19.2.7" }));
-  await writeFile(path.join(ws, ".aiden", "canvas", "setup.tsx"), `export default function Setup({ children }: any) { return children; }\n`);
-  await writeFile(path.join(ws, "apps", "web", "src", "Card.canvas.tsx"), `export function One() { return <div />; }\n`);
+  await writeFile(
+    path.join(ws, "node_modules", "react", "package.json"),
+    JSON.stringify({ name: "react", version: "19.2.7" }),
+  );
+  await writeFile(
+    path.join(ws, ".aiden", "canvas", "setup.tsx"),
+    `export default function Setup({ children }: any) { return children; }\n`,
+  );
+  await writeFile(
+    path.join(ws, "apps", "web", "src", "Card.canvas.tsx"),
+    `export function One() { return <div />; }\n`,
+  );
 
   // Shared hoisted react -> accepted
   const shared = await discoverComponents(ws, "apps/web");
@@ -92,7 +125,10 @@ test("workspace-root setup fallback succeeds only when react realpath matches, e
 
   // Separate react inside apps/web/node_modules -> refused with board-setup-duplicate-react
   await mkdir(path.join(ws, "apps", "web", "node_modules", "react"), { recursive: true });
-  await writeFile(path.join(ws, "apps", "web", "node_modules", "react", "package.json"), JSON.stringify({ name: "react", version: "18.3.1" }));
+  await writeFile(
+    path.join(ws, "apps", "web", "node_modules", "react", "package.json"),
+    JSON.stringify({ name: "react", version: "18.3.1" }),
+  );
   const dup = await discoverComponents(ws, "apps/web");
   assert.equal(dup.ok, true);
   assert.equal(dup.setupFile, undefined);
@@ -108,7 +144,10 @@ test("refuses symlinked or oversized setup.tsx", async (t) => {
   });
 
   await mkdir(path.join(ws, ".aiden", "canvas"), { recursive: true });
-  await writeFile(path.join(outside, "setup.tsx"), `export default function S({ children }: any) { return children; }\n`);
+  await writeFile(
+    path.join(outside, "setup.tsx"),
+    `export default function S({ children }: any) { return children; }\n`,
+  );
   await symlink(path.join(outside, "setup.tsx"), path.join(ws, ".aiden", "canvas", "setup.tsx"));
   const linkRes = await discoverComponents(ws, ".");
   assert.equal(linkRes.ok, true);
@@ -127,7 +166,10 @@ test("enforces file cap (100) and caches for 5s with injectable clock and explic
     await rm(ws, { recursive: true, force: true });
   });
   await mkdir(path.join(ws, "src"), { recursive: true });
-  await writeFile(path.join(ws, "src", "A.canvas.tsx"), `export function One() { return <div />; }\n`);
+  await writeFile(
+    path.join(ws, "src", "A.canvas.tsx"),
+    `export function One() { return <div />; }\n`,
+  );
 
   let now = 10_000;
   const discovery = createComponentDiscovery({ now: () => now });
@@ -136,7 +178,10 @@ test("enforces file cap (100) and caches for 5s with injectable clock and explic
   if (r1.ok) assert.equal(r1.files.length, 1);
 
   // Add a second file within 5s -> cached result still shows 1
-  await writeFile(path.join(ws, "src", "B.canvas.tsx"), `export function Two() { return <div />; }\n`);
+  await writeFile(
+    path.join(ws, "src", "B.canvas.tsx"),
+    `export function Two() { return <div />; }\n`,
+  );
   now += 4_999;
   const r2 = await discovery.discover(ws, ".");
   assert.equal(r2.ok, true);
@@ -149,7 +194,10 @@ test("enforces file cap (100) and caches for 5s with injectable clock and explic
   if (r3.ok) assert.equal(r3.files.length, 2, "expired after 5s");
 
   // Explicit invalidation sees third file immediately without advancing clock
-  await writeFile(path.join(ws, "src", "C.canvas.tsx"), `export function Three() { return <div />; }\n`);
+  await writeFile(
+    path.join(ws, "src", "C.canvas.tsx"),
+    `export function Three() { return <div />; }\n`,
+  );
   discovery.invalidate(ws, ".");
   const r4 = await discovery.discover(ws, ".");
   assert.equal(r4.ok, true);
@@ -164,11 +212,19 @@ test("Main M4, M7, m9 & 6b: resolveDiscoveredSetupPath honors setupScope; Next.j
 
   // Main M4: workspace-scope vs app-scope setup resolution
   assert.equal(
-    resolveDiscoveredSetupPath(ws, { appRoot: "apps/web", setupFile: ".aiden/canvas/setup.tsx", setupScope: "workspace" }),
+    resolveDiscoveredSetupPath(ws, {
+      appRoot: "apps/web",
+      setupFile: ".aiden/canvas/setup.tsx",
+      setupScope: "workspace",
+    }),
     path.join(ws, ".aiden", "canvas", "setup.tsx"),
   );
   assert.equal(
-    resolveDiscoveredSetupPath(ws, { appRoot: "apps/web", setupFile: ".aiden/canvas/setup.tsx", setupScope: "app" }),
+    resolveDiscoveredSetupPath(ws, {
+      appRoot: "apps/web",
+      setupFile: ".aiden/canvas/setup.tsx",
+      setupScope: "app",
+    }),
     path.join(ws, "apps", "web", ".aiden", "canvas", "setup.tsx"),
   );
 
@@ -183,7 +239,12 @@ test("Main M4, M7, m9 & 6b: resolveDiscoveredSetupPath honors setupScope; Next.j
     scripts: ["dev"],
     usesReact: true,
     installed: true,
-    packageManager: { name: "npm" as const, source: "lockfile" as const, lockfile: "package-lock.json", lockfileLevelsUp: 0 },
+    packageManager: {
+      name: "npm" as const,
+      source: "lockfile" as const,
+      lockfile: "package-lock.json",
+      lockfileLevelsUp: 0,
+    },
   };
   let nextDiscoverCalled = false;
   const nextRes = await discoverWorkspaceComponentsWith(ws, undefined, {
@@ -195,7 +256,11 @@ test("Main M4, M7, m9 & 6b: resolveDiscoveredSetupPath honors setupScope; Next.j
   });
   assert.equal(nextRes.status, "ok");
   assert.equal(nextRes.framework, "next");
-  assert.equal(nextDiscoverCalled, true, "Next.js app is eligible for bundled-vite component discovery");
+  assert.equal(
+    nextDiscoverCalled,
+    true,
+    "Next.js app is eligible for bundled-vite component discovery",
+  );
 
   // Unsupported React framework (Gatsby) still returns status: "not-supported" before scanning files
   const gatsbyApp = { ...nextApp, framework: "gatsby" as const };

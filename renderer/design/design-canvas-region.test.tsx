@@ -11,7 +11,8 @@ import { DESIGN_CANVAS_EMPTY_COPY } from "./design-canvas-empty";
 // The lazy canvas imports React Flow's CSS, which Node cannot load; tests get an empty module.
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier.endsWith(".css")) return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
     return next(specifier, context);
   },
 });
@@ -23,10 +24,22 @@ test("while the canvas chunk loads, the region shows a neutral loading state, no
   installBotTestIpc({
     "designCanvas:get": () => emptyDesignCanvas(),
   });
-  render(<DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={800} placement="split" hidden={false} />);
+  render(
+    <DesignCanvasRegion
+      chatId="chat-1"
+      workspaceId="workspace-1"
+      width={800}
+      placement="split"
+      hidden={false}
+    />,
+  );
 
   const loading = screen.getByRole("status", { name: "Loading canvas" });
-  assert.equal(screen.queryByText(DESIGN_CANVAS_EMPTY_COPY) === null, true, "no empty-state copy while loading");
+  assert.equal(
+    screen.queryByText(DESIGN_CANVAS_EMPTY_COPY) === null,
+    true,
+    "no empty-state copy while loading",
+  );
   assert.equal(loading.textContent?.trim() ?? "", "", "the skeleton draws no words");
 
   // The region's lazy import is this same module, so this waits for the chunk
@@ -46,7 +59,8 @@ test("a save answered moved reopens the canvas on the chat's new workspace befor
     "designCanvas:save": (_chatId, _doc, _base, options) => {
       const named = (options as { workspaceId?: string } | undefined) ?? {};
       saves.push(named);
-      if (named.workspaceId === "workspace-1") return { ok: false, reason: "moved", workspaceId: "workspace-2" };
+      if (named.workspaceId === "workspace-1")
+        return { ok: false, reason: "moved", workspaceId: "workspace-2" };
       revision += 1;
       return { ok: true, revision };
     },
@@ -55,13 +69,38 @@ test("a save answered moved reopens the canvas on the chat's new workspace befor
     "designCanvas:view:get": () => null,
     "designCanvas:view": () => undefined,
   });
-  render(<DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={800} placement="split" hidden={false} />);
+  render(
+    <DesignCanvasRegion
+      chatId="chat-1"
+      workspaceId="workspace-1"
+      width={800}
+      placement="split"
+      hidden={false}
+    />,
+  );
   fireEvent.click(await screen.findByRole("button", { name: "Note" }));
-  await waitFor(() => assert.deepEqual(saves.map((save) => save.workspaceId), ["workspace-1"]), { timeout: 3000 });
+  await waitFor(
+    () =>
+      assert.deepEqual(
+        saves.map((save) => save.workspaceId),
+        ["workspace-1"],
+      ),
+    { timeout: 3000 },
+  );
   // The canvas of workspace-2 loads in its place, with the chat's metadata still naming workspace-1.
-  await waitFor(() => assert.equal(calls.filter((call) => call.channel === "designCanvas:get").length, 2), { timeout: 3000 });
+  await waitFor(
+    () => assert.equal(calls.filter((call) => call.channel === "designCanvas:get").length, 2),
+    { timeout: 3000 },
+  );
   fireEvent.click(await screen.findByRole("button", { name: "Note" }));
-  await waitFor(() => assert.deepEqual(saves.map((save) => save.workspaceId), ["workspace-1", "workspace-2"]), { timeout: 3000 });
+  await waitFor(
+    () =>
+      assert.deepEqual(
+        saves.map((save) => save.workspaceId),
+        ["workspace-1", "workspace-2"],
+      ),
+    { timeout: 3000 },
+  );
   assert.equal(revision, 1, "the edit on the new workspace's canvas is saved");
 });
 
@@ -73,7 +112,8 @@ test("a moved answer for one chat does not send another chat of the same workspa
     "designCanvas:save": (chatId, _doc, _base, options) => {
       const named = (options as { workspaceId?: string } | undefined) ?? {};
       saves.push({ chatId: chatId as string, ...named });
-      if (chatId === "chat-1" && named.workspaceId === "workspace-1") return { ok: false, reason: "moved", workspaceId: "workspace-2" };
+      if (chatId === "chat-1" && named.workspaceId === "workspace-1")
+        return { ok: false, reason: "moved", workspaceId: "workspace-2" };
       revision += 1;
       return { ok: true, revision };
     },
@@ -82,12 +122,28 @@ test("a moved answer for one chat does not send another chat of the same workspa
     "designCanvas:view:get": () => null,
     "designCanvas:view": () => undefined,
   });
-  const { rerender } = render(<DesignCanvasRegion chatId="chat-1" workspaceId="workspace-1" width={800} placement="split" hidden={false} />);
+  const { rerender } = render(
+    <DesignCanvasRegion
+      chatId="chat-1"
+      workspaceId="workspace-1"
+      width={800}
+      placement="split"
+      hidden={false}
+    />,
+  );
   fireEvent.click(await screen.findByRole("button", { name: "Note" }));
   await waitFor(() => assert.equal(saves.length, 1), { timeout: 3000 });
 
   // The person switches to chat-2, which still lives in workspace-1.
-  rerender(<DesignCanvasRegion chatId="chat-2" workspaceId="workspace-1" width={800} placement="split" hidden={false} />);
+  rerender(
+    <DesignCanvasRegion
+      chatId="chat-2"
+      workspaceId="workspace-1"
+      width={800}
+      placement="split"
+      hidden={false}
+    />,
+  );
   fireEvent.click(await screen.findByRole("button", { name: "Note" }));
   await waitFor(() => assert.equal(saves.length, 2), { timeout: 3000 });
   assert.deepEqual(saves[1], { chatId: "chat-2", workspaceId: "workspace-1" });

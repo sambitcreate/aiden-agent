@@ -17,8 +17,10 @@ const scope = self as unknown as {
 if ("SharedWorkerGlobalScope" in self) {
   scope.onconnect = (event) => {
     const port = event.ports[0]!;
-    port.onmessage = (message) => void attempt(String(message.data)).then((result) => port.postMessage(result));
+    port.onmessage = (message) =>
+      void attempt(String(message.data)).then((result) => port.postMessage(result));
   };
 } else {
-  scope.onmessage = (message) => void attempt(String(message.data)).then((result) => scope.postMessage?.(result));
+  scope.onmessage = (message) =>
+    void attempt(String(message.data)).then((result) => scope.postMessage?.(result));
 }

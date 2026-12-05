@@ -19,7 +19,7 @@ const IMPORT_SPEC =
 const LOCK_FILE =
   /(?:^|\/)(?:[^/]+\.(?:lock|lockfile)|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock(?:b)?)$/u;
 const CONFIG_FILE =
-  /(?:^|\/)(?:[^/]*\.config\.[^/]+|(?:config|tsconfig)(?:\.[^/]+)?|\.eslintrc(?:\.[^/]+)?|\.prettierrc(?:\.[^/]+)?)$/u;
+  /(?:^|\/)(?:[^/]*\.config\.[^/]+|(?:config|tsconfig)(?:\.[^/]+)?|\.eslintrc(?:\.[^/]+)?|\.prettierrc(?:\.[^/]+)?|\.oxfmtrc(?:\.[^/]+)?)$/u;
 
 function posix(file) {
   return file.replaceAll("\\", "/");
@@ -65,7 +65,9 @@ export function readE2ESpecMap(filePath = path.join(PROJECT_ROOT, "scripts/ci-e2
 }
 
 function deterministicSpecs(specs) {
-  return specs.filter((file) => !file.endsWith(".live.spec.ts") && file !== "diagnostics-production.spec.ts");
+  return specs.filter(
+    (file) => !file.endsWith(".live.spec.ts") && file !== "diagnostics-production.spec.ts",
+  );
 }
 
 function hostedRunnableSpecs(specs, map) {
@@ -96,19 +98,29 @@ export function validateE2ESpecMap(specs, map = readE2ESpecMap(), options = {}) 
   }
   const unknownHostOnly = hostOnly.filter((file) => !runnable.includes(file));
   if (unknownHostOnly.length > 0) {
-    throw new Error(`E2E spec-to-source map hostOnly list names unknown specs ${unknownHostOnly.join(", ")}`);
+    throw new Error(
+      `E2E spec-to-source map hostOnly list names unknown specs ${unknownHostOnly.join(", ")}`,
+    );
   }
   const macos = map.macos === undefined ? [] : map.macos;
-  if (!Array.isArray(macos) || macos.some((file) => typeof file !== "string") || new Set(macos).size !== macos.length) {
+  if (
+    !Array.isArray(macos) ||
+    macos.some((file) => typeof file !== "string") ||
+    new Set(macos).size !== macos.length
+  ) {
     throw new Error("E2E spec-to-source map macos list is malformed");
   }
   const unknownMacos = macos.filter((file) => !runnable.includes(file));
   if (unknownMacos.length > 0) {
-    throw new Error(`E2E spec-to-source map macos list names unknown specs ${unknownMacos.join(", ")}`);
+    throw new Error(
+      `E2E spec-to-source map macos list names unknown specs ${unknownMacos.join(", ")}`,
+    );
   }
   const hostOnlyOverlap = macos.filter((file) => hostOnly.includes(file));
   if (hostOnlyOverlap.length > 0) {
-    throw new Error(`E2E spec-to-source map lists specs in both macos and hostOnly: ${hostOnlyOverlap.join(", ")}`);
+    throw new Error(
+      `E2E spec-to-source map lists specs in both macos and hostOnly: ${hostOnlyOverlap.join(", ")}`,
+    );
   }
   if (options.requireMatchingFiles) {
     const unmatched = [];
@@ -186,7 +198,8 @@ export function parseImportSpecifiers(source) {
 // `resolve("main/services/x.ts")`. Treat any quoted path to a source file as a
 // dependency, so changing that file still selects the test. Extra edges only run
 // more tests; a missing edge would skip one.
-const SOURCE_PATH_LITERAL = /["'`]((?:\.{1,2}\/|(?:main|renderer|packages\/cli)\/)[^"'`\s$]+\.(?:cjs|mjs|js|ts|tsx|json))["'`]/gu;
+const SOURCE_PATH_LITERAL =
+  /["'`]((?:\.{1,2}\/|(?:main|renderer|packages\/cli)\/)[^"'`\s$]+\.(?:cjs|mjs|js|ts|tsx|json))["'`]/gu;
 
 export function sourcePathReferences(fromFile, source, present) {
   const references = new Set();
@@ -271,7 +284,8 @@ function parseExpr(text, index) {
   const member = parseMember(text, start);
   if (!member) return null;
   const afterName = skipSpace(text, member.next);
-  if (text[afterName] !== "(") return { value: { kind: "id", name: member.value }, next: member.next };
+  if (text[afterName] !== "(")
+    return { value: { kind: "id", name: member.value }, next: member.next };
   const args = parseArgList(text, afterName);
   if (!args) return null;
   const callee = member.value.slice(member.value.lastIndexOf(".") + 1);
@@ -361,12 +375,21 @@ export function sourceWalkReferences(fromFile, source, present) {
 
 function candidateFiles(resolved) {
   const withoutJs = resolved.replace(/\.js$/u, "");
-  const stems = resolved.endsWith(".js") && withoutJs !== resolved ? [resolved, withoutJs] : [resolved];
+  const stems =
+    resolved.endsWith(".js") && withoutJs !== resolved ? [resolved, withoutJs] : [resolved];
   const files = [];
   for (const stem of stems) {
     files.push(stem);
     if (!SOURCE_FILE.test(stem)) {
-      files.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.js`, `${stem}.mjs`, `${stem}.cjs`, `${stem}.json`, `${stem}.css`);
+      files.push(
+        `${stem}.ts`,
+        `${stem}.tsx`,
+        `${stem}.js`,
+        `${stem}.mjs`,
+        `${stem}.cjs`,
+        `${stem}.json`,
+        `${stem}.css`,
+      );
     }
     files.push(
       `${stem}/index.ts`,
@@ -502,7 +525,9 @@ function getE2EReverseImportGraph(sourceFiles, readFile) {
     return cachedDefaultE2EGraph;
   }
   const reader = readFile ?? DEFAULT_READ_FILE;
-  const prodFiles = (sourceFiles ?? getDefaultSourceFiles()).map(posix).filter(isProductionE2ESourceFile);
+  const prodFiles = (sourceFiles ?? getDefaultSourceFiles())
+    .map(posix)
+    .filter(isProductionE2ESourceFile);
   return buildReverseImportGraph(prodFiles, reader);
 }
 
@@ -630,7 +655,12 @@ function tokenizePlatformExpr(expr) {
       }
       if (member.value === "as") {
         // Ignore TypeScript `as ...` type assertions inside parenthesized sub-expressions.
-        while (cursor < text.length && text[cursor] !== ")" && text[cursor] !== ":" && text[cursor] !== "?") {
+        while (
+          cursor < text.length &&
+          text[cursor] !== ")" &&
+          text[cursor] !== ":" &&
+          text[cursor] !== "?"
+        ) {
           cursor += 1;
         }
         continue;
@@ -712,16 +742,14 @@ function evaluatePlatformExpr(expr, env) {
 
   const parseEquality = () => {
     let left = parseUnary();
-    while (tokens[index]?.kind === "op" && ["===", "!==", "==", "!="].includes(tokens[index].value)) {
+    while (
+      tokens[index]?.kind === "op" &&
+      ["===", "!==", "==", "!="].includes(tokens[index].value)
+    ) {
       const op = tokens[index].value;
       index += 1;
       const right = parseUnary();
-      if (
-        left === UNKNOWN ||
-        right === UNKNOWN ||
-        isRecord(left) ||
-        isRecord(right)
-      ) {
+      if (left === UNKNOWN || right === UNKNOWN || isRecord(left) || isRecord(right)) {
         left = UNKNOWN;
       } else {
         const equal = op === "===" || op === "==" ? left === right : left !== right;
@@ -781,8 +809,10 @@ function collectPlatformBindings(strippedSource, env) {
 }
 
 function looksLikeFunctionArg(argText) {
-  return /^(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/su.test(argText.trim()) ||
-    /^(?:async\s+)?function\b/u.test(argText.trim());
+  return (
+    /^(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/su.test(argText.trim()) ||
+    /^(?:async\s+)?function\b/u.test(argText.trim())
+  );
 }
 
 function findCallbackBlock(text, openParen, closeParen) {
@@ -872,7 +902,11 @@ function analyzeSpecSourceForLinux(source) {
       (skip) =>
         skip.enclosingStart <= testCall.start &&
         skip.enclosingEnd >= testCall.end &&
-        !(testCall.callback && skip.pos > testCall.callback.start && skip.pos < testCall.callback.end),
+        !(
+          testCall.callback &&
+          skip.pos > testCall.callback.start &&
+          skip.pos < testCall.callback.end
+        ),
     );
     if (skippedByOuterScope) continue;
     const skippedInsideCallback =
@@ -949,7 +983,8 @@ function sourceHasDarwinDivergence(source) {
     const condExpr = text.slice(openParen + 1, closeParen);
     const onLinux = evaluatePlatformExpr(condExpr, linuxEnv);
     const onDarwin = evaluatePlatformExpr(condExpr, darwinHostedEnv);
-    if (typeof onLinux !== "boolean" || typeof onDarwin !== "boolean" || onLinux === onDarwin) continue;
+    if (typeof onLinux !== "boolean" || typeof onDarwin !== "boolean" || onLinux === onDarwin)
+      continue;
     if (onDarwin === true && onLinux === false) return true;
     // `onLinux === true && onDarwin === false`: check for `else` branch or bare `return;` aborting test early on Linux.
     const afterCond = skipSpace(text, closeParen + 1);
@@ -981,7 +1016,11 @@ function sourceHasDarwinDivergence(source) {
     const spreadExpr = text.slice(openParen + 1, closeParen);
     const onLinux = evaluatePlatformExpr(spreadExpr, linuxEnv);
     const onDarwin = evaluatePlatformExpr(spreadExpr, darwinHostedEnv);
-    if (onLinux?.emptyCollection === true && onDarwin !== UNKNOWN && onDarwin?.emptyCollection !== true) {
+    if (
+      onLinux?.emptyCollection === true &&
+      onDarwin !== UNKNOWN &&
+      onDarwin?.emptyCollection !== true
+    ) {
       return true;
     }
   }
@@ -991,7 +1030,11 @@ function sourceHasDarwinDivergence(source) {
 
 export function isDarwinDivergentE2ESpec(specFile, { readFile } = {}) {
   const spec = posix(specFile).replace(/^tests\/e2e\//u, "");
-  if (!spec.endsWith(".spec.ts") || spec.endsWith(".live.spec.ts") || spec === "diagnostics-production.spec.ts") {
+  if (
+    !spec.endsWith(".spec.ts") ||
+    spec.endsWith(".live.spec.ts") ||
+    spec === "diagnostics-production.spec.ts"
+  ) {
     return false;
   }
   const specPath = `tests/e2e/${spec}`;
@@ -1001,11 +1044,14 @@ export function isDarwinDivergentE2ESpec(specFile, { readFile } = {}) {
 
   const companionPaths = new Set([`tests/e2e/${spec.slice(0, -".spec.ts".length)}-native.ts`]);
   const specDir = path.posix.dirname(specPath);
-  for (const match of stripComments(specSource).matchAll(/["'`]([^"'`\s$]*-native\.(?:ts|mts|mjs|js))["'`]/gu)) {
+  for (const match of stripComments(specSource).matchAll(
+    /["'`]([^"'`\s$]*-native\.(?:ts|mts|mjs|js))["'`]/gu,
+  )) {
     const ref = match[1];
-    const resolved = ref.startsWith(".") || !ref.startsWith("tests/")
-      ? posix(path.posix.normalize(path.posix.join(specDir, ref)))
-      : posix(path.posix.normalize(ref));
+    const resolved =
+      ref.startsWith(".") || !ref.startsWith("tests/")
+        ? posix(path.posix.normalize(path.posix.join(specDir, ref)))
+        : posix(path.posix.normalize(ref));
     companionPaths.add(resolved);
   }
   for (const companion of companionPaths) {
@@ -1025,12 +1071,7 @@ function withoutSafeDocumentation(changed) {
   return kept.length > 0 ? kept : changed;
 }
 
-export function selectRelatedUnitFiles({
-  changedPaths,
-  testFiles,
-  sourceFiles,
-  readFile,
-} = {}) {
+export function selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles, readFile } = {}) {
   const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
   const tests = [...new Set((testFiles ?? []).map(posix))];
   if (changed.length === 0) return { mode: "all", reason: "invalid-path-list", files: tests };
@@ -1137,12 +1178,7 @@ export function selectRelatedE2ESpecs({
   return { mode: "related", reason: "related", specs: specsSelected };
 }
 
-export function selectRelatedCli({
-  changedPaths,
-  testFiles,
-  sourceFiles,
-  readFile,
-} = {}) {
+export function selectRelatedCli({ changedPaths, testFiles, sourceFiles, readFile } = {}) {
   const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
   const tests = [...new Set((testFiles ?? []).map(posix))];
   if (changed.length === 0) return { run: true, reason: "invalid-path-list" };
@@ -1192,7 +1228,8 @@ export function selectReachableTests({
   const specMap = map ?? readE2ESpecMap();
   if (eventName !== "pull_request") {
     return {
-      reason: eventName === "push" || eventName === "merge_group" ? "forced-full" : "non-pull-request",
+      reason:
+        eventName === "push" || eventName === "merge_group" ? "forced-full" : "non-pull-request",
       unit: { mode: "all", reason: "forced-full", files: testFiles ?? [] },
       e2e: { mode: "all", reason: "forced-full", specs: hostedRunnableSpecs(specs ?? [], specMap) },
       cli: { run: true, reason: "forced-full" },
@@ -1202,8 +1239,19 @@ export function selectReachableTests({
   const sources = sourceFiles ?? getDefaultSourceFiles();
   return {
     reason: "related",
-    unit: selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles: sources, readFile: reader }),
-    e2e: selectRelatedE2ESpecs({ changedPaths, specs, sourceFiles: sources, readFile: reader, map: specMap }),
+    unit: selectRelatedUnitFiles({
+      changedPaths,
+      testFiles,
+      sourceFiles: sources,
+      readFile: reader,
+    }),
+    e2e: selectRelatedE2ESpecs({
+      changedPaths,
+      specs,
+      sourceFiles: sources,
+      readFile: reader,
+      map: specMap,
+    }),
     cli: selectRelatedCli({ changedPaths, testFiles, sourceFiles: sources, readFile: reader }),
   };
 }
@@ -1226,11 +1274,18 @@ export function planMacE2E({
 } = {}) {
   if (desktop !== true) return { run: false, scope: "none", shards: [], specs: [] };
   if (eventName !== "pull_request") {
-    if (!Number.isInteger(shardCount) || shardCount < 1) throw new Error("Invalid macOS E2E shard count");
-    return { run: true, scope: "all", shards: Array.from({ length: shardCount }, (_, index) => index + 1), specs: [] };
+    if (!Number.isInteger(shardCount) || shardCount < 1)
+      throw new Error("Invalid macOS E2E shard count");
+    return {
+      run: true,
+      scope: "all",
+      shards: Array.from({ length: shardCount }, (_, index) => index + 1),
+      specs: [],
+    };
   }
   const maxShards = shardCount ?? E2E_SHARD_COUNT;
-  if (!Number.isInteger(maxShards) || maxShards < 1) throw new Error("Invalid macOS E2E shard count");
+  if (!Number.isInteger(maxShards) || maxShards < 1)
+    throw new Error("Invalid macOS E2E shard count");
   const hostOnly = new Set(map.hostOnly ?? []);
   const wanted = new Set(Array.isArray(e2e?.specs) ? e2e.specs : []);
   const specs = (map.macos ?? []).filter((file) => !hostOnly.has(file) && wanted.has(file));
@@ -1240,7 +1295,10 @@ export function planMacE2E({
     specs.map((file) => [file, specWeight(file, weightOverrides, fallback, defaultSeconds)]),
   );
   const plannedSeconds = specs.reduce((total, file) => total + plannedWeights[file], 0);
-  const count = Math.min(maxShards, Math.max(1, Math.ceil(plannedSeconds / MACOS_E2E_SHARD_BUDGET_SECONDS)));
+  const count = Math.min(
+    maxShards,
+    Math.max(1, Math.ceil(plannedSeconds / MACOS_E2E_SHARD_BUDGET_SECONDS)),
+  );
   return {
     run: true,
     scope: "macos",

@@ -110,7 +110,8 @@ export function registerBroadcastReceiver(
 }
 
 function broadcastBotId(channel: NotificationChannel, payload: unknown): string | undefined {
-  if (!channel.startsWith("bots:") || typeof payload !== "object" || payload === null) return undefined;
+  if (!channel.startsWith("bots:") || typeof payload !== "object" || payload === null)
+    return undefined;
   const botId = (payload as { botId?: unknown }).botId;
   return typeof botId === "string" ? botId : undefined;
 }
@@ -139,9 +140,7 @@ const handlerCaptureScope = createIpcCaptureScope<IpcInvokeListener>();
  * Electron's `ipcMain`. Used by lazy IPC forwarders that already registered
  * channel placeholders before startup IPC admission opened.
  */
-export function captureIpcHandlers(
-  register: () => void,
-): ReadonlyMap<string, IpcInvokeListener> {
+export function captureIpcHandlers(register: () => void): ReadonlyMap<string, IpcInvokeListener> {
   return handlerCaptureScope.capture(register);
 }
 
@@ -157,7 +156,8 @@ export const ipcMain = {
 };
 
 /** Registers an invoke handler; the shared `handle` registrar for register functions. */
-export const handleIpc: IpcMain["handle"] = (channel, listener) => ipcMain.handle(channel, listener);
+export const handleIpc: IpcMain["handle"] = (channel, listener) =>
+  ipcMain.handle(channel, listener);
 
 let nativeHandlersRegistered = false;
 const ACCESSIBILITY_SETTINGS_URL =
@@ -204,9 +204,7 @@ export function registerNativeHandlers(): void {
   electronIpcMain.handle("aiden:media:request", (event, input: unknown) => {
     requireNativeSender(event);
     const mediaType = parseMediaRequestType(input);
-    return process.platform === "darwin"
-      ? systemPreferences.askForMediaAccess(mediaType)
-      : true;
+    return process.platform === "darwin" ? systemPreferences.askForMediaAccess(mediaType) : true;
   });
   electronIpcMain.handle("aiden:accessibility:status", () =>
     hostPlatformCapabilities().accessibilityPaste

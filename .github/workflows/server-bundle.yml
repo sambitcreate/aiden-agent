@@ -49,6 +49,9 @@ jobs:
       - name: Verify CLI TypeScript
         run: npm --prefix packages/cli run type-check
 
+      - name: Verify formatting
+        run: npm run format:check
+
       - name: Build and test the keyless server bundle
         run: |
           npm run cli:build

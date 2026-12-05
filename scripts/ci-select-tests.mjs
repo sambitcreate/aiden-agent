@@ -10,7 +10,8 @@ import { PROJECT_ROOT, readRegistry } from "./ci-test-registry.mjs";
 
 export function buildTestSelection(options = {}) {
   const detection = options.detection ?? detectChangedAreas(options);
-  const eventName = options.eventName ?? options.env?.GITHUB_EVENT_NAME ?? process.env.GITHUB_EVENT_NAME ?? "push";
+  const eventName =
+    options.eventName ?? options.env?.GITHUB_EVENT_NAME ?? process.env.GITHUB_EVENT_NAME ?? "push";
   const registry = options.registry ?? readRegistry();
   const testFiles = (registry.lanes ?? []).flatMap((lane) => lane.files ?? []);
   const selection = selectReachableTests({
@@ -22,16 +23,26 @@ export function buildTestSelection(options = {}) {
     readFile: options.readFile,
     map: options.map,
   });
-  if (selection.unit.mode === "all" && selection.e2e.mode === "all" && selection.reason === "related") {
-    selection.reason = selection.unit.reason === "infrastructure" || selection.e2e.reason === "infrastructure"
-      ? "infrastructure"
-      : selection.unit.reason;
+  if (
+    selection.unit.mode === "all" &&
+    selection.e2e.mode === "all" &&
+    selection.reason === "related"
+  ) {
+    selection.reason =
+      selection.unit.reason === "infrastructure" || selection.e2e.reason === "infrastructure"
+        ? "infrastructure"
+        : selection.unit.reason;
   }
   const timingsPath =
-    options.timingsPath ?? (options.env ? options.env.AIDEN_E2E_TIMINGS : process.env.AIDEN_E2E_TIMINGS);
+    options.timingsPath ??
+    (options.env ? options.env.AIDEN_E2E_TIMINGS : process.env.AIDEN_E2E_TIMINGS);
   const recorded =
     options.recorded ??
-    (options.weights === undefined ? (timingsPath ? loadRecordedWeights(timingsPath, "darwin") : {}) : undefined);
+    (options.weights === undefined
+      ? timingsPath
+        ? loadRecordedWeights(timingsPath, "darwin")
+        : {}
+      : undefined);
   const macE2E = planMacE2E({
     eventName,
     desktop: detection.desktop === true,
@@ -64,7 +75,8 @@ export function formatMacE2ESummary(macE2E) {
 
 function main() {
   const selection = buildTestSelection();
-  const outputPath = process.env.AIDEN_CI_TEST_SELECTION_OUT ?? path.join(PROJECT_ROOT, "ci-test-selection.json");
+  const outputPath =
+    process.env.AIDEN_CI_TEST_SELECTION_OUT ?? path.join(PROJECT_ROOT, "ci-test-selection.json");
   writeJson(outputPath, selection);
   const cliNote = selection.cli?.run === false ? ", cli-package skipped" : "";
   const summary =

@@ -83,7 +83,11 @@ export function typingTimeoutMs(text: string): number {
 }
 
 function lowerTokens(value: string | undefined): string[] {
-  return (value ?? "").toLowerCase().split(/[:;]/).map((part) => part.trim()).filter(Boolean);
+  return (value ?? "")
+    .toLowerCase()
+    .split(/[:;]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
 }
 
 export function detectLinuxSession(env: Record<string, string | undefined>): LinuxSession {
@@ -96,7 +100,10 @@ export function detectLinuxSession(env: Record<string, string | undefined>): Lin
         : env.DISPLAY
           ? "x11"
           : "unknown";
-  const desktops = [...lowerTokens(env.XDG_CURRENT_DESKTOP), ...lowerTokens(env.XDG_SESSION_DESKTOP)];
+  const desktops = [
+    ...lowerTokens(env.XDG_CURRENT_DESKTOP),
+    ...lowerTokens(env.XDG_SESSION_DESKTOP),
+  ];
   const desktop: LinuxDesktop = desktops.some((name) => name === "kde" || name === "plasma")
     ? "kde"
     : desktops.some((name) => name === "gnome" || name.startsWith("gnome-"))
@@ -139,10 +146,17 @@ export function chordForMethod(method: DictationLinuxPasteMethod): LinuxKeyChord
 /** Classify `ydotool key --help` without relying on version or distro metadata. */
 export function classifyYdotoolKeySyntax(help: string): YdotoolKeySyntax | null {
   const text = help.toLowerCase();
-  if (text.includes("syntax: <keycode>:<pressed>") || text.includes("[keycodes]") || text.includes("using raw keycodes")) {
+  if (
+    text.includes("syntax: <keycode>:<pressed>") ||
+    text.includes("[keycodes]") ||
+    text.includes("using raw keycodes")
+  ) {
     return "raw";
   }
-  if (text.includes("separated by plus (+)") || (text.includes("<key sequence>") && text.includes("alt+r"))) {
+  if (
+    text.includes("separated by plus (+)") ||
+    (text.includes("<key sequence>") && text.includes("alt+r"))
+  ) {
     return "symbolic";
   }
   return null;
@@ -308,7 +322,9 @@ export async function findExecutables(
   names: readonly string[],
   isExecutableFile: (filePath: string) => Promise<boolean>,
 ): Promise<Map<string, string>> {
-  const dirs = [...new Set((pathValue ?? "").split(":").filter((dir) => path.posix.isAbsolute(dir)))];
+  const dirs = [
+    ...new Set((pathValue ?? "").split(":").filter((dir) => path.posix.isAbsolute(dir))),
+  ];
   const found = new Map<string, string>();
   for (const name of names) {
     for (const dir of dirs) {
@@ -379,7 +395,9 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
     if (env.YDOTOOL_SOCKET) return undefined;
     const runtime = env.XDG_RUNTIME_DIR;
     const places = [
-      ...(runtime && path.posix.isAbsolute(runtime) ? [path.posix.join(runtime, ".ydotool_socket")] : []),
+      ...(runtime && path.posix.isAbsolute(runtime)
+        ? [path.posix.join(runtime, ".ydotool_socket")]
+        : []),
       "/tmp/.ydotool_socket",
       "/run/ydotoold/socket",
     ];
@@ -397,9 +415,15 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
   };
 
   /** Recognized syntax is cached; an unknown or failed probe falls back to raw keycodes and is asked again next time. */
-  const ydotoolKeySyntax = async (file: string, env: Record<string, string> | undefined): Promise<YdotoolKeySyntax> => {
+  const ydotoolKeySyntax = async (
+    file: string,
+    env: Record<string, string> | undefined,
+  ): Promise<YdotoolKeySyntax> => {
     if (ydotoolSyntax) return ydotoolSyntax;
-    const result = await deps.run(file, ["key", "--help"], { timeoutMs: HELP_PROBE_TIMEOUT_MS, ...(env ? { env } : {}) });
+    const result = await deps.run(file, ["key", "--help"], {
+      timeoutMs: HELP_PROBE_TIMEOUT_MS,
+      ...(env ? { env } : {}),
+    });
     // ydotool 0.x prints help on stderr, and its exit status varies by build.
     const help = result.kind === "exit" ? `${result.stdout}\n${result.stderr}` : "";
     const syntax = classifyYdotoolKeySyntax(help);
@@ -409,10 +433,13 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
   };
 
   const describeFailure = (result: LinuxRunResult, includeOutput: boolean): string => {
-    if (result.kind === "spawn-error") return `could not start: ${String((result.error as { code?: unknown })?.code ?? result.error)}`;
+    if (result.kind === "spawn-error")
+      return `could not start: ${String((result.error as { code?: unknown })?.code ?? result.error)}`;
     if (result.kind === "timeout") return "timed out";
     // ydotool reports a missing ydotoold on stdout. Typing runs never log output.
-    const output = includeOutput ? ` ${`${result.stderr} ${result.stdout}`.trim().slice(0, 200)}` : "";
+    const output = includeOutput
+      ? ` ${`${result.stderr} ${result.stdout}`.trim().slice(0, 200)}`
+      : "";
     return `exited with ${result.code}${output}`;
   };
 
@@ -432,7 +459,11 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
     return result.kind === "timeout" ? "ambiguous" : "failed";
   };
 
-  const copied = (message: string): PasteDeliveryResult => ({ outcome: "copied", reason: "paste-unavailable", message });
+  const copied = (message: string): PasteDeliveryResult => ({
+    outcome: "copied",
+    reason: "paste-unavailable",
+    message,
+  });
 
   const noToolMessage = (session: LinuxSession) =>
     `Copied — install ${linuxInstallHint(session)} to paste automatically.`;
@@ -468,7 +499,11 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
     return current === earlier.transcript && earlierPrevious !== null ? earlierPrevious : current;
   };
 
-  const scheduleRestore = (transcript: string, previous: string, previousSelection: string | null) => {
+  const scheduleRestore = (
+    transcript: string,
+    previous: string,
+    previousSelection: string | null,
+  ) => {
     const entry: PendingRestore = {
       transcript,
       previous,
@@ -493,7 +528,10 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
 
   // Typing and copy-only leave an earlier paste's restore alone: its own
   // check sees whether the transcript is still on the clipboard.
-  const typeTranscript = async (text: string, session: LinuxSession): Promise<PasteDeliveryResult> => {
+  const typeTranscript = async (
+    text: string,
+    session: LinuxSession,
+  ): Promise<PasteDeliveryResult> => {
     const available = await candidates(session);
     if (available.length === 0) {
       await deps.writeClipboard(text, "clipboard");
@@ -513,8 +551,11 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
       );
       if (tool === "xdotool") {
         // Best effort, even after a failure: xdotool may already have changed modifier state.
-        const release = await deps.run(file, XDOTOOL_MODIFIER_RELEASE, { timeoutMs: KEY_TOOL_TIMEOUT_MS });
-        if (!(release.kind === "exit" && release.code === 0)) log("Dictation paste: xdotool modifier release failed.");
+        const release = await deps.run(file, XDOTOOL_MODIFIER_RELEASE, {
+          timeoutMs: KEY_TOOL_TIMEOUT_MS,
+        });
+        if (!(release.kind === "exit" && release.code === 0))
+          log("Dictation paste: xdotool modifier release failed.");
       }
       if (outcome === "ok") return { outcome: "pasted" };
       if (outcome === "ambiguous") {
@@ -550,12 +591,20 @@ export function createLinuxPaster(deps: LinuxPasteDeps): LinuxPaster {
     for (const { tool, file } of available) {
       tried.push(tool);
       const env = tool === "ydotool" ? await ydotoolEnv() : undefined;
-      const command = pasteKeyCommand(tool, chord, tool === "ydotool" ? await ydotoolKeySyntax(file, env) : undefined);
+      const command = pasteKeyCommand(
+        tool,
+        chord,
+        tool === "ydotool" ? await ydotoolKeySyntax(file, env) : undefined,
+      );
       const outcome = await attempt(
         tool,
         file,
         command.args,
-        { timeoutMs: KEY_TOOL_TIMEOUT_MS, ...(command.stdin !== undefined ? { stdin: command.stdin } : {}), ...(env ? { env } : {}) },
+        {
+          timeoutMs: KEY_TOOL_TIMEOUT_MS,
+          ...(command.stdin !== undefined ? { stdin: command.stdin } : {}),
+          ...(env ? { env } : {}),
+        },
         true,
       );
       if (outcome === "ok") {

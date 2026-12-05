@@ -9,7 +9,13 @@ import { isComponentCardPath } from "./component-frame.js";
 export const DESIGN_APP_FRAME_CHANNEL = "designCanvas:appFrame";
 export const DESIGN_APP_FRAME_MOUNT_CHANNEL = "designCanvas:appFrameMount";
 
-export const APP_FRAME_DIALOG_KINDS = ["alert", "confirm", "prompt", "print", "beforeunload"] as const;
+export const APP_FRAME_DIALOG_KINDS = [
+  "alert",
+  "confirm",
+  "prompt",
+  "print",
+  "beforeunload",
+] as const;
 export type AppFrameDialogKind = (typeof APP_FRAME_DIALOG_KINDS)[number];
 
 /** At most this many distinct hosts travel with a `blocked` event. */
@@ -28,8 +34,14 @@ export type DesignAppFrameEvent =
   | { kind: "load-failed"; frameId: string; mountToken: string; reason: "network"; code: number }
   | { kind: "load-failed"; frameId: string; mountToken: string; reason: "http"; status: number };
 
-export type DesignAppFrameMountError = "live-off" | "app-not-running" | "too-many-frames" | "unavailable";
-export type DesignAppFrameMountResult = { origin: string; cardPath?: string } | { error: DesignAppFrameMountError };
+export type DesignAppFrameMountError =
+  | "live-off"
+  | "app-not-running"
+  | "too-many-frames"
+  | "unavailable";
+export type DesignAppFrameMountResult =
+  | { origin: string; cardPath?: string }
+  | { error: DesignAppFrameMountError };
 
 function frameKey(value: Record<string, unknown>): { frameId: string; mountToken: string } | null {
   const { frameId, mountToken } = value;
@@ -46,10 +58,14 @@ export function parseDesignAppFrameEvent(value: unknown): DesignAppFrameEvent | 
   switch (value.kind) {
     case "blocked": {
       const { count, hosts } = value;
-      if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > MAX_COUNT) return null;
+      if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > MAX_COUNT)
+        return null;
       if (!Array.isArray(hosts)) return null;
       const kept = hosts
-        .filter((host): host is string => typeof host === "string" && host.length > 0 && host.length <= HOST_CHARS)
+        .filter(
+          (host): host is string =>
+            typeof host === "string" && host.length > 0 && host.length <= HOST_CHARS,
+        )
         .slice(0, APP_FRAME_BLOCKED_HOSTS);
       return { kind: "blocked", ...key, count, hosts: kept };
     }
@@ -62,18 +78,30 @@ export function parseDesignAppFrameEvent(value: unknown): DesignAppFrameEvent | 
       return { kind: "navigation-restore", ...key };
     case "dialog-suppressed": {
       const { dialog } = value;
-      if (typeof dialog !== "string" || !(APP_FRAME_DIALOG_KINDS as readonly string[]).includes(dialog)) return null;
+      if (
+        typeof dialog !== "string" ||
+        !(APP_FRAME_DIALOG_KINDS as readonly string[]).includes(dialog)
+      )
+        return null;
       return { kind: "dialog-suppressed", ...key, dialog: dialog as AppFrameDialogKind };
     }
     case "load-failed": {
       const { reason, code, status } = value;
       if (reason === "network" && status === undefined) {
         // -3 is an aborted load: a navigation replaced it, so nothing failed.
-        if (typeof code !== "number" || !Number.isInteger(code) || code < -1000 || code > -1 || code === -3) return null;
+        if (
+          typeof code !== "number" ||
+          !Number.isInteger(code) ||
+          code < -1000 ||
+          code > -1 ||
+          code === -3
+        )
+          return null;
         return { kind: "load-failed", ...key, reason, code };
       }
       if (reason === "http" && code === undefined) {
-        if (typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 599) return null;
+        if (typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 599)
+          return null;
         return { kind: "load-failed", ...key, reason, status };
       }
       return null;
@@ -86,9 +114,13 @@ export function parseDesignAppFrameEvent(value: unknown): DesignAppFrameEvent | 
 /** The mount reply as the renderer reads it; an unknown shape is `unavailable`. */
 export function parseDesignAppFrameMountResult(value: unknown): DesignAppFrameMountResult {
   if (isRecord(value)) {
-    if (typeof value.origin === "string" && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/u.test(value.origin)) {
+    if (
+      typeof value.origin === "string" &&
+      /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/u.test(value.origin)
+    ) {
       if (value.cardPath !== undefined) {
-        if (typeof value.cardPath !== "string" || !isComponentCardPath(value.cardPath)) return { error: "unavailable" };
+        if (typeof value.cardPath !== "string" || !isComponentCardPath(value.cardPath))
+          return { error: "unavailable" };
         return { origin: value.origin, cardPath: value.cardPath };
       }
       return { origin: value.origin };

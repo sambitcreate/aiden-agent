@@ -190,7 +190,10 @@ export function registerSubagentMemoryRefinementHandlers<Event>(
       ) {
         invalidRequest();
       }
-      if (typeof rawRequest.text !== "string" || rawRequest.text.length > MAX_SUBAGENT_REFINEMENT_CHARS * 2) {
+      if (
+        typeof rawRequest.text !== "string" ||
+        rawRequest.text.length > MAX_SUBAGENT_REFINEMENT_CHARS * 2
+      ) {
         invalidRequest();
       }
       let summary: string | undefined;
@@ -217,7 +220,10 @@ export function registerSubagentMemoryRefinementHandlers<Event>(
   handle(
     "subagents:refinements:rollback",
     async (_event, rawRequest: unknown): Promise<SubagentRefinementMutationResponse> => {
-      if (!isRecord(rawRequest) || !hasExactKeys(rawRequest, ["agentName", "scope", "revisionId"])) {
+      if (
+        !isRecord(rawRequest) ||
+        !hasExactKeys(rawRequest, ["agentName", "scope", "revisionId"])
+      ) {
         invalidRequest();
       }
       if (!isValidRefinementRevisionId(rawRequest.revisionId)) invalidRequest();

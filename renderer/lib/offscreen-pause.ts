@@ -39,7 +39,11 @@ export function watchDocumentVisibility(): void {
   }
   const current = document;
   const update = () =>
-    markAttribute(current.documentElement, "data-document-hidden", current.visibilityState === "hidden");
+    markAttribute(
+      current.documentElement,
+      "data-document-hidden",
+      current.visibilityState === "hidden",
+    );
   watchedDocument = current;
   watchedListener = update;
   update();

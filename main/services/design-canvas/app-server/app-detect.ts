@@ -52,10 +52,17 @@ const RUNNER_FILES = ["nx.json", "turbo.json", "lerna.json"];
  * (symlink, FIFO, socket, device, folder) or longer than `cap` bytes. With
  * `head`, a longer file gives its first `cap` bytes instead.
  */
-export async function readBounded(filePath: string, cap: number, options: { head?: boolean } = {}): Promise<string | null> {
+export async function readBounded(
+  filePath: string,
+  cap: number,
+  options: { head?: boolean } = {},
+): Promise<string | null> {
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    handle = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    handle = await open(
+      filePath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
     if (!(await handle.stat()).isFile()) return null;
     const buffer = Buffer.alloc(cap + 1);
     let length = 0;
@@ -111,7 +118,9 @@ async function listFolders(dir: string): Promise<string[]> {
     return [];
   }
   return entries
-    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && isScannableName(entry.name))
+    .filter(
+      (entry) => entry.isDirectory() && !entry.isSymbolicLink() && isScannableName(entry.name),
+    )
     .map((entry) => entry.name)
     .sort()
     .slice(0, MAX_FOLDER_ENTRIES);
@@ -158,10 +167,16 @@ async function folderSignals(dir: string, options: { deno: boolean }): Promise<F
     ...(options.deno ? DENO_MARKERS : []),
   ];
   const present = new Set<string>();
-  await Promise.all(names.map(async (name) => ((await exists(path.join(dir, name))) ? present.add(name) : undefined)));
+  await Promise.all(
+    names.map(async (name) =>
+      (await exists(path.join(dir, name))) ? present.add(name) : undefined,
+    ),
+  );
   const markers: string[] = [];
   await Promise.all(
-    INSTALL_MARKERS.map(async ([file]) => ((await exists(path.join(dir, "node_modules", file))) ? markers.push(file) : undefined)),
+    INSTALL_MARKERS.map(async ([file]) =>
+      (await exists(path.join(dir, "node_modules", file))) ? markers.push(file) : undefined,
+    ),
   );
   return {
     pkgPresent: present.has("package.json"),
@@ -172,7 +187,9 @@ async function folderSignals(dir: string, options: { deno: boolean }): Promise<F
     pnp: present.has(".pnp.cjs"),
     runnerFile: RUNNER_FILES.some((file) => present.has(file)),
     git: present.has(".git"),
-    lockHead: present.has("yarn.lock") ? await readBounded(path.join(dir, "yarn.lock"), YARN_LOCK_HEAD, { head: true }) : null,
+    lockHead: present.has("yarn.lock")
+      ? await readBounded(path.join(dir, "yarn.lock"), YARN_LOCK_HEAD, { head: true })
+      : null,
     markers,
     nodeModules: await isFolderFollowingLinks(path.join(dir, "node_modules")),
   };
@@ -182,7 +199,11 @@ function hasOwnSignal(signals: FolderSignals): boolean {
   return signals.lockfiles.length > 0 || signals.pnpmWorkspaceFile;
 }
 
-function managerSignals(signals: FolderSignals, field: unknown, levelsUp: number): PackageManagerSignals {
+function managerSignals(
+  signals: FolderSignals,
+  field: unknown,
+  levelsUp: number,
+): PackageManagerSignals {
   return {
     field: parsePackageManagerField(field),
     lockfiles: lockfileManagers(signals.lockfiles),
@@ -233,9 +254,9 @@ async function enclosingSignals(
 ): Promise<{ signals: FolderSignals; levelsUp: number } | null> {
   const realRoot = await realOrNull(root);
   if (!realRoot) return null;
-  const fences = (await Promise.all([realOrNull(limits.stopAt), realOrNull(limits.homeDir)])).filter(
-    (fence): fence is string => fence !== null,
-  );
+  const fences = (
+    await Promise.all([realOrNull(limits.stopAt), realOrNull(limits.homeDir)])
+  ).filter((fence): fence is string => fence !== null);
   let dir = realRoot;
   for (let level = 1; level <= MAX_WALK_LEVELS; level++) {
     const parent = path.dirname(dir);
@@ -275,7 +296,9 @@ async function readPnpmWorkspace(root: string): Promise<unknown> {
 }
 
 /** The root's own workspace patterns (package.json `workspaces`, pnpm-workspace.yaml), read bounded and no-follow. */
-export async function readWorkspacePatterns(root: string): Promise<{ include: string[]; exclude: string[] }> {
+export async function readWorkspacePatterns(
+  root: string,
+): Promise<{ include: string[]; exclude: string[] }> {
   return workspacePatterns(await readPackage(root), await readPnpmWorkspace(root));
 }
 
@@ -299,7 +322,8 @@ async function findCandidates(
   await consider(".", false);
   for (const container of FIXED_CONTAINERS) {
     if (!(await isRealFolderPath(root, [container]))) continue;
-    for (const name of await listFolders(path.join(root, container))) await consider(`${container}/${name}`, false);
+    for (const name of await listFolders(path.join(root, container)))
+      await consider(`${container}/${name}`, false);
   }
   for (const folder of FIXED_FOLDERS) {
     if (await isRealFolderPath(root, [folder])) await consider(folder, false);
@@ -309,7 +333,8 @@ async function findCandidates(
     const shape = parseWorkspacePattern(pattern);
     if (!shape || !(await isRealFolderPath(root, shape.parent))) continue;
     if (!shape.wildcard) {
-      if (await isRealFolderPath(root, [...shape.parent, shape.last])) await consider(pattern, true);
+      if (await isRealFolderPath(root, [...shape.parent, shape.last]))
+        await consider(pattern, true);
       continue;
     }
     const parentRel = shape.parent.join("/");
@@ -319,7 +344,8 @@ async function findCandidates(
     }
   }
   for (const rel of [...found.keys()]) {
-    if (rel === "." || !patterns.exclude.some((pattern) => matchesWorkspacePattern(rel, pattern))) continue;
+    if (rel === "." || !patterns.exclude.some((pattern) => matchesWorkspacePattern(rel, pattern)))
+      continue;
     // 3d (S104): excluding a design app folder keeps it out of the person's
     // workspace install, not out of design mode: it stays, as its own install root.
     if (isMockFolder(rel)) found.set(rel, false);
@@ -333,7 +359,10 @@ async function findCandidates(
  * manager (R5), install root (R6) and install state (R7). `stopAt` and
  * `homeDir` bound the enclosing walk; tests set both to their temp folder.
  */
-export async function detectWebApp(root: string, options: { stopAt?: string; homeDir?: string } = {}): Promise<WebAppDetection> {
+export async function detectWebApp(
+  root: string,
+  options: { stopAt?: string; homeDir?: string } = {},
+): Promise<WebAppDetection> {
   try {
     if (!(await stat(root)).isDirectory()) return { apps: [], truncated: false };
   } catch {
@@ -342,14 +371,23 @@ export async function detectWebApp(root: string, options: { stopAt?: string; hom
   const rootPkg = await readPackage(root);
   const patterns = workspacePatterns(rootPkg, await readPnpmWorkspace(root));
   const found = await findCandidates(root, patterns);
-  const ordered = [...found.keys()].sort((a, b) => (a === "." ? -1 : b === "." ? 1 : a < b ? -1 : a > b ? 1 : 0));
+  const ordered = [...found.keys()].sort((a, b) =>
+    a === "." ? -1 : b === "." ? 1 : a < b ? -1 : a > b ? 1 : 0,
+  );
   const truncated = ordered.length > MAX_CANDIDATES;
 
   const rootSignals = await folderSignals(root, { deno: true });
   const rootHasSignal =
-    hasOwnSignal(rootSignals) || rootSignals.denoMarker || parsePackageManagerField(rootPkg?.packageManager) !== null;
+    hasOwnSignal(rootSignals) ||
+    rootSignals.denoMarker ||
+    parsePackageManagerField(rootPkg?.packageManager) !== null;
   const enclosing =
-    rootHasSignal || rootSignals.git ? null : await enclosingSignals(root, { stopAt: options.stopAt, homeDir: options.homeDir ?? homedir() });
+    rootHasSignal || rootSignals.git
+      ? null
+      : await enclosingSignals(root, {
+          stopAt: options.stopAt,
+          homeDir: options.homeDir ?? homedir(),
+        });
 
   const apps: DetectedApp[] = [];
   for (const rel of ordered.slice(0, MAX_CANDIDATES)) {
@@ -363,7 +401,11 @@ export async function detectWebApp(root: string, options: { stopAt?: string; hom
 
     let signals = managerSignals(installSignals, field, 0);
     let installed = installSignals.nodeModules || installSignals.pnp;
-    const empty = signals.field === null && signals.lockfiles.size === 0 && !signals.pnpmWorkspaceFile && !signals.denoMarker;
+    const empty =
+      signals.field === null &&
+      signals.lockfiles.size === 0 &&
+      !signals.pnpmWorkspaceFile &&
+      !signals.denoMarker;
     if (empty && enclosing) {
       signals = managerSignals(enclosing.signals, undefined, enclosing.levelsUp);
       installed ||= enclosing.signals.nodeModules || enclosing.signals.pnp;
@@ -373,9 +415,9 @@ export async function detectWebApp(root: string, options: { stopAt?: string; hom
     const classification: PackageClassification = noPackageJson
       ? { kind: "none", reason: "no-package-json", usesReact: false }
       : classifyPackage(pkg, {
-      workspaceRunnerFile: own.runnerFile,
-      workspaceRoot: rel === "." && patterns.include.length > 0,
-    });
+          workspaceRunnerFile: own.runnerFile,
+          workspaceRoot: rel === "." && patterns.include.length > 0,
+        });
     const name = packageName(pkg);
     apps.push({
       root: rel,

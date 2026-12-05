@@ -21,11 +21,24 @@ import type { DictationLinuxPasteMethod } from "../../renderer/shared/dictation-
 
 const TRANSCRIPT = "secret meeting notes — ship Friday";
 const X11 = { XDG_SESSION_TYPE: "x11", DISPLAY: ":0", XDG_CURRENT_DESKTOP: "XFCE" };
-const WLROOTS = { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-1", XDG_CURRENT_DESKTOP: "sway" };
-const GNOME_WAYLAND = { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0", XDG_CURRENT_DESKTOP: "ubuntu:GNOME" };
-const KDE_WAYLAND = { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0", XDG_CURRENT_DESKTOP: "KDE" };
+const WLROOTS = {
+  XDG_SESSION_TYPE: "wayland",
+  WAYLAND_DISPLAY: "wayland-1",
+  XDG_CURRENT_DESKTOP: "sway",
+};
+const GNOME_WAYLAND = {
+  XDG_SESSION_TYPE: "wayland",
+  WAYLAND_DISPLAY: "wayland-0",
+  XDG_CURRENT_DESKTOP: "ubuntu:GNOME",
+};
+const KDE_WAYLAND = {
+  XDG_SESSION_TYPE: "wayland",
+  WAYLAND_DISPLAY: "wayland-0",
+  XDG_CURRENT_DESKTOP: "KDE",
+};
 
-const SYMBOLIC_HELP = "Usage: key [OPTION]... <key sequence> ...\nKeys are separated by plus (+), e.g. alt+r";
+const SYMBOLIC_HELP =
+  "Usage: key [OPTION]... <key sequence> ...\nKeys are separated by plus (+), e.g. alt+r";
 const RAW_HELP = "Usage: key [OPTION]... [KEYCODES]...\nSyntax: <keycode>:<pressed>";
 
 interface Call {
@@ -35,21 +48,36 @@ interface Call {
 }
 
 type Responder = (args: string[], options: LinuxRunOptions) => LinuxRunResult;
-const ok = (stdout = "", stderr = ""): LinuxRunResult => ({ kind: "exit", code: 0, stdout, stderr });
+const ok = (stdout = "", stderr = ""): LinuxRunResult => ({
+  kind: "exit",
+  code: 0,
+  stdout,
+  stderr,
+});
 const fail = (stderr = "boom"): LinuxRunResult => ({ kind: "exit", code: 1, stdout: "", stderr });
 
-function harness(options: {
-  env?: Record<string, string | undefined>;
-  installed?: string[];
-  tools?: Record<string, Responder>;
-  clipboard?: string;
-  selection?: string;
-  sockets?: Record<string, number>;
-  uid?: number;
-} = {}) {
-  const env: Record<string, string | undefined> = { PATH: "relative/bin:/usr/local/bin:/usr/bin", ...options.env };
-  const installed = new Set((options.installed ?? []).map((name) => (name.includes("/") ? name : `/usr/bin/${name}`)));
-  const clip: Record<ClipboardKind, string> = { clipboard: options.clipboard ?? "", selection: options.selection ?? "" };
+function harness(
+  options: {
+    env?: Record<string, string | undefined>;
+    installed?: string[];
+    tools?: Record<string, Responder>;
+    clipboard?: string;
+    selection?: string;
+    sockets?: Record<string, number>;
+    uid?: number;
+  } = {},
+) {
+  const env: Record<string, string | undefined> = {
+    PATH: "relative/bin:/usr/local/bin:/usr/bin",
+    ...options.env,
+  };
+  const installed = new Set(
+    (options.installed ?? []).map((name) => (name.includes("/") ? name : `/usr/bin/${name}`)),
+  );
+  const clip: Record<ClipboardKind, string> = {
+    clipboard: options.clipboard ?? "",
+    selection: options.selection ?? "",
+  };
   const calls: Call[] = [];
   const probes: string[] = [];
   const timers: { callback: () => void; ms: number; cancelled: boolean }[] = [];
@@ -107,31 +135,47 @@ function harness(options: {
 test("session detection reads the session type, then the display variables, and names KDE and GNOME", () => {
   assert.deepEqual(detectLinuxSession(KDE_WAYLAND), { type: "wayland", desktop: "kde" });
   assert.deepEqual(detectLinuxSession(GNOME_WAYLAND), { type: "wayland", desktop: "gnome" });
-  assert.deepEqual(detectLinuxSession({ WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0" }), { type: "wayland", desktop: "other" });
-  assert.deepEqual(detectLinuxSession({ DISPLAY: ":1", XDG_CURRENT_DESKTOP: "X-Cinnamon" }), { type: "x11", desktop: "other" });
-  assert.deepEqual(detectLinuxSession({ XDG_SESSION_TYPE: "tty" }), { type: "unknown", desktop: "other" });
+  assert.deepEqual(detectLinuxSession({ WAYLAND_DISPLAY: "wayland-0", DISPLAY: ":0" }), {
+    type: "wayland",
+    desktop: "other",
+  });
+  assert.deepEqual(detectLinuxSession({ DISPLAY: ":1", XDG_CURRENT_DESKTOP: "X-Cinnamon" }), {
+    type: "x11",
+    desktop: "other",
+  });
+  assert.deepEqual(detectLinuxSession({ XDG_SESSION_TYPE: "tty" }), {
+    type: "unknown",
+    desktop: "other",
+  });
 });
 
 test("X11 pastes with xdotool, clearing the shortcut's held modifiers", async () => {
   const h = harness({ env: X11, installed: ["xdotool", "ydotool", "wtype", "dotool"] });
   const result = await h.paster.deliver(TRANSCRIPT, "auto");
   assert.deepEqual(result, { outcome: "pasted" });
-  assert.deepEqual(h.keyCalls().map((call) => [call.tool, call.args]), [["xdotool", ["key", "--clearmodifiers", "ctrl+v"]]]);
+  assert.deepEqual(
+    h.keyCalls().map((call) => [call.tool, call.args]),
+    [["xdotool", ["key", "--clearmodifiers", "ctrl+v"]]],
+  );
 });
 
 test("Wayland outside KDE and GNOME tries wtype first", async () => {
   const h = harness({ env: WLROOTS, installed: ["xdotool", "ydotool", "wtype", "dotool"] });
   await h.paster.deliver(TRANSCRIPT, "ctrl-shift-v");
-  assert.deepEqual(h.keyCalls().map((call) => [call.tool, call.args]), [
-    ["wtype", ["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"]],
-  ]);
+  assert.deepEqual(
+    h.keyCalls().map((call) => [call.tool, call.args]),
+    [["wtype", ["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"]]],
+  );
 });
 
 test("GNOME and KDE Wayland skip wtype for the uinput tools", async () => {
   for (const env of [GNOME_WAYLAND, KDE_WAYLAND]) {
     const h = harness({ env, installed: ["wtype", "dotool", "ydotool"] });
     assert.deepEqual(await h.paster.deliver(TRANSCRIPT, "auto"), { outcome: "pasted" });
-    assert.deepEqual(h.keyCalls().map((call) => [call.tool, call.args, call.options.stdin]), [["dotool", [], "key ctrl+v\n"]]);
+    assert.deepEqual(
+      h.keyCalls().map((call) => [call.tool, call.args, call.options.stdin]),
+      [["dotool", [], "key ctrl+v\n"]],
+    );
   }
 });
 
@@ -143,25 +187,43 @@ test("an installed tool that fails hands over to the next one", async () => {
   });
   const result = await h.paster.deliver(TRANSCRIPT, "auto");
   assert.deepEqual(result, { outcome: "pasted" });
-  assert.deepEqual(h.keyCalls().map((call) => call.tool), ["dotool", "ydotool"]);
+  assert.deepEqual(
+    h.keyCalls().map((call) => call.tool),
+    ["dotool", "ydotool"],
+  );
   assert.deepEqual(h.keyCalls()[1]?.args, ["key", "29:1", "47:1", "47:0", "29:0"]);
 });
 
 test("the transcript never reaches argv or the environment, only stdin when typing", async () => {
-  const methods: DictationLinuxPasteMethod[] = ["auto", "ctrl-shift-v", "shift-insert", "super-v", "type"];
+  const methods: DictationLinuxPasteMethod[] = [
+    "auto",
+    "ctrl-shift-v",
+    "shift-insert",
+    "super-v",
+    "type",
+  ];
   for (const env of [X11, WLROOTS, GNOME_WAYLAND]) {
     for (const method of methods) {
       const h = harness({
         env,
         installed: ["xdotool", "ydotool", "wtype", "dotool"],
         // Every tool fails so each one in the order is exercised.
-        tools: { xdotool: () => fail(), wtype: () => fail(), dotool: () => fail(), ydotool: (args) => (args[1] === "--help" ? ok(RAW_HELP) : fail()) },
+        tools: {
+          xdotool: () => fail(),
+          wtype: () => fail(),
+          dotool: () => fail(),
+          ydotool: (args) => (args[1] === "--help" ? ok(RAW_HELP) : fail()),
+        },
       });
       await h.paster.deliver(TRANSCRIPT, method);
       assert.ok(h.calls.length > 0);
       for (const call of h.calls) {
         const visible = [...call.args, ...Object.values(call.options.env ?? {})].join("\n");
-        assert.equal(visible.includes("secret"), false, `${method} ${call.tool} leaked the transcript`);
+        assert.equal(
+          visible.includes("secret"),
+          false,
+          `${method} ${call.tool} leaked the transcript`,
+        );
       }
       const typed = h.calls.filter((call) => call.options.stdin?.includes("secret"));
       assert.equal(typed.length > 0, method === "type");
@@ -177,7 +239,11 @@ test("the previous clipboard text comes back only while the transcript is still 
   restored.flushTimers();
   assert.equal(restored.clip.clipboard, "what I copied before");
 
-  const copiedSince = harness({ env: X11, installed: ["xdotool"], clipboard: "what I copied before" });
+  const copiedSince = harness({
+    env: X11,
+    installed: ["xdotool"],
+    clipboard: "what I copied before",
+  });
   await copiedSince.paster.deliver(TRANSCRIPT, "auto");
   copiedSince.clip.clipboard = "copied during the paste";
   copiedSince.flushTimers();
@@ -197,7 +263,10 @@ test("a failed paste leaves the transcript on the clipboard and never restores",
     env: X11,
     installed: ["xdotool", "ydotool"],
     clipboard: "password123",
-    tools: { xdotool: () => fail("Can't open display"), ydotool: (args) => (args[1] === "--help" ? ok(RAW_HELP) : fail("failed to connect socket")) },
+    tools: {
+      xdotool: () => fail("Can't open display"),
+      ydotool: (args) => (args[1] === "--help" ? ok(RAW_HELP) : fail("failed to connect socket")),
+    },
   });
   const result = await h.paster.deliver(TRANSCRIPT, "auto");
   assert.equal(result.outcome, "copied");
@@ -245,26 +314,66 @@ test("every tool runs with a timeout, and a timed-out paste stops without trying
     tools: { xdotool: () => ({ kind: "timeout" }) },
   });
   const result = await h.paster.deliver(TRANSCRIPT, "auto");
-  assert.deepEqual(result, { outcome: "copied", reason: "paste-unavailable", message: CHECK_FIELD_MESSAGE });
-  assert.deepEqual(h.calls.map((call) => call.tool), ["xdotool"]);
+  assert.deepEqual(result, {
+    outcome: "copied",
+    reason: "paste-unavailable",
+    message: CHECK_FIELD_MESSAGE,
+  });
+  assert.deepEqual(
+    h.calls.map((call) => call.tool),
+    ["xdotool"],
+  );
   assert.ok(h.calls.every((call) => call.options.timeoutMs > 0));
   h.flushTimers();
   assert.equal(h.clip.clipboard, TRANSCRIPT);
 });
 
 test("ydotool key syntax follows its help text, and an unrecognized answer is asked again", async () => {
-  const symbolic = harness({ env: GNOME_WAYLAND, installed: ["ydotool"], tools: { ydotool: (args) => (args[1] === "--help" ? ok(SYMBOLIC_HELP) : ok()) } });
+  const symbolic = harness({
+    env: GNOME_WAYLAND,
+    installed: ["ydotool"],
+    tools: { ydotool: (args) => (args[1] === "--help" ? ok(SYMBOLIC_HELP) : ok()) },
+  });
   await symbolic.paster.deliver(TRANSCRIPT, "shift-insert");
   await symbolic.paster.deliver(TRANSCRIPT, "auto");
-  assert.deepEqual(symbolic.keyCalls().map((call) => call.args), [["key", "shift+insert"], ["key", "ctrl+v"]]);
-  assert.equal(symbolic.calls.length - symbolic.keyCalls().length, 1, "a recognized syntax is probed once");
+  assert.deepEqual(
+    symbolic.keyCalls().map((call) => call.args),
+    [
+      ["key", "shift+insert"],
+      ["key", "ctrl+v"],
+    ],
+  );
+  assert.equal(
+    symbolic.calls.length - symbolic.keyCalls().length,
+    1,
+    "a recognized syntax is probed once",
+  );
 
   // ydotool 0.x prints help on stderr.
-  const raw = harness({ env: GNOME_WAYLAND, installed: ["ydotool"], tools: { ydotool: (args) => (args[1] === "--help" ? { kind: "exit", code: 1, stdout: "", stderr: RAW_HELP } : ok()) } });
+  const raw = harness({
+    env: GNOME_WAYLAND,
+    installed: ["ydotool"],
+    tools: {
+      ydotool: (args) =>
+        args[1] === "--help" ? { kind: "exit", code: 1, stdout: "", stderr: RAW_HELP } : ok(),
+    },
+  });
   await raw.paster.deliver(TRANSCRIPT, "ctrl-shift-v");
-  assert.deepEqual(raw.keyCalls()[0]?.args, ["key", "29:1", "42:1", "47:1", "47:0", "42:0", "29:0"]);
+  assert.deepEqual(raw.keyCalls()[0]?.args, [
+    "key",
+    "29:1",
+    "42:1",
+    "47:1",
+    "47:0",
+    "42:0",
+    "29:0",
+  ]);
 
-  const unknown = harness({ env: GNOME_WAYLAND, installed: ["ydotool"], tools: { ydotool: (args) => (args[1] === "--help" ? ok("something new") : ok()) } });
+  const unknown = harness({
+    env: GNOME_WAYLAND,
+    installed: ["ydotool"],
+    tools: { ydotool: (args) => (args[1] === "--help" ? ok("something new") : ok()) },
+  });
   await unknown.paster.deliver(TRANSCRIPT, "auto");
   await unknown.paster.deliver(TRANSCRIPT, "auto");
   assert.deepEqual(unknown.keyCalls()[0]?.args, ["key", "29:1", "47:1", "47:0", "29:0"]);
@@ -280,17 +389,29 @@ test("ydotool finds ydotoold's socket only when root or this user owns it", asyn
   await h.paster.deliver(TRANSCRIPT, "auto");
   assert.ok(h.calls.every((call) => call.options.env?.YDOTOOL_SOCKET === "/run/ydotoold/socket"));
 
-  const preset = harness({ env: { ...GNOME_WAYLAND, YDOTOOL_SOCKET: "/custom/socket" }, installed: ["ydotool"], sockets: { "/run/ydotoold/socket": 0 } });
+  const preset = harness({
+    env: { ...GNOME_WAYLAND, YDOTOOL_SOCKET: "/custom/socket" },
+    installed: ["ydotool"],
+    sockets: { "/run/ydotoold/socket": 0 },
+  });
   await preset.paster.deliver(TRANSCRIPT, "auto");
   assert.ok(preset.calls.every((call) => call.options.env === undefined));
 });
 
 test("PATH is scanned in order, relative entries are ignored, and the result is cached until a tool fails", async () => {
-  const found = await findExecutables("bin:/opt/a:/opt/b::/opt/a", ["xdotool"], async (file) => file === "/opt/b/xdotool" || file === "bin/xdotool");
+  const found = await findExecutables(
+    "bin:/opt/a:/opt/b::/opt/a",
+    ["xdotool"],
+    async (file) => file === "/opt/b/xdotool" || file === "bin/xdotool",
+  );
   assert.deepEqual([...found], [["xdotool", "/opt/b/xdotool"]]);
 
   let xdotoolWorks = true;
-  const h = harness({ env: X11, installed: ["xdotool"], tools: { xdotool: () => (xdotoolWorks ? ok() : fail()) } });
+  const h = harness({
+    env: X11,
+    installed: ["xdotool"],
+    tools: { xdotool: () => (xdotoolWorks ? ok() : fail()) },
+  });
   await h.paster.deliver(TRANSCRIPT, "auto");
   const scans = h.probes.length;
   assert.ok(h.probes.every((probe) => probe.startsWith("/")));
@@ -309,10 +430,13 @@ test("PATH is scanned in order, relative entries are ignored, and the result is 
 test("typing sends the text on stdin, leaves the clipboard alone and releases xdotool's modifiers", async () => {
   const h = harness({ env: X11, installed: ["xdotool"], clipboard: "keep me" });
   assert.deepEqual(await h.paster.deliver(TRANSCRIPT, "type"), { outcome: "pasted" });
-  assert.deepEqual(h.calls.map((call) => [call.args.slice(0, 2), call.options.stdin ?? ""]), [
-    [["type", "--clearmodifiers"], TRANSCRIPT],
-    [["keyup", "Control_L"], ""],
-  ]);
+  assert.deepEqual(
+    h.calls.map((call) => [call.args.slice(0, 2), call.options.stdin ?? ""]),
+    [
+      [["type", "--clearmodifiers"], TRANSCRIPT],
+      [["keyup", "Control_L"], ""],
+    ],
+  );
   assert.equal(h.clip.clipboard, "keep me");
   assert.equal(h.pendingTimers().length, 0);
 });
@@ -325,11 +449,19 @@ test("typing that fails everywhere copies the transcript instead", async () => {
 });
 
 test("dotool types each line as text, so a transcript cannot inject dotool commands", () => {
-  assert.equal(dotoolTypeScript("hello\r\nkey super+l\n\nend"), "type hello\nkey enter\ntype key super+l\nkey enter\nkey enter\ntype end\n");
+  assert.equal(
+    dotoolTypeScript("hello\r\nkey super+l\n\nend"),
+    "type hello\nkey enter\ntype key super+l\nkey enter\nkey enter\ntype end\n",
+  );
 });
 
 test("Shift+Insert also offers the transcript on the primary selection and restores it", async () => {
-  const h = harness({ env: X11, installed: ["xdotool"], clipboard: "clip", selection: "highlighted" });
+  const h = harness({
+    env: X11,
+    installed: ["xdotool"],
+    clipboard: "clip",
+    selection: "highlighted",
+  });
   await h.paster.deliver(TRANSCRIPT, "shift-insert");
   assert.equal(h.clip.selection, TRANSCRIPT);
   assert.deepEqual(h.keyCalls()[0]?.args, ["key", "--clearmodifiers", "shift+Insert"]);
@@ -371,7 +503,11 @@ test("super-v emits the expected paste chords across wtype, dotool, ydotool, and
   });
 
   const hyprland = harness({
-    env: { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-1", XDG_CURRENT_DESKTOP: "Hyprland" },
+    env: {
+      XDG_SESSION_TYPE: "wayland",
+      WAYLAND_DISPLAY: "wayland-1",
+      XDG_CURRENT_DESKTOP: "Hyprland",
+    },
     installed: ["wtype"],
   });
   assert.deepEqual(await hyprland.paster.deliver(TRANSCRIPT, "super-v"), { outcome: "pasted" });
@@ -417,7 +553,11 @@ test("createWaylandClipboardWriter prefers wl-copy via stdin on Wayland and fall
 
   // Primary selection passes --primary.
   await writer(TRANSCRIPT, "selection");
-  assert.deepEqual(wlCalls[1], { file: "/usr/bin/wl-copy", args: ["--primary"], stdin: TRANSCRIPT });
+  assert.deepEqual(wlCalls[1], {
+    file: "/usr/bin/wl-copy",
+    args: ["--primary"],
+    stdin: TRANSCRIPT,
+  });
   assert.deepEqual(fallbacks, []);
 
   // wl-copy failure (e.g. GNOME Wayland without wlr-data-control) falls back cleanly.

@@ -1780,6 +1780,21 @@ class AidenRemoteClient(
 
     // --- Contract revision 24: runs started on the Mac, in Telegram or by the scheduler ---
 
+    /** Revision 73 (`runs:prompt-snapshot`): direct pending approval/question snapshot for a chat's active run. */
+    suspend fun currentRunPendingPrompt(chatId: String): AidenCurrentRunPrompt {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        return executeRequest(
+            "/chats/$chatId/runs/current/prompt",
+            maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+        ) { bytes ->
+            val prompt = AidenSeamlessSyncWire.currentRunPrompt(bytes)
+            if (prompt.chatId != chatId) {
+                throw AidenRemoteContractException.ProtocolViolation("Current run prompt chatId does not match requested chat.")
+            }
+            prompt
+        }
+    }
+
     /** The chat's newest run, possibly already ended. The first frame fixes
      * the run identity; a frame naming any other run ends the feed. */
     fun currentRunEvents(chatId: String): Flow<AidenRemoteRunEvent> = rawSseEvents(
@@ -1911,6 +1926,7 @@ class AidenRemoteClient(
         epoch: String? = null,
         onOpen: suspend (Boolean) -> Unit = {},
         runCheckpoint: Boolean = false,
+        lastEventId: String? = null,
         parse: (java.io.InputStream) -> Flow<T>
     ): Flow<T> = callbackFlow {
         if (credential.isNullOrEmpty()) {
@@ -1928,8 +1944,11 @@ class AidenRemoteClient(
         if (!credential.isNullOrEmpty()) {
             requestBuilder.addHeader("Authorization", "Bearer $credential")
         }
-        if (after > 0) {
-            requestBuilder.addHeader("Last-Event-ID", after.toString())
+        val headerLastEventId = lastEventId?.trim()?.takeIf {
+            it.isNotEmpty() && it.all { ch -> ch.code in 0x21..0x7E }
+        } ?: if (after > 0) after.toString() else null
+        if (headerLastEventId != null) {
+            requestBuilder.addHeader("Last-Event-ID", headerLastEventId)
         }
 
         if (runCheckpoint) requestBuilder.header("Aiden-Run-Checkpoint", "1")
@@ -2085,10 +2104,14 @@ class AidenRemoteClient(
         }
     }
 
-    /** The session's live feed. The first frame of every connection is a snapshot. */
-    fun botSessionEvents(botId: String): Flow<AidenBotSessionEvent> {
+    /**
+     * The session's live feed. The first frame of every connection is a snapshot unless a Revision
+     * 73 host replays from [lastEventId] (`<epoch>:<seq>`), sent only via `Last-Event-ID` header
+     * (never `?after=`).
+     */
+    fun botSessionEvents(botId: String, lastEventId: String? = null): Flow<AidenBotSessionEvent> {
         AidenBotWire.validateIdentifier(botId, "botId", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)
-        return rawSseEvents("/bots/$botId/session/events", after = 0) { stream ->
+        return rawSseEvents("/bots/$botId/session/events", after = 0, lastEventId = lastEventId) { stream ->
             AidenBotSessionEventStream.parse(stream, expectedBotId = botId)
         }
     }

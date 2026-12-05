@@ -104,7 +104,12 @@ const BOT_TEST_IPC_DEFAULTS: Record<string, (...args: unknown[]) => unknown> = {
   "bots:chatPlaces": () => ({ places: [], available: [], enabled: true }),
   "bots:startedChats": () => [],
   "bots:routineModels:resumeStatus": () => ({ requiresUnknownCostAcknowledgement: false }),
-  "bots:openWork:snapshot": (input) => ({ botId: String((input as { botId?: unknown })?.botId ?? "bot-test"), revision: "empty", items: [], undo: [] }),
+  "bots:openWork:snapshot": (input) => ({
+    botId: String((input as { botId?: unknown })?.botId ?? "bot-test"),
+    revision: "empty",
+    items: [],
+    undo: [],
+  }),
   "bots:connectorWatches:list": () => ({ supported: true, templates: [], watches: [] }),
   "bots:getCanonicalPhoto": () => null,
   // The model picker reads custom connection artwork from the providers list.
@@ -118,13 +123,14 @@ const BOT_TEST_IPC_DEFAULTS: Record<string, (...args: unknown[]) => unknown> = {
     setup: { kind: "not_set_up" },
     settings: { ...DEFAULT_BOT_COMPUTERS_SETTINGS },
     diskUsedBytes: 0,
+    vms: [],
     computers: [],
     requirements: {
-      downloadBytes: 19_772_231_540,
-      baseDiskBytes: 50_000_000_000,
-      setupFreeBytes: 84_196_731_252,
-      memoryPerComputerBytes: 8 * 1024 ** 3,
-      baseVersion: "26.6.2",
+      downloadBytes: 3_221_225_472,
+      baseDiskBytes: 8_000_000_000,
+      setupFreeBytes: 20_401_094_656,
+      memoryPerComputerBytes: 4 * 1024 ** 3,
+      baseVersion: "13",
     },
   }),
 };

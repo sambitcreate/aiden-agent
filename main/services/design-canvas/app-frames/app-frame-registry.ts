@@ -14,8 +14,15 @@ import {
   APP_FRAME_BLOCKED_HOSTS,
   type DesignAppFrameEvent,
 } from "../../../../renderer/shared/design-canvas/app-frame-events.js";
-import { appFrameName, parseAppFrameName } from "../../../../renderer/shared/design-canvas/app-frame.js";
-import { isLoopbackHttpOrigin, type AppContextKind, type AppFrameRef } from "./app-network-policy.js";
+import {
+  appFrameName,
+  parseAppFrameName,
+} from "../../../../renderer/shared/design-canvas/app-frame.js";
+import {
+  isLoopbackHttpOrigin,
+  type AppContextKind,
+  type AppFrameRef,
+} from "./app-network-policy.js";
 
 export const APP_FRAME_REGISTRY_CAP = 512;
 export const APP_FRAME_RECORD_TTL_MS = 30_000;
@@ -23,7 +30,13 @@ export const APP_FRAME_WAITING_RECORDS = 12;
 const BLOCKED_COALESCE_MS = 250;
 const MAX_WALK = 64;
 
-type Placement = { name: string; frameId: string; mountToken: string; expectedOrigin: string; expiresAt: number };
+type Placement = {
+  name: string;
+  frameId: string;
+  mountToken: string;
+  expectedOrigin: string;
+  expiresAt: number;
+};
 
 export type AdmitNavigation = {
   frame: { readonly frameTreeNodeId: number; readonly name: string; readonly url: string };
@@ -46,7 +59,10 @@ function originOf(url: string): string | null {
 }
 
 export class AppFrameRegistry {
-  private readonly members = new Map<number, { frameId: string; mountToken: string; origin: string }>();
+  private readonly members = new Map<
+    number,
+    { frameId: string; mountToken: string; origin: string }
+  >();
   private readonly waiting = new Map<string, Placement>();
   private readonly exportContents = new Set<number>();
   /** When each export window last started a request, for its settle (D18). */
@@ -101,11 +117,16 @@ export class AppFrameRegistry {
 
   private dropExpired(): void {
     const at = this.now();
-    for (const [name, record] of this.waiting) if (record.expiresAt <= at) this.waiting.delete(name);
+    for (const [name, record] of this.waiting)
+      if (record.expiresAt <= at) this.waiting.delete(name);
   }
 
   /** Main recorded the renderer's placement; the frame may now be admitted once (D2). */
-  expectPlacement(record: { frameId: string; mountToken: string; expectedOrigin: string }): "ok" | "too-many-frames" {
+  expectPlacement(record: {
+    frameId: string;
+    mountToken: string;
+    expectedOrigin: string;
+  }): "ok" | "too-many-frames" {
     if (!this.hasRoom()) return "too-many-frames";
     this.dropExpired();
     const name = appFrameName(record.frameId, record.mountToken);
@@ -146,7 +167,11 @@ export class AppFrameRegistry {
     if (currentUrl !== "" && currentUrl !== "about:blank") return "refused";
     if (originOf(navigation.targetUrl) !== record.expectedOrigin) return "refused";
     if (!this.hasRoom()) return "refused";
-    this.members.set(id, { frameId: parsed.frameId, mountToken: parsed.mountToken, origin: record.expectedOrigin });
+    this.members.set(id, {
+      frameId: parsed.frameId,
+      mountToken: parsed.mountToken,
+      origin: record.expectedOrigin,
+    });
     for (const listener of this.admitListeners) {
       try {
         listener(record.expectedOrigin, id);
@@ -204,7 +229,8 @@ export class AppFrameRegistry {
         if (current.isMainFrame) return backstop ? "backstop" : null;
         if (inMainWindow) {
           const origin = current.origin;
-          if (isLoopbackHttpOrigin(origin) && origin !== this.options.rendererOrigin) backstop = true;
+          if (isLoopbackHttpOrigin(origin) && origin !== this.options.rendererOrigin)
+            backstop = true;
         }
         current = current.parent;
       } catch {
@@ -266,7 +292,11 @@ export class AppFrameRegistry {
     const pending = this.pendingBlocked.get(frameTreeNodeId);
     const total = this.totals.get(frameTreeNodeId) ?? { count: 0, hosts: [] };
     total.count += 1;
-    if (hostOrScheme && !total.hosts.includes(hostOrScheme) && total.hosts.length < APP_FRAME_BLOCKED_HOSTS) {
+    if (
+      hostOrScheme &&
+      !total.hosts.includes(hostOrScheme) &&
+      total.hosts.length < APP_FRAME_BLOCKED_HOSTS
+    ) {
       total.hosts.push(hostOrScheme);
     }
     this.totals.set(frameTreeNodeId, total);
@@ -287,7 +317,10 @@ export class AppFrameRegistry {
     event:
       | { kind: "navigation-refused"; url: string }
       | { kind: "navigation-restore" }
-      | { kind: "dialog-suppressed"; dialog: Extract<DesignAppFrameEvent, { kind: "dialog-suppressed" }>["dialog"] }
+      | {
+          kind: "dialog-suppressed";
+          dialog: Extract<DesignAppFrameEvent, { kind: "dialog-suppressed" }>["dialog"];
+        }
       | { kind: "load-failed"; reason: "network"; code: number }
       | { kind: "load-failed"; reason: "http"; status: number },
   ): void {

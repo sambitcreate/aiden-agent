@@ -46,7 +46,7 @@ changing it never changes a Bot's tool list.
 - `places`: the workspaces this Bot may use, each with its managed worktrees
   and whether starting there asks first.
 - `start {chats: [{place, title, task, worktree?, base_ref?, branch_name?,
-  result_schema?}]}`: up to the started-chat limit per call. `place` is a
+result_schema?}]}`: up to the started-chat limit per call. `place` is a
   workspace or worktree id from `places`; `worktree: "new"` makes a new
   worktree of it (stacked on its branch when `place` is a worktree).
 - `send`, `wait`, `read`, `list`, `stop`: the started-chat actions, acting

@@ -24,11 +24,7 @@ export function isValidJsonString(value: string): boolean {
     const codeUnit = value.charCodeAt(index);
     if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
       const nextCodeUnit = value.charCodeAt(index + 1);
-      if (
-        Number.isNaN(nextCodeUnit) ||
-        nextCodeUnit < 0xdc00 ||
-        nextCodeUnit > 0xdfff
-      ) {
+      if (Number.isNaN(nextCodeUnit) || nextCodeUnit < 0xdc00 || nextCodeUnit > 0xdfff) {
         return false;
       }
       index += 1;
@@ -155,10 +151,7 @@ export function scanStrictJson(
         offset += 1;
       } while (serialized.charCodeAt(offset) >= 0x30 && serialized.charCodeAt(offset) <= 0x39);
     }
-    if (
-      rejectNonFiniteNumbers &&
-      !Number.isFinite(Number(serialized.slice(numberStart, offset)))
-    ) {
+    if (rejectNonFiniteNumbers && !Number.isFinite(Number(serialized.slice(numberStart, offset)))) {
       fail();
     }
   }

@@ -17,14 +17,20 @@ import {
 export function registerDictationHandlers(): void {
   // `capture` (duration, model, and audio when History keeps it) is validated
   // and size-bounded by the coordinator before anything is stored.
-  ipcMain.handle("dictation:result", (event, operationId: unknown, text: unknown, capture: unknown) => {
-    if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation result sender.");
-    return handleDictationResult(text, operationId, capture);
-  });
-  ipcMain.handle("dictation:error", (event, operationId: unknown, message: unknown, capture: unknown) => {
-    if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation error sender.");
-    return handleDictationError(message, operationId, capture);
-  });
+  ipcMain.handle(
+    "dictation:result",
+    (event, operationId: unknown, text: unknown, capture: unknown) => {
+      if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation result sender.");
+      return handleDictationResult(text, operationId, capture);
+    },
+  );
+  ipcMain.handle(
+    "dictation:error",
+    (event, operationId: unknown, message: unknown, capture: unknown) => {
+      if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation error sender.");
+      return handleDictationError(message, operationId, capture);
+    },
+  );
   ipcMain.handle("dictation:retry", (event, operationId: unknown) => {
     if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation retry sender.");
     return retryDictation(operationId);

@@ -11,13 +11,27 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { Toaster } from "../components/ui";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
 import type { AppBridgeCommand } from "../shared/design-canvas/app-bridge-messages";
-import { DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, DESIGN_APP_SAVED_CHANNEL, type DesignAppSaved } from "../shared/design-canvas/app-saved";
+import {
+  DESIGN_APP_SAVE_WATCH_OFF_CHANNEL,
+  DESIGN_APP_SAVED_CHANNEL,
+  type DesignAppSaved,
+} from "../shared/design-canvas/app-saved";
 import type { DesignFrame } from "../shared/design-canvas/schema";
-import { frameFeedback, noteFrameSignal, notePageActionWrite, notePageError, resetFrameFeedbackForTests } from "./app-frame-feedback";
+import {
+  frameFeedback,
+  noteFrameSignal,
+  notePageActionWrite,
+  notePageError,
+  resetFrameFeedbackForTests,
+} from "./app-frame-feedback";
 import { deliverFrameReply, registerFrameProbe } from "./frame-probe";
 import type { DesignAppStatus, DesignAppsSnapshot } from "../shared/design-app";
 import { resetDesignAppChipForTests } from "./design-app-chip";
-import { resetSaveWatchNoticesForTests, useAppSaveFeedback, useForgetRemovedFrames } from "./use-app-save-feedback";
+import {
+  resetSaveWatchNoticesForTests,
+  useAppSaveFeedback,
+  useForgetRemovedFrames,
+} from "./use-app-save-feedback";
 
 let clock = 10_000;
 const offs: Array<() => void> = [];
@@ -66,7 +80,11 @@ function stand(frameId: string, changed: boolean | null = false): AppBridgeComma
         posted.push(command as AppBridgeCommand);
         if (command.type === "expect-update" && changed !== null) {
           const { requestId } = command;
-          setTimeout(() => deliverFrameReply(frameId, `${frameId}#1`, { type: "settled", requestId, changed }), 20);
+          setTimeout(
+            () =>
+              deliverFrameReply(frameId, `${frameId}#1`, { type: "settled", requestId, changed }),
+            20,
+          );
         }
       },
       pagePoint: () => null,
@@ -76,16 +94,43 @@ function stand(frameId: string, changed: boolean | null = false): AppBridgeComma
   return posted;
 }
 
-function Feedback({ frames, live, fit, workspaceId = "ws-1" }: { frames: DesignFrame[]; live: string[]; fit(ids: readonly string[]): void; workspaceId?: string }) {
-  useAppSaveFeedback({ chatId: "chat-1", workspaceId, pageFrames: frames, live: new Set(live), fit, now: () => clock });
+function Feedback({
+  frames,
+  live,
+  fit,
+  workspaceId = "ws-1",
+}: {
+  frames: DesignFrame[];
+  live: string[];
+  fit(ids: readonly string[]): void;
+  workspaceId?: string;
+}) {
+  useAppSaveFeedback({
+    chatId: "chat-1",
+    workspaceId,
+    pageFrames: frames,
+    live: new Set(live),
+    fit,
+    now: () => clock,
+  });
   return null;
 }
 
 function mount(frames: DesignFrame[], options: { live?: string[]; designLive?: boolean } = {}) {
   const fits: string[][] = [];
   render(
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: options.designLive ?? true }}>
-      <Feedback frames={frames} live={options.live ?? frames.map((entry) => entry.id)} fit={(ids) => fits.push([...ids])} />
+    <AppCapabilitiesProvider
+      capabilities={{
+        ...DISABLED_APP_CAPABILITIES,
+        designMode: true,
+        designLive: options.designLive ?? true,
+      }}
+    >
+      <Feedback
+        frames={frames}
+        live={options.live ?? frames.map((entry) => entry.id)}
+        fit={(ids) => fits.push([...ids])}
+      />
       <Toaster />
     </AppCapabilitiesProvider>,
   );
@@ -93,10 +138,20 @@ function mount(frames: DesignFrame[], options: { live?: string[]; designLive?: b
 }
 
 function save(saved: Partial<DesignAppSaved> = {}) {
-  act(() => emitBotTestNotification(DESIGN_APP_SAVED_CHANNEL, { workspaceId: "ws-1", appRoot: ".", elapsedMs: 300, ...saved }));
+  act(() =>
+    emitBotTestNotification(DESIGN_APP_SAVED_CHANNEL, {
+      workspaceId: "ws-1",
+      appRoot: ".",
+      elapsedMs: 300,
+      ...saved,
+    }),
+  );
 }
 
-const toastText = () => Array.from(document.querySelectorAll("[data-sonner-toast]")).map((toast) => toast.textContent ?? "");
+const toastText = () =>
+  Array.from(document.querySelectorAll("[data-sonner-toast]")).map(
+    (toast) => toast.textContent ?? "",
+  );
 const pause = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
 
 test("an appSaved with own Header.tsx and two frames that HMR shows one toast 600 ms later reading Header.tsx saved · 2 frames updated", async () => {
@@ -113,7 +168,11 @@ test("an appSaved with own Header.tsx and two frames that HMR shows one toast 60
   assert.deepEqual(toastText(), [], "not before 600 ms");
   await waitFor(() => assert.equal(toastText().length, 1));
   assert.match(toastText()[0]!, /Header\.tsx saved · 2 frames updated/u);
-  assert.equal(document.querySelector("[data-sonner-toast] code")?.textContent, "Header.tsx", "the name is monospace");
+  assert.equal(
+    document.querySelector("[data-sonner-toast] code")?.textContent,
+    "Header.tsx",
+    "the name is monospace",
+  );
   assert.equal(frameFeedback("f1").updated, true);
   assert.equal(frameFeedback("f2").updated, true);
 });
@@ -180,9 +239,17 @@ test("a save that ends in an overlay error counts no frame and shows no toast, a
   act(() => {
     clock += 30;
     noteFrameSignal("f1", "hmr", clock);
-    notePageError("f1", { origin: "page", kind: "overlay", message: "Unexpected token", more: 0 }, clock + 10);
+    notePageError(
+      "f1",
+      { origin: "page", kind: "overlay", message: "Unexpected token", more: 0 },
+      clock + 10,
+    );
   });
-  notePageError("f2", { origin: "page", kind: "overlay", message: "Unexpected token", more: 0 }, clock + 20);
+  notePageError(
+    "f2",
+    { origin: "page", kind: "overlay", message: "Unexpected token", more: 0 },
+    clock + 20,
+  );
   await pause(1000);
   assert.deepEqual(toastText(), []);
   assert.equal(frameFeedback("f1").updated, false);
@@ -207,7 +274,9 @@ test("a page whose DOM never went quiet answers at the bridge's 5 s deadline, a 
   assert.ok(asked && asked.type === "expect-update");
   // The bridge answers at its own 5 s; the reply crosses back 50 ms later.
   clock += 5050;
-  act(() => deliverFrameReply("f1", "f1#1", { type: "settled", requestId: asked.requestId, changed: true }));
+  act(() =>
+    deliverFrameReply("f1", "f1#1", { type: "settled", requestId: asked.requestId, changed: true }),
+  );
   await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
   assert.equal(frameFeedback("f1").updated, true);
 });
@@ -217,7 +286,9 @@ test("a frame of another app root, a frame not in the live set, and a frame not 
   const idle = stand("f-idle", true);
   const away = stand("f-away", true);
   const posted = stand("f1", false);
-  mount([frame("f1"), frame("f-other", { appRoot: "web" }), frame("f-idle")], { live: ["f1", "f-other"] });
+  mount([frame("f1"), frame("f-other", { appRoot: "web" }), frame("f-idle")], {
+    live: ["f1", "f-other"],
+  });
   save();
   await pause(100);
   assert.equal(posted.length, 1);
@@ -269,7 +340,9 @@ test("5c round 1 (M1): a save inside a page action's write window marks its fram
   stand("f2", null);
   // A second workspace's canvas, whose toast has its own id: its save, counted just after, shows when the first one's would have.
   render(
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}
+    >
       <Feedback frames={[frame("f1")]} live={["f1"]} fit={() => undefined} />
       <Feedback workspaceId="ws-2" frames={[frame("f2")]} live={["f2"]} fit={() => undefined} />
       <Toaster />
@@ -289,7 +362,11 @@ test("5c round 1 (M1): a save inside a page action's write window marks its fram
   });
   await waitFor(() => assert.match(toastText()[0] ?? "", /Updated 1 frame(?!s)/u));
   assert.equal(toastText().length, 1, "only the other workspace's save toasts");
-  assert.equal(frameFeedback("f1").updated, true, "the page action's frame counts and gets its dot");
+  assert.equal(
+    frameFeedback("f1").updated,
+    true,
+    "the page action's frame counts and gets its dot",
+  );
 
   // The window has ended: the next save of the app is told as before.
   clock += 6000;
@@ -298,14 +375,18 @@ test("5c round 1 (M1): a save inside a page action's write window marks its fram
     clock += 10;
     noteFrameSignal("f1", "hmr", clock);
   });
-  await waitFor(() => assert.ok(toastText().some((text) => /App\.tsx saved · 1 frame updated/u.test(text))));
+  await waitFor(() =>
+    assert.ok(toastText().some((text) => /App\.tsx saved · 1 frame updated/u.test(text))),
+  );
 });
 
 test("an earlier save window that picks up a page action's HMR marks the frame but stays quiet instead of stacking over Adopt's toast", async () => {
   stand("f1", null);
   stand("f2", null);
   render(
-    <AppCapabilitiesProvider capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}>
+    <AppCapabilitiesProvider
+      capabilities={{ ...DISABLED_APP_CAPABILITIES, designMode: true, designLive: true }}
+    >
       <Feedback frames={[frame("f1")]} live={["f1"]} fit={() => undefined} />
       <Feedback workspaceId="ws-2" frames={[frame("f2")]} live={["f2"]} fit={() => undefined} />
       <Toaster />
@@ -369,7 +450,9 @@ test("without an own write the toast reads Updated 2 frames; several own files r
 });
 
 const watchOff = (workspaceId: string, appRoot: string, since: number) =>
-  act(() => emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId, appRoot, since }));
+  act(() =>
+    emitBotTestNotification(DESIGN_APP_SAVE_WATCH_OFF_CHANNEL, { workspaceId, appRoot, since }),
+  );
 const offToasts = () => toastText().filter((text) => /Save updates are off/u.test(text));
 
 /** The workspace's app statuses as main's status stream says them: `[appRoot, phase, since]`. */
@@ -390,10 +473,13 @@ function apps(...entries: Array<[string, DesignAppStatus["phase"], number]>): De
     chosen: [],
   };
 }
-const statusIs = (snapshot: DesignAppsSnapshot) => act(() => emitBotTestNotification("designApp:status", snapshot));
+const statusIs = (snapshot: DesignAppsSnapshot) =>
+  act(() => emitBotTestNotification("designApp:status", snapshot));
 
 test("an app whose save watch stopped says once that save updates are off, naming the app in a monorepo; another workspace's says nothing (S312)", async () => {
-  installBotTestIpc({ "designApp:status:get": () => apps([".", "running", 1], ["apps/web", "running", 1]) });
+  installBotTestIpc({
+    "designApp:status:get": () => apps([".", "running", 1], ["apps/web", "running", 1]),
+  });
   mount([frame("f1")]);
   watchOff("ws-2", ".", 1);
   watchOff("ws-1", ".", 1);
@@ -401,7 +487,9 @@ test("an app whose save watch stopped says once that save updates are off, namin
   assert.match(offToasts()[0]!, /Save updates are off for this app/u);
   assert.match(offToasts()[0]!, /Restart the app/u);
   watchOff("ws-1", "apps/web", 1);
-  await waitFor(() => assert.ok(offToasts().some((text) => /Save updates are off for apps\/web/u.test(text))));
+  await waitFor(() =>
+    assert.ok(offToasts().some((text) => /Save updates are off for apps\/web/u.test(text))),
+  );
 });
 
 test("a canvas that opens after the watch stopped asks main and says it once; a remount or the same run's broadcast says nothing more, a new run does (S314)", async () => {
@@ -436,7 +524,10 @@ function lateRead() {
 
 test("a read that snapshots run 100's notice but answers after the app restarted into run 200 says nothing; run 200's own notice still shows (S325)", async () => {
   const read = lateRead();
-  installBotTestIpc({ "designApp:status:get": () => apps([".", "running", 100]), "designApp:saveWatchOff:get": read.handler });
+  installBotTestIpc({
+    "designApp:status:get": () => apps([".", "running", 100]),
+    "designApp:saveWatchOff:get": read.handler,
+  });
   mount([frame("f1")]);
   await pause(20);
   statusIs(apps([".", "stopped", 150]));
@@ -451,7 +542,10 @@ test("a read that snapshots run 100's notice but answers after the app restarted
 test("a read that answers before the canvas has the app's status waits for it, and one that answers after the canvas closed says nothing (S325)", async () => {
   const read = lateRead();
   let status: (value: unknown) => void = () => undefined;
-  installBotTestIpc({ "designApp:status:get": () => new Promise((resolve) => (status = resolve)), "designApp:saveWatchOff:get": read.handler });
+  installBotTestIpc({
+    "designApp:status:get": () => new Promise((resolve) => (status = resolve)),
+    "designApp:saveWatchOff:get": read.handler,
+  });
   mount([frame("f1")]);
   await read.answer([{ appRoot: ".", since: 300 }]);
   await pause(50);
@@ -462,7 +556,10 @@ test("a read that answers before the canvas has the app's status waits for it, a
   resetSaveWatchNoticesForTests();
   cleanup();
   const closed = lateRead();
-  installBotTestIpc({ "designApp:status:get": () => apps([".", "running", 300]), "designApp:saveWatchOff:get": closed.handler });
+  installBotTestIpc({
+    "designApp:status:get": () => apps([".", "running", 300]),
+    "designApp:saveWatchOff:get": closed.handler,
+  });
   mount([frame("f1")]);
   await pause(20);
   cleanup();

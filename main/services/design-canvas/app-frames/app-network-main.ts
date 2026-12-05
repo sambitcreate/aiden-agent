@@ -29,7 +29,9 @@ import type { AppServiceWorkerOrigins } from "./app-sw-origins.js";
  *   `dl.google.com`, all under `/edgedl/chrome/dict/`) with `frame: null` and no initiator
  *   (macOS uses the native NSSpellChecker; electron-updater uses its own session partition).
  */
-export function framelessAllowlistForPlatform(platform: NodeJS.Platform): readonly FramelessAllowRule[] {
+export function framelessAllowlistForPlatform(
+  platform: NodeJS.Platform,
+): readonly FramelessAllowRule[] {
   if (platform === "linux") {
     return [
       { httpsHostSuffix: ".gvt1.com", pathPrefix: "/edgedl/chrome/dict/" },
@@ -39,7 +41,9 @@ export function framelessAllowlistForPlatform(platform: NodeJS.Platform): readon
   return [];
 }
 
-export const APP_FRAMELESS_ALLOWLIST: readonly FramelessAllowRule[] = framelessAllowlistForPlatform(process.platform);
+export const APP_FRAMELESS_ALLOWLIST: readonly FramelessAllowRule[] = framelessAllowlistForPlatform(
+  process.platform,
+);
 
 const SUBSCRIBER = "design-live";
 const FLOOR_PORTS = [9222, 9229];
@@ -143,7 +147,9 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
   let cachedPorts: { key: string; ports: ReadonlySet<number> } | null = null;
   const ownPorts = (): ReadonlySet<number> => {
     const live = deps.loopbackPorts.snapshot();
-    const key = deps.loopbackPorts.version ? String(deps.loopbackPorts.version()) : [...live].join(",");
+    const key = deps.loopbackPorts.version
+      ? String(deps.loopbackPorts.version())
+      : [...live].join(",");
     if (cachedPorts?.key === key) return cachedPorts.ports;
     const ports = new Set<number>([...fixedPorts, ...live]);
     cachedPorts = { key, ports };
@@ -167,7 +173,9 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
       const contents = deps.mainContents();
       if (!contents) return null;
       try {
-        const frames = (contents.mainFrame as unknown as { framesInSubtree: Array<{ frameTreeNodeId: number }> }).framesInSubtree;
+        const frames = (
+          contents.mainFrame as unknown as { framesInSubtree: Array<{ frameTreeNodeId: number }> }
+        ).framesInSubtree;
         return new Set(frames.map((frame) => frame.frameTreeNodeId));
       } catch {
         return null;
@@ -211,9 +219,12 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
     }
     const clearing = deps.serviceWorkers?.whenCleared(origin) ?? null;
     if (clearing && reload !== null) {
-      void clearing.then((cleared) => {
-        if (cleared) reloadFrame(reload);
-      }, () => undefined);
+      void clearing.then(
+        (cleared) => {
+          if (cleared) reloadFrame(reload);
+        },
+        () => undefined,
+      );
     }
     void deps.serviceWorkers?.remember(origin, owned).catch(() => undefined);
   };
@@ -223,13 +234,20 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
     const contents = deps.mainContents();
     if (!contents || contents.isDestroyed?.()) return;
     try {
-      const frames = (contents.mainFrame as unknown as { framesInSubtree?: Array<{ frameTreeNodeId: number; reload?(): boolean }> }).framesInSubtree ?? [];
+      const frames =
+        (
+          contents.mainFrame as unknown as {
+            framesInSubtree?: Array<{ frameTreeNodeId: number; reload?(): boolean }>;
+          }
+        ).framesInSubtree ?? [];
       frames.find((entry) => entry.frameTreeNodeId === frameTreeNodeId)?.reload?.();
     } catch {
       // A frame that went away meanwhile has nothing to reload.
     }
   };
-  removals.push(registry.onAdmit((origin, frameTreeNodeId) => rememberPage(origin, origin, frameTreeNodeId)));
+  removals.push(
+    registry.onAdmit((origin, frameTreeNodeId) => rememberPage(origin, origin, frameTreeNodeId)),
+  );
 
   const cache = new AppCancelCache({ now });
   const policy: AppPolicyContext = {
@@ -256,7 +274,10 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
   /** The request's frame and whether it belongs to the current main window. */
   const locate = (details: { webContentsId?: number; frame?: FrameLike | null }) => {
     const contents = deps.mainContents();
-    const inMainWindow = contents !== null && details.webContentsId !== undefined && details.webContentsId === contents.id;
+    const inMainWindow =
+      contents !== null &&
+      details.webContentsId !== undefined &&
+      details.webContentsId === contents.id;
     const mainId = inMainWindow ? mainFrameIdOf(contents) : null;
     const frame = details.frame ? appFrameRef(details.frame, mainId) : null;
     return { inMainWindow, frame };
@@ -274,9 +295,17 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
     deps.webRequest.onBeforeRequest(SUBSCRIBER, (details) => {
       // An export window settles once it has started nothing for a while (D18).
       if (details.webContentsId !== undefined) registry.noteExportRequest(details.webContentsId);
-      const { inMainWindow, frame } = locate(details as { webContentsId?: number; frame?: FrameLike | null });
+      const { inMainWindow, frame } = locate(
+        details as { webContentsId?: number; frame?: FrameLike | null },
+      );
       const decision = decideAppRequest(
-        { url: details.url, frame, initiatorOrigin: details.initiatorOrigin, webContentsId: details.webContentsId, inMainWindow },
+        {
+          url: details.url,
+          frame,
+          initiatorOrigin: details.initiatorOrigin,
+          webContentsId: details.webContentsId,
+          inMainWindow,
+        },
         policy,
       );
       if (decision.context !== null) {
@@ -301,9 +330,19 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
         // A page an app frame (or export window) reached on another local server (G5) can
         // register a service worker for that origin too: remember every such page's origin.
         const page = details.resourceType === "mainFrame" || details.resourceType === "subFrame";
-        const origin = page && decision.context !== null && decision.context !== "frameless-app" && decision.context !== "frameless-unknown" ? originOf(details.url) : null;
+        const origin =
+          page &&
+          decision.context !== null &&
+          decision.context !== "frameless-app" &&
+          decision.context !== "frameless-unknown"
+            ? originOf(details.url)
+            : null;
         if (origin !== null && origin !== deps.rendererOrigin && isLoopbackHttpOrigin(origin)) {
-          rememberPage(origin, registry.admittedOrigin(frame) ?? (deps.isAppOrigin(origin) ? origin : null), registry.registeredAncestor(frame));
+          rememberPage(
+            origin,
+            registry.admittedOrigin(frame) ?? (deps.isAppOrigin(origin) ? origin : null),
+            registry.registeredAncestor(frame),
+          );
         }
         return undefined;
       }
@@ -315,8 +354,11 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
 
   removals.push(
     deps.webRequest.onHeadersReceived(SUBSCRIBER, (details, headers) => {
-      const { inMainWindow, frame } = locate(details as { webContentsId?: number; frame?: FrameLike | null });
-      const isExport = details.webContentsId !== undefined && registry.isExportContents(details.webContentsId);
+      const { inMainWindow, frame } = locate(
+        details as { webContentsId?: number; frame?: FrameLike | null },
+      );
+      const isExport =
+        details.webContentsId !== undefined && registry.isExportContents(details.webContentsId);
       let appContext = isExport || registry.appContext(frame, inMainWindow) !== null;
       if (!appContext && !frame) {
         // A worker or service-worker script an app origin asked for.
@@ -343,7 +385,9 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
     const own = (value: string) =>
       value.startsWith("aiden-design:") ||
       value.startsWith("aiden-genui:") ||
-      (deps.rendererOrigin === "file://" ? value.startsWith("file://") : value === deps.rendererOrigin || value.startsWith(`${deps.rendererOrigin}/`));
+      (deps.rendererOrigin === "file://"
+        ? value.startsWith("file://")
+        : value === deps.rendererOrigin || value.startsWith(`${deps.rendererOrigin}/`));
     if (lower.startsWith("blob:")) return own(lower.slice(5));
     return own(lower);
   };
@@ -357,11 +401,16 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
     const origin = originOf(url);
     return origin !== null && deps.isAppOrigin(origin);
   };
-  const frameInAppContext = (contents: { id: number } | null | undefined, frame: FrameLike | null | undefined): boolean => {
+  const frameInAppContext = (
+    contents: { id: number } | null | undefined,
+    frame: FrameLike | null | undefined,
+  ): boolean => {
     if (!frame) return false;
     const inMain = isMainContents(contents ?? null);
     const main = deps.mainContents();
-    return registry.appContext(appFrameRef(frame, inMain ? mainFrameIdOf(main) : null), inMain) !== null;
+    return (
+      registry.appContext(appFrameRef(frame, inMain ? mainFrameIdOf(main) : null), inMain) !== null
+    );
   };
 
   /**
@@ -394,26 +443,45 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
     deps.permissions.addDenyLayer(SUBSCRIBER, {
       denyCheck: (contents, _permission, requestingOrigin, details) => {
         if (contents && registry.isExportContents(contents.id)) return true;
-        if (contents && isMainContents(contents) && details.isMainFrame === false && !ownUrl(details.requestingUrl)) return true;
+        if (
+          contents &&
+          isMainContents(contents) &&
+          details.isMainFrame === false &&
+          !ownUrl(details.requestingUrl)
+        )
+          return true;
         if (appOriginOf(details.requestingUrl) || appOriginOf(requestingOrigin)) return true;
         if (!contents) {
           const security = originOf((details as { securityOrigin?: string }).securityOrigin);
-          if (loopbackNotRenderer(security) || loopbackNotRenderer(originOf(details.requestingUrl)) || loopbackNotRenderer(originOf(requestingOrigin))) {
+          if (
+            loopbackNotRenderer(security) ||
+            loopbackNotRenderer(originOf(details.requestingUrl)) ||
+            loopbackNotRenderer(originOf(requestingOrigin))
+          ) {
             return true;
           }
-          if ((security !== null && deps.isAppOrigin(security))) return true;
+          if (security !== null && deps.isAppOrigin(security)) return true;
         }
         return false;
       },
       denyRequest: (contents, _permission, details) => {
         if (registry.isExportContents(contents.id)) return true;
-        if (isMainContents(contents) && details.isMainFrame === false && !ownUrl(details.requestingUrl)) return true;
+        if (
+          isMainContents(contents) &&
+          details.isMainFrame === false &&
+          !ownUrl(details.requestingUrl)
+        )
+          return true;
         return appOriginOf(details.requestingUrl);
       },
       denyDisplay: (request) => {
         const security = (request as { securityOrigin?: string }).securityOrigin;
         const securityOrigin = originOf(security);
-        if ((securityOrigin !== null && deps.isAppOrigin(securityOrigin)) || loopbackNotRenderer(securityOrigin)) return true;
+        if (
+          (securityOrigin !== null && deps.isAppOrigin(securityOrigin)) ||
+          loopbackNotRenderer(securityOrigin)
+        )
+          return true;
         const frame = (request as { frame?: FrameLike | null }).frame ?? null;
         // Without a frame (it navigated or closed), only Aiden's own documents pass.
         if (!frame) return !ownUrl(security);
@@ -436,7 +504,9 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
         } catch {
           return "cancel";
         }
-        return (initiator !== null && deps.isAppOrigin(initiator)) || loopbackNotRenderer(initiator) ? "cancel" : undefined;
+        return (initiator !== null && deps.isAppOrigin(initiator)) || loopbackNotRenderer(initiator)
+          ? "cancel"
+          : undefined;
       }
       return frameInAppContext(contents, frame) ? "cancel" : undefined;
     }),
@@ -448,7 +518,9 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
         // itself uses no chooser, so it cancels there and in export windows.
         const contents = details.webContents;
         if (!contents) return "cancel";
-        return isMainContents(contents) || registry.isExportContents(contents.id) ? "cancel" : undefined;
+        return isMainContents(contents) || registry.isExportContents(contents.id)
+          ? "cancel"
+          : undefined;
       }
       if (!details.frame) return "cancel";
       return frameIsApp(details.frame) ? "cancel" : undefined;
@@ -456,9 +528,7 @@ export function installAppNetwork(deps: AppNetworkDeps): AppNetwork | null {
   );
 
   record({ event: "install", ports: [...ownPorts()] });
-  removals.push(
-    registry.onAdmit((origin) => record({ event: "admitted", origin })),
-  );
+  removals.push(registry.onAdmit((origin) => record({ event: "admitted", origin })));
 
   const network: AppNetwork = {
     registry,

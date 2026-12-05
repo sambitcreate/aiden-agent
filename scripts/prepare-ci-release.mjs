@@ -44,14 +44,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === modulePath) {
       throw new Error(`Unknown flag: ${flag}`);
     }
   }
-  const selection = mainPushReleaseSelection(
-    packageJson.version,
-    baseTagExistsArgument === "true",
-  );
+  const selection = mainPushReleaseSelection(packageJson.version, baseTagExistsArgument === "true");
   if (flags.has("--github-output")) {
     await writeReleaseSelectionGithubOutput(selection, process.env.GITHUB_OUTPUT);
     if (flags.has("--announce-existing") && !selection.publish) {
-      console.log(`${selection.tag} already exists; skipping release without changing its version.`);
+      console.log(
+        `${selection.tag} already exists; skipping release without changing its version.`,
+      );
     }
   } else {
     console.log(JSON.stringify(selection));

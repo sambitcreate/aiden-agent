@@ -1,7 +1,7 @@
 // Redesigned Activity overview inside the Bot side panel:
 // 1. Suggested routine card (with Hide) when the Bot has no routines yet.
 // 2. Routines card with inline enable/disable Switches and click-to-edit.
-// 3. Computer preview card (macOS Apple Silicon when the Bot has a computer)
+// 3. Computer preview card (Apple silicon Macs, when the Bot has a Linux computer)
 //    with a compact sleeping/active Bot thumbnail; clicking opens the Computer view
 //    (and starts it if stopped — never starts automatically).
 // 4. Browser card when the Bot's browser has open tabs.
@@ -66,7 +66,8 @@ function writeSuggestedHidden(botId: string, hidden: boolean): void {
 
 const SECTION_LABEL_CLASS = "text-small font-medium text-secondary";
 const CARD_CLASS = "overflow-hidden rounded-card bg-well";
-const CARD_ROW_SEPARATOR = "relative after:absolute after:inset-x-3.5 after:bottom-0 after:h-px after:bg-separator last:after:hidden";
+const CARD_ROW_SEPARATOR =
+  "relative after:absolute after:inset-x-3.5 after:bottom-0 after:h-px after:bg-separator last:after:hidden";
 const ROW_BUTTON_CLASS =
   "bot-panel-row flex w-full min-w-0 items-center gap-3 px-3.5 py-3 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring motion-reduce:transition-none";
 
@@ -96,6 +97,9 @@ export function botComputerOverviewStatus(computer: BotComputerStatus): string {
       return "Asleep";
     case "running":
       if (computer.controller === "person") return "You’re using it";
+      // On a shared computer another Bot may hold the turn; this Bot waits in line.
+      if (computer.queuePosition !== undefined)
+        return `Waiting its turn (#${computer.queuePosition})`;
       return computer.activity?.trim() || "Running";
     case "starting":
     case "waiting_for_slot":
@@ -239,8 +243,12 @@ function RoutinesOverviewSection({
     cancellingRef.current.add(routine.id);
     setCancellingIds(new Set(cancellingRef.current));
     await qc.cancelQueries({ queryKey: key });
-    qc.setQueryData<BotRoutine[]>(key, (current) => current?.filter((row) => row.id !== routine.id));
-    requestAnimationFrame(() => returnFocus([() => addButtonRef.current, fallbackFocus], { region: null }));
+    qc.setQueryData<BotRoutine[]>(key, (current) =>
+      current?.filter((row) => row.id !== routine.id),
+    );
+    requestAnimationFrame(() =>
+      returnFocus([() => addButtonRef.current, fallbackFocus], { region: null }),
+    );
     try {
       await botsApi.routines.delete({ botId: bot.id, id: routine.id });
     } catch (error) {
@@ -264,7 +272,11 @@ function RoutinesOverviewSection({
     content = (
       <section aria-labelledby={headingId}>
         <SectionHeader id={headingId} title="Routines" />
-        <div role="status" aria-label="Loading routines" className={cn(CARD_CLASS, "px-3.5 py-3.5")}>
+        <div
+          role="status"
+          aria-label="Loading routines"
+          className={cn(CARD_CLASS, "px-3.5 py-3.5")}
+        >
           <span className="grid gap-2">
             <span className="h-3 w-32 rounded-pill bg-control motion-safe:animate-pulse" />
             <span className="h-2.5 w-44 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
@@ -276,7 +288,10 @@ function RoutinesOverviewSection({
     content = (
       <section aria-labelledby={headingId}>
         <SectionHeader id={headingId} title="Routines" />
-        <div role="alert" className={cn(CARD_CLASS, "flex items-center justify-between gap-3 px-3.5 py-3")}>
+        <div
+          role="alert"
+          className={cn(CARD_CLASS, "flex items-center justify-between gap-3 px-3.5 py-3")}
+        >
           <Text as="p" variant="small" color="secondary">
             Couldn’t load routines.
           </Text>
@@ -317,7 +332,9 @@ function RoutinesOverviewSection({
               onClick={() => openEditor("suggestion")}
             >
               <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
-              <span className="min-w-0 flex-1 truncate text-regular text-primary">Create a routine</span>
+              <span className="min-w-0 flex-1 truncate text-regular text-primary">
+                Create a routine
+              </span>
               <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
             </button>
           </div>
@@ -357,10 +374,7 @@ function RoutinesOverviewSection({
         <div className={CARD_CLASS}>
           <ul aria-label="Routines">
             {list.map((routine) => (
-              <li
-                key={routine.id}
-                className={cn(CARD_ROW_SEPARATOR, "flex min-w-0 items-center")}
-              >
+              <li key={routine.id} className={cn(CARD_ROW_SEPARATOR, "flex min-w-0 items-center")}>
                 {routine.wakeUp ? (
                   <div className="flex w-full min-w-0 items-center gap-3 px-3.5 py-3">
                     <AlarmClock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
@@ -368,10 +382,15 @@ function RoutinesOverviewSection({
                       <span className="block truncate text-regular font-medium text-primary">
                         {routine.name}
                         {routine.nextRunAt !== undefined ? (
-                          <span className="font-normal text-secondary"> {botWakeUpWhen(routine.nextRunAt, Date.now())}</span>
+                          <span className="font-normal text-secondary">
+                            {" "}
+                            {botWakeUpWhen(routine.nextRunAt, Date.now())}
+                          </span>
                         ) : null}
                       </span>
-                      <span className="mt-0.5 block truncate text-small text-secondary">{routine.prompt}</span>
+                      <span className="mt-0.5 block truncate text-small text-secondary">
+                        {routine.prompt}
+                      </span>
                     </span>
                     {routine.enabled || routine.pendingFireCount === 0 ? (
                       <Button
@@ -394,10 +413,16 @@ function RoutinesOverviewSection({
                     >
                       <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-regular font-medium text-primary">{routine.name}</span>
-                        <span className="mt-0.5 block truncate text-small text-secondary">{routine.label}</span>
+                        <span className="block truncate text-regular font-medium text-primary">
+                          {routine.name}
+                        </span>
+                        <span className="mt-0.5 block truncate text-small text-secondary">
+                          {routine.label}
+                        </span>
                         {routine.pendingFireCount > 0 ? (
-                          <span className="mt-0.5 block text-small text-status-warning">Finishing an earlier run</span>
+                          <span className="mt-0.5 block text-small text-status-warning">
+                            Finishing an earlier run
+                          </span>
                         ) : routine.overdueSince !== undefined ? (
                           <span className="mt-0.5 block text-small text-status-warning">
                             Overdue since {new Date(routine.overdueSince).toLocaleString()}
@@ -463,7 +488,8 @@ function ComputerOverviewSection({
   const headingId = React.useId();
   const statusId = React.useId();
   const status = botComputerOverviewStatus(computer);
-  const title = `${bot.name}’s computer`;
+  // A shared computer is named for itself, not for this Bot.
+  const title = computer.shared ? computer.computerName : `${bot.name}’s computer`;
   return (
     <section aria-labelledby={headingId}>
       <SectionHeader id={headingId} title="Computer" />
@@ -479,7 +505,9 @@ function ComputerOverviewSection({
         >
           <span className="min-w-0 flex-1">
             <span className="block truncate text-regular font-medium text-primary">{title}</span>
-            <span id={statusId} className="mt-0.5 block truncate text-small text-secondary">{status}</span>
+            <span id={statusId} className="mt-0.5 block truncate text-small text-secondary">
+              {status}
+            </span>
           </span>
           <ComputerPreviewTile avatar={bot.avatar} state={computer.state} />
         </button>
@@ -512,7 +540,9 @@ function BrowserOverviewSection({
         >
           <span className="min-w-0 flex-1">
             <span className="block truncate text-regular font-medium text-primary">{title}</span>
-            <span id={statusId} className="mt-0.5 block truncate text-small text-secondary">Open browser view</span>
+            <span id={statusId} className="mt-0.5 block truncate text-small text-secondary">
+              Open browser view
+            </span>
           </span>
           <span
             aria-hidden="true"
@@ -527,7 +557,13 @@ function BrowserOverviewSection({
 }
 
 function firstInstructionLine(instructions: string): string {
-  return instructions.trim().split(/\r?\n/u).find((line) => line.trim())?.trim() ?? "";
+  return (
+    instructions
+      .trim()
+      .split(/\r?\n/u)
+      .find((line) => line.trim())
+      ?.trim() ?? ""
+  );
 }
 
 function WorkspaceOverviewSection({
@@ -549,7 +585,9 @@ function WorkspaceOverviewSection({
   const openWork = useBotOpenWork(bot.id);
   const memory = useBotMemory(bot.id);
 
-  const openWorkCount = openWork.data?.items.filter((item) => item.state === "open" || item.state === "waiting").length;
+  const openWorkCount = openWork.data?.items.filter(
+    (item) => item.state === "open" || item.state === "waiting",
+  ).length;
   const openWorkValue = openWork.isError
     ? "Unavailable"
     : openWorkCount === undefined
@@ -582,7 +620,11 @@ function WorkspaceOverviewSection({
         >
           <MemoryCardIcon aria-hidden="true" className="size-4 shrink-0 text-secondary" />
           <span className="min-w-0 flex-1 truncate text-regular text-primary">Memory</span>
-          {memoryValue ? <span id={memoryDescId} className="shrink-0 text-small text-secondary">{memoryValue}</span> : null}
+          {memoryValue ? (
+            <span id={memoryDescId} className="shrink-0 text-small text-secondary">
+              {memoryValue}
+            </span>
+          ) : null}
           <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
         </button>
         <button
@@ -590,16 +632,32 @@ function WorkspaceOverviewSection({
           aria-label="Open work"
           aria-describedby={openWorkValue ? openWorkDescId : undefined}
           className={cn(ROW_BUTTON_CLASS, CARD_ROW_SEPARATOR)}
-          onClick={() => void navigate({ to: "/bots/$botId", params: { botId: bot.id }, search: { page: "open-work" } })}
+          onClick={() =>
+            void navigate({
+              to: "/bots/$botId",
+              params: { botId: bot.id },
+              search: { page: "open-work" },
+            })
+          }
         >
           <ListTodo aria-hidden="true" className="size-4 shrink-0 text-secondary" />
           <span className="min-w-0 flex-1 truncate text-regular text-primary">Open work</span>
-          {openWorkValue ? <span id={openWorkDescId} className="shrink-0 text-small text-secondary">{openWorkValue}</span> : null}
+          {openWorkValue ? (
+            <span id={openWorkDescId} className="shrink-0 text-small text-secondary">
+              {openWorkValue}
+            </span>
+          ) : null}
           <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
         </button>
-        <button type="button" className={cn(ROW_BUTTON_CLASS, CARD_ROW_SEPARATOR)} onClick={onOpenRoutines}>
+        <button
+          type="button"
+          className={cn(ROW_BUTTON_CLASS, CARD_ROW_SEPARATOR)}
+          onClick={onOpenRoutines}
+        >
           <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
-          <span className="min-w-0 flex-1 truncate text-regular text-primary">Routines & watches</span>
+          <span className="min-w-0 flex-1 truncate text-regular text-primary">
+            Routines & watches
+          </span>
           <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
         </button>
         <button
@@ -613,7 +671,12 @@ function WorkspaceOverviewSection({
           <span className="min-w-0 flex-1">
             <span className="block truncate text-regular text-primary">Instructions</span>
             {instructionPreview ? (
-              <span id={instructionsDescId} className="mt-0.5 block truncate text-small text-secondary">{instructionPreview}</span>
+              <span
+                id={instructionsDescId}
+                className="mt-0.5 block truncate text-small text-secondary"
+              >
+                {instructionPreview}
+              </span>
             ) : null}
           </span>
           <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
@@ -688,25 +751,33 @@ export function BotPanelOverview({
 }) {
   const containerRef = React.useRef<HTMLDivElement>(null);
   const resolveFallback = React.useCallback(
-    () => containerRef.current?.querySelector<HTMLElement>("button:not([disabled])") ?? fallbackFocus(),
+    () =>
+      containerRef.current?.querySelector<HTMLElement>("button:not([disabled])") ?? fallbackFocus(),
     [fallbackFocus],
   );
   return (
     <div ref={containerRef} className="flex flex-col gap-5">
-      <RoutinesOverviewSection bot={bot} onOpenAllRoutines={onOpenRoutines} fallbackFocus={resolveFallback} />
+      <RoutinesOverviewSection
+        bot={bot}
+        onOpenAllRoutines={onOpenRoutines}
+        fallbackFocus={resolveFallback}
+      />
       {computer ? (
         <ComputerOverviewSection bot={bot} computer={computer} onOpenComputer={onOpenComputer} />
       ) : null}
-      {browserShown ? (
-        <BrowserOverviewSection bot={bot} onOpenBrowser={onOpenBrowser} />
-      ) : null}
+      {browserShown ? <BrowserOverviewSection bot={bot} onOpenBrowser={onOpenBrowser} /> : null}
       <WorkspaceOverviewSection
         bot={bot}
         onOpenMemory={onOpenMemory}
         onOpenRoutines={onOpenRoutines}
         onOpenSettingsSection={onOpenSettingsSection}
       />
-      <RecentActivitySection botId={bot.id} botName={bot.name} liveHere={liveHere} fallbackFocus={fallbackFocus} />
+      <RecentActivitySection
+        botId={bot.id}
+        botName={bot.name}
+        liveHere={liveHere}
+        fallbackFocus={fallbackFocus}
+      />
     </div>
   );
 }

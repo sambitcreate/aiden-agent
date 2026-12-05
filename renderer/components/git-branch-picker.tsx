@@ -15,9 +15,9 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
-  CustomDropdownMenu,
-  CustomDropdownMenuContent,
-  CustomDropdownMenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
   Input,
   CommandSeparator,
   Text,
@@ -291,7 +291,7 @@ export function GitBranchPicker({
   const creatingLabel = createMode === "worktree" ? "Creating workspace…" : "Creating branch…";
 
   return (
-    <CustomDropdownMenu
+    <DropdownMenu
       open={open}
       onOpenChange={(nextOpen) => {
         if (disabled && nextOpen) return;
@@ -299,7 +299,7 @@ export function GitBranchPicker({
         if (!nextOpen && !busy) reset();
       }}
     >
-      <CustomDropdownMenuTrigger asChild>
+      <DropdownMenuTrigger asChild>
         {triggerVariant === "overview" ? (
           <button
             ref={triggerRef}
@@ -312,7 +312,12 @@ export function GitBranchPicker({
             <GitBranch className="size-4.5 text-secondary" aria-hidden="true" />
             <span className="min-w-0 truncate text-regular text-primary">{current}</span>
             <span className="flex min-w-0 items-center gap-1.5 text-small text-tertiary">
-              {busy ? <Loader2 className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
+              {busy ? (
+                <Loader2
+                  className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              ) : null}
               {currentSummary ? <span className="max-w-52 truncate">{currentSummary}</span> : null}
               <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
             </span>
@@ -359,9 +364,9 @@ export function GitBranchPicker({
             ) : null}
           </Button>
         )}
-      </CustomDropdownMenuTrigger>
+      </DropdownMenuTrigger>
 
-      <CustomDropdownMenuContent
+      <DropdownMenuContent
         align="start"
         className={cn("p-0", draft ? "w-80" : "w-72")}
         onCloseAutoFocus={(event) => {
@@ -428,7 +433,9 @@ export function GitBranchPicker({
                 disabled={busy || !newName.trim() || unborn}
                 aria-busy={busy}
               >
-                {busy ? <Loader2 className="size-4 motion-safe:animate-spin motion-reduce:animate-none" /> : null}
+                {busy ? (
+                  <Loader2 className="size-4 motion-safe:animate-spin motion-reduce:animate-none" />
+                ) : null}
                 {busy ? creatingLabel : createMode === "worktree" ? "Create workspace" : "Create"}
               </Button>
             </div>
@@ -585,15 +592,13 @@ export function GitBranchPicker({
                   className="gap-2 text-secondary"
                 >
                   <FolderGit2 className="size-4 shrink-0" />
-                  <span className="min-w-0 truncate text-small-strong">
-                    New isolated worktree…
-                  </span>
+                  <span className="min-w-0 truncate text-small-strong">New isolated worktree…</span>
                 </CommandItem>
               ) : null}
             </CommandList>
           </Command>
         )}
-      </CustomDropdownMenuContent>
-    </CustomDropdownMenu>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

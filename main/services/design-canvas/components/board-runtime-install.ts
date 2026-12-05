@@ -4,7 +4,18 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { access, lstat, mkdir, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  access,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import type { DesignAppProblem } from "../../../../renderer/shared/design-app.js";
 import { isPathInside } from "../../../shared/path-containment.js";
@@ -119,9 +130,18 @@ function hasIgnoreScriptsTrue(npmrc: string): boolean {
  * exact pins without React, `engines.node` from `package-lock.json`, and `shims/next`).
  */
 export async function readBundledRunnerSpec(runnerDir: string): Promise<BundledRunnerSpec> {
-  const pkgRaw = await readRegularFileBounded(path.join(runnerDir, "package.json"), RUNNER_PKG_MAX_BYTES);
-  const lockRaw = await readRegularFileBounded(path.join(runnerDir, "package-lock.json"), RUNNER_LOCK_MAX_BYTES);
-  const npmrcRaw = await readRegularFileBounded(path.join(runnerDir, ".npmrc"), RUNNER_PKG_MAX_BYTES);
+  const pkgRaw = await readRegularFileBounded(
+    path.join(runnerDir, "package.json"),
+    RUNNER_PKG_MAX_BYTES,
+  );
+  const lockRaw = await readRegularFileBounded(
+    path.join(runnerDir, "package-lock.json"),
+    RUNNER_LOCK_MAX_BYTES,
+  );
+  const npmrcRaw = await readRegularFileBounded(
+    path.join(runnerDir, ".npmrc"),
+    RUNNER_PKG_MAX_BYTES,
+  );
 
   if (!hasIgnoreScriptsTrue(npmrcRaw)) {
     throw new Error("Bundled runner .npmrc is missing ignore-scripts=true.");
@@ -136,20 +156,30 @@ export async function readBundledRunnerSpec(runnerDir: string): Promise<BundledR
     throw new Error("Bundled runner package.json is missing aiden.designBoardRunner marker.");
   }
 
-  for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const) {
+  for (const section of [
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+  ] as const) {
     const bag = pkg[section];
     if (bag && typeof bag === "object") {
       if ("react" in bag || "react-dom" in bag) {
-        throw new Error(`Bundled runner package.json must not declare react or react-dom in ${section}.`);
+        throw new Error(
+          `Bundled runner package.json must not declare react or react-dom in ${section}.`,
+        );
       }
     }
   }
 
   const deps = pkg.dependencies as Record<string, unknown> | undefined;
   const viteVersion = typeof deps?.vite === "string" ? deps.vite : "";
-  const pluginReactVersion = typeof deps?.["@vitejs/plugin-react"] === "string" ? deps["@vitejs/plugin-react"] : "";
+  const pluginReactVersion =
+    typeof deps?.["@vitejs/plugin-react"] === "string" ? deps["@vitejs/plugin-react"] : "";
   if (!EXACT_SEMVER_RE.test(viteVersion) || !EXACT_SEMVER_RE.test(pluginReactVersion)) {
-    throw new Error("Bundled runner package.json must pin exact vite and @vitejs/plugin-react versions.");
+    throw new Error(
+      "Bundled runner package.json must pin exact vite and @vitejs/plugin-react versions.",
+    );
   }
 
   const lock = JSON.parse(lockRaw) as {
@@ -242,7 +272,10 @@ export async function isBundledRuntimeReady(
     const dirStat = await lstat(runtimeDir);
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return { ready: false };
 
-    const stampRaw = await readRegularFileBounded(path.join(runtimeDir, STAMP_FILE), STAMP_MAX_BYTES);
+    const stampRaw = await readRegularFileBounded(
+      path.join(runtimeDir, STAMP_FILE),
+      STAMP_MAX_BYTES,
+    );
     const stamp = JSON.parse(stampRaw) as {
       version?: unknown;
       lockHash?: unknown;
@@ -270,15 +303,24 @@ export async function isBundledRuntimeReady(
 
     const vitePkgDir = await realpath(path.dirname(vitePkgPath));
     const pluginPkgDir = await realpath(path.dirname(pluginPkgPath));
-    const viteEntry = await resolvePackageEntry(vitePkgDir, vitePkg, ["dist/node/index.js", "dist/node/index.cjs"]);
-    const reactPluginEntry = await resolvePackageEntry(pluginPkgDir, pluginPkg, ["dist/index.js", "dist/index.mjs"]);
+    const viteEntry = await resolvePackageEntry(vitePkgDir, vitePkg, [
+      "dist/node/index.js",
+      "dist/node/index.cjs",
+    ]);
+    const reactPluginEntry = await resolvePackageEntry(pluginPkgDir, pluginPkg, [
+      "dist/index.js",
+      "dist/index.mjs",
+    ]);
     if (!viteEntry || !reactPluginEntry) return { ready: false };
 
     if (options.isPackaged) {
       const runtimeReal = await realpath(runtimeDir);
       const viteEntryReal = await realpath(viteEntry);
       const reactPluginReal = await realpath(reactPluginEntry);
-      if (!isPathInside(runtimeReal, viteEntryReal) || !isPathInside(runtimeReal, reactPluginReal)) {
+      if (
+        !isPathInside(runtimeReal, viteEntryReal) ||
+        !isPathInside(runtimeReal, reactPluginReal)
+      ) {
         return { ready: false };
       }
     }
@@ -405,7 +447,12 @@ export type BundledNpmRunner = (input: {
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
   timeoutMs: number;
-}) => Promise<{ ok: true } | { ok: false; problem: "interrupted" } | { ok: false; problem: "install-timeout" } | { ok: false; problem: "install-failed"; exitCode: number | null; tail: string }>;
+}) => Promise<
+  | { ok: true }
+  | { ok: false; problem: "interrupted" }
+  | { ok: false; problem: "install-timeout" }
+  | { ok: false; problem: "install-failed"; exitCode: number | null; tail: string }
+>;
 
 export const defaultRunBundledNpmCi: BundledNpmRunner = ({ npm, cwd, env, signal, timeoutMs }) => {
   return new Promise((resolve) => {
@@ -619,7 +666,9 @@ export async function installBundledBoardRuntime(
       }
 
       // Step 2: fast-path if already stamped & valid.
-      const existing = await isBundledRuntimeReady(finalDir, input.spec, { isPackaged: input.isPackaged });
+      const existing = await isBundledRuntimeReady(finalDir, input.spec, {
+        isPackaged: input.isPackaged,
+      });
       if (existing.ready) {
         return {
           ok: true,
@@ -633,13 +682,20 @@ export async function installBundledBoardRuntime(
       if (controller.signal.aborted) return { ok: false, problem: "interrupted" };
 
       await mkdir(runtimeRoot, { recursive: true, mode: 0o700 });
-      const tempDir = path.join(runtimeRoot, `.tmp-${input.spec.lockHash}-${process.pid}-${randomUUID()}`);
+      const tempDir = path.join(
+        runtimeRoot,
+        `.tmp-${input.spec.lockHash}-${process.pid}-${randomUUID()}`,
+      );
       await mkdir(tempDir, { recursive: true, mode: 0o700 });
 
       try {
         // Step 4: materialize manifest, lockfile, and .npmrc inside tempDir.
-        await writeFile(path.join(tempDir, "package.json"), input.spec.files.packageJson, { mode: 0o600 });
-        await writeFile(path.join(tempDir, "package-lock.json"), input.spec.files.packageLockJson, { mode: 0o600 });
+        await writeFile(path.join(tempDir, "package.json"), input.spec.files.packageJson, {
+          mode: 0o600,
+        });
+        await writeFile(path.join(tempDir, "package-lock.json"), input.spec.files.packageLockJson, {
+          mode: 0o600,
+        });
         await writeFile(path.join(tempDir, ".npmrc"), input.spec.files.npmrc, { mode: 0o600 });
 
         let stampSource: "npm" | "e2e";
@@ -673,7 +729,9 @@ export async function installBundledBoardRuntime(
         } catch (renameErr) {
           const code = (renameErr as NodeJS.ErrnoException).code;
           if (code === "EEXIST" || code === "ENOTEMPTY" || code === "EPERM" || code === "EISDIR") {
-            const racedReady = await isBundledRuntimeReady(finalDir, input.spec, { isPackaged: input.isPackaged });
+            const racedReady = await isBundledRuntimeReady(finalDir, input.spec, {
+              isPackaged: input.isPackaged,
+            });
             if (racedReady.ready) {
               reusedExisting = true;
             } else {
@@ -724,7 +782,9 @@ export async function installBundledBoardRuntime(
         }
 
         // Step 8: re-verify installed runtime before returning ready.
-        const verified = await isBundledRuntimeReady(finalDir, input.spec, { isPackaged: input.isPackaged });
+        const verified = await isBundledRuntimeReady(finalDir, input.spec, {
+          isPackaged: input.isPackaged,
+        });
         if (!verified.ready) {
           return {
             ok: false,

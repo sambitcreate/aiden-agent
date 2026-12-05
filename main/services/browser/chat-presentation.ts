@@ -186,9 +186,7 @@ export function findReusableBrowserTab<T extends { url: string; presentationChat
     );
     if (owned) return owned;
   }
-  return tabs.find(
-    (candidate) => !candidate.presentationChatId && matchesUrl(candidate.url, url),
-  );
+  return tabs.find((candidate) => !candidate.presentationChatId && matchesUrl(candidate.url, url));
 }
 
 /** Drop per-chat selection references to a closed tab. */

@@ -8,7 +8,11 @@ import test from "node:test";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { parse as parseAcorn } from "acorn";
 import { build } from "esbuild";
-import { assertNoEmptyMainChunks, cleanMainBuildOutput, electronBuildOptions } from "./build-electron.mjs";
+import {
+  assertNoEmptyMainChunks,
+  cleanMainBuildOutput,
+  electronBuildOptions,
+} from "./build-electron.mjs";
 
 const ENTRY_FIXTURE = `export class SessionLedger {
   record(entry: string) {
@@ -145,10 +149,7 @@ test("production split main bundle keeps names and symbolicates entry and lazy c
   assert.ok(development.chunks.length >= 1, "development build emits split chunks");
   assert.ok(production.chunks.length >= 1, "production build emits split chunks");
   for (const jsFile of ["index.js", ...production.chunks]) {
-    assert.ok(
-      production.files.includes(`${jsFile}.map`),
-      `expected external map for ${jsFile}`,
-    );
+    assert.ok(production.files.includes(`${jsFile}.map`), `expected external map for ${jsFile}`);
   }
 
   const developmentCode = await readFile(development.indexFile, "utf8");
@@ -195,13 +196,8 @@ test("production split main bundle keeps names and symbolicates entry and lazy c
   assert.ok(entryFrame, `stack names the bundled entry file: ${entryStack}`);
   assert.match(entryStack, /at (?:Module\.)?describeFailure /u, "stack frames keep function names");
 
-  const entryMap = new SourceMap(
-    JSON.parse(await readFile(`${production.indexFile}.map`, "utf8")),
-  );
-  const entryOriginal = entryMap.findEntry(
-    Number(entryFrame[1]) - 1,
-    Number(entryFrame[2]) - 1,
-  );
+  const entryMap = new SourceMap(JSON.parse(await readFile(`${production.indexFile}.map`, "utf8")));
+  const entryOriginal = entryMap.findEntry(Number(entryFrame[1]) - 1, Number(entryFrame[2]) - 1);
   assert.equal(path.basename(entryOriginal.originalSource), "entry.ts");
   assert.match(
     ENTRY_FIXTURE.split("\n")[entryOriginal.originalLine],
@@ -262,13 +258,19 @@ test("a shared pure re-export module fails the main build instead of shipping an
     const root = path.join(directory, name);
     await mkdir(root, { recursive: true });
     await Promise.all([
-      writeFile(path.join(root, "source.ts"), "export function clean(value: string) { return value.trim(); }\n"),
+      writeFile(
+        path.join(root, "source.ts"),
+        "export function clean(value: string) { return value.trim(); }\n",
+      ),
       writeFile(path.join(root, "reexport.ts"), 'export { clean } from "./source.ts";\n'),
       writeFile(
         path.join(root, "a.ts"),
         `import { clean } from "./${lazyImportSource}";\nexport const a = () => clean(" a ");\n`,
       ),
-      writeFile(path.join(root, "b.ts"), 'import { clean } from "./source.ts";\nexport const b = () => clean(" b ");\n'),
+      writeFile(
+        path.join(root, "b.ts"),
+        'import { clean } from "./source.ts";\nexport const b = () => clean(" b ");\n',
+      ),
       writeFile(
         path.join(root, "entry.ts"),
         [
@@ -281,12 +283,20 @@ test("a shared pure re-export module fails the main build instead of shipping an
       ),
     ]);
     const outdir = path.join(root, "out");
-    await build({ ...main, entryPoints: [path.join(root, "entry.ts")], outdir, logLevel: "silent" });
+    await build({
+      ...main,
+      entryPoints: [path.join(root, "entry.ts")],
+      outdir,
+      logLevel: "silent",
+    });
     return outdir;
   };
 
   const viaReexport = await buildGraph("reexport", "reexport.ts");
-  assert.throws(() => assertNoEmptyMainChunks(viaReexport), /empty chunk\(s\): chunk-[A-Za-z0-9_-]+\.js/u);
+  assert.throws(
+    () => assertNoEmptyMainChunks(viaReexport),
+    /empty chunk\(s\): chunk-[A-Za-z0-9_-]+\.js/u,
+  );
 
   const direct = await buildGraph("direct", "source.ts");
   assert.doesNotThrow(() => assertNoEmptyMainChunks(direct));

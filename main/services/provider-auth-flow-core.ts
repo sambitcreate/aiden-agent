@@ -37,7 +37,6 @@ const SAFE_ERROR_NAMES = new Set([
   "TypeError",
 ]);
 
-export type ProviderAuthEventType = AuthEvent["type"];
 export type {
   ProviderAuthDoneDto,
   ProviderAuthErrorCode,
@@ -898,7 +897,9 @@ export class ProviderAuthFlowCoordinator {
       flowId: session.flowId,
       providerId: session.providerId,
       cancelled,
-      ...(warning ? { warning: boundedCopy(warning, "Provider catalog refresh failed.", 512) } : {}),
+      ...(warning
+        ? { warning: boundedCopy(warning, "Provider catalog refresh failed.", 512) }
+        : {}),
     } satisfies ProviderAuthDoneDto);
   }
 

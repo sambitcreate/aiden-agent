@@ -32,7 +32,10 @@ test("Linux with the system title bar uses compositor-owned opaque native chrome
   assert.equal(options.autoHideMenuBar, undefined);
   assert.equal(windowChromeFromArgv(options.webPreferences?.additionalArguments ?? []), "system");
   assert.equal(windowMenuFromArgv(options.webPreferences?.additionalArguments ?? []), false);
-  assert.equal(mainWindowOptions("/tmp/preload.cjs", "linux", true, "system").backgroundColor, "#181b21");
+  assert.equal(
+    mainWindowOptions("/tmp/preload.cjs", "linux", true, "system").backgroundColor,
+    "#181b21",
+  );
 });
 
 test("Linux tiling WMs under system chrome auto-hide the GTK menu bar and enable the in-bar menu button", () => {

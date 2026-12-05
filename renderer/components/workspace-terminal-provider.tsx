@@ -52,7 +52,9 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
   const [sidePresented, setSidePresented] = React.useState(false);
   const hide = React.useCallback(() => setOpen(false), []);
   const [sessions, setSessions] = React.useState<TerminalSession[]>([]);
-  const [foregroundCommands, setForegroundCommands] = React.useState<Readonly<Record<string, string>>>({});
+  const [foregroundCommands, setForegroundCommands] = React.useState<
+    Readonly<Record<string, string>>
+  >({});
   const [activeId, setActiveId] = React.useState<string>();
   const [layout, setLayout] = React.useState<TerminalLayout>({ direction: "single", ids: [] });
   const sessionsRef = React.useRef<TerminalSession[]>([]);
@@ -95,7 +97,13 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
   }, []);
 
   React.useEffect(() => {
-    const updateForeground = ({ sessionId, command }: { sessionId: string; command: string | null }) => {
+    const updateForeground = ({
+      sessionId,
+      command,
+    }: {
+      sessionId: string;
+      command: string | null;
+    }) => {
       setForegroundCommands(({ [sessionId]: _previous, ...others }) =>
         command === null ? others : { ...others, [sessionId]: command },
       );

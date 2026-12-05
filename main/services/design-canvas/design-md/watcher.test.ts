@@ -68,14 +68,20 @@ async function settle(ms = 60): Promise<void> {
   while (Date.now() < end) await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function workspace(t: TestContext, tree: Record<string, string | { dir: true } | { symlink: string }> = {}): Promise<string> {
+async function workspace(
+  t: TestContext,
+  tree: Record<string, string | { dir: true } | { symlink: string }> = {},
+): Promise<string> {
   const ws = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-design-md-watch-")));
   t.after(() => fs.rm(ws, { recursive: true, force: true }));
   await write(ws, tree);
   return ws;
 }
 
-async function write(ws: string, tree: Record<string, string | { dir: true } | { symlink: string }>): Promise<void> {
+async function write(
+  ws: string,
+  tree: Record<string, string | { dir: true } | { symlink: string }>,
+): Promise<void> {
   for (const [relative, value] of Object.entries(tree)) {
     const target = path.join(ws, relative);
     await fs.mkdir(path.dirname(target), { recursive: true });
@@ -86,7 +92,8 @@ async function write(ws: string, tree: Record<string, string | { dir: true } | {
 }
 
 const DOC = "---\nname: x\n---\n\n## Overview\n";
-const canvasJson = (apps: Array<{ root: string; designMd?: string }>) => JSON.stringify({ version: 1, apps });
+const canvasJson = (apps: Array<{ root: string; designMd?: string }>) =>
+  JSON.stringify({ version: 1, apps });
 
 const mockedTimers = new WeakSet<TestContext>();
 
@@ -102,14 +109,16 @@ function harness(t: TestContext, ws: string, overrides: Partial<DesignMdWatcherD
   const watcher = new DesignMdWatcher({
     platform: process.platform,
     watch: fake.watch,
-    workspaceRoot: async (workspaceId) => (workspaceId === "ws-1" ? ws : workspaceId === "ws-2" ? `${ws}/other` : null),
+    workspaceRoot: async (workspaceId) =>
+      workspaceId === "ws-1" ? ws : workspaceId === "ws-2" ? `${ws}/other` : null,
     onChanged: (event) => events.push(event),
     log: (code) => logs.push(code),
     enabled: () => enabled,
     ...overrides,
   });
   t.after(() => watcher.closeAll());
-  const relative = (record: Recorded) => path.relative(ws, record.real).split(path.sep).join("/") || ".";
+  const relative = (record: Recorded) =>
+    path.relative(ws, record.real).split(path.sep).join("/") || ".";
   return {
     watcher,
     fake,
@@ -160,16 +169,35 @@ test("a missing DESIGN.md watches the lookup path from the app root up to the wo
 
   await h.watcher.set("chat-1", "ws-1", 2, ["a/b/c/d/e/f/g/h/i"]);
   // The eight nearest folders for DESIGN.md, and the workspace root for `.aiden` alone.
-  assert.deepEqual(h.folders(), [".", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/e", "a/b/c/d/e/f", "a/b/c/d/e/f/g", "a/b/c/d/e/f/g/h", "a/b/c/d/e/f/g/h/i"]);
+  assert.deepEqual(h.folders(), [
+    ".",
+    "a/b",
+    "a/b/c",
+    "a/b/c/d",
+    "a/b/c/d/e",
+    "a/b/c/d/e/f",
+    "a/b/c/d/e/f/g",
+    "a/b/c/d/e/f/g/h",
+    "a/b/c/d/e/f/g/h/i",
+  ]);
   h.fire(".", "DESIGN.md");
   h.tick(150);
   await settle();
-  assert.deepEqual(h.events, [], "the root is past the eighth folder, so its DESIGN.md isn't one this watch follows");
+  assert.deepEqual(
+    h.events,
+    [],
+    "the root is past the eighth folder, so its DESIGN.md isn't one this watch follows",
+  );
 });
 
 for (const start of ["no file at all", "a file at the workspace root"] as const) {
   test(`creating DESIGN.md in a nearer folder re-locates: the next report follows the new file (${start})`, async (t) => {
-    const ws = await workspace(t, start === "no file at all" ? { "apps/web/index.html": "" } : { "apps/web/index.html": "", "DESIGN.md": DOC });
+    const ws = await workspace(
+      t,
+      start === "no file at all"
+        ? { "apps/web/index.html": "" }
+        : { "apps/web/index.html": "", "DESIGN.md": DOC },
+    );
     const h = harness(t, ws);
     await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
     // The nearer folders are watched even while the root's file is the one in use.
@@ -178,7 +206,11 @@ for (const start of ["no file at all", "a file at the workspace root"] as const)
     h.fire("apps/web", "DESIGN.md");
     h.tick(150);
     await until(() => h.events.length === 1);
-    assert.deepEqual(h.folders(), [".", "apps/web"], "only the new file's folder, and the root for .aiden");
+    assert.deepEqual(
+      h.folders(),
+      [".", "apps/web"],
+      "only the new file's folder, and the root for .aiden",
+    );
     h.fire(".", "DESIGN.md");
     h.tick(150);
     await settle();
@@ -218,9 +250,15 @@ test("a missing .aiden/ is watched through the workspace root; a .aiden that is 
   h.tick(150);
   await until(() => h.events.length === 1);
 
-  const linked = await workspace(t, { "apps/web/DESIGN.md": DOC, "elsewhere/canvas.json": "{}", ".aiden": { symlink: "elsewhere" } });
+  const linked = await workspace(t, {
+    "apps/web/DESIGN.md": DOC,
+    "elsewhere/canvas.json": "{}",
+    ".aiden": { symlink: "elsewhere" },
+  });
   const l = harness(t, linked);
-  assert.deepEqual(await l.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), { failed: ["apps/web"] });
+  assert.deepEqual(await l.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), {
+    failed: ["apps/web"],
+  });
   assert.deepEqual(l.folders(), []);
   assert.deepEqual(l.logs, ["link"]);
 });
@@ -235,7 +273,10 @@ test("a changed canvas.json override moves the watch to the new file", async (t)
   const h = harness(t, ws);
   await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
   assert.deepEqual(h.folders(), [".", ".aiden", "design"]);
-  await fs.writeFile(path.join(ws, ".aiden/canvas.json"), canvasJson([{ root: "apps/web", designMd: "brand/b.md" }]));
+  await fs.writeFile(
+    path.join(ws, ".aiden/canvas.json"),
+    canvasJson([{ root: "apps/web", designMd: "brand/b.md" }]),
+  );
   h.fire(".aiden", "canvas.json");
   h.tick(150);
   await until(() => h.events.length === 1);
@@ -270,18 +311,23 @@ test("a linked app folder, a linked folder on the lookup path and a linked .aide
     "apps/real/DESIGN.md": DOC,
     "apps/web": { symlink: "real" },
     "packages/site/index.html": "",
-    "linked": { symlink: "packages" },
+    linked: { symlink: "packages" },
   });
   const h = harness(t, ws);
   // The frame still reads through the pinned reader; only the watch is refused.
-  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web", "linked/site"]), { failed: ["apps/web", "linked/site"] });
+  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web", "linked/site"]), {
+    failed: ["apps/web", "linked/site"],
+  });
   assert.deepEqual(h.folders(), []);
   assert.deepEqual(h.logs, ["link", "link"]);
   for (const code of h.logs) assert.ok(!code.includes(ws) && !code.includes("/"), code);
 });
 
 test("a DESIGN.md that links to docs/design.md inside the workspace also watches docs/ for design.md", async (t) => {
-  const ws = await workspace(t, { "docs/design.md": DOC, "apps/web/DESIGN.md": { symlink: "../../docs/design.md" } });
+  const ws = await workspace(t, {
+    "docs/design.md": DOC,
+    "apps/web/DESIGN.md": { symlink: "../../docs/design.md" },
+  });
   const h = harness(t, ws);
   await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
   assert.deepEqual(h.folders(), [".", "apps/web", "docs"]);
@@ -295,12 +341,23 @@ test("a DESIGN.md that links to docs/design.md inside the workspace also watches
 });
 
 test("a link whose target folder is a link is refused for that folder", async (t) => {
-  const ws = await workspace(t, { "docs/design.md": DOC, "apps/web/index.html": "", "linked": { symlink: "docs" } });
+  const ws = await workspace(t, {
+    "docs/design.md": DOC,
+    "apps/web/index.html": "",
+    linked: { symlink: "docs" },
+  });
   const h = harness(t, ws, {
     // A locate answer that names a target through a link (locate's own real path never does).
-    locate: async () => ({ file: "apps/web/DESIGN.md", source: "app", targetFile: "linked/design.md", lookup: [] }),
+    locate: async () => ({
+      file: "apps/web/DESIGN.md",
+      source: "app",
+      targetFile: "linked/design.md",
+      lookup: [],
+    }),
   });
-  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), { failed: ["apps/web"] });
+  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), {
+    failed: ["apps/web"],
+  });
   assert.deepEqual(h.folders(), []);
   assert.deepEqual(h.logs, ["link"]);
 });
@@ -327,26 +384,39 @@ test("an override into design/tokens/system.md with no design/ watches the works
   h.fire("design/tokens", "system.md");
   h.tick(150);
   await until(() => h.events.length === 3);
-  assert.ok(h.events.every((event) => event.watchFailed === undefined), "a missing folder is a normal state");
+  assert.ok(
+    h.events.every((event) => event.watchFailed === undefined),
+    "a missing folder is a normal state",
+  );
   assert.deepEqual(h.logs, []);
 });
 
-test("linux: the watch is on /proc/self/fd/N, not the folder's path", { skip: process.platform !== "linux" }, async (t) => {
-  const ws = await workspace(t, { "apps/web/DESIGN.md": DOC });
-  const h = harness(t, ws);
-  await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
-  assert.ok(h.fake.open().length > 0);
-  for (const record of h.fake.open()) assert.match(record.path, /^\/proc\/self\/fd\/\d+$/u);
-  assert.deepEqual(h.folders(), [".", "apps/web"]);
-});
+test(
+  "linux: the watch is on /proc/self/fd/N, not the folder's path",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const ws = await workspace(t, { "apps/web/DESIGN.md": DOC });
+    const h = harness(t, ws);
+    await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
+    assert.ok(h.fake.open().length > 0);
+    for (const record of h.fake.open()) assert.match(record.path, /^\/proc\/self\/fd\/\d+$/u);
+    assert.deepEqual(h.folders(), [".", "apps/web"]);
+  },
+);
 
 test("a pin whose real path differs from the folder is refused, and the pin is closed", async (t) => {
   const ws = await workspace(t, { "apps/web/DESIGN.md": DOC });
   let closed = 0;
   const h = harness(t, ws, {
-    pinFolder: async (folder) => ({ watchPath: folder, real: `${folder}-elsewhere`, close: async () => void (closed += 1) }),
+    pinFolder: async (folder) => ({
+      watchPath: folder,
+      real: `${folder}-elsewhere`,
+      close: async () => void (closed += 1),
+    }),
   });
-  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), { failed: ["apps/web"] });
+  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), {
+    failed: ["apps/web"],
+  });
   assert.deepEqual(h.fake.records, [], "nothing was watched");
   assert.equal(closed, 1);
   assert.deepEqual(h.logs, ["moved"]);
@@ -354,10 +424,16 @@ test("a pin whose real path differs from the folder is refused, and the pin is c
 
 test("linuxPin maps ENOENT, ENOTDIR and ELOOP from linuxPinFolder to a refused folder and EMFILE to a failed watch", async () => {
   for (const code of ["ENOENT", "ENOTDIR", "ELOOP"]) {
-    assert.deepEqual(await linuxPin("/x", async () => Promise.reject(errno(code))), { refused: code });
+    assert.deepEqual(await linuxPin("/x", async () => Promise.reject(errno(code))), {
+      refused: code,
+    });
   }
-  assert.deepEqual(await linuxPin("/x", async () => Promise.reject(errno("EMFILE"))), { failed: "EMFILE" });
-  assert.deepEqual(await linuxPin("/x", async () => Promise.reject(new Error("no code"))), { failed: "error" });
+  assert.deepEqual(await linuxPin("/x", async () => Promise.reject(errno("EMFILE"))), {
+    failed: "EMFILE",
+  });
+  assert.deepEqual(await linuxPin("/x", async () => Promise.reject(new Error("no code"))), {
+    failed: "error",
+  });
   const pinned = { watchPath: "/proc/self/fd/7", real: "/x", close: async () => undefined };
   assert.equal(await linuxPin("/x", async () => pinned), pinned);
 });
@@ -381,33 +457,41 @@ test("macPinFolder opens with O_NOFOLLOW_ANY and not O_NOFOLLOW", async (t) => {
   assert.equal(await pin.verifyAfter?.(), true);
 });
 
-test("darwin: a folder swapped for another between the open and the watch is caught by verifyAfter and the watch closed", { skip: process.platform !== "darwin" }, async (t) => {
-  const ws = await workspace(t, { "apps/web/DESIGN.md": DOC });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const logs: string[] = [];
-  const fake = fakeWatch({
-    onWatch: (record) => {
-      if (!record.path.endsWith(`${path.sep}web`)) return;
-      // Same name, another folder: what FSEvents now reports for is not the folder that was pinned.
-      renameSync(record.path, `${record.path}-old`);
-      mkdirSync(record.path);
-    },
-  });
-  const watcher = new DesignMdWatcher({
-    platform: "darwin",
-    watch: fake.watch,
-    pinFolder: macPinFolder,
-    workspaceRoot: async () => ws,
-    onChanged: () => undefined,
-    log: (code) => logs.push(code),
-    enabled: () => true,
-  });
-  t.after(() => watcher.closeAll());
-  assert.deepEqual(await watcher.set("chat-1", "ws-1", 1, ["apps/web"]), { failed: ["apps/web"] });
-  assert.deepEqual(fake.open(), []);
-  assert.ok(fake.records.some((record) => record.path.endsWith(`${path.sep}web`) && record.closed));
-  assert.deepEqual(logs, ["moved"]);
-});
+test(
+  "darwin: a folder swapped for another between the open and the watch is caught by verifyAfter and the watch closed",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const ws = await workspace(t, { "apps/web/DESIGN.md": DOC });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const logs: string[] = [];
+    const fake = fakeWatch({
+      onWatch: (record) => {
+        if (!record.path.endsWith(`${path.sep}web`)) return;
+        // Same name, another folder: what FSEvents now reports for is not the folder that was pinned.
+        renameSync(record.path, `${record.path}-old`);
+        mkdirSync(record.path);
+      },
+    });
+    const watcher = new DesignMdWatcher({
+      platform: "darwin",
+      watch: fake.watch,
+      pinFolder: macPinFolder,
+      workspaceRoot: async () => ws,
+      onChanged: () => undefined,
+      log: (code) => logs.push(code),
+      enabled: () => true,
+    });
+    t.after(() => watcher.closeAll());
+    assert.deepEqual(await watcher.set("chat-1", "ws-1", 1, ["apps/web"]), {
+      failed: ["apps/web"],
+    });
+    assert.deepEqual(fake.open(), []);
+    assert.ok(
+      fake.records.some((record) => record.path.endsWith(`${path.sep}web`) && record.closed),
+    );
+    assert.deepEqual(logs, ["moved"]);
+  },
+);
 
 test("the pin is closed after the watch starts, whether verifyAfter passes or fails", async (t) => {
   const ws = await workspace(t, { "apps/web/DESIGN.md": DOC });
@@ -465,7 +549,9 @@ test("creating .aiden/ in the workspace root moves the watch into it, and a canv
   const h = harness(t, ws);
   await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
   assert.deepEqual(h.folders(), [".", "apps/web"]);
-  await write(ws, { ".aiden/canvas.json": canvasJson([{ root: "apps/web", designMd: "design/system.md" }]) });
+  await write(ws, {
+    ".aiden/canvas.json": canvasJson([{ root: "apps/web", designMd: "design/system.md" }]),
+  });
   // macOS reports only the folder's own name in the root (Probe 1).
   h.fire(".", ".aiden");
   h.tick(150);
@@ -479,11 +565,15 @@ test("creating .aiden/ in the workspace root moves the watch into it, and a canv
 });
 
 test("a watched .aiden/ swapped for a new one inside the debounce is pinned again: the old watch closes and the new folder's canvas.json is seen", async (t) => {
-  const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden/canvas.json": canvasJson([]) });
+  const ws = await workspace(t, {
+    "apps/web/DESIGN.md": DOC,
+    ".aiden/canvas.json": canvasJson([]),
+  });
   const h = harness(t, ws);
   await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]);
   assert.deepEqual(h.folders(), [".", ".aiden", "apps/web"]);
-  const relativeOf = (record: Recorded) => path.relative(ws, record.real).split(path.sep).join("/") || ".";
+  const relativeOf = (record: Recorded) =>
+    path.relative(ws, record.real).split(path.sep).join("/") || ".";
   const before = h.fake.open().find((record) => relativeOf(record) === ".aiden")!;
   const kept = h.fake.open().filter((record) => record !== before);
   // A branch switch's rename swap: the path is the same, the folder isn't.
@@ -493,7 +583,10 @@ test("a watched .aiden/ swapped for a new one inside the debounce is pinned agai
   h.tick(DESIGN_MD_WATCH_LIMITS.debounceMs);
   await until(() => h.events.length === 1);
   assert.equal(before.closed, true, "the old folder's watch is closed");
-  assert.ok(kept.every((record) => !record.closed), "the folders that weren't replaced keep their watch");
+  assert.ok(
+    kept.every((record) => !record.closed),
+    "the folders that weren't replaced keep their watch",
+  );
   assert.deepEqual(h.folders(), [".", ".aiden", "apps/web"]);
   const after = h.fake.open().find((record) => relativeOf(record) === ".aiden")!;
   assert.notEqual(after, before);
@@ -508,7 +601,12 @@ test("on Linux, an event naming the held folder itself pins that folder again, e
   const ws = await workspace(t, { "apps/web/DESIGN.md": DOC });
   t.mock.timers.enable({ apis: ["setTimeout"] });
   // A fd-style watch path per pin, as /proc/self/fd/N: libuv names an event about the folder itself by its last segment.
-  const records: Array<{ path: string; folder: string; listener: (event: string, name: string | null) => void; closed: boolean }> = [];
+  const records: Array<{
+    path: string;
+    folder: string;
+    listener: (event: string, name: string | null) => void;
+    closed: boolean;
+  }> = [];
   const folders = new Map<string, string>();
   let fd = 40;
   const events: unknown[] = [];
@@ -518,7 +616,12 @@ test("on Linux, an event naming the held folder itself pins that folder again, e
       const watchPath = `/held/fd/${(fd += 1)}`;
       folders.set(watchPath, folder);
       const held = await fs.lstat(folder);
-      return { watchPath, real: folder, id: { dev: held.dev, ino: held.ino }, close: async () => undefined };
+      return {
+        watchPath,
+        real: folder,
+        id: { dev: held.dev, ino: held.ino },
+        close: async () => undefined,
+      };
     },
     watch: (target, _options, listener) => {
       const record = { path: target, folder: folders.get(target)!, listener, closed: false };
@@ -537,7 +640,9 @@ test("on Linux, an event naming the held folder itself pins that folder again, e
   t.mock.timers.tick(DESIGN_MD_WATCH_LIMITS.debounceMs);
   await until(() => events.length === 1);
   assert.equal(web.closed, true);
-  const open = records.filter((record) => !record.closed).map((record) => path.relative(ws, record.folder) || ".");
+  const open = records
+    .filter((record) => !record.closed)
+    .map((record) => path.relative(ws, record.folder) || ".");
   assert.deepEqual(open.sort(), [".", "apps/web"]);
 });
 
@@ -573,7 +678,10 @@ test("two app roots opening at once can't pass the 64-folder cap together while 
   const answers = [await second, await third];
   assert.ok(peak <= DESIGN_MD_WATCH_LIMITS.folders, `peak ${peak}`);
   assert.ok(fake.open().length <= DESIGN_MD_WATCH_LIMITS.folders);
-  assert.ok(answers.some((answer) => answer.failed.length === 1), "the cap refused a root");
+  assert.ok(
+    answers.some((answer) => answer.failed.length === 1),
+    "the cap refused a root",
+  );
   assert.ok(h.logs.includes("cap"));
 });
 
@@ -636,7 +744,11 @@ test("a re-locate started straight after the open disarms a debounce armed meanw
   const pinsAfterRelocate = pins;
   h.tick(DESIGN_MD_WATCH_LIMITS.debounceMs);
   await settle();
-  assert.deepEqual(h.events, [{ workspaceId: "ws-1", appRoot: "apps/web" }], "the re-locate after the open covered the second event");
+  assert.deepEqual(
+    h.events,
+    [{ workspaceId: "ws-1", appRoot: "apps/web" }],
+    "the re-locate after the open covered the second event",
+  );
   assert.equal(pins, pinsAfterRelocate, "no second re-locate at the old timer");
 });
 
@@ -655,7 +767,10 @@ test("a workspace root reached through a link is located and confined from one c
     },
     confine: async (workspaceReal, relative) => {
       confinedFrom.add(workspaceReal);
-      return { absolute: relative === "." ? workspaceReal : path.join(workspaceReal, relative), relative };
+      return {
+        absolute: relative === "." ? workspaceReal : path.join(workspaceReal, relative),
+        relative,
+      };
     },
   });
   assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), { failed: [] });
@@ -670,7 +785,10 @@ test("confinedFolder's ENOENT on a waiting folder is the missing state (no failu
   const answers: Record<string, { refused: string; config: boolean }> = {};
   const h = harness(t, ws, {
     confine: async (workspaceReal, relative) =>
-      answers[relative] ?? { absolute: relative === "." ? workspaceReal : path.join(workspaceReal, relative), relative },
+      answers[relative] ?? {
+        absolute: relative === "." ? workspaceReal : path.join(workspaceReal, relative),
+        relative,
+      },
   });
   answers[".aiden"] = { refused: "ENOENT", config: true };
   assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), { failed: [] });
@@ -678,26 +796,34 @@ test("confinedFolder's ENOENT on a waiting folder is the missing state (no failu
   h.watcher.clearChat("chat-1");
 
   answers[".aiden"] = { refused: "link", config: true };
-  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 2, ["apps/web"]), { failed: ["apps/web"] });
+  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 2, ["apps/web"]), {
+    failed: ["apps/web"],
+  });
   delete answers[".aiden"];
   answers["apps/web"] = { refused: "EACCES", config: false };
-  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 3, ["apps/web"]), { failed: ["apps/web"] });
+  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 3, ["apps/web"]), {
+    failed: ["apps/web"],
+  });
   assert.deepEqual(h.logs, ["link", "EACCES"]);
   assert.deepEqual(h.folders(), []);
   assert.deepEqual(h.events, [], "a failure while set runs is in its answer, not a broadcast");
 });
 
-test("darwin: macPinFolder on a real temp folder pins it, and on a real folder whose parent is a link gives an ELOOP refusal", { skip: process.platform !== "darwin" }, async (t) => {
-  const ws = await workspace(t, { "real/inner/x.txt": "", "linked": { symlink: "real" } });
-  const pin = await macPinFolder(path.join(ws, "real/inner"));
-  assert.ok("watchPath" in pin, JSON.stringify(pin));
-  assert.equal(pin.real, path.join(ws, "real/inner"));
-  assert.equal(await pin.verifyAfter?.(), true);
-  await pin.close();
-  assert.deepEqual(await macPinFolder(path.join(ws, "linked/inner")), { refused: "ELOOP" });
-  assert.deepEqual(await macPinFolder(path.join(ws, "linked")), { refused: "ELOOP" });
-  assert.deepEqual(await macPinFolder(path.join(ws, "gone")), { refused: "ENOENT" });
-});
+test(
+  "darwin: macPinFolder on a real temp folder pins it, and on a real folder whose parent is a link gives an ELOOP refusal",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const ws = await workspace(t, { "real/inner/x.txt": "", linked: { symlink: "real" } });
+    const pin = await macPinFolder(path.join(ws, "real/inner"));
+    assert.ok("watchPath" in pin, JSON.stringify(pin));
+    assert.equal(pin.real, path.join(ws, "real/inner"));
+    assert.equal(await pin.verifyAfter?.(), true);
+    await pin.close();
+    assert.deepEqual(await macPinFolder(path.join(ws, "linked/inner")), { refused: "ELOOP" });
+    assert.deepEqual(await macPinFolder(path.join(ws, "linked")), { refused: "ELOOP" });
+    assert.deepEqual(await macPinFolder(path.join(ws, "gone")), { refused: "ENOENT" });
+  },
+);
 
 test("two chats on one app root share one watch; it closes when the last chat's list drops it", async (t) => {
   const ws = await workspace(t, { "apps/web/DESIGN.md": DOC, ".aiden": { dir: true } });
@@ -738,15 +864,24 @@ test("a list whose seq isn't newer is ignored, even when it arrives while a newe
 
 test("over 8 app roots per chat, or 64 folders, refuses the rest and reports them as failed", async (t) => {
   const roots = Array.from({ length: 9 }, (_, index) => `r${index}`);
-  const ws = await workspace(t, Object.fromEntries(roots.map((root) => [`${root}/DESIGN.md`, DOC])));
+  const ws = await workspace(
+    t,
+    Object.fromEntries(roots.map((root) => [`${root}/DESIGN.md`, DOC])),
+  );
   const h = harness(t, ws);
   const answer = await h.watcher.set("chat-1", "ws-1", 1, roots);
   assert.deepEqual(answer, { failed: ["r8"] });
-  assert.equal(new Set(h.folders().filter((folder) => folder !== ".")).size, DESIGN_MD_WATCH_LIMITS.appRootsPerChat);
+  assert.equal(
+    new Set(h.folders().filter((folder) => folder !== ".")).size,
+    DESIGN_MD_WATCH_LIMITS.appRootsPerChat,
+  );
 
   // Deep roots with no DESIGN.md: nine folders each, so the eighth crosses 64 for the window's whole watcher.
   const deep = Array.from({ length: 8 }, (_, index) => `d${index}/a/b/c/d/e/f/g`);
-  const wide = await workspace(t, Object.fromEntries(deep.map((root) => [`${root}/index.html`, ""])));
+  const wide = await workspace(
+    t,
+    Object.fromEntries(deep.map((root) => [`${root}/index.html`, ""])),
+  );
   const w = harness(t, wide);
   const wideAnswer = await w.watcher.set("chat-1", "ws-1", 1, deep);
   assert.deepEqual(wideAnswer, { failed: [deep[7]] });
@@ -765,7 +900,9 @@ test("ENOSPC from watch closes that app root's watch and logs its code once", as
       return fake.watch(target, options, listener);
     },
   });
-  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), { failed: ["apps/web"] });
+  assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 1, ["apps/web"]), {
+    failed: ["apps/web"],
+  });
   assert.deepEqual(fake.open(), [], "the handle opened before the failure is closed too");
   assert.deepEqual(h.logs, ["ENOSPC"]);
 });
@@ -778,7 +915,10 @@ test("flag off: set watches nothing and clears the chat", async (t) => {
   h.off();
   assert.deepEqual(await h.watcher.set("chat-1", "ws-1", 2, ["apps/web"]), { failed: [] });
   assert.deepEqual(h.folders(), []);
-  assert.deepEqual(h.fake.records.filter((record) => !record.closed), []);
+  assert.deepEqual(
+    h.fake.records.filter((record) => !record.closed),
+    [],
+  );
 });
 
 test("forgetWorkspace and closeAll close every watch", async (t) => {
@@ -802,7 +942,9 @@ test("a chat's watch closed while it opens leaves nothing open, and an unknown w
   await opening;
   await settle();
   assert.deepEqual(h.fake.open(), []);
-  assert.deepEqual(await h.watcher.set("chat-1", "ws-9", 2, ["apps/web"]), { failed: ["apps/web"] });
+  assert.deepEqual(await h.watcher.set("chat-1", "ws-9", 2, ["apps/web"]), {
+    failed: ["apps/web"],
+  });
   assert.deepEqual(h.logs, ["workspace"]);
 });
 
@@ -814,7 +956,11 @@ test("designMdWatchLocation maps locate's answer: lookup for a walk, none for an
     "apps/admin/DESIGN.md": { symlink: "../../docs/design.md" },
     ".aiden/canvas.json": canvasJson([{ root: "apps/site", designMd: "design/tokens/system.md" }]),
   });
-  assert.deepEqual(await designMdWatchLocation(ws, "apps/web"), { file: "DESIGN.md", source: "workspace", lookup: ["apps/web", "apps"] });
+  assert.deepEqual(await designMdWatchLocation(ws, "apps/web"), {
+    file: "DESIGN.md",
+    source: "workspace",
+    lookup: ["apps/web", "apps"],
+  });
   assert.deepEqual(await designMdWatchLocation(ws, "apps/admin"), {
     file: "apps/admin/DESIGN.md",
     source: "app",
@@ -827,7 +973,9 @@ test("designMdWatchLocation maps locate's answer: lookup for a walk, none for an
     overrideWait: { folder: ".", name: "design" },
   });
   await fs.rm(path.join(ws, "DESIGN.md"));
-  assert.deepEqual(await designMdWatchLocation(ws, "apps/web"), { lookup: ["apps/web", "apps", "."] });
+  assert.deepEqual(await designMdWatchLocation(ws, "apps/web"), {
+    lookup: ["apps/web", "apps", "."],
+  });
 });
 
 test("6b M6, m-r2-1, m-r2-2: refTargets watches emit designSystemChanged on canvas file events, skip refused folders, and yield budget to another root's primary DESIGN.md watch", async (t) => {
@@ -890,7 +1038,10 @@ test("6b M6, m-r2-1, m-r2-2: refTargets watches emit designSystemChanged on canv
     },
     refTargets: async (_root, appRoot) =>
       appRoot === "apps/a"
-        ? Array.from({ length: 8 }, (_, i) => ({ folder: `apps/a/r${i}`, name: `C${i}.canvas.tsx` }))
+        ? Array.from({ length: 8 }, (_, i) => ({
+            folder: `apps/a/r${i}`,
+            name: `C${i}.canvas.tsx`,
+          }))
         : [],
   });
 
@@ -898,11 +1049,19 @@ test("6b M6, m-r2-1, m-r2-2: refTargets watches emit designSystemChanged on canv
   const roots1 = ["f1", "f2", "f3", "f4", "f5", "f6", "apps/a"];
   const res1 = await hCap.watcher.set("chat-fill", "ws-1", 1, roots1);
   assert.deepEqual(res1, { failed: [] });
-  assert.equal(hCap.fake.open().length, DESIGN_MD_WATCH_LIMITS.folders, "cap of 64 is filled using app A's ref watches");
+  assert.equal(
+    hCap.fake.open().length,
+    DESIGN_MD_WATCH_LIMITS.folders,
+    "cap of 64 is filled using app A's ref watches",
+  );
 
   // Now open app B on another chat: it MUST succeed by evicting app A's ref watches rather than hitting "cap"!
   const res2 = await hCap.watcher.set("chat-b", "ws-1", 1, ["apps/b"]);
-  assert.deepEqual(res2, { failed: [] }, "app A's ref watches must never cause cap failure for app B's primary DESIGN.md watch");
+  assert.deepEqual(
+    res2,
+    { failed: [] },
+    "app A's ref watches must never cause cap failure for app B's primary DESIGN.md watch",
+  );
   assert.equal(hCap.fake.open().length, DESIGN_MD_WATCH_LIMITS.folders);
   hCap.watcher.closeAll();
 });

@@ -7,7 +7,12 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runDesignMdWorker } from "./lint-client.js";
 import type { LocatedDesignMd } from "./locate.js";
-import { DESIGN_MD_MAX_BYTES, DesignMdReader, withAidenFindings, type DesignMdState } from "./reader.js";
+import {
+  DESIGN_MD_MAX_BYTES,
+  DesignMdReader,
+  withAidenFindings,
+  type DesignMdState,
+} from "./reader.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string) => readFile(path.join(here, "fixtures", name), "utf8");
@@ -46,7 +51,10 @@ test("a valid file reads as ok with counts, sections, omitted and tokens", async
     // 0.4.0 accepts only token groups under omitted.
     const content = (await fixture("valid.md"))
       .replace("spacing:\n  sm: 8px\n  md: 16px\n", "")
-      .replace("---\n\n## Overview", "omitted:\n  - section: spacing\n    reason: Not designed yet.\n---\n\n## Overview");
+      .replace(
+        "---\n\n## Overview",
+        "omitted:\n  - section: spacing\n    reason: Not designed yet.\n---\n\n## Overview",
+      );
     await writeFile(path.join(ws, "DESIGN.md"), content);
     const state = ok(await countingReader().reader.read(ws, at("DESIGN.md")));
     assert.equal(state.path, "DESIGN.md");
@@ -58,7 +66,10 @@ test("a valid file reads as ok with counts, sections, omitted and tokens", async
       state.tokens.find((token) => token.path === "colors.primary"),
       { path: "colors.primary", kind: "color", value: "#1a1c1e" },
     );
-    assert.match(state.tokens.find((token) => token.path === "typography.body")!.value, /fontFamily: Inter/);
+    assert.match(
+      state.tokens.find((token) => token.path === "typography.body")!.value,
+      /fontFamily: Inter/,
+    );
     assert.equal(state.truncated, false);
     assert.match(state.hash, /^[0-9a-f]{64}$/);
   });
@@ -68,11 +79,21 @@ test("a duplicate section adds one aiden/duplicate-section warning, folding alia
   await withWorkspace(async (ws) => {
     await writeFile(path.join(ws, "DESIGN.md"), await fixture("duplicate-section.md"));
     const state = ok(await countingReader().reader.read(ws, at("DESIGN.md")));
-    const duplicates = state.findings.filter((finding) => finding.rule === "aiden/duplicate-section");
+    const duplicates = state.findings.filter(
+      (finding) => finding.rule === "aiden/duplicate-section",
+    );
     assert.deepEqual(duplicates, [
-      { severity: "warning", rule: "aiden/duplicate-section", path: "sections", message: 'Section "Overview" appears 2 times.' },
+      {
+        severity: "warning",
+        rule: "aiden/duplicate-section",
+        path: "sections",
+        message: 'Section "Overview" appears 2 times.',
+      },
     ]);
-    assert.equal(state.summary.warnings, state.findings.filter((finding) => finding.severity === "warning").length);
+    assert.equal(
+      state.summary.warnings,
+      state.findings.filter((finding) => finding.severity === "warning").length,
+    );
   });
 });
 
@@ -87,7 +108,8 @@ test("an unresolved token reference adds aiden/unresolved-ref, and the token isn
           severity: "warning",
           rule: "aiden/unresolved-ref",
           path: "colors.ghost",
-          message: "colors.ghost refers to {colors.nope}, which doesn't resolve, so the token is left out.",
+          message:
+            "colors.ghost refers to {colors.nope}, which doesn't resolve, so the token is left out.",
         },
       ],
     );
@@ -103,7 +125,10 @@ test("withAidenFindings adds to the counts without touching the library's findin
     findings: [],
     sections: ["Colors", "Layout & Spacing", "Layout", "Colors", "Colors"],
     omitted: [],
-    symbols: [["colors.a", { unresolved: "{colors.b}" }], ["colors.c", { kind: "color", text: "#000000" }]],
+    symbols: [
+      ["colors.a", { unresolved: "{colors.b}" }],
+      ["colors.c", { kind: "color", text: "#000000" }],
+    ],
     components: [],
     tailwindConfig: null,
   });
@@ -138,18 +163,22 @@ test("a file over 64 KiB is too-large and no worker runs; exactly 64 KiB is lint
   });
 });
 
-test("a vanished file, a FIFO or a folder reads as unreadable without hanging", { timeout: 10_000 }, async () => {
-  await withWorkspace(async (ws) => {
-    const { reader, counter } = countingReader();
-    assert.equal((await reader.read(ws, at("DESIGN.md"))).status, "unreadable");
-    execFileSync("mkfifo", [path.join(ws, "DESIGN.md")]);
-    assert.equal((await reader.read(ws, at("DESIGN.md"))).status, "unreadable");
-    await rm(path.join(ws, "DESIGN.md"));
-    await mkdir(path.join(ws, "DESIGN.md"));
-    assert.equal((await reader.read(ws, at("DESIGN.md"))).status, "unreadable");
-    assert.equal(counter.runs, 0);
-  });
-});
+test(
+  "a vanished file, a FIFO or a folder reads as unreadable without hanging",
+  { timeout: 10_000 },
+  async () => {
+    await withWorkspace(async (ws) => {
+      const { reader, counter } = countingReader();
+      assert.equal((await reader.read(ws, at("DESIGN.md"))).status, "unreadable");
+      execFileSync("mkfifo", [path.join(ws, "DESIGN.md")]);
+      assert.equal((await reader.read(ws, at("DESIGN.md"))).status, "unreadable");
+      await rm(path.join(ws, "DESIGN.md"));
+      await mkdir(path.join(ws, "DESIGN.md"));
+      assert.equal((await reader.read(ws, at("DESIGN.md"))).status, "unreadable");
+      assert.equal(counter.runs, 0);
+    });
+  },
+);
 
 test("a DESIGN.md that resolves to a credential file is unreadable and never linted", async () => {
   await withWorkspace(async (ws) => {
@@ -161,8 +190,16 @@ test("a DESIGN.md that resolves to a credential file is unreadable and never lin
     await symlink(path.join("keys", "id_rsa"), path.join(ws, "keys.md"));
     for (const relative of ["DESIGN.md", "keys.md"]) {
       const state = await reader.read(ws, at(relative));
-      assert.deepEqual(state, { status: "unreadable", path: relative, source: "workspace" }, relative);
-      assert.equal((await reader.export(ws, at(relative), "css-vars")).status, "unreadable", relative);
+      assert.deepEqual(
+        state,
+        { status: "unreadable", path: relative, source: "workspace" },
+        relative,
+      );
+      assert.equal(
+        (await reader.export(ws, at(relative), "css-vars")).status,
+        "unreadable",
+        relative,
+      );
     }
     assert.equal(counter.runs, 0);
   });
@@ -174,7 +211,10 @@ test("a folder swapped for a link out of the workspace mid-read fails closed as 
     await mkdir(path.join(ws, "a"), { recursive: true });
     await mkdir(path.join(base, "out", "a"), { recursive: true });
     await writeFile(path.join(ws, "a", "DESIGN.md"), await fixture("valid.md"));
-    await writeFile(path.join(base, "out", "a", "DESIGN.md"), "---\nname: SECRET\n---\n\n## Overview\n");
+    await writeFile(
+      path.join(base, "out", "a", "DESIGN.md"),
+      "---\nname: SECRET\n---\n\n## Overview\n",
+    );
     let runs = 0;
     const reader = new DesignMdReader({
       run: ((request, options) => {
@@ -236,7 +276,10 @@ test("a lint that throws gives lint-failed with fixed words, and no thrown text 
     assert.ok(!logs.join("\n").includes("SECRET"));
 
     const faked = new DesignMdReader({
-      run: (async () => ({ ok: false, status: "lint-failed" })) as unknown as typeof runDesignMdWorker,
+      run: (async () => ({
+        ok: false,
+        status: "lint-failed",
+      })) as unknown as typeof runDesignMdWorker,
     });
     assert.equal((await faked.read(ws, at("DESIGN.md"))).status, "lint-failed");
   });
@@ -264,7 +307,14 @@ test("the cache keeps 16 files", async () => {
         runs++;
         return {
           ok: true,
-          result: { summary: { errors: 0, warnings: 0, infos: 0 }, findings: [], sections: [], omitted: [], symbols: [], tailwindConfig: null },
+          result: {
+            summary: { errors: 0, warnings: 0, infos: 0 },
+            findings: [],
+            sections: [],
+            omitted: [],
+            symbols: [],
+            tailwindConfig: null,
+          },
         };
       }) as unknown as typeof runDesignMdWorker,
     });
@@ -301,7 +351,11 @@ test("a BOM is stripped before linting", async () => {
 
 test("tokens are flat, sorted and capped at 300 with truncated; long values are cut at 200", async () => {
   await withWorkspace(async (ws) => {
-    const colors = Array.from({ length: 320 }, (_, index) => `  c${String(index).padStart(3, "0")}: "#${index.toString(16).padStart(6, "0")}"`);
+    const colors = Array.from(
+      { length: 320 },
+      (_, index) =>
+        `  c${String(index).padStart(3, "0")}: "#${index.toString(16).padStart(6, "0")}"`,
+    );
     const family = "F".repeat(300);
     await writeFile(
       path.join(ws, "DESIGN.md"),
@@ -314,7 +368,10 @@ test("tokens are flat, sorted and capped at 300 with truncated; long values are 
     assert.deepEqual(paths, [...paths].sort());
     assert.equal(paths[0], "colors.c000");
 
-    await writeFile(path.join(ws, "DESIGN.md"), `---\nname: Long\ntypography:\n  aaa:\n    fontFamily: ${family}\n---\n\n## Overview\n`);
+    await writeFile(
+      path.join(ws, "DESIGN.md"),
+      `---\nname: Long\ntypography:\n  aaa:\n    fontFamily: ${family}\n---\n\n## Overview\n`,
+    );
     const long = ok(await countingReader().reader.read(ws, at("DESIGN.md")));
     const value = long.tokens.find((token) => token.path === "typography.aaa")!.value;
     assert.ok(value.length <= 200, `${value.length}`);
@@ -335,14 +392,23 @@ test("token parts are cut to 200 characters, and tokens without parts have none"
     assert.ok(typography.parts?.fontFamily?.startsWith("FFF"));
     assert.equal(typography.parts?.fontSize, "16px");
     assert.equal(typography.parts?.letterSpacing, "-0.01em");
-    assert.deepEqual(state.tokens.find((token) => token.path === "colors.primary"), { path: "colors.primary", kind: "color", value: "#1a1c1e" });
+    assert.deepEqual(
+      state.tokens.find((token) => token.path === "colors.primary"),
+      { path: "colors.primary", kind: "color", value: "#1a1c1e" },
+    );
   });
 });
 
 test("300 tokens stay the bound when they're typography levels with parts", async () => {
   await withWorkspace(async (ws) => {
-    const levels = Array.from({ length: 320 }, (_, index) => `  t${String(index).padStart(3, "0")}:\n    fontSize: ${index + 1}px`);
-    await writeFile(path.join(ws, "DESIGN.md"), `---\nname: Many\ntypography:\n${levels.join("\n")}\n---\n\n## Overview\n`);
+    const levels = Array.from(
+      { length: 320 },
+      (_, index) => `  t${String(index).padStart(3, "0")}:\n    fontSize: ${index + 1}px`,
+    );
+    await writeFile(
+      path.join(ws, "DESIGN.md"),
+      `---\nname: Many\ntypography:\n${levels.join("\n")}\n---\n\n## Overview\n`,
+    );
     const state = ok(await countingReader().reader.read(ws, at("DESIGN.md")));
     assert.equal(state.tokens.length, 300);
     assert.equal(state.truncated, true);
@@ -359,7 +425,9 @@ test("a file read reports design_md_linted once per new content, bucketed", asyn
     const state = ok(await reader.read(ws, at("DESIGN.md")));
     assert.equal(state.summary.errors, 0);
     assert.equal(state.summary.warnings, 2);
-    assert.deepEqual(events, [["design_md_linted", { errors_bucket: "0", warnings_bucket: "2-3" }]]);
+    assert.deepEqual(events, [
+      ["design_md_linted", { errors_bucket: "0", warnings_bucket: "2-3" }],
+    ]);
 
     await reader.read(ws, at("DESIGN.md"));
     await reader.lintContent(await fixture("broken-ref.md"));
@@ -378,10 +446,14 @@ test("a file read reports design_md_linted once per new content, bucketed", asyn
 test("reads of one file that overlap share one lint and one event", async () => {
   await withWorkspace(async (ws) => {
     const events: Array<[string, unknown]> = [];
-    const { reader, counter } = countingReader({ report: (event, props) => events.push([event, props]) });
+    const { reader, counter } = countingReader({
+      report: (event, props) => events.push([event, props]),
+    });
     await writeFile(path.join(ws, "DESIGN.md"), await fixture("duplicate-section.md"));
     // Eight app roots inheriting the workspace's DESIGN.md read it at once.
-    const states = await Promise.all(Array.from({ length: 8 }, () => reader.read(ws, at("DESIGN.md"))));
+    const states = await Promise.all(
+      Array.from({ length: 8 }, () => reader.read(ws, at("DESIGN.md"))),
+    );
     for (const state of states) assert.equal(ok(state).summary.warnings, 2);
     assert.equal(counter.runs, 1);
     assert.equal(events.length, 1);
@@ -416,13 +488,23 @@ test("a reader whose turn is cancelled stops waiting without cancelling the shar
   });
 });
 
-const emptyResult = () => ({ summary: { errors: 0, warnings: 0, infos: 0 }, findings: [], sections: [], omitted: [], symbols: [], tailwindConfig: null });
+const emptyResult = () => ({
+  summary: { errors: 0, warnings: 0, infos: 0 },
+  findings: [],
+  sections: [],
+  omitted: [],
+  symbols: [],
+  tailwindConfig: null,
+});
 
 test("a timed-out file is retried after five minutes, not before", async () => {
   await withWorkspace(async (ws) => {
     await writeFile(path.join(ws, "DESIGN.md"), "# x\n");
     let clock = 1_000_000;
-    const outcomes: unknown[] = [{ ok: false, status: "timed-out" }, { ok: true, result: emptyResult() }];
+    const outcomes: unknown[] = [
+      { ok: false, status: "timed-out" },
+      { ok: true, result: emptyResult() },
+    ];
     let runs = 0;
     const reader = new DesignMdReader({
       now: () => clock,
@@ -444,7 +526,10 @@ test("a timed-out export is retried after five minutes too", async () => {
   await withWorkspace(async (ws) => {
     await writeFile(path.join(ws, "DESIGN.md"), "# x\n");
     let clock = 0;
-    const outcomes: unknown[] = [{ ok: false, status: "timed-out" }, { ok: true, result: { success: true, text: ":root {}" } }];
+    const outcomes: unknown[] = [
+      { ok: false, status: "timed-out" },
+      { ok: true, result: { success: true, text: ":root {}" } },
+    ];
     let runs = 0;
     const reader = new DesignMdReader({
       now: () => clock,
@@ -472,7 +557,10 @@ test("after the linter fails to load in time, no more workers start this run", a
     await writeFile(path.join(ws, "DESIGN.md"), "# y\n");
     assert.equal((await reader.read(ws, at("DESIGN.md"))).status, "linter-unavailable");
     assert.equal((await reader.lintContent("# z\n")).status, "linter-unavailable");
-    assert.equal((await reader.export(ws, at("DESIGN.md"), "css-vars")).status, "linter-unavailable");
+    assert.equal(
+      (await reader.export(ws, at("DESIGN.md"), "css-vars")).status,
+      "linter-unavailable",
+    );
     assert.equal(runs, 1);
   });
 });
@@ -505,7 +593,12 @@ test("an export over 64 KiB is kept only as its size", async () => {
       }) as unknown as typeof runDesignMdWorker,
     });
     const first = await reader.export(ws, at("DESIGN.md"), "dtcg");
-    assert.deepEqual(first, { status: "oversized", path: "DESIGN.md", source: "workspace", bytes: DESIGN_MD_MAX_BYTES + 1 });
+    assert.deepEqual(first, {
+      status: "oversized",
+      path: "DESIGN.md",
+      source: "workspace",
+      bytes: DESIGN_MD_MAX_BYTES + 1,
+    });
     assert.deepEqual(await reader.export(ws, at("DESIGN.md"), "dtcg"), first);
     assert.equal(runs, 1);
   });
@@ -522,7 +615,10 @@ test("long finding paths, rules, section names and omitted entries are bounded",
           ...emptyResult(),
           findings: [{ severity: "warning", rule: long, path: long, message: "m" }],
           sections: [long],
-          omitted: Array.from({ length: 100 }, (_, index) => ({ section: `${index}${long}`, reason: long })),
+          omitted: Array.from({ length: 100 }, (_, index) => ({
+            section: `${index}${long}`,
+            reason: long,
+          })),
         },
       })) as unknown as typeof runDesignMdWorker,
     });
@@ -551,7 +647,10 @@ test("3d: exportContent gives the same CSS as export on the same text, from one 
     assert.equal((fromFile as { text: string }).text, (fromText as { text: string }).text);
     assert.match((fromText as { text: string }).text, /--/u, "custom properties");
     assert.equal(counter.runs, 1, "the same text is cached by its hash");
-    assert.deepEqual(await reader.exportContent("x".repeat(DESIGN_MD_MAX_BYTES + 1), "css-vars"), { status: "too-large", size: DESIGN_MD_MAX_BYTES + 1 });
+    assert.deepEqual(await reader.exportContent("x".repeat(DESIGN_MD_MAX_BYTES + 1), "css-vars"), {
+      status: "too-large",
+      size: DESIGN_MD_MAX_BYTES + 1,
+    });
     assert.equal(counter.runs, 1, "no worker for text over the cap");
   });
 });
@@ -601,7 +700,11 @@ test("a lint result over the caps is cut to 40 × 20 × 200 by the reader too", 
     const long = "z".repeat(5_000);
     const components = Array.from({ length: 50 }, (_, index) => ({
       name: index === 0 ? long : `c${index}`,
-      properties: Array.from({ length: 30 }, (_, property) => ({ name: property === 0 ? long : `p${property}`, kind: "value", value: long })),
+      properties: Array.from({ length: 30 }, (_, property) => ({
+        name: property === 0 ? long : `p${property}`,
+        kind: "value",
+        value: long,
+      })),
     }));
     const reader = new DesignMdReader({
       run: (async () => ({
@@ -623,7 +726,11 @@ test("a lint result over the caps is cut to 40 × 20 × 200 by the reader too", 
       assert.ok(component.name.length <= 200);
       assert.equal(component.properties.length, 20);
       for (const property of component.properties) {
-        assert.ok(property.name.length <= 200 && property.value.length <= 200 && property.kind.length <= 200);
+        assert.ok(
+          property.name.length <= 200 &&
+            property.value.length <= 200 &&
+            property.kind.length <= 200,
+        );
       }
     }
     assert.equal(state.components[0]!.name.length, 200);
@@ -633,7 +740,14 @@ test("a lint result over the caps is cut to 40 × 20 × 200 by the reader too", 
     const older = new DesignMdReader({
       run: (async () => ({
         ok: true,
-        result: { summary: { errors: 0, warnings: 0, infos: 0 }, findings: [], sections: [], omitted: [], symbols: [], tailwindConfig: null },
+        result: {
+          summary: { errors: 0, warnings: 0, infos: 0 },
+          findings: [],
+          sections: [],
+          omitted: [],
+          symbols: [],
+          tailwindConfig: null,
+        },
       })) as unknown as typeof runDesignMdWorker,
     });
     assert.deepEqual(ok(await older.read(ws, at("DESIGN.md"))).components, []);
@@ -659,22 +773,40 @@ test("6b componentRefs is opt-in, updates live on canvas file create/delete with
     // With options.componentRefs: initially missing
     const r1 = ok(await reader.read(ws, at("DESIGN.md"), { componentRefs: { appRoot: "." } }));
     assert.deepEqual(r1.componentRefs, [
-      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "missing" },
+      {
+        file: "src/Button.canvas.tsx",
+        exportName: "Primary",
+        componentName: "button",
+        status: "missing",
+      },
     ]);
 
     // Creating Button.canvas.tsx without editing DESIGN.md flips status live to "ok"!
     await mkdir(path.join(ws, "src"), { recursive: true });
-    await writeFile(path.join(ws, "src", "Button.canvas.tsx"), "export function Primary() { return null; }\n");
+    await writeFile(
+      path.join(ws, "src", "Button.canvas.tsx"),
+      "export function Primary() { return null; }\n",
+    );
     const r2 = ok(await reader.read(ws, at("DESIGN.md"), { componentRefs: { appRoot: "." } }));
     assert.deepEqual(r2.componentRefs, [
-      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "ok" },
+      {
+        file: "src/Button.canvas.tsx",
+        exportName: "Primary",
+        componentName: "button",
+        status: "ok",
+      },
     ]);
 
     // Deleting Button.canvas.tsx flips status back to "missing"
     await rm(path.join(ws, "src", "Button.canvas.tsx"));
     const r3 = ok(await reader.read(ws, at("DESIGN.md"), { componentRefs: { appRoot: "." } }));
     assert.deepEqual(r3.componentRefs, [
-      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "missing" },
+      {
+        file: "src/Button.canvas.tsx",
+        exportName: "Primary",
+        componentName: "button",
+        status: "missing",
+      },
     ]);
 
     // m9: componentRefs is still returned when lint returns lint-failed or timed-out!
@@ -682,11 +814,18 @@ test("6b componentRefs is opt-in, updates live on canvas file create/delete with
     const failingReader = new DesignMdReader({
       run: (async () => ({ ok: false, status: lintMode })) as unknown as typeof runDesignMdWorker,
     });
-    const failed = await failingReader.read(ws, at("DESIGN.md"), { componentRefs: { appRoot: "." } });
+    const failed = await failingReader.read(ws, at("DESIGN.md"), {
+      componentRefs: { appRoot: "." },
+    });
     assert.equal(failed.status, "lint-failed");
     assert.ok("componentRefs" in failed);
     assert.deepEqual(failed.componentRefs, [
-      { file: "src/Button.canvas.tsx", exportName: "Primary", componentName: "button", status: "missing" },
+      {
+        file: "src/Button.canvas.tsx",
+        exportName: "Primary",
+        componentName: "button",
+        status: "missing",
+      },
     ]);
   });
 });

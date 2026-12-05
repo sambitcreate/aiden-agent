@@ -19,8 +19,7 @@ export const formFillArtifacts = new FormFillArtifactStore({
 });
 
 export const formFillRuntime = new FormFillRuntime(formFillArtifacts, {
-  clientFactory: () =>
-    new FormFillHelperClient({ pathsResolver: defaultFormFillHelperPaths }),
+  clientFactory: () => new FormFillHelperClient({ pathsResolver: defaultFormFillHelperPaths }),
 });
 
 import { registerLoadedSubsystem } from "../../loaded-subsystems.js";

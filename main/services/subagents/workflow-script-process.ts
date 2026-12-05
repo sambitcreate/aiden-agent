@@ -118,7 +118,17 @@ export function resolveWorkflowScriptHostBundlePath(explicitPath?: string): stri
     path.resolve(moduleDir, "..", "workflow-script-host.cjs"),
     // Running from TypeScript source in unit tests / dev tools
     path.resolve(moduleDir, "..", "..", "..", "build", "main", "workflow-script-host.cjs"),
-    path.resolve(moduleDir, "..", "..", "..", "packages", "cli", "dist", "app", "workflow-script-host.cjs"),
+    path.resolve(
+      moduleDir,
+      "..",
+      "..",
+      "..",
+      "packages",
+      "cli",
+      "dist",
+      "app",
+      "workflow-script-host.cjs",
+    ),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
@@ -238,7 +248,12 @@ export function createWorkflowScriptProcessHandle(input: {
         process.kill(pid, "SIGKILL");
       } catch (error) {
         if (
-          !(typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "ESRCH")
+          !(
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            (error as { code?: unknown }).code === "ESRCH"
+          )
         ) {
           throw error;
         }
@@ -350,11 +365,7 @@ export async function launchNodeWorkflowScriptProcess(
       env: {},
       cwd: realBundleDir,
       stdio: ["ignore", "pipe", "pipe", "ipc"],
-      execArgv: [
-        "--permission",
-        "--allow-worker",
-        `--allow-fs-read=${realBundleDir}`,
-      ],
+      execArgv: ["--permission", "--allow-worker", `--allow-fs-read=${realBundleDir}`],
     },
   );
   const getStderr = captureWorkflowStderr(child.stderr);

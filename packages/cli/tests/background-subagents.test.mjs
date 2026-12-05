@@ -32,10 +32,7 @@ function createMemoryStorageFactory() {
 function createMemoryStorage() {
   let raw = undefined;
   let version = 0;
-  const gen = () =>
-    version === 0
-      ? "missing"
-      : `${version.toString(16)}-1-1-1-1-1-1`;
+  const gen = () => (version === 0 ? "missing" : `${version.toString(16)}-1-1-1-1-1-1`);
   return {
     async cleanup() {
       return false;
@@ -314,7 +311,16 @@ test("aiden serve background subagents reconcile interrupted runs on startup, ca
     runChild: async () => {
       started.resolve();
       await never.promise;
-      return { status: "completed", role: "scout", label: "Crash test", summary: "never", truncated: false, turns: 1, toolCalls: 0, contextMode: "fresh" };
+      return {
+        status: "completed",
+        role: "scout",
+        label: "Crash test",
+        summary: "never",
+        truncated: false,
+        turns: 1,
+        toolCalls: 0,
+        contextMode: "fresh",
+      };
     },
   });
   await first.initialize();
@@ -365,7 +371,16 @@ test("aiden serve background subagents reconcile interrupted runs on startup, ca
           { once: true },
         );
       });
-      return { status: "stopped", role: "scout", label: "Revoke test", summary: "revoked", truncated: false, turns: 1, toolCalls: 0, contextMode: "fresh" };
+      return {
+        status: "stopped",
+        role: "scout",
+        label: "Revoke test",
+        summary: "revoked",
+        truncated: false,
+        turns: 1,
+        toolCalls: 0,
+        contextMode: "fresh",
+      };
     },
   });
   await third.initialize();
@@ -407,7 +422,6 @@ test("aiden serve background subagents reconcile interrupted runs on startup, ca
   await v1.shutdown();
 });
 
-
 test("aiden serve background subagents refuse expired/mismatched authority before tools and report hasActiveRunsForChat", async (t) => {
   const dir = temporary(t);
   const storageFactory = createMemoryStorageFactory();
@@ -423,7 +437,11 @@ test("aiden serve background subagents refuse expired/mismatched authority befor
     /expired or was revoked/u,
   );
   // Mismatched grantId or authorityRevision fails closed.
-  const otherGrant = makeAuthority({ runId: "run-expiry-1", grantId: "grant-other", chatId: "chat-busy-1" });
+  const otherGrant = makeAuthority({
+    runId: "run-expiry-1",
+    grantId: "grant-other",
+    chatId: "chat-busy-1",
+  });
   assert.throws(
     () => api.assertCliBackgroundToolAuthority(auth, otherGrant, () => 30_000),
     /expired or was revoked/u,
@@ -939,7 +957,8 @@ test("CLI bundle runs Slice B2 acceptance gates, persists digest-only acceptance
 });
 
 test("CLI bundle runs Electron-free Slice B3 LSP pre-pass and rejects new blockers in acceptance gate", async (t) => {
-  const { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } =
+    await import("node:fs");
   const ws = realpathSync(temporary(t));
   mkdirSync(join(ws, "src"), { recursive: true });
   mkdirSync(join(ws, "node_modules", "fake-lsp"), { recursive: true });
@@ -982,7 +1001,10 @@ process.stdin.on("data", (chunk) => {
     { mode: 0o755 },
   );
   chmodSync(serverPath, 0o755);
-  symlinkSync("../fake-lsp/server.mjs", join(ws, "node_modules", ".bin", "typescript-language-server"));
+  symlinkSync(
+    "../fake-lsp/server.mjs",
+    join(ws, "node_modules", ".bin", "typescript-language-server"),
+  );
 
   const filePath = join(ws, "src", "cli-edit.ts");
   writeFileSync(filePath, "export const ok = 1;\n", "utf8");
@@ -1010,7 +1032,14 @@ process.stdin.on("data", (chunk) => {
   });
   const authority = makeAuthority({
     runId: "run-cli-lsp-1",
-    capabilities: { workspaceRead: true, workspaceWrite: true, shell: true, web: false, delegation: false, mcp: [] },
+    capabilities: {
+      workspaceRead: true,
+      workspaceWrite: true,
+      shell: true,
+      web: false,
+      delegation: false,
+      mcp: [],
+    },
   });
   const gated = await api.evaluateSubagentAcceptanceGate({
     policy,
@@ -1027,7 +1056,11 @@ process.stdin.on("data", (chunk) => {
       lspBlockers: prepass.blockerLines,
     },
     workspaceRoot: ws,
-    runtime: { model: { id: "m", provider: "p", contextWindow: 128_000 }, providerId: "p", apiKey: "k" },
+    runtime: {
+      model: { id: "m", provider: "p", contextWindow: 128_000 },
+      providerId: "p",
+      apiKey: "k",
+    },
     thinkingLevel: "off",
     signal: new AbortController().signal,
   });
@@ -1075,7 +1108,10 @@ test("Slice C1 CLI bundle: zero-dep custom Markdown agent parser, TOCTOU approva
   });
   await service.load();
   assert.equal(api.isProtectedAgentConfigPath(join(hooksRoot, "hooks.json")), true);
-  assert.equal(api.isProtectedAgentConfigPath(join(ws, ".aiden", "agents", "cli-auditor.md")), true);
+  assert.equal(
+    api.isProtectedAgentConfigPath(join(ws, ".aiden", "agents", "cli-auditor.md")),
+    true,
+  );
 
   // Project agent starts untrusted and fails closed on launch.
   await assert.rejects(() => service.resolveForLaunch("cli-auditor", ws), /waiting-for-approval/u);
@@ -1134,7 +1170,14 @@ process.on("message", (msg) => {
 
   const authority = makeAuthority({
     runId: "run-cli-custom-prompt",
-    capabilities: { workspaceRead: true, workspaceWrite: true, shell: false, web: false, delegation: false, mcp: [] },
+    capabilities: {
+      workspaceRead: true,
+      workspaceWrite: true,
+      shell: false,
+      web: false,
+      delegation: false,
+      mcp: [],
+    },
   });
   const result = await api.runCliSubagent(
     root,
@@ -1144,7 +1187,11 @@ process.on("message", (msg) => {
       runId: "run-cli-custom-prompt",
       childId: "child-cli-custom-prompt",
       groupId: "group-cli-custom-prompt",
-      runtime: { model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 }, providerId: "openai", apiKey: "k" },
+      runtime: {
+        model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 },
+        providerId: "openai",
+        apiKey: "k",
+      },
       thinkingLevel: "off",
       workspaceRoot: ws,
       permission: "full",
@@ -1242,7 +1289,11 @@ test("CLI bundle runCliSubagent aborts with model_verification_failed BEFORE too
       runId: "run-cli-c3-mismatch",
       childId: "child-cli-c3-mismatch",
       groupId: "group-cli-c3",
-      runtime: { model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 }, providerId: "openai", apiKey: "k" },
+      runtime: {
+        model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 },
+        providerId: "openai",
+        apiKey: "k",
+      },
       thinkingLevel: "off",
       workspaceRoot: ws,
       permission: "full",
@@ -1267,7 +1318,11 @@ test("CLI bundle runCliSubagent aborts with model_verification_failed BEFORE too
       runId: "run-cli-c3-alias",
       childId: "child-cli-c3-alias",
       groupId: "group-cli-c3",
-      runtime: { model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 }, providerId: "openai", apiKey: "k" },
+      runtime: {
+        model: { id: "gpt-4.1-mini", provider: "openai", contextWindow: 128_000 },
+        providerId: "openai",
+        apiKey: "k",
+      },
       thinkingLevel: "off",
       workspaceRoot: ws,
       permission: "full",
@@ -1521,7 +1576,12 @@ test("CLI bundle enforces WATCHDOG.md O_NOFOLLOW TOCTOU digest trust, additive p
             role: "assistant",
             model: "claude-sonnet-4",
             stopReason: "stop",
-            content: [{ type: "text", text: JSON.stringify({ severity: "pass", scopeDrift: false, findings: [] }) }],
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ severity: "pass", scopeDrift: false, findings: [] }),
+              },
+            ],
           }),
         };
       },
@@ -1561,7 +1621,9 @@ test("Slice C2 CLI parity: per-agent MEMORY.md & refinements register protected 
     true,
   );
   assert.equal(
-    api.isProtectedAgentConfigPath(join(agentDir, "subagent-refinements", "user", "scout", "current.md")),
+    api.isProtectedAgentConfigPath(
+      join(agentDir, "subagent-refinements", "user", "scout", "current.md"),
+    ),
     true,
   );
 
@@ -1636,7 +1698,9 @@ test("CLI bundle runs Electron-free Slice C4 pruned 64 KiB fork, 0o600 overflow 
   const bg = api.createCliBackgroundSubagents(dir, { storageFactory });
   // Eager additive registration of <agentDir>/subagent-forks preserves existing roots.
   assert.equal(
-    api.isProtectedAgentConfigPath(join(dir, api.SUBAGENT_FORKS_DIRECTORY, "run-1", "overflow.json")),
+    api.isProtectedAgentConfigPath(
+      join(dir, api.SUBAGENT_FORKS_DIRECTORY, "run-1", "overflow.json"),
+    ),
     true,
   );
   assert.equal(api.isProtectedAgentConfigPath(join(extraHooksRoot, "pre.sh")), true);
@@ -1712,7 +1776,12 @@ test("CLI bundle executes Electron-free Slice D1 declarative pipelines, lane-wor
           laneId: "lane-a",
           stages: [
             { key: "impl", role: "implementer", task: "Implement feature" },
-            { key: "review", role: "reviewer", task: "Review feature", handoff: "previous_summary" },
+            {
+              key: "review",
+              role: "reviewer",
+              task: "Review feature",
+              handoff: "previous_summary",
+            },
             { key: "fix", role: "implementer", task: "Fix feature", handoff: "previous_summary" },
           ],
         },
@@ -1913,7 +1982,10 @@ test("Slice D2 CLI bundle: Node 22 --permission workflow host, built-ins, digest
   );
 
   // Locate the CLI-bundled `dist/app/workflow-script-host.cjs` right beside the bundle.
-  const cliHostBundle = join(dirname(fileURLToPath(import.meta.url)), "../dist/app/workflow-script-host.cjs");
+  const cliHostBundle = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "../dist/app/workflow-script-host.cjs",
+  );
 
   // 1. Dry validate ad-hoc runs.host refusal (zero spawn).
   const val = await bg.validateWorkflowScript({
@@ -1941,7 +2013,12 @@ test("Slice D2 CLI bundle: Node 22 --permission workflow host, built-ins, digest
     bundlePath: cliHostBundle,
     runChildCall: async ({ call }) => ({
       runId: `cli-run-${call.key}`,
-      result: { role: call.role, label: call.label, status: "completed", summary: `ok:${call.key}` },
+      result: {
+        role: call.role,
+        label: call.label,
+        status: "completed",
+        summary: `ok:${call.key}`,
+      },
     }),
   });
   assert.equal(res.status, "completed");

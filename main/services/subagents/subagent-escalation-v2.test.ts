@@ -1165,10 +1165,7 @@ describe("Slice A4: contact_supervisor escalation registry & tool", () => {
       now: () => nowValue,
     });
 
-    await assert.rejects(
-      () => bridge.detachRun("run-fg-detach"),
-      /waiting for your answer/iu,
-    );
+    await assert.rejects(() => bridge.detachRun("run-fg-detach"), /waiting for your answer/iu);
     assert.equal(detachedToId, undefined);
     assert.equal(launchedDetachedId, undefined);
 

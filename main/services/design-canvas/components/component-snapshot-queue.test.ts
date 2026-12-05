@@ -70,9 +70,15 @@ test("executes captures strictly sequentially (concurrency 1) in FIFO order and 
     },
   });
 
-  const p1 = queue.enqueue(sampleJob({ frameId: "c1", width: 280, height: 160, appScheme: "light" }));
-  const p2 = queue.enqueue(sampleJob({ frameId: "c2", width: 390, height: 600, appScheme: "dark", colorScheme: "dark" }));
-  const p3 = queue.enqueue(sampleJob({ frameId: "c3", width: 640, height: 320, appScheme: "light" }));
+  const p1 = queue.enqueue(
+    sampleJob({ frameId: "c1", width: 280, height: 160, appScheme: "light" }),
+  );
+  const p2 = queue.enqueue(
+    sampleJob({ frameId: "c2", width: 390, height: 600, appScheme: "dark", colorScheme: "dark" }),
+  );
+  const p3 = queue.enqueue(
+    sampleJob({ frameId: "c3", width: 640, height: 320, appScheme: "light" }),
+  );
 
   // Let pump start first job
   await new Promise((r) => setImmediate(r));
@@ -123,7 +129,9 @@ test("supersedes older queued and in-flight jobs for the same (workspaceId, send
       signals.push(signal);
       const d = deferred<ComponentSnapshotRenderResult>();
       gates.push(d);
-      signal.addEventListener("abort", () => d.resolve({ ok: false, reason: "empty" }), { once: true });
+      signal.addEventListener("abort", () => d.resolve({ ok: false, reason: "empty" }), {
+        once: true,
+      });
       return d.promise;
     },
   });
@@ -145,7 +153,10 @@ test("supersedes older queued and in-flight jobs for the same (workspaceId, send
   assert.deepEqual(await b1, { error: "superseded" });
 
   gates[1]!.resolve(okPng("A2"));
-  assert.equal("dataUrl" in (await a2) ? (await a2 as { dataUrl: string }).dataUrl : "", "data:image/png;base64,A2");
+  assert.equal(
+    "dataUrl" in (await a2) ? ((await a2) as { dataUrl: string }).dataUrl : "",
+    "data:image/png;base64,A2",
+  );
   await new Promise((r) => setImmediate(r));
   gates[2]!.resolve(okPng("B2"));
   const rb2 = await b2;
@@ -213,7 +224,10 @@ test("enforces max queue depth (24) by dropping the oldest queued entry as super
   assert.equal("dataUrl" in activeRes && activeRes.dataUrl, "data:image/png;base64,active");
 
   const rest = await Promise.all(queuedJobs.slice(2));
-  assert.equal(rest.every((r) => "dataUrl" in r), true);
+  assert.equal(
+    rest.every((r) => "dataUrl" in r),
+    true,
+  );
 });
 
 test("Main n2: when queue is full, drops oldest queued job from the same sender before evicting another window", async () => {
@@ -245,7 +259,11 @@ test("Main n2: when queue is full, drops oldest queued job from the same sender 
   firstGate.resolve(okPng("active"));
   await activeJob;
   const otherRes = await otherWindowJob;
-  assert.equal("dataUrl" in otherRes, true, "other window's queued job must survive same-sender flood");
+  assert.equal(
+    "dataUrl" in otherRes,
+    true,
+    "other window's queued job must survive same-sender flood",
+  );
   const extraRes = await extra;
   assert.equal("dataUrl" in extraRes, true);
   await Promise.all(floodJobs.slice(1));
@@ -262,11 +280,15 @@ test("verifyRunning drops stale queued jobs before render and beforeRender runs 
     },
   });
 
-  const r1 = await queue.enqueue(sampleJob({ frameId: "stopped", verifyRunning: async () => "app-not-running" }));
+  const r1 = await queue.enqueue(
+    sampleJob({ frameId: "stopped", verifyRunning: async () => "app-not-running" }),
+  );
   assert.deepEqual(r1, { error: "app-not-running" });
   assert.equal(renderCalls, 0);
 
-  const r2 = await queue.enqueue(sampleJob({ frameId: "moved", verifyRunning: async () => "unavailable" }));
+  const r2 = await queue.enqueue(
+    sampleJob({ frameId: "moved", verifyRunning: async () => "unavailable" }),
+  );
   assert.deepEqual(r2, { error: "unavailable" });
   assert.equal(renderCalls, 0);
 
@@ -315,7 +337,9 @@ test("M4: cancelFrames is sender-scoped; cancelWorkspace, cancelSender, syncBoar
     render: async (req, signal) => {
       const d = deferred<ComponentSnapshotRenderResult>();
       gates.set(req.url, d);
-      signal.addEventListener("abort", () => d.resolve({ ok: false, reason: "empty" }), { once: true });
+      signal.addEventListener("abort", () => d.resolve({ ok: false, reason: "empty" }), {
+        once: true,
+      });
       return d.promise;
     },
   });
@@ -334,7 +358,10 @@ test("M4: cancelFrames is sender-scoped; cancelWorkspace, cancelSender, syncBoar
   assert.equal("dataUrl" in rS2 && rS2.dataUrl, "data:image/png;base64,s2-survived");
 
   // syncBoardStatus: stopping or restarting (changing since) cancels only that board
-  const runningSnap = (since: number, phase: "running" | "stopped" = "running"): DesignBoardSnapshot => ({
+  const runningSnap = (
+    since: number,
+    phase: "running" | "stopped" = "running",
+  ): DesignBoardSnapshot => ({
     workspaceId: "ws-1",
     boards: [
       {
@@ -362,9 +389,19 @@ test("M4: cancelFrames is sender-scoped; cancelWorkspace, cancelSender, syncBoar
     ],
   });
   queue.syncBoardStatus(runningSnap(1, "running"));
-  const jobA = queue.enqueue(sampleJob({ workspaceId: "ws-1", appRoot: "app-a", frameId: "fa", senderId: 1 }));
+  const jobA = queue.enqueue(
+    sampleJob({ workspaceId: "ws-1", appRoot: "app-a", frameId: "fa", senderId: 1 }),
+  );
   await new Promise((r) => setImmediate(r));
-  const jobB = queue.enqueue(sampleJob({ workspaceId: "ws-1", appRoot: "app-b", frameId: "fb", origin: "http://127.0.0.1:5175", senderId: 1 }));
+  const jobB = queue.enqueue(
+    sampleJob({
+      workspaceId: "ws-1",
+      appRoot: "app-b",
+      frameId: "fb",
+      origin: "http://127.0.0.1:5175",
+      senderId: 1,
+    }),
+  );
   // Board A restarts (since 1 -> 2)
   queue.syncBoardStatus(runningSnap(2, "running"));
   assert.deepEqual(await jobA, { error: "canceled" });
@@ -386,11 +423,15 @@ test("M4: cancelFrames is sender-scoped; cancelWorkspace, cancelSender, syncBoar
   queue.cancelWorkspace("ws-4");
   assert.deepEqual(await ws4, { error: "canceled" });
 
-  const beforeDispose = queue.enqueue(sampleJob({ workspaceId: "ws-5", frameId: "f5", senderId: 5 }));
+  const beforeDispose = queue.enqueue(
+    sampleJob({ workspaceId: "ws-5", frameId: "f5", senderId: 5 }),
+  );
   await new Promise((r) => setImmediate(r));
   queue.dispose();
   assert.deepEqual(await beforeDispose, { error: "canceled" });
-  assert.deepEqual(await queue.enqueue(sampleJob({ frameId: "after-dispose" })), { error: "canceled" });
+  assert.deepEqual(await queue.enqueue(sampleJob({ frameId: "after-dispose" })), {
+    error: "canceled",
+  });
 });
 
 test("per-capture zoom gate entry does not starve a 2x file-frame export queued behind capture #1", async () => {

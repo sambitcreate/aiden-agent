@@ -14,7 +14,11 @@ import {
 
 const OUTPUT_LIMIT = 16 * 1024;
 
-export function runLinuxTool(file: string, args: string[], options: LinuxRunOptions): Promise<LinuxRunResult> {
+export function runLinuxTool(
+  file: string,
+  args: string[],
+  options: LinuxRunOptions,
+): Promise<LinuxRunResult> {
   return new Promise((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;

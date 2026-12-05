@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **2026-12-04 — Seamless desktop ↔ mobile sync (Remote revision 74).**
+  - Negotiates the two phone-only opt-in capabilities `inbox:events` and `runs:prompt-snapshot` (batched alongside other advertised opt-ins) when the paired computer offers them.
+  - **Direct pending prompt snapshots (`runs:prompt-snapshot`):** Inbox prompt cards fetch pending approvals and questions in a single JSON call (`GET /chats/{chatId}/runs/current/prompt`) with no SSE stream and no 250 ms silence settle delay; computers on revision <= 72 keep the existing `/chats/{chatId}/runs/current/events` SSE path unchanged.
+  - **Bot session header-only resume:** `GET /bots/{botId}/session/events` sends `Last-Event-ID: <epoch>:<seq>` (never a `?after=` query parameter) on live reconnects after a live snapshot has landed, cleanly accepting head-resume `state` frames at `seq == self.seq` without refetching. Disk-hydrated cursors and capability-change reopens (`reopenFeed()`) omit `Last-Event-ID` so the computer sends a fresh full snapshot.
+  - **Phone invalidation hint feed (`inbox:events`):** While foregrounded, each connected visible computer holding `inbox:events` keeps a lightweight `GET /inbox/events` SSE stream open; `.ready` relaxes timer polling to a 120-second safety heartbeat, `.hint` frames for `chats`, `bots`, `workspaces`, or `runs` wake that computer's existing poller immediately, and disconnects or revision <= 72 computers fall back cleanly to standard polling.
+  - Contract-test revision assertions now expect 74.
+
 - **2026-12-03 — Custom navigation icons.** Replaced the generic SF Symbols for **Inbox** (Arrival Drop), **Bots** (Glance Squircle, plus a `.slash` variant for unavailable Bots), and **Workspaces** (Project Deck) with custom SF Symbols (`.symbolset`, Variable Template v5.0 with outlined base symbols and `.fill` variants so the compact dock, iPadOS tab bar/sidebar, and split empty states resolve their native styles) generated from `assets/mobile-nav-icons/` and wired across the compact dock, system tab bar/sidebar, Search Bot rows, and empty states. No Remote wire or revision change.
 
 - **2026-12-01 — Lock Screen privacy and launch fixes.**

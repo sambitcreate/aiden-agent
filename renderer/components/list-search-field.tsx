@@ -61,7 +61,9 @@ export function ListSearchField({
     <label
       className={cn(
         "flex min-h-8 items-center gap-2 rounded-control bg-input px-2.5 py-1 transition-colors duration-(--motion-duration) ease-standard focus-within:bg-control",
-        fullWidth ? "w-full" : "w-48 @max-[540px]:order-last @max-[540px]:w-full max-[640px]:order-last max-[640px]:w-full",
+        fullWidth
+          ? "w-full"
+          : "w-48 @max-[540px]:order-last @max-[540px]:w-full max-[640px]:order-last max-[640px]:w-full",
         className,
       )}
     >

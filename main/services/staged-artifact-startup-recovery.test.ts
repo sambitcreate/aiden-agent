@@ -57,7 +57,11 @@ test("appends one interrupted assistant message carrying only the chosen payload
   });
 
   assert.deepEqual(errors, []);
-  assert.deepEqual(store.seenChats, ["a", "b"], "a chat that no longer exists is not offered for recovery");
+  assert.deepEqual(
+    store.seenChats,
+    ["a", "b"],
+    "a chat that no longer exists is not offered for recovery",
+  );
   assert.deepEqual(appended, [
     {
       chatId: "a",
@@ -67,7 +71,12 @@ test("appends one interrupted assistant message carrying only the chosen payload
         htmlArtifacts: ["html-a"],
         createdAt: 10,
         model: "m1",
-        providerFailure: { version: 1, category: "interrupted", attempts: 1, retryExhausted: false },
+        providerFailure: {
+          version: 1,
+          category: "interrupted",
+          attempts: 1,
+          retryExhausted: false,
+        },
       },
     },
     {
@@ -78,11 +87,19 @@ test("appends one interrupted assistant message carrying only the chosen payload
         htmlArtifacts: ["html-b"],
         createdAt: 20,
         model: undefined,
-        providerFailure: { version: 1, category: "interrupted", attempts: 1, retryExhausted: false },
+        providerFailure: {
+          version: 1,
+          category: "interrupted",
+          attempts: 1,
+          retryExhausted: false,
+        },
       },
     },
   ]);
-  assert.ok(!("attachments" in appended[0].message), "the other payload is not copied into the message");
+  assert.ok(
+    !("attachments" in appended[0].message),
+    "the other payload is not copied into the message",
+  );
 });
 
 test("an unavailable store is never read", async () => {

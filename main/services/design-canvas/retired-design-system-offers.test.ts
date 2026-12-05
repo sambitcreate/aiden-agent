@@ -22,7 +22,11 @@ test("the old offers log and key are removed, a missing file is fine, and nothin
   await fs.mkdir(path.join(dir, "design-system-offers.json.d"));
 
   assert.deepEqual(await cleanUpRetiredDesignSystemOffers(dir), []);
-  assert.deepEqual((await fs.readdir(dir)).sort(), ["design-md-offers.json", "design-md-offers.json.key", "design-system-offers.json.d"]);
+  assert.deepEqual((await fs.readdir(dir)).sort(), [
+    "design-md-offers.json",
+    "design-md-offers.json.key",
+    "design-system-offers.json.d",
+  ]);
   assert.equal(await fs.readFile(path.join(dir, "design-md-offers.json.key"), "utf8"), "kept");
 
   // Again, with nothing left to remove.

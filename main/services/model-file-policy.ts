@@ -199,7 +199,8 @@ const CREDENTIAL_FAMILY_PATTERNS: readonly RegExp[] = [
   /(?:^|[._-])(?:(?:api|access|auth|bearer|consumer|private|refresh|secret)[._-]?)?(?:keys?|tokens?)(?:[._-]|$)/u,
 ];
 /** Backup and editor suffixes dropped before a name is checked. */
-const CREDENTIAL_BACKUP_SUFFIX = /[._-](?:backup|bak|copy|old|orig|original|save|saved|swp|temp|tmp)(?=[._-]|$)/gu;
+const CREDENTIAL_BACKUP_SUFFIX =
+  /[._-](?:backup|bak|copy|old|orig|original|save|saved|swp|temp|tmp)(?=[._-]|$)/gu;
 /** A public SSH key, which is never protected. */
 const PUBLIC_SSH_KEY = /^id_(?:dsa|ecdsa|ed25519|rsa)(?:_sk)?\.pub$/u;
 /** A numbered rotation extension (`.1`, `.20261129`), unwrapped like a backup. */
@@ -283,17 +284,14 @@ export function isProtectedCredentialPath(
 
 /** Preserve the parent agent's established narrow `.env*` read/search exclusion. */
 export function isEnvironmentSecretPath(relativePath: string): boolean {
-  return relativePath
-    .split(/[\\/]/)
-    .some((segment) => {
-      const normalized = segment.toLocaleLowerCase("en-US");
-      return (
-        normalized === ".env" ||
-        (normalized.startsWith(".env.") && !isSafeEnvironmentExample(normalized))
-      );
-    });
+  return relativePath.split(/[\\/]/).some((segment) => {
+    const normalized = segment.toLocaleLowerCase("en-US");
+    return (
+      normalized === ".env" ||
+      (normalized.startsWith(".env.") && !isSafeEnvironmentExample(normalized))
+    );
+  });
 }
-
 
 const pattern = (expression: RegExp) => ({ source: expression.source, flags: expression.flags });
 

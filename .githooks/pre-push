@@ -26,4 +26,9 @@ if [ ! -e "$top_level/node_modules" ] && [ -d "$common_root/node_modules" ]; the
 fi
 
 cd "$top_level"
+# Git exports GIT_DIR to hooks in linked worktrees. Inherited by verify:static, it
+# points every scratch-directory `git init` in a test at this repository and
+# re-initializes the shared config as bare. Gates rediscover the repo from cwd.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_QUARANTINE_PATH
 exec npm run verify:static

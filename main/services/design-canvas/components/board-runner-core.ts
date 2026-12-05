@@ -79,7 +79,9 @@ export type ViteServerLike = {
   listen(port?: number): Promise<unknown>;
   close(): Promise<void>;
   transformIndexHtml(url: string, html: string): Promise<string>;
-  transformRequest(url: string): Promise<{ code: string; map?: { sources?: string[] } | null } | null>;
+  transformRequest(
+    url: string,
+  ): Promise<{ code: string; map?: { sources?: string[] } | null } | null>;
 };
 
 export type BoardRunnerOptions = {
@@ -209,7 +211,10 @@ function requestedFiles(url: string, root: string): string[] | null {
 }
 
 /** Collects lexical `node_modules` dirs walking from `appReal` up to `workspaceReal`, plus their realpaths. */
-function collectWorkspaceNodeModules(workspaceReal: string, appReal: string): { lexical: string[]; reals: string[] } {
+function collectWorkspaceNodeModules(
+  workspaceReal: string,
+  appReal: string,
+): { lexical: string[]; reals: string[] } {
   const lexical: string[] = [];
   const reals: string[] = [];
   let current = appReal;
@@ -283,18 +288,24 @@ function resolveSafeAliasReplacement(
   if (probe.startsWith("file:")) {
     try {
       const candidate = fileURLToPath(probe);
-      return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused) ? { ok: true, replacement } : { ok: false };
+      return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused)
+        ? { ok: true, replacement }
+        : { ok: false };
     } catch {
       return { ok: false };
     }
   }
   if (probe.startsWith("/@fs/")) {
     const candidate = path.resolve("/", probe.slice("/@fs/".length));
-    return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused) ? { ok: true, replacement } : { ok: false };
+    return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused)
+      ? { ok: true, replacement }
+      : { ok: false };
   }
   if (probe.startsWith(".")) {
     const candidate = path.resolve(ctx.appReal, probe);
-    return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused) ? { ok: true, replacement } : { ok: false };
+    return isCandidateAllowed(candidate, ctx.fsAllow, ctx.refused)
+      ? { ok: true, replacement }
+      : { ok: false };
   }
   if (path.isAbsolute(probe)) {
     const direct = path.resolve(probe);
@@ -316,7 +327,11 @@ function resolveSafeAliasReplacement(
   return { ok: true, replacement };
 }
 
-function isAliasReplacementSafe(replacement: unknown, ctx: AliasSanitizeContext, isRegex = false): boolean {
+function isAliasReplacementSafe(
+  replacement: unknown,
+  ctx: AliasSanitizeContext,
+  isRegex = false,
+): boolean {
   return resolveSafeAliasReplacement(replacement, ctx, isRegex).ok;
 }
 
@@ -329,7 +344,11 @@ function sanitizeResolveAlias(rawAlias: unknown, ctx: AliasSanitizeContext): unk
       const rec = entry as Record<string, unknown>;
       const checked = resolveSafeAliasReplacement(rec.replacement, ctx, rec.find instanceof RegExp);
       if (checked.ok) {
-        out.push(checked.replacement === rec.replacement ? rec : { ...rec, replacement: checked.replacement });
+        out.push(
+          checked.replacement === rec.replacement
+            ? rec
+            : { ...rec, replacement: checked.replacement },
+        );
       } else {
         process.stderr.write(`AIDEN_BOARD_WARN alias-dropped ${String(rec.find ?? "")}\n`);
       }
@@ -373,7 +392,10 @@ export function assertResolvedBoardConfig(
 ): void {
   const server = (cfg.server ?? {}) as Record<string, unknown>;
   if (cfg.base !== "/") throw new Error(`board-config-refused: base=${String(cfg.base)}`);
-  if (typeof cfg.cacheDir !== "string" || path.resolve(cfg.cacheDir) !== path.resolve(expected.cacheDir)) {
+  if (
+    typeof cfg.cacheDir !== "string" ||
+    path.resolve(cfg.cacheDir) !== path.resolve(expected.cacheDir)
+  ) {
     throw new Error(`board-config-refused: cacheDir=${String(cfg.cacheDir)}`);
   }
   if (expected.publicDir !== undefined) {
@@ -381,7 +403,10 @@ export function assertResolvedBoardConfig(
     const isOff = pub === false || pub === "";
     if (expected.publicDir === false) {
       if (!isOff) throw new Error(`board-config-refused: publicDir=${String(pub)}`);
-    } else if (!isOff && (typeof pub !== "string" || path.resolve(pub) !== path.resolve(expected.publicDir))) {
+    } else if (
+      !isOff &&
+      (typeof pub !== "string" || path.resolve(pub) !== path.resolve(expected.publicDir))
+    ) {
       throw new Error(`board-config-refused: publicDir=${String(pub)}`);
     }
   }
@@ -391,20 +416,27 @@ export function assertResolvedBoardConfig(
       throw new Error(`board-config-refused: envDir=${String(cfg.envDir)}`);
     }
   } else if (expectedEnvDir !== undefined) {
-    if (typeof cfg.envDir !== "string" || path.resolve(cfg.envDir) !== path.resolve(expectedEnvDir)) {
+    if (
+      typeof cfg.envDir !== "string" ||
+      path.resolve(cfg.envDir) !== path.resolve(expectedEnvDir)
+    ) {
       throw new Error(`board-config-refused: envDir=${String(cfg.envDir)}`);
     }
   }
   if (expected.bundledVite === true) {
-    const defineObj = cfg.define && typeof cfg.define === "object" ? (cfg.define as Record<string, unknown>) : null;
+    const defineObj =
+      cfg.define && typeof cfg.define === "object" ? (cfg.define as Record<string, unknown>) : null;
     if (!defineObj || defineObj["process.env"] !== BUNDLED_PROCESS_ENV_DEFINE) {
-      throw new Error(`board-config-refused: define.process.env=${String(defineObj?.["process.env"])}`);
+      throw new Error(
+        `board-config-refused: define.process.env=${String(defineObj?.["process.env"])}`,
+      );
     }
     if (cfg.envPrefix !== DISABLED_ENV_PREFIX) {
       throw new Error(`board-config-refused: envPrefix=${String(cfg.envPrefix)}`);
     }
   }
-  if (server.host !== "127.0.0.1") throw new Error(`board-config-refused: host=${String(server.host)}`);
+  if (server.host !== "127.0.0.1")
+    throw new Error(`board-config-refused: host=${String(server.host)}`);
   if (server.https) throw new Error("board-config-refused: https");
   const proxy = server.proxy;
   if (proxy && typeof proxy === "object" && Object.keys(proxy).length > 0) {
@@ -423,7 +455,11 @@ export function assertResolvedBoardConfig(
       }
     }
   }
-  if (server.headers && typeof server.headers === "object" && Object.keys(server.headers as Record<string, unknown>).length > 0) {
+  if (
+    server.headers &&
+    typeof server.headers === "object" &&
+    Object.keys(server.headers as Record<string, unknown>).length > 0
+  ) {
     throw new Error("board-config-refused: headers");
   }
   if (server.origin) {
@@ -431,16 +467,26 @@ export function assertResolvedBoardConfig(
   }
   const ws = server.ws;
   if (ws !== undefined && ws !== false) {
-    if (typeof ws !== "object" || ws === null || (ws as Record<string, unknown>).host !== "127.0.0.1") {
+    if (
+      typeof ws !== "object" ||
+      ws === null ||
+      (ws as Record<string, unknown>).host !== "127.0.0.1"
+    ) {
       throw new Error("board-config-refused: ws");
     }
   }
   const hmr = server.hmr;
-  if (hmr !== false && (!hmr || typeof hmr !== "object" || (hmr as Record<string, unknown>).host !== "127.0.0.1")) {
+  if (
+    hmr !== false &&
+    (!hmr || typeof hmr !== "object" || (hmr as Record<string, unknown>).host !== "127.0.0.1")
+  ) {
     throw new Error("board-config-refused: hmr");
   }
   if (expected.fsAllow !== undefined) {
-    const fsCfg = (server.fs && typeof server.fs === "object" ? server.fs : null) as Record<string, unknown> | null;
+    const fsCfg = (server.fs && typeof server.fs === "object" ? server.fs : null) as Record<
+      string,
+      unknown
+    > | null;
     if (!fsCfg || fsCfg.strict !== true) throw new Error("board-config-refused: fs.strict");
     if (!Array.isArray(fsCfg.allow)) throw new Error("board-config-refused: fs.allow");
     for (const entry of fsCfg.allow) {
@@ -453,11 +499,18 @@ export function assertResolvedBoardConfig(
     if (!Array.isArray(fsCfg.deny)) throw new Error("board-config-refused: fs.deny");
     const denySet = new Set(fsCfg.deny.filter((d): d is string => typeof d === "string"));
     for (const reqDeny of BOARD_FS_DENY) {
-      if (!denySet.has(reqDeny)) throw new Error(`board-config-refused: fs.deny missing ${reqDeny}`);
+      if (!denySet.has(reqDeny))
+        throw new Error(`board-config-refused: fs.deny missing ${reqDeny}`);
     }
   }
-  if (expected.appReal !== undefined && expected.fsAllow !== undefined && expected.refused !== undefined) {
-    const resolveCfg = (cfg.resolve && typeof cfg.resolve === "object" ? cfg.resolve : null) as Record<string, unknown> | null;
+  if (
+    expected.appReal !== undefined &&
+    expected.fsAllow !== undefined &&
+    expected.refused !== undefined
+  ) {
+    const resolveCfg = (
+      cfg.resolve && typeof cfg.resolve === "object" ? cfg.resolve : null
+    ) as Record<string, unknown> | null;
     const rawAlias = resolveCfg?.alias;
     const ctx: AliasSanitizeContext = {
       appReal: expected.appReal,
@@ -495,7 +548,8 @@ export function assertListeningLoopback(
   if (httpServer instanceof tls.Server) throw new Error("board-config-refused: tls server");
   const addr = httpServer.address();
   if (!addr || typeof addr === "string") throw new Error("board-config-refused: non-tcp address");
-  if (addr.address !== "127.0.0.1") throw new Error(`board-config-refused: non-loopback ${addr.address}`);
+  if (addr.address !== "127.0.0.1")
+    throw new Error(`board-config-refused: non-loopback ${addr.address}`);
   if (expectedPort > 0 && addr.port !== expectedPort) {
     throw new Error(`board-config-refused: port ${addr.port} !== ${expectedPort}`);
   }
@@ -503,7 +557,11 @@ export function assertListeningLoopback(
 }
 
 function escapeHtml(text: string): string {
-  return text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;").replace(/"/gu, "&quot;");
+  return text
+    .replace(/&/gu, "&amp;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;")
+    .replace(/"/gu, "&quot;");
 }
 
 function buildCardEntryModule(input: {
@@ -856,7 +914,10 @@ export function rewriteNextFontGoogleImports(code: string): string {
           if (fromKw && fromKw.value === "from") {
             pos = skipWsAndComments(code, fromKw.end);
             const modStr = readQuotedString(code, pos);
-            if (modStr && (modStr.value === "next/font/google" || modStr.value === "next/font/google.js")) {
+            if (
+              modStr &&
+              (modStr.value === "next/font/google" || modStr.value === "next/font/google.js")
+            ) {
               pos = modStr.end;
               const afterSemi = skipWsAndComments(code, pos);
               if (code[afterSemi] === ";") pos = afterSemi + 1;
@@ -865,7 +926,9 @@ export function rewriteNextFontGoogleImports(code: string): string {
               const decls = specifiers
                 .map((s) => `const ${s.local} = ${fnAlias}(${JSON.stringify(s.imported)});`)
                 .join(" ");
-              out.push(`import { __aidenCreateGoogleFont as ${fnAlias} } from "next/font/google"; ${decls}`);
+              out.push(
+                `import { __aidenCreateGoogleFont as ${fnAlias} } from "next/font/google"; ${decls}`,
+              );
               changed = true;
               i = pos;
               continue;
@@ -891,11 +954,16 @@ export function rewriteNextFontGoogleImports(code: string): string {
             if (fromKw && fromKw.value === "from") {
               pos = skipWsAndComments(code, fromKw.end);
               const modStr = readQuotedString(code, pos);
-              if (modStr && (modStr.value === "next/font/google" || modStr.value === "next/font/google.js")) {
+              if (
+                modStr &&
+                (modStr.value === "next/font/google" || modStr.value === "next/font/google.js")
+              ) {
                 pos = modStr.end;
                 const afterSemi = skipWsAndComments(code, pos);
                 if (code[afterSemi] === ";") pos = afterSemi + 1;
-                out.push(`import { __aidenGoogleFontNamespace as ${nsIdent.value} } from "next/font/google";`);
+                out.push(
+                  `import { __aidenGoogleFontNamespace as ${nsIdent.value} } from "next/font/google";`,
+                );
                 changed = true;
                 i = pos;
                 continue;
@@ -927,7 +995,9 @@ export function rewriteNextFontGoogleImports(code: string): string {
  * Next.js shims / Remix/React-Router JSX fallback, starts Vite on `127.0.0.1:<port>`,
  * and verifies `server.config`, `stack[0]`, and `httpServer.address()`.
  */
-export async function startBoardViteServer(options: BoardRunnerOptions): Promise<StartedBoardServer> {
+export async function startBoardViteServer(
+  options: BoardRunnerOptions,
+): Promise<StartedBoardServer> {
   const mode = options.mode ?? "app-vite";
   const isBundledVite = mode === "bundled-vite";
 
@@ -963,7 +1033,8 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
 
   const { lexical: nmLex, reals: nmReals } = collectWorkspaceNodeModules(workspaceReal, appReal);
   const canvasExemptDirs = [path.join(appReal, ".aiden", "canvas")];
-  if (appReal !== workspaceReal) canvasExemptDirs.push(path.join(workspaceReal, ".aiden", "canvas"));
+  if (appReal !== workspaceReal)
+    canvasExemptDirs.push(path.join(workspaceReal, ".aiden", "canvas"));
 
   const unruled = [cacheReal, ...nmLex, ...nmReals, viteClientReal];
   if (shimsReal) unruled.push(shimsReal);
@@ -1043,12 +1114,16 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     // S421: bundled-vite never loads vite.config.* or next.config.*.
     let reactMod: { default?: () => unknown };
     try {
-      reactMod = (await import(pathToFileURL(reactPluginReal!).href)) as { default?: () => unknown };
+      reactMod = (await import(pathToFileURL(reactPluginReal!).href)) as {
+        default?: () => unknown;
+      };
     } catch (error) {
       throw new Error(`board-config-load-failed: ${String((error as Error)?.message ?? error)}`);
     }
     if (typeof reactMod.default !== "function") {
-      throw new Error("board-config-load-failed: bundled @vitejs/plugin-react missing default export");
+      throw new Error(
+        "board-config-load-failed: bundled @vitejs/plugin-react missing default export",
+      );
     }
     userPlugins = await flattenVitePlugins(reactMod.default());
 
@@ -1059,7 +1134,11 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     bundledTsconfigAliases = tsconfigRes.aliases;
   } else {
     try {
-      const loaded = await viteMod.loadConfigFromFile({ command: "serve", mode: "development" }, undefined, appReal);
+      const loaded = await viteMod.loadConfigFromFile(
+        { command: "serve", mode: "development" },
+        undefined,
+        appReal,
+      );
       if (loaded?.config && typeof loaded.config === "object") {
         loadedConfig = loaded.config;
       }
@@ -1110,7 +1189,10 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
     configureServer: {
       order: "pre",
       handler(server: ViteServerLike) {
-        server.middlewares.stack.unshift({ route: "", handle: guardHandle as (...args: unknown[]) => unknown });
+        server.middlewares.stack.unshift({
+          route: "",
+          handle: guardHandle as (...args: unknown[]) => unknown,
+        });
       },
     },
     load: {
@@ -1227,7 +1309,11 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
         enforce: "pre",
         async resolveId(
           this: {
-            resolve?: (source: string, importer?: string, options?: { skipSelf?: boolean }) => Promise<unknown>;
+            resolve?: (
+              source: string,
+              importer?: string,
+              options?: { skipSelf?: boolean },
+            ) => Promise<unknown>;
           },
           source: string,
           importer?: string,
@@ -1256,7 +1342,9 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
               isInside(shimsReal!, importerClean) &&
               typeof this.resolve === "function"
             ) {
-              return await this.resolve(source, path.join(appReal, "package.json"), { skipSelf: true });
+              return await this.resolve(source, path.join(appReal, "package.json"), {
+                skipSelf: true,
+              });
             }
           }
           return null;
@@ -1300,7 +1388,9 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
             "process.env": BUNDLED_PROCESS_ENV_DEFINE,
           };
           const resObj =
-            c.resolve && typeof c.resolve === "object" ? (c.resolve as Record<string, unknown>) : {};
+            c.resolve && typeof c.resolve === "object"
+              ? (c.resolve as Record<string, unknown>)
+              : {};
           c.resolve = {
             ...resObj,
             dedupe: ["react", "react-dom"],
@@ -1312,7 +1402,10 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
             resObj.alias = sanitizeResolveAlias(resObj.alias, aliasCtx);
           }
         }
-        const srv = ((c.server && typeof c.server === "object" ? c.server : {}) as Record<string, unknown>);
+        const srv = (c.server && typeof c.server === "object" ? c.server : {}) as Record<
+          string,
+          unknown
+        >;
         c.server = srv;
         srv.host = "127.0.0.1";
         srv.port = options.port;
@@ -1324,7 +1417,10 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
         delete srv.proxy;
         delete srv.headers;
         delete srv.origin;
-        const loopbackWs = options.port > 0 ? { host: "127.0.0.1", port: options.port, protocol: "ws" } : { host: "127.0.0.1", protocol: "ws" };
+        const loopbackWs =
+          options.port > 0
+            ? { host: "127.0.0.1", port: options.port, protocol: "ws" }
+            : { host: "127.0.0.1", protocol: "ws" };
         srv.hmr = { ...loopbackWs };
         if (srv.ws !== false) {
           if (options.viteMajor >= 8) srv.ws = { ...loopbackWs };
@@ -1338,7 +1434,13 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
         delete c.preview;
         // Pre-include the virtual card entry's React runtime deps so concurrent card iframes never hit a cold-start optimizeDeps 504 race.
         const reqForDeps = createRequire(path.join(appReal, "package.json"));
-        const cardRuntimeDeps = ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"].filter((dep) => {
+        const cardRuntimeDeps = [
+          "react",
+          "react-dom",
+          "react-dom/client",
+          "react/jsx-runtime",
+          "react/jsx-dev-runtime",
+        ].filter((dep) => {
           try {
             reqForDeps.resolve(dep);
             return true;
@@ -1346,10 +1448,16 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
             return false;
           }
         });
-        const opt = (c.optimizeDeps && typeof c.optimizeDeps === "object" ? c.optimizeDeps : {}) as Record<string, unknown>;
-        const existingInclude = Array.isArray(opt.include) ? opt.include.filter((v): v is string => typeof v === "string") : [];
+        const opt = (
+          c.optimizeDeps && typeof c.optimizeDeps === "object" ? c.optimizeDeps : {}
+        ) as Record<string, unknown>;
+        const existingInclude = Array.isArray(opt.include)
+          ? opt.include.filter((v): v is string => typeof v === "string")
+          : [];
         const mergedInclude = [...new Set([...existingInclude, ...cardRuntimeDeps])];
-        const existingExclude = Array.isArray(opt.exclude) ? opt.exclude.filter((v): v is string => typeof v === "string") : [];
+        const existingExclude = Array.isArray(opt.exclude)
+          ? opt.exclude.filter((v): v is string => typeof v === "string")
+          : [];
         const bundledExclude = isBundledVite ? ["next", ...Object.keys(SHIMMED_NEXT_MAP)] : [];
         const mergedExclude = [...new Set([...existingExclude, ...bundledExclude])];
         c.optimizeDeps = {
@@ -1360,10 +1468,16 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
         };
         if (useBuiltinJsxTransform) {
           if (options.viteMajor >= 8) {
-            const oxc = (c.oxc && typeof c.oxc === "object" ? c.oxc : {}) as Record<string, unknown>;
+            const oxc = (c.oxc && typeof c.oxc === "object" ? c.oxc : {}) as Record<
+              string,
+              unknown
+            >;
             c.oxc = { ...oxc, jsx: { runtime: "automatic", development: true } };
           } else {
-            const esbuild = (c.esbuild && typeof c.esbuild === "object" ? c.esbuild : {}) as Record<string, unknown>;
+            const esbuild = (c.esbuild && typeof c.esbuild === "object" ? c.esbuild : {}) as Record<
+              string,
+              unknown
+            >;
             c.esbuild = { ...esbuild, jsx: "automatic", jsxDev: true };
           }
         }
@@ -1396,7 +1510,12 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
       ? {
           ...(rawResolve as Record<string, unknown>),
           ...((rawResolve as Record<string, unknown>).alias !== undefined
-            ? { alias: sanitizeResolveAlias((rawResolve as Record<string, unknown>).alias, aliasCtx) }
+            ? {
+                alias: sanitizeResolveAlias(
+                  (rawResolve as Record<string, unknown>).alias,
+                  aliasCtx,
+                ),
+              }
             : {}),
         }
       : undefined;
@@ -1413,7 +1532,9 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
   delete cleanedServer.fs;
 
   const inlineLoopbackWs =
-    options.port > 0 ? { host: "127.0.0.1", port: options.port, protocol: "ws" } : { host: "127.0.0.1", protocol: "ws" };
+    options.port > 0
+      ? { host: "127.0.0.1", port: options.port, protocol: "ws" }
+      : { host: "127.0.0.1", protocol: "ws" };
   const inlineConfig: Record<string, unknown> = {
     ...restLoaded,
     ...(cleanedResolve ? { resolve: cleanedResolve } : {}),
@@ -1444,7 +1565,13 @@ export async function startBoardViteServer(options: BoardRunnerOptions): Promise
       fs: { strict: true, allow: [...fsAllow], deny: [...BOARD_FS_DENY] },
     },
     plugins: isBundledVite
-      ? [aidenGuardPlugin, aidenCardPlugin, aidenNextShimsPlugin!, ...userPlugins, aidenEnforcePlugin]
+      ? [
+          aidenGuardPlugin,
+          aidenCardPlugin,
+          aidenNextShimsPlugin!,
+          ...userPlugins,
+          aidenEnforcePlugin,
+        ]
       : [aidenGuardPlugin, aidenCardPlugin, ...userPlugins, aidenEnforcePlugin],
   };
 

@@ -27,7 +27,11 @@ import {
 import { SUBAGENT_READ_TOOL_NAMES } from "./capability-profile.js";
 import type { SubagentRuntimeChild } from "./child-agent-runtime.js";
 import { MAX_QUEUED_SUBAGENT_CHILDREN } from "./concurrency-gate.js";
-import { MAX_SUBAGENT_LAUNCHES_PER_GENERATION, MAX_SUBAGENT_SUMMARY_CHARS, type SubagentTaskResult } from "./contracts.js";
+import {
+  MAX_SUBAGENT_LAUNCHES_PER_GENERATION,
+  MAX_SUBAGENT_SUMMARY_CHARS,
+  type SubagentTaskResult,
+} from "./contracts.js";
 import {
   capturePersistedSubagentContext,
   cloneSubagentContextMessages,
@@ -54,10 +58,7 @@ import type {
 } from "./subagent-control-main.js";
 import { cumulativeSubagentTokenBudget } from "./subagent-foreground-persistence-v2.js";
 import type { NativeSubagentPrivateRunManifestV2 } from "./subagent-run-store-v2-core.js";
-import {
-  transcriptStatus,
-  type SubagentTranscriptFactory,
-} from "./subagent-supervisor-core.js";
+import { transcriptStatus, type SubagentTranscriptFactory } from "./subagent-supervisor-core.js";
 import {
   createSubagentWorkspaceWriteApprovalBrokerV2,
   subagentWorkspaceRevisionV2,
@@ -192,12 +193,20 @@ function projectRetrySingleLine(value: string, maxChars: number): string | undef
 function projectRetryMarkdown(value: string): string | undefined {
   const marker = "\n\n... [report truncated]";
   let safe = sanitizeSubagentSnapshotText(stripControlChars(value, true)).trim();
-  for (let attempt = 0; attempt < 8 && safe.length > MAX_RETRY_TERMINAL_MARKDOWN_CHARS; attempt += 1) {
+  for (
+    let attempt = 0;
+    attempt < 8 && safe.length > MAX_RETRY_TERMINAL_MARKDOWN_CHARS;
+    attempt += 1
+  ) {
     let end = Math.max(0, MAX_RETRY_TERMINAL_MARKDOWN_CHARS - marker.length);
     if (end > 0 && /[\uD800-\uDBFF]/u.test(safe[end - 1]!)) end -= 1;
     safe = sanitizeSubagentSnapshotText(`${safe.slice(0, end)}${marker}`).trim();
   }
-  if (!safe || safe.length > MAX_RETRY_TERMINAL_MARKDOWN_CHARS || sanitizeSubagentSnapshotText(safe) !== safe) {
+  if (
+    !safe ||
+    safe.length > MAX_RETRY_TERMINAL_MARKDOWN_CHARS ||
+    sanitizeSubagentSnapshotText(safe) !== safe
+  ) {
     return undefined;
   }
   return safe;
@@ -288,9 +297,7 @@ export function createSubagentRetryPreparationAdapterV2(
       throw new Error("Subagent retry is unavailable for ACP harness providers.");
     }
     const thinkingLevel: ThinkingLevel =
-      (source.thinkingLevel as ThinkingLevel | undefined) ??
-      chat.thinkingLevel ??
-      "off";
+      (source.thinkingLevel as ThinkingLevel | undefined) ?? chat.thinkingLevel ?? "off";
 
     // Retries never reuse a stale cached parent prefix (reusableAuthority: false);
     // capture fresh bounded persisted context (64 KiB pruned when V2 fork mode is on).
@@ -358,10 +365,7 @@ export function createSubagentRetryPreparationAdapterV2(
         deadlineMs,
         maxTurns: MAX_SUBAGENT_CHILD_TURNS,
         maxToolCalls: MAX_SUBAGENT_CHILD_TOOL_CALLS,
-        maxOutputChars: Math.max(
-          MAX_SUBAGENT_SUMMARY_CHARS,
-          MAX_SUBAGENT_CHILD_OUTPUT_CHARS,
-        ),
+        maxOutputChars: Math.max(MAX_SUBAGENT_SUMMARY_CHARS, MAX_SUBAGENT_CHILD_OUTPUT_CHARS),
         maxTokens: cumulativeSubagentTokenBudget(runtime.model.contextWindow),
         maxLaunches: MAX_SUBAGENT_LAUNCHES_PER_GENERATION,
         maxDepth: 1,
@@ -502,9 +506,7 @@ export function createSubagentRetryPreparationAdapterV2(
           ? projectRetrySingleLine(rawActivity, MAX_RETRY_ACTIVITY_CHARS)
           : rawActivity;
       const safeMarkdown =
-        typeof rawMarkdown === "string"
-          ? projectRetryMarkdown(rawMarkdown)
-          : undefined;
+        typeof rawMarkdown === "string" ? projectRetryMarkdown(rawMarkdown) : undefined;
       const safeWarnings =
         rawWarnings !== undefined
           ? rawWarnings
@@ -591,10 +593,12 @@ export function createSubagentRetryPreparationAdapterV2(
           persistenceError ??= error;
           throw error;
         });
-        persistenceTail = persistenceTail.then(
-          () => initialWrite,
-          () => initialWrite,
-        ).catch(() => undefined);
+        persistenceTail = persistenceTail
+          .then(
+            () => initialWrite,
+            () => initialWrite,
+          )
+          .catch(() => undefined);
         void (async () => {
           try {
             await initialWrite;

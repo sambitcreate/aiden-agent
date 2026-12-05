@@ -45,24 +45,15 @@ import {
 import type { SubagentReadToolName } from "./capability-profile.js";
 import type { SubagentRuntimeChild } from "./child-agent-runtime.js";
 import type { SubagentTaskRequest, SubagentTaskResult } from "./contracts.js";
-import {
-  cloneSubagentContextMessages,
-  createFreshSubagentContext,
-} from "./forked-context.js";
+import { cloneSubagentContextMessages, createFreshSubagentContext } from "./forked-context.js";
 import {
   parseSubagentManagementRequestV2,
   type SubagentManagementRequestV2,
 } from "./management-v2.js";
-import type {
-  RunSubagentChildInput,
-  SubagentChildRunnerPolicy,
-} from "./subagent-child-runner.js";
+import type { RunSubagentChildInput, SubagentChildRunnerPolicy } from "./subagent-child-runner.js";
 import type { SubagentManagementResultV2 } from "./subagent-control-v2.js";
 import type { SubagentRuntimeTransform } from "./subagent-runtime-authority.js";
-import {
-  transcriptStatus,
-  type SubagentTranscriptFactory,
-} from "./subagent-supervisor-core.js";
+import { transcriptStatus, type SubagentTranscriptFactory } from "./subagent-supervisor-core.js";
 import type { SubagentWorktreeManager } from "./subagent-worktree-manager.js";
 import {
   createContactSupervisorTool,
@@ -263,12 +254,8 @@ function outcomeFromTaskResult(result: SubagentTaskResult): BackgroundSubagentCh
     ...(result.structuredOutputStatus === undefined
       ? {}
       : { structuredOutputStatus: result.structuredOutputStatus }),
-    ...(result.acceptanceStatus === undefined
-      ? {}
-      : { acceptanceStatus: result.acceptanceStatus }),
-    ...(result.watchdogStatus === undefined
-      ? {}
-      : { watchdogStatus: result.watchdogStatus }),
+    ...(result.acceptanceStatus === undefined ? {} : { acceptanceStatus: result.acceptanceStatus }),
+    ...(result.watchdogStatus === undefined ? {} : { watchdogStatus: result.watchdogStatus }),
     ...(result.usage === undefined ? {} : { usage: result.usage }),
   };
 }
@@ -522,9 +509,11 @@ export function createBackgroundSubagentRuntimeV2(
                     textReconciled: () => {},
                     usage: () => {},
                     watchdogStatus: (status) => {
-                      void coordinator?.recordVerificationProgress(handle.runId, {
-                        watchdogStatus: status,
-                      }).catch(() => undefined);
+                      void coordinator
+                        ?.recordVerificationProgress(handle.runId, {
+                          watchdogStatus: status,
+                        })
+                        .catch(() => undefined);
                     },
                   },
                   policy: {
@@ -603,8 +592,8 @@ export function createBackgroundSubagentRuntimeV2(
                     ...execution.acceptanceHostShell,
                     currentAuthority: (id: string) =>
                       activeAuthorities.has(id)
-                        ? execution.acceptanceHostShell?.currentAuthority(id) ??
-                          activeAuthorities.get(id)
+                        ? (execution.acceptanceHostShell?.currentAuthority(id) ??
+                          activeAuthorities.get(id))
                         : undefined,
                   }
                 : undefined;
@@ -670,9 +659,7 @@ export function createBackgroundSubagentRuntimeV2(
             };
           } catch {
             if (recorder) {
-              await recorder
-                .finish(signal.aborted ? "cancelled" : "failed")
-                .catch(() => undefined);
+              await recorder.finish(signal.aborted ? "cancelled" : "failed").catch(() => undefined);
             }
             const worktreeSummary =
               execution.hasAllocatedWorktree && dependencies.worktreeManager
@@ -805,7 +792,9 @@ export function createBackgroundSubagentRuntimeV2(
           prepared.outputSchemaDigest !== undefined &&
           prepared.outputSchemaDigest !== validated.digest
         ) {
-          throw new Error("Prepared background subagent outputSchemaDigest does not match outputSchema.");
+          throw new Error(
+            "Prepared background subagent outputSchemaDigest does not match outputSchema.",
+          );
         }
         prepared = { ...prepared, outputSchemaDigest: validated.digest };
         execution = {
@@ -841,8 +830,8 @@ export function createBackgroundSubagentRuntimeV2(
         (resolvedAcceptance.explicit ||
           Boolean(
             execution.acceptanceHostShell ||
-              execution.runAcceptanceReviewer ||
-              dependencies.runAcceptanceReviewer,
+            execution.runAcceptanceReviewer ||
+            dependencies.runAcceptanceReviewer,
           ));
       if (hasAcceptanceEnforcement) {
         if (
@@ -970,9 +959,7 @@ export function createBackgroundSubagentRuntimeV2(
       return (await backgroundStore.list()).filter((run) => run.snapshot.chatId === chatId);
     },
 
-    trackedRun(
-      runId: string,
-    ):
+    trackedRun(runId: string):
       | {
           chatId: string;
           workspaceId: string;
@@ -1002,8 +989,7 @@ export function createBackgroundSubagentRuntimeV2(
         .listActiveRuns()
         .some(
           (run) =>
-            run.snapshot.chatId === chatId &&
-            !isSubagentRunStateTerminal(run.snapshot.state),
+            run.snapshot.chatId === chatId && !isSubagentRunStateTerminal(run.snapshot.state),
         );
     },
 
@@ -1037,8 +1023,7 @@ export function createBackgroundSubagentRuntimeV2(
       return runs
         .filter(
           (run) =>
-            run.snapshot.chatId === scope.chatId &&
-            run.snapshot.workspaceId === scope.workspaceId,
+            run.snapshot.chatId === scope.chatId && run.snapshot.workspaceId === scope.workspaceId,
         )
         .map((run) => structuredClone(run.snapshot));
     },
@@ -1057,17 +1042,16 @@ export function createBackgroundSubagentRuntimeV2(
     ): Promise<SubagentManagementResultV2> {
       const runtime = requireAvailable();
       const request = parseSubagentManagementRequestV2(value);
-      if (
-        !isSafeSubagentIdentifier(scope.chatId) ||
-        !isSafeSubagentIdentifier(scope.workspaceId)
-      ) {
+      if (!isSafeSubagentIdentifier(scope.chatId) || !isSafeSubagentIdentifier(scope.workspaceId)) {
         throw new Error("Invalid background subagent scope.");
       }
       if (request.action === "detach") {
         throw new Error("Only active foreground subagent runs can be detached.");
       }
       if (request.action === "resume_workflow") {
-        throw new Error("Workflow resume must be executed through the workflow resume coordinator.");
+        throw new Error(
+          "Workflow resume must be executed through the workflow resume coordinator.",
+        );
       }
       if (request.action === "retry") {
         if (!dependencies.retryBackgroundRun) {
@@ -1144,8 +1128,7 @@ export function createBackgroundSubagentRuntimeV2(
           !record &&
           existing.worktreeOwnerRunId &&
           isSafeSubagentIdentifier(existing.worktreeOwnerRunId) &&
-          (existingDisposition === "retained_dirty" ||
-            existingDisposition === "retained_commits")
+          (existingDisposition === "retained_dirty" || existingDisposition === "retained_commits")
         ) {
           const detachedRecord = await dependencies.worktreeManager.getRecord(
             existing.worktreeOwnerRunId,
@@ -1160,11 +1143,7 @@ export function createBackgroundSubagentRuntimeV2(
             worktreeOwnerRunId = existing.worktreeOwnerRunId;
           }
         }
-        if (
-          !record ||
-          record.chatId !== scope.chatId ||
-          record.workspaceId !== scope.workspaceId
-        ) {
+        if (!record || record.chatId !== scope.chatId || record.workspaceId !== scope.workspaceId) {
           throw new Error("No managed worktree is owned by this subagent run.");
         }
         const discardedSummary = await dependencies.worktreeManager.discardWorktree({
@@ -1209,10 +1188,7 @@ export function createBackgroundSubagentRuntimeV2(
               worktreeSummary: discardedSummary,
             };
           } catch (error) {
-            if (
-              isRevisionConflictError(error) &&
-              attempt + 1 < MAX_MANAGEMENT_CAS_ATTEMPTS
-            ) {
+            if (isRevisionConflictError(error) && attempt + 1 < MAX_MANAGEMENT_CAS_ATTEMPTS) {
               continue;
             }
             throw error;
@@ -1230,11 +1206,7 @@ export function createBackgroundSubagentRuntimeV2(
           throw new Error("Subagent control authority does not match.");
         }
         const wasActive = !isSubagentRunStateTerminal(existing.snapshot.state);
-        if (
-          request.action === "steer" &&
-          wasActive &&
-          dependencies.escalationRegistry
-        ) {
+        if (request.action === "steer" && wasActive && dependencies.escalationRegistry) {
           const answered = dependencies.escalationRegistry.answerByParentSteer({
             chatId: scope.chatId,
             workspaceId: scope.workspaceId,
@@ -1271,9 +1243,9 @@ export function createBackgroundSubagentRuntimeV2(
             case "stop": {
               const changed = wasActive && updated.snapshot.state === "stopped";
               if (changed) {
-                await Promise.resolve(
-                  dependencies.onStoppedByCaller?.(scope, request.runId),
-                ).catch(() => undefined);
+                await Promise.resolve(dependencies.onStoppedByCaller?.(scope, request.runId)).catch(
+                  () => undefined,
+                );
               }
               return {
                 version: 2,
@@ -1286,10 +1258,7 @@ export function createBackgroundSubagentRuntimeV2(
               return { version: 2, action: "steer", snapshot: updated.snapshot };
           }
         } catch (error) {
-          if (
-            isRevisionConflictError(error) &&
-            attempt + 1 < MAX_MANAGEMENT_CAS_ATTEMPTS
-          ) {
+          if (isRevisionConflictError(error) && attempt + 1 < MAX_MANAGEMENT_CAS_ATTEMPTS) {
             continue;
           }
           throw error;
@@ -1331,10 +1300,7 @@ export function createBackgroundSubagentRuntimeV2(
       return result;
     },
 
-    async markNeedsAttention(
-      runId: string,
-      activity: string,
-    ): Promise<BackgroundSubagentRunV2> {
+    async markNeedsAttention(runId: string, activity: string): Promise<BackgroundSubagentRunV2> {
       const runtime = requireAvailable();
       return runtime.coordinator.markNeedsAttention(runId, activity);
     },
@@ -1372,10 +1338,7 @@ export function createBackgroundSubagentRuntimeV2(
             expectedRevision: existing.snapshot.revision,
           });
         } catch (error) {
-          if (
-            isRevisionConflictError(error) &&
-            attempt + 1 < MAX_MANAGEMENT_CAS_ATTEMPTS
-          ) {
+          if (isRevisionConflictError(error) && attempt + 1 < MAX_MANAGEMENT_CAS_ATTEMPTS) {
             continue;
           }
           throw error;
@@ -1397,10 +1360,13 @@ export function createBackgroundSubagentRuntimeV2(
       return dependencies.worktreeManager.discardWorktree(input);
     },
 
-    async readWorktreeDiff(scope: {
-      readonly chatId: string;
-      readonly workspaceId: string;
-    }, runId: string) {
+    async readWorktreeDiff(
+      scope: {
+        readonly chatId: string;
+        readonly workspaceId: string;
+      },
+      runId: string,
+    ) {
       if (!dependencies.worktreeManager) {
         throw new Error("Subagent worktree management is unavailable.");
       }

@@ -32,15 +32,25 @@ export class LegacyBotChatFence {
   async exclusive<T>(operation: () => Promise<T>, drainMs: number): Promise<T> {
     while (this.writer) await this.writer;
     let release!: () => void;
-    this.writer = new Promise<void>((resolve) => { release = resolve; });
+    this.writer = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     try {
       if (this.active > 0) {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => {
             this.onDrained = undefined;
-            reject(new Error("A paired device is still saving a change to a Bot chat. Nothing was changed; run `aiden bots enable-durable` again in a moment."));
+            reject(
+              new Error(
+                "A paired device is still saving a change to a Bot chat. Nothing was changed; run `aiden bots enable-durable` again in a moment.",
+              ),
+            );
           }, drainMs);
-          this.onDrained = () => { clearTimeout(timer); this.onDrained = undefined; resolve(); };
+          this.onDrained = () => {
+            clearTimeout(timer);
+            this.onDrained = undefined;
+            resolve();
+          };
         });
       }
       return await operation();

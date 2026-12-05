@@ -93,7 +93,11 @@ export function AgentSlider({
   const thumbIndex = drag ? drag.index : position.thumbIndex;
   const fraction = stopFraction(thumbIndex, count);
   const valueText = drag
-    ? agentSliderValueText(views, { stopIndex: drag.index, thumbIndex: drag.index, custom: false }, customDetail)
+    ? agentSliderValueText(
+        views,
+        { stopIndex: drag.index, thumbIndex: drag.index, custom: false },
+        customDetail,
+      )
     : agentSliderValueText(views, position, customDetail);
   const heading = shown ? shown.label : "Custom";
   const detail = shown
@@ -203,9 +207,7 @@ export function AgentSlider({
           aria-label={`Reset to ${home?.label ?? "the home stop"}`}
           title={`Reset to ${home?.label ?? "the home stop"}`}
           disabled={
-            disabled ||
-            !home?.available ||
-            (!position.custom && position.stopIndex === homeIndex)
+            disabled || !home?.available || (!position.custom && position.stopIndex === homeIndex)
           }
           onClick={() => {
             if (home?.available) onSelectStop(homeIndex);
@@ -236,7 +238,9 @@ export function AgentSlider({
             STEP_MOTION,
             custom && "opacity-0",
           )}
-          style={{ width: `calc(${THUMB + INSET * 2}px + (100% - ${THUMB + INSET * 2}px) * ${fraction})` }}
+          style={{
+            width: `calc(${THUMB + INSET * 2}px + (100% - ${THUMB + INSET * 2}px) * ${fraction})`,
+          }}
         />
         {views.map((view, index) => {
           const lit = !custom && view.available && index <= thumbIndex;

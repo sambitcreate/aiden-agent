@@ -67,7 +67,9 @@ test("minimize and maximize leave an open dialog and its unsaved input alone", a
   );
   // Radix starts listening for outside presses a tick after the dialog opens.
   await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
-  fireEvent.change(screen.getByRole("textbox", { name: "Task name" }), { target: { value: "Weekly digest" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Task name" }), {
+    target: { value: "Weekly digest" },
+  });
 
   // The modal hides the rest of the app from assistive tech; the controls stay clickable.
   await click(screen.getByRole("button", { name: "Minimize", hidden: true }));
@@ -80,7 +82,10 @@ test("minimize and maximize leave an open dialog and its unsaved input alone", a
   );
   assert.deepEqual(closes, [], "no window action asked the dialog to close");
   assert.equal(screen.getByRole("dialog", { name: "Edit task" }).isConnected, true);
-  assert.equal((screen.getByRole("textbox", { name: "Task name" }) as HTMLInputElement).value, "Weekly digest");
+  assert.equal(
+    (screen.getByRole("textbox", { name: "Task name" }) as HTMLInputElement).value,
+    "Weekly digest",
+  );
 });
 
 test("a press on the app behind the dialog still dismisses it", async () => {
@@ -115,18 +120,18 @@ test("tiling WM system chrome renders the Main menu button, keeps WindowControls
       <TooltipProvider>
         <CommandSystemProvider>
           <WindowControls />
-        <SplitView
-          storageKey="test-window-controls"
-          sidebar={
-            <div>
-              <SplitView.SidebarToggle />
-            </div>
-          }
-        >
-          <CollapsedHeaderInsetProbe />
-        </SplitView>
-      </CommandSystemProvider>
-    </TooltipProvider>
+          <SplitView
+            storageKey="test-window-controls"
+            sidebar={
+              <div>
+                <SplitView.SidebarToggle />
+              </div>
+            }
+          >
+            <CollapsedHeaderInsetProbe />
+          </SplitView>
+        </CommandSystemProvider>
+      </TooltipProvider>
     </QueryClientProvider>,
   );
 
@@ -145,10 +150,7 @@ test("tiling WM system chrome renders the Main menu button, keeps WindowControls
     screen.getByTestId("collapsed-inset").textContent,
     String(collapsedHeaderInset("system", true)),
   );
-  assert.equal(
-    collapsedHeaderInset("system", true) - collapsedHeaderInset("system", false),
-    30,
-  );
+  assert.equal(collapsedHeaderInset("system", true) - collapsedHeaderInset("system", false), 30);
 });
 
 test("non-tiling system chrome omits both WindowControls and the Main menu button", async () => {

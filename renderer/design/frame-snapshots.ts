@@ -74,14 +74,19 @@ export class FrameSnapshotCache {
   ) {}
 
   /** Non-touching read for target selection so panning/zooming does not mutate LRU order. */
-  peek(frameId: string, version: FrameSnapshotKey): { dataUrl: string; source: FrameSnapshotSource } | undefined {
+  peek(
+    frameId: string,
+    version: FrameSnapshotKey,
+  ): { dataUrl: string; source: FrameSnapshotSource } | undefined {
     const entry = this.entries.get(frameId);
     if (!entry || entry.version !== version) return undefined;
     return { dataUrl: entry.dataUrl, source: entry.source };
   }
 
   /** Non-touching read of the frame's latest cached entry regardless of version (6c, UI m2). */
-  peekLatest(frameId: string): { version: FrameSnapshotKey; dataUrl: string; source: FrameSnapshotSource } | undefined {
+  peekLatest(
+    frameId: string,
+  ): { version: FrameSnapshotKey; dataUrl: string; source: FrameSnapshotSource } | undefined {
     const entry = this.entries.get(frameId);
     if (!entry) return undefined;
     return { version: entry.version, dataUrl: entry.dataUrl, source: entry.source };
@@ -131,7 +136,10 @@ export class FrameSnapshotCache {
     const bytes = dataUrl.length;
     this.entries.set(frameId, { version, dataUrl, source, bytes });
     this.totalBytes += bytes;
-    while (this.entries.size > this.limit || (this.entries.size > 1 && this.totalBytes > this.maxTotalBytes)) {
+    while (
+      this.entries.size > this.limit ||
+      (this.entries.size > 1 && this.totalBytes > this.maxTotalBytes)
+    ) {
       const oldestKey = this.entries.keys().next().value as string | undefined;
       if (oldestKey === undefined) break;
       const oldest = this.entries.get(oldestKey);

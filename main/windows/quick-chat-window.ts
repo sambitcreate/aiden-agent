@@ -30,7 +30,7 @@ import {
   shouldHideQuickChatOnBlur,
   shouldUseCompactQuickChatStage,
 } from "./quick-chat-window-core.js";
-import { isTrustedQuickChatSender } from "./quick-chat-window-security.js";
+import { isTrustedAuxSender } from "./aux-window-security.js";
 
 const DEFAULT_BLUR_SUPPRESS_MS = 500;
 const MAX_BLUR_SUPPRESS_MS = 10_000;
@@ -55,14 +55,7 @@ export function revokeQuickChatConversation(chatId: string): void {
   authorizedQuickChatIds.delete(chatId);
 }
 
-export function isQuickChatAuthorizedConversation(chatId: string): boolean {
-  return authorizedQuickChatIds.has(chatId);
-}
-
-export function assertQuickChatConversationAccess(
-  event: IpcMainInvokeEvent,
-  chatId: string,
-): void {
+export function assertQuickChatConversationAccess(event: IpcMainInvokeEvent, chatId: string): void {
   if (isCurrentQuickChatEvent(event) && !authorizedQuickChatIds.has(chatId)) {
     throw new Error("Unauthorized Quick Chat conversation access.");
   }
@@ -156,11 +149,14 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
   const loaded = new Promise<BrowserWindow>((resolve, reject) => {
     window.webContents.once("did-finish-load", () => resolve(window));
     window.once("closed", () => reject(new Error("Quick Chat window closed before it loaded")));
-    window.webContents.once("did-fail-load", (_event, code, description, _validatedUrl, isMainFrame) => {
-      if (!isMainFrame) return;
-      if (!window.isDestroyed()) window.destroy();
-      reject(new Error(`Quick Chat window failed to load (${code}): ${description}`));
-    });
+    window.webContents.once(
+      "did-fail-load",
+      (_event, code, description, _validatedUrl, isMainFrame) => {
+        if (!isMainFrame) return;
+        if (!window.isDestroyed()) window.destroy();
+        reject(new Error(`Quick Chat window failed to load (${code}): ${description}`));
+      },
+    );
   });
 
   const url = getWindowUrl("quick-chat.html");
@@ -234,7 +230,11 @@ export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Pro
     const bounds = computeQuickChatInitialBounds(workArea, currentMode);
     window.setBounds(bounds, false);
   } else {
-    const compactStage = shouldUseCompactQuickChatStage(process.platform, process.env, process.argv);
+    const compactStage = shouldUseCompactQuickChatStage(
+      process.platform,
+      process.env,
+      process.argv,
+    );
     applyQuickChatWaylandSize(window, quickChatStageSize(currentMode, compactStage));
   }
   setAuxiliaryBackgroundThrottling(window, false);
@@ -285,7 +285,11 @@ export function setQuickChatMode(mode: QuickChatWindowMode): void {
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
   const wayland = isWaylandQuickChat(process.platform, process.env, process.argv);
   if (wayland) {
-    const compactStage = shouldUseCompactQuickChatStage(process.platform, process.env, process.argv);
+    const compactStage = shouldUseCompactQuickChatStage(
+      process.platform,
+      process.env,
+      process.argv,
+    );
     applyQuickChatWaylandSize(quickChatWindow, quickChatStageSize(currentMode, compactStage));
     return;
   }
@@ -323,7 +327,7 @@ export function isCurrentQuickChatEvent(event: IpcMainInvokeEvent): boolean {
     rendererDocumentOwner(event, () => new Error("Invalid Quick Chat sender."));
     const frame = event.senderFrame;
     if (!frame || frame.isDestroyed()) return false;
-    return isTrustedQuickChatSender(activeWindow.webContents.id, quickChatUrl, {
+    return isTrustedAuxSender(activeWindow.webContents.id, quickChatUrl, {
       webContentsId: event.sender.id,
       frameUrl: frame.url,
       isMainFrame: frame === event.sender.mainFrame,

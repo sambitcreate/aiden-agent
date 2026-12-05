@@ -11,15 +11,9 @@ import {
 } from "../../../renderer/shared/agent-notices.js";
 import type { SubagentRunSnapshotV2 } from "../../../renderer/shared/subagent-runs.js";
 import { messageBringsOutsideContent } from "../approval-gate/run-taint.js";
-import type {
-  AgentNoticeOutcome,
-  AgentNoticePost,
-} from "../follow-through/notice-delivery.js";
+import type { AgentNoticeOutcome, AgentNoticePost } from "../follow-through/notice-delivery.js";
 import type { Workspace } from "../types.js";
-import {
-  createSubagentAuthorityV2,
-  type SubagentAuthorityV2,
-} from "./authority-v2.js";
+import { createSubagentAuthorityV2, type SubagentAuthorityV2 } from "./authority-v2.js";
 import type {
   BackgroundSubagentRunV2,
   BackgroundSubagentStoreV2,
@@ -55,10 +49,7 @@ class MemoryBackgroundStore implements BackgroundSubagentStoreV2 {
     return found ? structuredClone(found) : null;
   }
 
-  async put(
-    run: BackgroundSubagentRunV2,
-    expectedRevision: number | null,
-  ): Promise<boolean> {
+  async put(run: BackgroundSubagentRunV2, expectedRevision: number | null): Promise<boolean> {
     const current = this.records.get(run.snapshot.runId);
     if (
       expectedRevision === null
@@ -246,7 +237,8 @@ test("BackgroundSubagentNotices coalesces per (chatId, groupId), fences & bounds
     groupId: "grp-alpha",
     label: "Audit auth",
     state: "completed",
-    terminalReport: "Found issue with ```triple``` ticks and sk-ant-api03-secretvalue1234567890abcdef",
+    terminalReport:
+      "Found issue with ```triple``` ticks and sk-ant-api03-secretvalue1234567890abcdef",
     web: true,
     startedAt: 1_000,
   });
@@ -426,7 +418,10 @@ test("BackgroundSubagentNotices handles transient drop retry, startup wake:false
   assert.equal((await store.get("run-drop-1"))?.noticeDelivered, false);
 
   // 2. Consumed by wait marks noticeDelivered=true (scoped to chat+workspace) and never posts
-  await notices.markConsumedByWait({ chatId: "chat-wait", workspaceId: BASE_WORKSPACE.id }, "run-waited-1");
+  await notices.markConsumedByWait(
+    { chatId: "chat-wait", workspaceId: BASE_WORKSPACE.id },
+    "run-waited-1",
+  );
   assert.equal((await store.get("run-waited-1"))?.noticeDelivered, true);
 
   // 3. Deleted chat cancels pending & refuses posts
@@ -441,8 +436,14 @@ test("BackgroundSubagentNotices handles transient drop retry, startup wake:false
   assert.equal(recovered.wake, false);
   assert.equal(recovered.notice.tone, "failure");
   assert.equal((await store.get("run-drop-1"))?.noticeDelivered, true);
-  assert.equal(posted.some((p) => p.chatId === "chat-del"), false);
-  assert.equal(posted.some((p) => p.chatId === "chat-wait"), false);
+  assert.equal(
+    posted.some((p) => p.chatId === "chat-del"),
+    false,
+  );
+  assert.equal(
+    posted.some((p) => p.chatId === "chat-wait"),
+    false,
+  );
 
   // 5. quietChat cancels timers and forces wake:false until resumeChat
   const rQuiet2 = makeBackgroundRun("run-quiet-2", {
@@ -502,8 +503,14 @@ test("subagent tool schema gates execution and management actions statically and
     }),
     true,
   );
-  assert.equal(validateBg({ action: "wait", runId: "run-1", timeoutMs: MAX_SUBAGENT_WAIT_TIMEOUT_MS }), true);
-  assert.equal(validateBg({ action: "wait", runId: "run-1", timeoutMs: MAX_SUBAGENT_WAIT_TIMEOUT_MS + 1 }), false);
+  assert.equal(
+    validateBg({ action: "wait", runId: "run-1", timeoutMs: MAX_SUBAGENT_WAIT_TIMEOUT_MS }),
+    true,
+  );
+  assert.equal(
+    validateBg({ action: "wait", runId: "run-1", timeoutMs: MAX_SUBAGENT_WAIT_TIMEOUT_MS + 1 }),
+    false,
+  );
   assert.equal(validateBg({ action: "steer", runId: "run-1", instruction: "Focus on auth" }), true);
   assert.equal(validateBg({ action: "detach", runId: "run-1" }), true);
 
@@ -513,7 +520,12 @@ test("subagent tool schema gates execution and management actions statically and
     groupId: "grp-1",
   });
   assert.throws(
-    () => parseSubagentManagementToolAction({ action: "wait", runId: "run-1", timeoutMs: MAX_SUBAGENT_WAIT_TIMEOUT_MS + 1 }),
+    () =>
+      parseSubagentManagementToolAction({
+        action: "wait",
+        runId: "run-1",
+        timeoutMs: MAX_SUBAGENT_WAIT_TIMEOUT_MS + 1,
+      }),
     /timeoutMs/u,
   );
   assert.throws(
@@ -644,7 +656,8 @@ test("SubagentSupervisor + SubagentBackgroundBridge default to background, suppo
     notices,
     isBackgroundEnabled: () => true,
     isWorktreeEnabled: () => false,
-    readPriorTranscript: async (runId) => `Prior transcript for ${runId} with sk-ant-api03-secretvalue1234567890abcdef`,
+    readPriorTranscript: async (runId) =>
+      `Prior transcript for ${runId} with sk-ant-api03-secretvalue1234567890abcdef`,
     detachForegroundRun: (runId) =>
       detachableCandidate?.runId === runId ? detachableCandidate : undefined,
     detachRuntimeChild: (_scope, runId) => {
@@ -739,7 +752,9 @@ test("SubagentSupervisor + SubagentBackgroundBridge default to background, suppo
     instruction: "Check edge cases",
   });
   await holdSafeBoundary?.();
-  assert.deepEqual(childSteers, [{ runId: holdRun.snapshot.runId, instruction: "Check edge cases" }]);
+  assert.deepEqual(childSteers, [
+    { runId: holdRun.snapshot.runId, instruction: "Check edge cases" },
+  ]);
 
   const stopText = await supervisor.manage({ action: "stop", runId: holdRun.snapshot.runId });
   assert.match(stopText, /Stopped helper/u);
@@ -782,7 +797,12 @@ test("SubagentSupervisor + SubagentBackgroundBridge default to background, suppo
   chatLive = true;
 
   // 8. detach enforces depth-1, fresh, non-delegating, Ask-grant invariants, and adopts eligible foreground runs cleanly
-  let resolveDetachedChild!: (res: { role: "scout"; label: string; status: "completed"; summary: string }) => void;
+  let resolveDetachedChild!: (res: {
+    role: "scout";
+    label: string;
+    status: "completed";
+    summary: string;
+  }) => void;
   const detachedChildPromise = new Promise<{
     role: "scout";
     label: string;
@@ -1001,7 +1021,10 @@ test("BackgroundSubagentNotices enforces scoped suppression, drains re-entrant m
   );
   assert.equal((await store.get("run-victim-a"))?.noticeDelivered, false);
   await notices.flushGroup("chat-victim-a", "grp-a");
-  assert.equal(posted.some((p) => p.chatId === "chat-victim-a" && p.wake === true), true);
+  assert.equal(
+    posted.some((p) => p.chatId === "chat-victim-a" && p.wake === true),
+    true,
+  );
   assert.equal((await store.get("run-victim-a"))?.noticeDelivered, true);
 
   // 2. Explicitly stopped run (UI/Remote stop) flushes with wake: false
@@ -1184,7 +1207,8 @@ test("readOnlyGeneration fails closed before worktree allocation, D3 run grants 
   await budgetSupervisor.manage({ action: "retry", runId: firstBudgetRunId });
   assert.equal(budgetSupervisor.launchesUsed, 2);
   await assert.rejects(
-    () => budgetSupervisor.manage({ action: "resume", runId: firstBudgetRunId, instruction: "More" }),
+    () =>
+      budgetSupervisor.manage({ action: "resume", runId: firstBudgetRunId, instruction: "More" }),
     /Subagent launch budget exceeded/i,
   );
 
@@ -1225,12 +1249,20 @@ test("readOnlyGeneration fails closed before worktree allocation, D3 run grants 
     groupId: "grp-det",
     authority: makeAuthority("fg-acp", { execution: "foreground", expiresAt: clock + 60_000 }),
     task: { role: "scout", label: "ACP", task: "Scan" },
-    runtime: { ...(FAKE_RUNTIME as Record<string, unknown>), provider: { id: "antigravity", label: "Antigravity" } } as never,
+    runtime: {
+      ...(FAKE_RUNTIME as Record<string, unknown>),
+      provider: { id: "antigravity", label: "Antigravity" },
+    } as never,
     thinkingLevel: "off",
     workspaceRoot: BASE_WORKSPACE.folderPath!,
     hasAllocatedWorktree: false,
     hasUpfrontBackgroundGrants: false,
-    waitForResult: async () => ({ role: "scout", label: "ACP", status: "completed", summary: "ok" }),
+    waitForResult: async () => ({
+      role: "scout",
+      label: "ACP",
+      status: "completed",
+      summary: "ok",
+    }),
     cancel: () => {},
     markDetached: () => {},
   };
@@ -1254,7 +1286,10 @@ test("readOnlyGeneration fails closed before worktree allocation, D3 run grants 
   detachable = {
     ...detachable,
     runId: "fg-revoked-reader",
-    authority: makeAuthority("fg-revoked-reader", { execution: "foreground", expiresAt: clock + 60_000 }),
+    authority: makeAuthority("fg-revoked-reader", {
+      execution: "foreground",
+      expiresAt: clock + 60_000,
+    }),
   };
   await assert.rejects(
     () => detachBridge.manage({ action: "detach", runId: "fg-revoked-reader" }),

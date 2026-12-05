@@ -73,11 +73,11 @@ A is the pick: it is the only one where the safety rules come for free.
 One Bot tool, working name `chats` (final name is the builder's call; it must
 not be `child_chats`, whose description assumes a workspace lead). Actions:
 
-| Action | What it does |
-| --- | --- |
-| `places` | Lists the workspaces this Bot may start chats in: id, name, folder, whether it is a git repository, and whether starts there are pre-approved. |
-| `start` | Starts chats, each `{place, title, task, worktree?: "none" \| "new", base_ref?, branch_name?, result_schema?}`. |
-| `send`, `wait`, `read`, `list`, `stop` | As in `child_chats`, limited to chats this Bot started. |
+| Action                                 | What it does                                                                                                                                   |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `places`                               | Lists the workspaces this Bot may start chats in: id, name, folder, whether it is a git repository, and whether starts there are pre-approved. |
+| `start`                                | Starts chats, each `{place, title, task, worktree?: "none" \| "new", base_ref?, branch_name?, result_schema?}`.                                |
+| `send`, `wait`, `read`, `list`, `stop` | As in `child_chats`, limited to chats this Bot started.                                                                                        |
 
 `start` returns each chat's id, workspace and branch. A Bot may not start a
 chat in its own home, in a scratch or no-workspace chat, or in another Bot.

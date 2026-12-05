@@ -358,6 +358,141 @@ final class AidenHostConnectSchedulerTests: XCTestCase {
         XCTAssertEqual(serverRequests("studio"), studioRequests, "A connected machine stays as it is")
     }
 
+    func testAnInterfaceSwitchRevalidatesConnectedMachinesWithoutFlappingState() async throws {
+        let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
+        let (interfaceSwitches, switched) = AsyncStream<Void>.makeStream()
+        let scheduler = AidenHostConnectScheduler(
+            registry: coordinator.hosts,
+            pathChanges: AsyncStream { _ in },
+            interfaceSwitches: interfaceSwitches,
+            maxConcurrentConnects: 2,
+            probeTimeout: 30
+        )
+        await scheduler.foregrounded()
+        let studio = try connection("studio", in: coordinator)
+        XCTAssertEqual(studio.connectionState, .connected)
+        let before = serverRequests("studio")
+        let release = responder.hold(instanceId: "studio", path: "/server")
+        defer { release() }
+
+        switched.yield()
+        try await waitUntil("studio revalidation to start") { studio.isRevalidating }
+        XCTAssertEqual(studio.connectionState, .connected, "Interface handover must not flap out of .connected")
+
+        release()
+        try await waitUntil("studio revalidation to finish") { !studio.isRevalidating && self.serverRequests("studio") > before }
+        XCTAssertEqual(studio.connectionState, .connected)
+    }
+
+    func testNetworkRouteSignatureTracksPrimaryAndGatewayChangesWhileIgnoringSecondaryChurn() {
+        let availability = AidenNetworkAvailability(isNetworkAvailable: true)
+        let wifi = AidenNetworkRouteSignature.InterfaceDescriptor(name: "en0", type: "wifi")
+        let cellular = AidenNetworkRouteSignature.InterfaceDescriptor(name: "pdp_ip0", type: "cellular")
+        let vpn = AidenNetworkRouteSignature.InterfaceDescriptor(name: "utun4", type: "other")
+
+        // First active route initializes without firing a switch.
+        let initial = AidenNetworkRouteSignature(availableInterfaces: [wifi], gateways: ["192.168.1.1"])
+        XCTAssertFalse(availability.setRouteSignature(initial))
+        XCTAssertEqual(availability.routeSignature, initial)
+
+        // Secondary cellular / VPN blips while Wi-Fi remains primary and gateway is unchanged do NOT fire.
+        let withSecondaryCellular = AidenNetworkRouteSignature(
+            availableInterfaces: [wifi, cellular],
+            gateways: ["192.168.1.1"]
+        )
+        XCTAssertFalse(availability.setRouteSignature(withSecondaryCellular))
+
+        let withSecondaryVPN = AidenNetworkRouteSignature(
+            availableInterfaces: [wifi, cellular, vpn],
+            gateways: ["192.168.1.1"]
+        )
+        XCTAssertFalse(availability.setRouteSignature(withSecondaryVPN))
+
+        // Gateway ordering jitter alone does not fire.
+        let multiGateway = AidenNetworkRouteSignature(
+            availableInterfaces: [wifi],
+            gateways: ["fe80::1", "192.168.1.1"]
+        )
+        XCTAssertTrue(availability.setRouteSignature(multiGateway))
+        let reorderedGateways = AidenNetworkRouteSignature(
+            availableInterfaces: [wifi, vpn],
+            gateways: ["192.168.1.1", "fe80::1"]
+        )
+        XCTAssertFalse(availability.setRouteSignature(reorderedGateways))
+
+        // Switching to a different Wi-Fi network (different gateway on en0) fires.
+        let officeWifi = AidenNetworkRouteSignature(
+            availableInterfaces: [wifi],
+            gateways: ["10.10.0.1"]
+        )
+        XCTAssertTrue(availability.setRouteSignature(officeWifi))
+
+        // Primary interface handover from Wi-Fi to cellular fires.
+        let primaryCellular = AidenNetworkRouteSignature(
+            availableInterfaces: [cellular, wifi],
+            gateways: ["10.0.0.1"]
+        )
+        XCTAssertTrue(availability.setRouteSignature(primaryCellular))
+
+        // VPN taking over as primary interface fires.
+        let primaryVPN = AidenNetworkRouteSignature(
+            availableInterfaces: [vpn, cellular],
+            gateways: ["100.64.0.1"]
+        )
+        XCTAssertTrue(availability.setRouteSignature(primaryVPN))
+
+        // Empty / unsatisfied path does not report a switch or clear last known signature.
+        XCTAssertFalse(availability.setRouteSignature(nil))
+        XCTAssertEqual(availability.routeSignature, primaryVPN)
+    }
+
+    func testInterfaceSwitchDebouncerCoalescesRapidFlapsIntoSingleYield() async throws {
+        @MainActor
+        final class SleepGate {
+            var startedCount = 0
+            var continuations: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+            func wait() async throws {
+                let id = UUID()
+                startedCount += 1
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        MainActor.assumeIsolated {
+                            if Task.isCancelled {
+                                continuation.resume(throwing: CancellationError())
+                            } else {
+                                self.continuations[id] = continuation
+                            }
+                        }
+                    }
+                } onCancel: {
+                    Task { @MainActor in
+                        self.continuations.removeValue(forKey: id)?.resume(throwing: CancellationError())
+                    }
+                }
+            }
+        }
+
+        let gate = SleepGate()
+        let debouncer = AidenInterfaceSwitchDebouncer(delay: .milliseconds(500)) { _ in
+            try await gate.wait()
+        }
+        var fired = 0
+
+        debouncer.schedule { fired += 1 }
+        try await waitUntil("first debounce sleep") { gate.startedCount == 1 && gate.continuations.count == 1 }
+        debouncer.schedule { fired += 1 }
+        try await waitUntil("second debounce sleep after cancelling first") {
+            gate.startedCount == 2 && gate.continuations.count == 1
+        }
+        XCTAssertEqual(fired, 0)
+
+        let activeID = try XCTUnwrap(gate.continuations.keys.first)
+        gate.continuations.removeValue(forKey: activeID)?.resume()
+        try await waitUntil("debounced action to fire once") { fired == 1 }
+        XCTAssertEqual(fired, 1)
+    }
+
     func testAPathChangeInTheBackgroundConnectsNothing() async throws {
         let coordinator = AidenDemoHosts.coordinator(.four, responder: responder)
         let (pathChanges, pathChanged) = AsyncStream<Void>.makeStream()
