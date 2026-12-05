@@ -525,7 +525,7 @@ export function OnboardingFlow({
                   className={`flex items-center gap-2 ${itemIndex <= index ? "text-primary" : "text-tertiary"}`}
                 >
                   <span
-                    className={`grid size-5 shrink-0 place-items-center rounded-full text-mini font-semibold ${itemIndex <= index ? "bg-fill-accent text-fill-accent-foreground" : "bg-control"}`}
+                    className={`grid size-5 shrink-0 place-items-center rounded-pill text-mini font-semibold tabular-nums ${itemIndex <= index ? "bg-fill-accent text-fill-accent-foreground" : "bg-control"}`}
                   >
                     {itemIndex < index ? <Check className="size-3" /> : itemIndex + 1}
                   </span>
@@ -587,7 +587,7 @@ export function OnboardingFlow({
             {!stateReady && !onboardingLoadError ? (
               <div className="grid min-h-48 place-items-center" role="status" aria-live="polite">
                 <div className="flex items-center gap-2 text-secondary">
-                  <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                  <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
                   <Text variant="small" color="secondary">
                     Checking setup…
                   </Text>
@@ -615,7 +615,7 @@ export function OnboardingFlow({
                 <label className="mt-6 block">
                   <Text variant="small-strong">Name</Text>
                   <Input
-                    className="mt-2 h-10 border-transparent bg-input hover:border-transparent focus:border-transparent"
+                    className="mt-2 h-10"
                     disabled={saving}
                     value={name}
                     maxLength={80}
@@ -654,7 +654,7 @@ export function OnboardingFlow({
                   </div>
                 </div>
                 <div className="mt-4 grid gap-3">
-                  {connected ? <div role="status" className="settings-card p-4">
+                  {connected ? <div role="status" className="rounded-card bg-well p-4">
                     <Text variant="strong">{connected.label} is ready for chat</Text>
                     <Text as="p" variant="small" color="secondary">{connected.model}</Text>
                     <Button size="small" variant="transparent" disabled={saving} onClick={() => { setRoute(null); setConnected(null); }}>Choose another connection</Button>
@@ -674,14 +674,14 @@ export function OnboardingFlow({
                     </>}
                     {route?.kind === "codex" && onboardingModules && <div className="grid gap-2">
                       <onboardingModules.CodexProviderSettings layer="onboarding" />
-                      {codexProvider && !availableChatModel(codexProvider, settings.data) && <details className="settings-card p-3">
+                      {codexProvider && !availableChatModel(codexProvider, settings.data) && <details className="rounded-card bg-well p-3">
                         <summary>Advanced model visibility</summary><onboardingModules.ProviderModelVisibility provider={codexProvider} />
                       </details>}
                     </div>}
                   </>}
                 </div>
                 {providerError ? (
-                  <Text role="alert" variant="small" color="red" className="mt-3 block">
+                  <Text role="alert" variant="small" color="status-red" className="mt-3 block">
                     {providerError}
                   </Text>
                 ) : null}
@@ -717,14 +717,14 @@ export function OnboardingFlow({
                 {firstBotShown && OnboardingBotsStep ? (
                   <OnboardingBotsStep onBusyChange={setCreatingBot} onReady={(bot, access) => void finishBotsStep(bot.id, access)} />
                 ) : null}
-                <details className="settings-card mt-3 px-4 py-3">
-                  <summary className="cursor-pointer text-small-strong">Explore Aiden’s features</summary>
+                <details className="mt-3 rounded-card bg-well px-4 py-3">
+                  <summary className="text-small-strong">Explore Aiden’s features</summary>
                   {OnboardingFeatureGallery ? (
                     <OnboardingFeatureGallery features={visibleFeatureBentos} platform={capabilities.platform} />
                   ) : null}
                 </details>
-                <details className="settings-card mt-3 px-4 py-3">
-                  <summary className="cursor-pointer text-small-strong">Other features and privacy</summary>
+                <details className="mt-3 rounded-card bg-well px-4 py-3">
+                  <summary className="text-small-strong">Other features and privacy</summary>
                     <Text as="p" variant="small" color="tertiary" className="mt-1 block">
                       Phone and tablet access starts off. After setup, choose Connect a device in
                       Settings → Connections; Aiden must stay running, and Tailscale is

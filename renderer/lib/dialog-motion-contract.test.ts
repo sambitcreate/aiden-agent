@@ -15,19 +15,19 @@ function between(value: string, start: string, end: string): string {
   return value.slice(startIndex, endIndex);
 }
 
-test("dialogs fade and scale from ninety percent without changing their position", () => {
+test("dialogs fade and scale from the popup scale token without changing their position", () => {
   const styles = source("../styles.css");
   const entrance = between(styles, "@keyframes aiden-dialog-in", "@keyframes aiden-dialog-out");
   const exit = between(styles, "@keyframes aiden-dialog-out", "@keyframes aiden-overlay-in");
 
   assert.match(entrance, /opacity:\s*0/u);
   assert.match(entrance, /opacity:\s*1/u);
-  assert.match(entrance, /scale:\s*0\.9/u);
+  assert.match(entrance, /scale:\s*var\(--motion-popup-scale\)/u);
   assert.match(entrance, /scale:\s*1/u);
   assert.doesNotMatch(entrance, /\b(?:transform|translate)\s*:/u);
 
   assert.match(exit, /opacity:\s*0/u);
-  assert.match(exit, /scale:\s*0\.9/u);
+  assert.match(exit, /scale:\s*var\(--motion-popup-scale\)/u);
   assert.doesNotMatch(exit, /\b(?:transform|translate)\s*:/u);
 });
 
@@ -65,7 +65,7 @@ test("strong modal elevation stays modal-only while floating tools use dialog el
 
   assert.match(
     styles,
-    /:root\[data-reduce-motion="false"\] \[data-slot="dialog-content"\]\[data-state="open"\] \{\s*animation: aiden-dialog-in 10ms /u,
+    /:root\[data-reduce-motion="false"\] \[data-slot="dialog-content"\]\[data-state="open"\] \{\s*animation: aiden-dialog-in var\(--motion-duration\) var\(--motion-easing\)/u,
   );
   assert.match(
     styles,

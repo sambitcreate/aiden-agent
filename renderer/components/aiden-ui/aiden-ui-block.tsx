@@ -6,7 +6,7 @@ import { ownEntry, ownField } from "../../shared/aiden-ui/own";
 import { parseAidenUiData } from "../../shared/aiden-ui/props";
 import { MAX_GUEST_PROMPT_CHARS } from "../../shared/generative-ui-bridge";
 import { cn } from "../../lib/ui-utils";
-import { Button, ErrorBoundary, toast, TooltipProvider } from "../ui";
+import { Button, ErrorBoundary, toast } from "../ui";
 import { CATALOG_COMPONENTS } from "./components";
 import { AidenUiContext, asString, type AidenUiRenderContext } from "./render-context";
 import { useLinkOpener } from "../../lib/link-opener";
@@ -263,13 +263,11 @@ function AidenUiVisualBody({
       data-aiden-ui={visual.id}
       data-layout={visual.layout === "wide" ? "wide" : undefined}
     >
-      <TooltipProvider>
-        <AidenUiContext.Provider value={ctx}>
-          <div className={cn("flex min-w-0 flex-col gap-3", draft && "opacity-80")} inert={draft || undefined}>
-            {ctx.renderChildren(visual.tree.c)}
-          </div>
-        </AidenUiContext.Provider>
-      </TooltipProvider>
+      <AidenUiContext.Provider value={ctx}>
+        <div className={cn("flex min-w-0 flex-col gap-3", draft && "opacity-80")} inert={draft || undefined}>
+          {ctx.renderChildren(visual.tree.c)}
+        </div>
+      </AidenUiContext.Provider>
       {pendingFollowUp !== null && !draft ? (
         // Aiden's own UI, outside the visual: the only way its text is sent.
         <div

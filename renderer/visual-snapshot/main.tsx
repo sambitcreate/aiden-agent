@@ -2,6 +2,13 @@ import "../styles.css";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { AidenUiBlock } from "../components/aiden-ui/aiden-ui-block";
+import {
+  codeFontStack,
+  createDefaultAppearanceConfig,
+  getPresetVariant,
+  resolveThemeTokens,
+  uiFontStack,
+} from "../shared/appearance";
 import { parseChatUiVisualV1 } from "../shared/aiden-ui/visual";
 
 /**
@@ -23,10 +30,30 @@ declare global {
   }
 }
 
+function applySnapshotTheme(): void {
+  const defaults = createDefaultAppearanceConfig();
+  const variant = getPresetVariant("aiden", "light");
+  const root = document.documentElement;
+  root.classList.remove("dark");
+  root.style.colorScheme = "light";
+  root.dataset.appearanceScheme = "light";
+  root.dataset.theme = variant.preset;
+  // Snapshots are static captures: disable all motion and transitions deterministically.
+  root.dataset.reduceMotion = "true";
+  root.style.setProperty("--font-ui-family", uiFontStack(variant.uiFont));
+  root.style.setProperty("--font-code-family", codeFontStack(variant.codeFont));
+  root.style.setProperty("--ui-font-size", `${defaults.uiFontSize}px`);
+  root.style.setProperty("--code-font-size", `${defaults.codeFontSize}px`);
+  for (const [name, token] of Object.entries(resolveThemeTokens(variant, "light"))) {
+    root.style.setProperty(name, token);
+  }
+  root.style.background = "var(--theme-canvas)";
+}
+
 const CHART_WAIT_MS = 2500;
 const container = document.getElementById("root")!;
 const root = createRoot(container);
-document.documentElement.style.background = "#f6f7f9";
+applySnapshotTheme();
 
 function frames(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -47,7 +74,7 @@ window.__aidenSnapshot = async (json, width, padding) => {
   if (!visual) return null;
   flushSync(() => {
     root.render(
-      <div id="snapshot" style={{ width, padding, boxSizing: "content-box", background: "#f6f7f9" }}>
+      <div id="snapshot" style={{ width, padding, boxSizing: "content-box", background: "var(--theme-canvas)" }}>
         <AidenUiBlock visual={visual} attachments={payload.attachments} hideCaption />
       </div>,
     );

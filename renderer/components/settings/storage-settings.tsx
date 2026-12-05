@@ -375,7 +375,7 @@ export function StorageSettings({
             disabled={busy !== null || scanning}
             onClick={() => void refresh()}
           >
-            {busy === "refresh" || scanning ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+            {busy === "refresh" || scanning ? <Loader2 className="motion-safe:animate-spin" /> : <RefreshCw />}
             {scanning ? "Measuring…" : "Measure again"}
           </Button>
         }

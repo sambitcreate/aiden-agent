@@ -1,10 +1,18 @@
 # ChatGPT / Codex Desktop UI Inspiration for Aiden
 
+> [!IMPORTANT]
+> **Superseded Rules — Read [`DESIGN.md`](../DESIGN.md) First**
+> This document is a historical UI inspiration study (`2026-07-18`). Where its observations or the companion specimen conflict with Aiden's shipped design system, **[`DESIGN.md`](../DESIGN.md)** and [`docs/design-guide.md`](design-guide.md) are authoritative:
+> - **Keyboard focus:** Aiden uses the neutral `--focus-ring` token (`2px solid var(--focus-ring)` with `--keyboard-focus-offset`, hidden on pointer clicks via `data-input-modality="pointer"`), never 3px accent focus halos.
+> - **Text-entry focus:** Inputs, textareas, and search wrappers (`ListSearchField`) never add an accent focus ring or recolor their border; keep the resting border unchanged and communicate focus with fill (`--surface-control`) and caret state only.
+> - **Dialog & overlay motion:** Dialogs enter with `var(--motion-duration)` (`200ms`) + `var(--motion-easing)` from `var(--motion-popup-scale)` (`0.96`) and exit with `var(--motion-exit-duration)` (`120ms`) + `var(--motion-decelerate-easing)` — never `scale(.8)` or `180ms` literal timings, and never `ease-in` exits.
+> - **Status & choice surfaces:** Status indicators and `RadioChoiceCard` selections use borderless soft semantic fills (`bg-status-*-surface`, `bg-list-selection`) rather than decorative colored borders or outlines.
+
 Research date: 2026-07-18
 
 ## Scope and confidence
 
-For current reusable Aiden components and shape rules, follow the [design guide](design-guide.md). The observations below provide historical interaction inspiration.
+For current reusable Aiden tokens, components, motion, and accessibility contracts, follow [`DESIGN.md`](../DESIGN.md) and the [design guide](design-guide.md). The observations below provide historical interaction inspiration.
 
 This audit covers the installed `/Applications/ChatGPT.app`, build `26.715.31925` (`com.openai.codex`). Although the app is displayed as ChatGPT, its package and renderer identify it as the current ChatGPT-branded Codex desktop product. The findings therefore mix classic Chat, Codex agent, project, review, browser, and terminal flows.
 

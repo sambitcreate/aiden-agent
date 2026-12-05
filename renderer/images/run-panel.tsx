@@ -1,3 +1,4 @@
+import { AidenActivityMark } from "../components/aiden-activity-mark";
 import { Button, Text } from "../components/ui";
 import type { RunSnapshot } from "../shared/images/run-types";
 import { AttemptBadge } from "./attempt-badge";
@@ -25,6 +26,7 @@ export function RunPanel({
   return (
     <section aria-label="Run" className="flex flex-col gap-3 p-3">
       <header className="flex items-center gap-2">
+        {running ? <AidenActivityMark mark="tri-step" size={14} className="shrink-0 text-secondary" /> : null}
         <Text variant="strong" className="min-w-0 flex-1" role="status">
           {runHeadline(snapshot.run)}
         </Text>
@@ -41,7 +43,7 @@ export function RunPanel({
             <li key={`${attempt.nodeId}:${attempt.variant}`} className="flex flex-col gap-1">
               <Text truncate>{nodeTitles.get(attempt.nodeId) ?? "Generate Image"}</Text>
               <AttemptBadge attempt={attempt} />
-              {cost ? <Text variant="small" color="secondary">{cost}</Text> : null}
+              {cost ? <Text variant="small" color="secondary" className="tabular-nums">{cost}</Text> : null}
               {!running && RETRYABLE.has(attempt.state) ? (
                 <div className="flex flex-wrap gap-1">
                   {RETRY_OPTIONS.map((option) => (

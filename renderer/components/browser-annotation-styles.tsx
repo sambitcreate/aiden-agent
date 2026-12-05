@@ -2,7 +2,10 @@ import * as React from "react";
 import { Link2, Unlink2, X } from "lucide-react";
 import type { BrowserElement } from "../shared/browser";
 import { browserAnnotationDimensionStyles } from "../lib/browser-annotation-editing";
-import { Button, Input } from "./ui";
+import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui";
+import { Slider } from "./ui-primitives";
+
+const CURRENT_FONT_VALUE = "__current__";
 
 export function BrowserAnnotationStyles({ elements, styles, disabled, onChange }: {
   elements: BrowserElement[]; styles: Record<string, Record<string, string>>; disabled: boolean;
@@ -20,14 +23,14 @@ export function BrowserAnnotationStyles({ elements, styles, disabled, onChange }
   const text = (label: string, property: string, placeholder: string) => <label className="browser-annotation-style-field">{label}<Input aria-label={label} placeholder={placeholder} value={value(property)} onChange={(event) => event.target.value ? patch({ [property]: event.target.value }) : remove(property)} /></label>;
   const color = (label: string, property: string) => <label className="browser-annotation-style-field">{label}<span className="browser-annotation-color"><input type="color" aria-label={`${label} picker`} value={/^#[\da-f]{6}$/i.test(value(property)) ? value(property) : "#000000"} onChange={(event) => patch({ [property]: event.target.value })} /><Input aria-label={`${label} value`} placeholder="CSS color" value={value(property)} onChange={(event) => event.target.value ? patch({ [property]: event.target.value }) : remove(property)} /></span></label>;
   return <details className="browser-annotation-details"><summary>Suggested style changes</summary><fieldset className="browser-annotation-styles" disabled={disabled}>
-    <label className="browser-setting-row">Style element<select className="browser-select" aria-label="Element to style" value={selected.ref} onChange={(event) => setSelectedRef(event.target.value)}>{elements.map((element, index) => <option key={element.ref} value={element.ref}>{index + 1}. {element.text || element.tag}</option>)}</select></label>
+    <div className="browser-setting-row"><span>Style element</span><Select value={selected.ref} onValueChange={setSelectedRef}><SelectTrigger aria-label="Element to style" className="w-48"><SelectValue /></SelectTrigger><SelectContent>{elements.map((element, index) => <SelectItem key={element.ref} value={element.ref}>{index + 1}. {element.text || element.tag}</SelectItem>)}</SelectContent></Select></div>
     <section aria-label="Text styles"><h4>Text</h4>
-      <label className="browser-annotation-style-field">Font<select className="browser-select" aria-label="Font" value={value("font-family") || ""} onChange={(event) => patch({ "font-family": event.target.value })}><option value="">Current font</option>{["inherit", "system-ui", "sans-serif", "serif", "monospace"].map((font) => <option key={font} value={font}>{font}</option>)}</select></label>
+      <div className="browser-annotation-style-field"><span>Font</span><Select value={value("font-family") || CURRENT_FONT_VALUE} onValueChange={(next) => next === CURRENT_FONT_VALUE ? remove("font-family") : patch({ "font-family": next })}><SelectTrigger aria-label="Font" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value={CURRENT_FONT_VALUE}>Current font</SelectItem>{["inherit", "system-ui", "sans-serif", "serif", "monospace"].map((font) => <SelectItem key={font} value={font}>{font}</SelectItem>)}</SelectContent></Select></div>
       {unit("Font size", "font-size", "16", 1, 300)}
-      <label className="browser-annotation-style-field">Font weight<select className="browser-select" aria-label="Font weight" value={value("font-weight") || "400"} onChange={(event) => patch({ "font-weight": event.target.value })}>{[300, 400, 500, 600, 700, 800, 900].map((weight) => <option key={weight} value={weight}>{weight}</option>)}</select></label>
+      <div className="browser-annotation-style-field"><span>Font weight</span><Select value={value("font-weight") || "400"} onValueChange={(next) => patch({ "font-weight": next })}><SelectTrigger aria-label="Font weight" className="w-full"><SelectValue /></SelectTrigger><SelectContent>{[300, 400, 500, 600, 700, 800, 900].map((weight) => <SelectItem key={weight} value={String(weight)}>{weight}</SelectItem>)}</SelectContent></Select></div>
       {text("Line height", "line-height", "normal / 1.4")}
     </section>
-    <section aria-label="Color styles"><h4>Colors</h4>{color("Text color", "color")}{color("Background", "background-color")}<label className="browser-annotation-style-field">Opacity<input type="range" aria-label="Opacity" min={0} max={1} step={0.05} value={value("opacity") || "1"} onChange={(event) => patch({ opacity: event.target.value })} /></label></section>
+    <section aria-label="Color styles"><h4>Colors</h4>{color("Text color", "color")}{color("Background", "background-color")}<Slider label="Opacity" min={0} max={1} step={0.05} value={Number(value("opacity") || "1")} valueLabel={`${Math.round(Number(value("opacity") || "1") * 100)}%`} disabled={disabled} onValueChange={(next) => patch({ opacity: String(next) })} /></section>
     <section aria-label="Border styles"><h4>Borders</h4>{unit("Radius", "border-radius", "0", 0, 300)}{color("Border color", "border-color")}{unit("Border width", "border-width", "0", 0, 100)}</section>
     <section aria-label="Sizing styles"><h4>Sizing<Button size="small" variant="transparent" iconOnly aria-label={ratioLocked ? "Unlock element aspect ratio" : "Lock element aspect ratio"} aria-pressed={ratioLocked} onClick={() => setRatioLocked((current) => !current)}>{ratioLocked ? <Link2 /> : <Unlink2 />}</Button></h4>
       {(["width", "height"] as const).map((dimension) => <label className="browser-annotation-style-field" key={dimension}>{dimension === "width" ? "Width" : "Height"}<Input type="number" min={1} aria-label={`Element ${dimension}`} placeholder={String(Math.round(selected.bounds[dimension]))} value={changes[dimension]?.replace(/px$/, "") ?? ""} onChange={(event) => {

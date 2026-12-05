@@ -446,8 +446,9 @@ export function SubagentHelperChat({
           <div className={cn("shrink-0", frame)}>
           <div className={cn("pb-2", column)}>
             <Callout
+              color="warning"
               role="note"
-              className="flex-row items-center justify-between gap-3 bg-status-warning-surface px-3 py-2 text-small"
+              className="flex-row items-center justify-between gap-3 px-3 py-2 text-small"
               data-subagent-helper-main-waiting={waitingOnMain}
             >
               <Text as="p" variant="small" className="min-w-0 text-status-warning">
@@ -622,8 +623,9 @@ export function SubagentHelperChat({
                   />
                 </div>
               ) : approval ? (
-                <div
-                  className="flex min-w-0 items-center justify-between gap-3 rounded-card bg-status-warning-surface px-3 py-2 text-small"
+                <Callout
+                  color="warning"
+                  className="flex-row items-center justify-between gap-3 px-3 py-2 text-small"
                   data-subagent-helper-approval="compact"
                 >
                   <Text as="p" variant="small" className="min-w-0 text-status-warning">
@@ -640,7 +642,7 @@ export function SubagentHelperChat({
                       {(approval.ahead ?? 0) > 0 ? "Go to main chat" : "Go to approval"}
                     </Button>
                   ) : null}
-                </div>
+                </Callout>
               ) : null}
 
               {problem ? (

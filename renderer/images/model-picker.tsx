@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import * as React from "react";
 import {
   Button,
@@ -62,7 +63,8 @@ export function ModelPicker({
       <DropdownMenuTrigger asChild>
         <Button size="small" variant="muted" className="nodrag max-w-full justify-start" aria-label="Image model">
           {current ? <OptionLogo option={current} /> : null}
-          <span className="truncate">{current?.label ?? (value ? `${value.id} (unavailable)` : "Choose a Model")}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{current?.label ?? (value ? `${value.id} (unavailable)` : "Choose a Model")}</span>
+          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-tertiary" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">

@@ -120,7 +120,7 @@ export function BotStatusLine({
         aria-label={botStatusSpeech(activity, wording)}
         tabIndex={wording === "follows" ? 0 : undefined}
         data-bot-status-phase={display.phase}
-        className="group/status flex h-6 min-w-0 self-start max-w-full items-center gap-2 rounded-control outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        className="group/status flex min-h-6 min-w-0 self-start max-w-full items-center gap-2 rounded-control outline-none"
       >
         <AidenActivityMark mark={display.mark} size={20} className="shrink-0 text-primary" />
         <span aria-hidden="true" className="flex min-w-0 items-center gap-1 text-small text-secondary">

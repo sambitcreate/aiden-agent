@@ -14,6 +14,7 @@ import * as React from "react";
 import { ChevronRight, Link2, RotateCcw, Unlink } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { MatchText } from "../../components/match-text";
 import { MemoryCardIcon } from "../../components/memory-card-icon";
 import {
   Button,
@@ -27,6 +28,7 @@ import {
   Dialog,
   EmptyState,
   Field,
+  FieldRowButton,
   FieldSet,
   Input,
   Select,
@@ -38,6 +40,8 @@ import {
   Text,
   toast,
 } from "../../components/ui";
+import { returnFocus } from "../../lib/focus-return";
+import { rankMatches } from "../../lib/text-match";
 import { botsApi, type BotAccessState } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import {
@@ -279,20 +283,34 @@ function DisableToolDialog({ open, onOpenChange, tools, onPick }: {
   tools: readonly BotTool[];
   onPick(tool: BotTool): void;
 }) {
-  const groups = new Map<string, BotTool[]>();
-  for (const tool of tools) groups.set(tool.group, [...(groups.get(tool.group) ?? []), tool]);
+  const [query, setQuery] = React.useState("");
+  React.useEffect(() => {
+    if (!open) setQuery("");
+  }, [open]);
+  const ranked = React.useMemo(
+    () =>
+      rankMatches(tools, query, (tool) => ({
+        title: tool.label,
+        keywords: [tool.group, `${tool.key}:${tool.id}`, ...(tool.description ? [tool.description] : [])],
+      })),
+    [tools, query],
+  );
+  const groups = new Map<string, typeof ranked>();
+  for (const entry of ranked) {
+    groups.set(entry.item.group, [...(groups.get(entry.item.group) ?? []), entry]);
+  }
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title="Disable a tool" description="This Bot won’t use it until you turn it back on." confirmHidden cancelLabel="Cancel">
-      <Command label="Tools" className="rounded-card bg-well">
-        <CommandInput placeholder="Search tools" aria-label="Search tools" />
+      <Command label="Tools" shouldFilter={false} className="rounded-card bg-well">
+        <CommandInput placeholder="Search tools" aria-label="Search tools" value={query} onValueChange={setQuery} />
         <CommandList className="h-[min(260px,calc(100vh-16rem))]">
-          <CommandEmpty>No tool matches.</CommandEmpty>
+          {ranked.length === 0 ? <CommandEmpty>No tool matches.</CommandEmpty> : null}
           {[...groups].map(([group, items]) => (
             <CommandGroup key={group} heading={group}>
-              {items.map((tool) => (
+              {items.map(({ item: tool, ranges }) => (
                 <CommandItem key={`${tool.key}:${tool.id}`} value={`${tool.label} ${tool.group} ${tool.key}:${tool.id}`} onSelect={() => onPick(tool)}>
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate">{tool.label}</span>
+                    <span className="truncate"><MatchText text={tool.label} ranges={ranges} /></span>
                     {tool.description ? <span className="truncate text-small text-secondary">{tool.description}</span> : null}
                   </span>
                 </CommandItem>
@@ -556,9 +574,6 @@ export function clearUnsavedBotName(botId: string): void {
   unsavedDrafts.set(botId, { ...existing, name: null });
 }
 
-const ROW_CLASS =
-  "bot-panel-row settings-field relative flex w-full min-w-0 items-center gap-3 p-4 text-left outline-none transition-colors duration-150 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring motion-reduce:transition-none";
-
 /** A row that opens something: a label, an optional quiet value, and a chevron. */
 function ChevronRow({
   buttonRef,
@@ -577,17 +592,16 @@ function ChevronRow({
 }) {
   const describedId = React.useId();
   return (
-    <button
+    <FieldRowButton
       ref={buttonRef}
-      type="button"
       aria-label={label}
       aria-describedby={description || value ? describedId : undefined}
-      className={ROW_CLASS}
+      className="bot-panel-row settings-field p-4"
       onClick={onClick}
     >
       {icon}
       <span className="min-w-0 flex-1">
-        <span className="block text-strong text-primary">{label}</span>
+        <span className="block text-strong font-medium text-primary">{label}</span>
         {description ? (
           <span id={value ? undefined : describedId} className="mt-0.5 block truncate text-small text-secondary">
             {description}
@@ -600,7 +614,7 @@ function ChevronRow({
         </span>
       ) : null}
       <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-    </button>
+    </FieldRowButton>
   );
 }
 
@@ -677,7 +691,9 @@ function QuietHoursDialog({
       cancelLabel="Done"
       returnFocus={returnFocus}
     >
-      <BotInterruptionsFields value={resolveBotInterruptions(bot.interruptions)} onChange={change} />
+      <div className="settings-responsive settings-page">
+        <BotInterruptionsFields value={resolveBotInterruptions(bot.interruptions)} onChange={change} />
+      </div>
     </Dialog>
   );
 }
@@ -891,7 +907,7 @@ export function BotAdvancedTab({
     else {
       const frame = requestAnimationFrame(() => {
         modelRef.current?.scrollIntoView({ block: "start" });
-        modelRef.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+        returnFocus([() => modelRef.current?.querySelector<HTMLElement>("button:not([disabled])") ?? null]);
       });
       return () => cancelAnimationFrame(frame);
     }

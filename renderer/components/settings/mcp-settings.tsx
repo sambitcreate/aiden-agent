@@ -29,7 +29,8 @@ import {
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { MoreHorizontal, Plus, Search, Trash2 } from "lucide-react";
+import { ListSearchField } from "../list-search-field";
+import { MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { mcpApi } from "../../lib/ipc";
 import {
   mcpConnectionChanged,
@@ -405,16 +406,22 @@ export function McpSettings() {
                 {s.presetId ? (
                   <div
                     aria-hidden
-                    className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-control text-strong"
+                    className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-primary"
                   >
                     <McpPresetIcon presetId={s.presetId} name={s.name} className="size-4" />
                   </div>
                 ) : null}
                 <div className="min-w-0 flex-1">
-                  <Text variant="strong" truncate className="block">
+                  <Text variant="strong" truncate title={s.name || "Untitled connector"} className="block">
                     {s.name || "Untitled connector"}
                   </Text>
-                  <Text variant="small" color="tertiary" truncate className="mt-0.5 block">
+                  <Text
+                    variant="small"
+                    color="tertiary"
+                    truncate
+                    title={s.transport === "stdio" ? [s.command, ...(s.args ?? [])].filter(Boolean).join(" ") || "No command" : s.url || "No URL"}
+                    className="mt-0.5 block"
+                  >
                     {s.transport === "stdio" ? [s.command, ...(s.args ?? [])].filter(Boolean).join(" ") || "No command" : s.url || "No URL"}
                   </Text>
                   <div
@@ -477,22 +484,22 @@ export function McpSettings() {
             <p>Need something else? Add a custom connector for any MCP server.</p>
           </InfoHint>
         </div>
-        <label className="flex h-10 items-center gap-2 rounded-control border border-field bg-input px-3 transition-[background-color,box-shadow] duration-150 ease-out focus-within:bg-popover motion-reduce:transition-none">
-          <Search aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-          <input
-            type="search"
+        <div
+          onKeyDownCapture={(event) => {
+            if (!isEscapeKey(event)) return;
+            event.preventDefault();
+            setSearch("");
+          }}
+        >
+          <ListSearchField
+            noun="connectors"
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            onKeyDown={(event) => {
-              if (!isEscapeKey(event)) return;
-              event.preventDefault();
-              setSearch("");
-            }}
+            onChange={setSearch}
             placeholder="Search connectors and apps…"
-            aria-label="Search connectors"
-            className="h-full min-w-0 flex-1 bg-transparent text-regular text-primary outline-none placeholder:text-secondary"
+            fullWidth
+            clearable
           />
-        </label>
+        </div>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter connectors by category">
           {(["all", ...CONNECTOR_CATEGORIES] as const).map((option) => (
             <Button
@@ -507,7 +514,7 @@ export function McpSettings() {
             </Button>
           ))}
         </div>
-        <Text variant="small" color="tertiary" aria-live="polite">
+        <Text variant="small" color="tertiary" aria-live="polite" className="tabular-nums">
           {results.length} connector{results.length === 1 ? "" : "s"}
         </Text>
         <div className="settings-plugin-grid">
@@ -647,15 +654,15 @@ function ConnectorCard({
       tabIndex={-1}
       role="group"
       aria-labelledby={`${connectorCardId(entry.id)}-name`}
-      className="flex flex-col gap-2 settings-card rounded-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+      className="settings-card flex min-w-0 flex-col gap-2 rounded-card p-4 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
     >
       <div
         aria-hidden
-        className="flex size-9 items-center justify-center rounded-lg bg-well text-strong"
+        className="flex size-9 items-center justify-center rounded-control bg-control text-primary"
       >
         <McpPresetIcon presetId={entry.id} name={entry.name} className="size-5" />
       </div>
-      <Text variant="strong" id={`${connectorCardId(entry.id)}-name`}>{entry.name}</Text>
+      <Text variant="strong" truncate title={entry.name} id={`${connectorCardId(entry.id)}-name`}>{entry.name}</Text>
       <Text variant="small" color="secondary" className="block">
         {entry.tagline}
       </Text>
@@ -669,11 +676,11 @@ function ConnectorCard({
           {entry.availability!.reason}
         </Text>
       ) : null}
-      <div className="mt-auto flex items-center justify-between gap-2 pt-1">
-        <Text variant="small" color="tertiary">
+      <div className="mt-auto flex min-w-0 items-center justify-between gap-2 pt-1">
+        <Text variant="small" color="tertiary" truncate title={entry.vendor} className="min-w-0 flex-1">
           {entry.vendor}
         </Text>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {status ? <Badge color={status.color}>{status.label}</Badge> : null}
           {available ? (
             <Button

@@ -42,6 +42,7 @@ export function NodePorts({ type }: { type: ImageNodeType }) {
           position={Position.Left}
           className="image-port"
           data-kind={port.kind}
+          data-shape="circle"
           role="button"
           tabIndex={0}
           aria-label={`${port.label} input`}
@@ -59,6 +60,7 @@ export function NodePorts({ type }: { type: ImageNodeType }) {
           position={Position.Right}
           className="image-port"
           data-kind={port.kind}
+          data-shape="circle"
           role="button"
           tabIndex={0}
           aria-label={`${port.label} output`}

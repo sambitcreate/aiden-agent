@@ -24,6 +24,7 @@ export async function expectSquircleButtons(page: Page): Promise<void> {
   const actions = page.locator('button, [role="button"], [data-slot="button"]');
   const failures = await actions.evaluateAll((elements) => elements.filter((element) => {
     if (["switch", "radio", "checkbox"].includes(element.getAttribute("role") ?? "")) return false;
+    if (["circle", "flush"].includes(element.getAttribute("data-shape") ?? "")) return false;
     if (!element.getClientRects().length) return false;
     const style = getComputedStyle(element);
     if (element.parentElement?.classList.contains("squircle-action-group")) {

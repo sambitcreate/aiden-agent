@@ -153,8 +153,8 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  background: var(--surface-popover);
+  box-shadow: var(--elevation-control);
 }
 .oa-toggle[data-on="true"] { background: var(--fill-accent); }
 .oa-toggle[data-on="true"]::after { left: 8.5px; }
