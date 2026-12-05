@@ -8515,7 +8515,9 @@ async function openResumableStream(
   botId = BOT_ID,
 ) {
   const server = createServer((_request, response) => {
-    void service.openEvents(deviceId, botId, response, () => {}, options).catch(() => response.destroy());
+    void service
+      .openEvents(deviceId, botId, response, () => {}, options)
+      .catch(() => response.destroy());
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -8597,15 +8599,25 @@ test("Last-Event-ID reconnect at head sends a single lightweight state frame (no
 
       assert.equal(legacyResumed.frames[0]!.type, "state");
       assert.equal(legacyResumed.frames[0]!.seq, seq);
-      assert.deepEqual(legacyResumed.frames[0]!.payload, { state: "unavailable", interrupted: false });
+      assert.deepEqual(legacyResumed.frames[0]!.payload, {
+        state: "unavailable",
+        interrupted: false,
+      });
 
       // Subsequent live events continue from seq + 1 without gaps.
       fake.setState({ kind: "running", submissionId: "sub_2" });
       await driven.emit([...history, assistant(2, "Back!")]);
-      await holderResumed.until(() => holderResumed.frames.length === 3, "holder live frames after head resume");
+      await holderResumed.until(
+        () => holderResumed.frames.length === 3,
+        "holder live frames after head resume",
+      );
       assert.deepEqual(
         holderResumed.frames.map((frame) => [frame.type, frame.seq]),
-        [["state", seq], ["entry", seq + 1], ["state", seq + 2]],
+        [
+          ["state", seq],
+          ["entry", seq + 1],
+          ["state", seq + 2],
+        ],
       );
     } finally {
       await holderResumed.close();
@@ -8620,8 +8632,17 @@ test("Last-Event-ID reconnect behind by N frames replays only those N frames wit
   const initialHistory: RawEntry[] = [user(1, "Remember I like oat milk")];
   const driven = drivenConversation(initialHistory);
   const fake = fakeRuntime({ kind: "running", submissionId: "sub_1" });
-  const issue1: BotIssue = { ...ISSUE_CARD, id: "issue_replay_1", createdAt: Date.parse("2026-10-27T09:06:00.000Z") };
-  const issue2: BotIssue = { ...ISSUE_CARD, id: "issue_replay_2", title: "Second issue", createdAt: Date.parse("2026-10-27T09:08:00.000Z") };
+  const issue1: BotIssue = {
+    ...ISSUE_CARD,
+    id: "issue_replay_1",
+    createdAt: Date.parse("2026-10-27T09:06:00.000Z"),
+  };
+  const issue2: BotIssue = {
+    ...ISSUE_CARD,
+    id: "issue_replay_2",
+    title: "Second issue",
+    createdAt: Date.parse("2026-10-27T09:08:00.000Z"),
+  };
   const accessIssue: BotIssue = {
     ...ISSUE_CARD,
     id: "issue_access_1",
@@ -8645,13 +8666,18 @@ test("Last-Event-ID reconnect behind by N frames replays only those N frames wit
   const issueListeners = new Set<(botId: string) => void>();
   const service = new AidenRemoteBotSessionService({
     bots: botService({ name: "Scout" }),
-    runtime: async () => ({ ...fake.runtime, conversation: async () => driven.conversation as never }),
+    runtime: async () => ({
+      ...fake.runtime,
+      conversation: async () => driven.conversation as never,
+    }),
     issues: {
       list: async () => currentIssues,
       act: async () => "done",
       onChange: (listener) => {
         issueListeners.add(listener);
-        return () => { issueListeners.delete(listener); };
+        return () => {
+          issueListeners.delete(listener);
+        };
       },
     },
     accessRequests: createBotAccessRequests(),
@@ -8687,24 +8713,30 @@ test("Last-Event-ID reconnect behind by N frames replays only those N frames wit
     // 5) issues update #2 (issue1 + issue2 + accessIssue)
     const withMemory: RawEntry[] = [
       ...initialHistory,
-      assistant(2, "", "toolUse", [{
-        type: "toolCall",
-        id: "call_mem_replay",
-        name: "bot_memory",
-        arguments: { operations: [{ action: "add", target: "user", content: "Likes oat milk." }] },
-      }]),
+      assistant(2, "", "toolUse", [
+        {
+          type: "toolCall",
+          id: "call_mem_replay",
+          name: "bot_memory",
+          arguments: {
+            operations: [{ action: "add", target: "user", content: "Likes oat milk." }],
+          },
+        },
+      ]),
       {
         id: 3,
         kind: "pi.tool-result",
-        model: [{
-          role: "toolResult",
-          toolCallId: "call_mem_replay",
-          toolName: "bot_memory",
-          isError: false,
-          content: [{ type: "text", text: "Saved." }],
-          details: { changed: 1, targets: ["user"] },
-          timestamp: 1_700_000_002_000,
-        }],
+        model: [
+          {
+            role: "toolResult",
+            toolCallId: "call_mem_replay",
+            toolName: "bot_memory",
+            isError: false,
+            content: [{ type: "text", text: "Saved." }],
+            details: { changed: 1, targets: ["user"] },
+            timestamp: 1_700_000_002_000,
+          },
+        ],
       },
     ];
     await driven.emit(withMemory, "Noting that…"); // seq+1: entry(memory_update), seq+2: partial
@@ -8725,7 +8757,13 @@ test("Last-Event-ID reconnect behind by N frames replays only those N frames wit
     // Reconnect holder: receives exact 6 missed frames with full card text & holder issues per seq.
     const holderReplay = await openResumableStream(
       service,
-      { cards: true, memoryText: true, issues: true, accessRequests: true, lastEventId: `${epoch}:${baseSeq}` },
+      {
+        cards: true,
+        memoryText: true,
+        issues: true,
+        accessRequests: true,
+        lastEventId: `${epoch}:${baseSeq}`,
+      },
       "device_holder",
     );
     // Reconnect legacy: receives exact 6 missed frames with filtered card->noOp(running!) and legacy issues per seq.
@@ -8735,11 +8773,23 @@ test("Last-Event-ID reconnect behind by N frames replays only those N frames wit
       "device_legacy",
     );
     try {
-      await holderReplay.until(() => holderReplay.frames.length === missedCount, "holder replay frames");
-      await legacyReplay.until(() => legacyReplay.frames.length === missedCount, "legacy replay frames");
+      await holderReplay.until(
+        () => holderReplay.frames.length === missedCount,
+        "holder replay frames",
+      );
+      await legacyReplay.until(
+        () => legacyReplay.frames.length === missedCount,
+        "legacy replay frames",
+      );
 
-      assert.equal(holderReplay.frames.some((frame) => frame.type === "snapshot"), false);
-      assert.equal(legacyReplay.frames.some((frame) => frame.type === "snapshot"), false);
+      assert.equal(
+        holderReplay.frames.some((frame) => frame.type === "snapshot"),
+        false,
+      );
+      assert.equal(
+        legacyReplay.frames.some((frame) => frame.type === "snapshot"),
+        false,
+      );
       assert.deepEqual(
         holderReplay.frames.map((frame) => frame.seq),
         [baseSeq + 1, baseSeq + 2, baseSeq + 3, baseSeq + 4, baseSeq + 5, baseSeq + 6],
@@ -8758,13 +8808,25 @@ test("Last-Event-ID reconnect behind by N frames replays only those N frames wit
 
       // Frame 3 (issues #1): holder gets [issue1, accessIssue], legacy gets ONLY [issue1] (not later issue2, not accessIssue).
       assert.equal(holderReplay.frames[2]!.type, "issues");
-      assert.deepEqual(holderReplay.frames[2]!.payload.issues.map((item: { id: string }) => item.id), ["issue_replay_1", "issue_access_1"]);
+      assert.deepEqual(
+        holderReplay.frames[2]!.payload.issues.map((item: { id: string }) => item.id),
+        ["issue_replay_1", "issue_access_1"],
+      );
       assert.equal(legacyReplay.frames[2]!.type, "issues");
-      assert.deepEqual(legacyReplay.frames[2]!.payload.issues.map((item: { id: string }) => item.id), ["issue_replay_1"]);
+      assert.deepEqual(
+        legacyReplay.frames[2]!.payload.issues.map((item: { id: string }) => item.id),
+        ["issue_replay_1"],
+      );
 
       // Frame 6 (issues #2): holder gets all 3, legacy gets [issue1, issue2].
-      assert.deepEqual(holderReplay.frames[5]!.payload.issues.map((item: { id: string }) => item.id), ["issue_replay_1", "issue_access_1", "issue_replay_2"]);
-      assert.deepEqual(legacyReplay.frames[5]!.payload.issues.map((item: { id: string }) => item.id), ["issue_replay_1", "issue_replay_2"]);
+      assert.deepEqual(
+        holderReplay.frames[5]!.payload.issues.map((item: { id: string }) => item.id),
+        ["issue_replay_1", "issue_access_1", "issue_replay_2"],
+      );
+      assert.deepEqual(
+        legacyReplay.frames[5]!.payload.issues.map((item: { id: string }) => item.id),
+        ["issue_replay_1", "issue_replay_2"],
+      );
     } finally {
       await holderReplay.close();
       await legacyReplay.close();
@@ -8806,10 +8868,19 @@ test("Last-Event-ID replay crosses a handoff settle cleanly for holders but fall
       "device_legacy",
     );
     try {
-      await holderReplay.until(() => holderReplay.frames.length === 2, "holder replays open+clear handoff");
-      await legacyFallback.until(() => legacyFallback.frames.length === 1, "legacy falls back to snapshot");
+      await holderReplay.until(
+        () => holderReplay.frames.length === 2,
+        "holder replays open+clear handoff",
+      );
+      await legacyFallback.until(
+        () => legacyFallback.frames.length === 1,
+        "legacy falls back to snapshot",
+      );
 
-      assert.deepEqual(holderReplay.frames.map((frame) => frame.type), ["handoff", "handoff"]);
+      assert.deepEqual(
+        holderReplay.frames.map((frame) => frame.type),
+        ["handoff", "handoff"],
+      );
       assert.equal(holderReplay.frames[0]!.payload.handoff?.waitId, HANDOFF_WAIT_ID);
       assert.equal(holderReplay.frames[1]!.payload.handoff, null);
 
@@ -8830,7 +8901,10 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
   const fake = fakeRuntime({ kind: "running", submissionId: "sub_1" });
   const service = new AidenRemoteBotSessionService({
     bots: botService(),
-    runtime: async () => ({ ...fake.runtime, conversation: async () => driven.conversation as never }),
+    runtime: async () => ({
+      ...fake.runtime,
+      conversation: async () => driven.conversation as never,
+    }),
     notifyBotsChanged: () => {},
     projectorIdleMs: 60_000,
   });
@@ -8880,7 +8954,11 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
     await expectSnapshot("future seq", { cards: false, lastEventId: `${epoch}:99` });
 
     // 4. First-ever openEvents for a brand-new deviceId with valid cursor -> snapshot
-    await expectSnapshot("unseen device", { cards: false, lastEventId: `${epoch}:1` }, "device_never_seen");
+    await expectSnapshot(
+      "unseen device",
+      { cards: false, lastEventId: `${epoch}:1` },
+      "device_never_seen",
+    );
 
     // 5. Changed device audience -> snapshot, then subsequent reconnect with new audience resumes!
     await expectSnapshot("audience changed", { cards: true, lastEventId: `${epoch}:1` }, DEVICE_ID);
@@ -8890,7 +8968,10 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
       DEVICE_ID,
     );
     try {
-      await afterAudienceChange.until(() => afterAudienceChange.frames.length === 1, "head resume after audience updated");
+      await afterAudienceChange.until(
+        () => afterAudienceChange.frames.length === 1,
+        "head resume after audience updated",
+      );
       assert.equal(afterAudienceChange.frames[0]!.type, "state");
       assert.equal(afterAudienceChange.frames[0]!.seq, 1);
     } finally {
@@ -8905,7 +8986,11 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
     }
     const evictedSeq = 1; // needs seq 2, which was evicted
     const boundarySeq = 2; // needs seq 3..130, all 128 retained!
-    await expectSnapshot("frame-evicted cursor", { cards: true, lastEventId: `${epoch}:${evictedSeq}` }, DEVICE_ID);
+    await expectSnapshot(
+      "frame-evicted cursor",
+      { cards: true, lastEventId: `${epoch}:${evictedSeq}` },
+      DEVICE_ID,
+    );
 
     const exactRingReplay = await openResumableStream(
       service,
@@ -8917,9 +9002,15 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
         () => exactRingReplay.frames.length === BOT_SESSION_REPLAY_MAX_FRAMES,
         "full 128-frame replay",
       );
-      assert.equal(exactRingReplay.frames.some((frame) => frame.type === "snapshot"), false);
+      assert.equal(
+        exactRingReplay.frames.some((frame) => frame.type === "snapshot"),
+        false,
+      );
       assert.equal(exactRingReplay.frames[0]!.seq, boundarySeq + 1);
-      assert.equal(exactRingReplay.frames[exactRingReplay.frames.length - 1]!.seq, BOT_SESSION_REPLAY_MAX_FRAMES + 2);
+      assert.equal(
+        exactRingReplay.frames[exactRingReplay.frames.length - 1]!.seq,
+        BOT_SESSION_REPLAY_MAX_FRAMES + 2,
+      );
     } finally {
       await exactRingReplay.close();
     }
@@ -8932,7 +9023,11 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
     }
     assert.ok(7 * Buffer.byteLength(chunkText, "utf8") > BOT_SESSION_REPLAY_MAX_BYTES);
     // Oldest large frame (beforeLargeSeq + 1) was evicted by byte budget -> snapshot fallback.
-    await expectSnapshot("byte-evicted cursor", { cards: true, lastEventId: `${epoch}:${beforeLargeSeq}` }, DEVICE_ID);
+    await expectSnapshot(
+      "byte-evicted cursor",
+      { cards: true, lastEventId: `${epoch}:${beforeLargeSeq}` },
+      DEVICE_ID,
+    );
     // Newest retained large frame boundary (latest - 1) still replays cleanly.
     const latestAfterBytes = beforeLargeSeq + 7;
     const byteBoundaryReplay = await openResumableStream(
@@ -8941,7 +9036,10 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
       DEVICE_ID,
     );
     try {
-      await byteBoundaryReplay.until(() => byteBoundaryReplay.frames.length === 1, "byte-retained tail replay");
+      await byteBoundaryReplay.until(
+        () => byteBoundaryReplay.frames.length === 1,
+        "byte-retained tail replay",
+      );
       assert.equal(byteBoundaryReplay.frames[0]!.type, "partial");
       assert.equal(byteBoundaryReplay.frames[0]!.seq, latestAfterBytes);
     } finally {
@@ -8959,7 +9057,11 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
     await driven.emit(rewrittenHistory, "Post-rewrite partial"); // seq = rewriteSeq + 1
 
     // Cursor from BEFORE the rewrite MUST fall back to snapshot (cannot replay across rewrite).
-    await expectSnapshot("pre-rewrite cursor", { cards: true, lastEventId: `${epoch}:${beforeRewriteSeq}` }, DEVICE_ID);
+    await expectSnapshot(
+      "pre-rewrite cursor",
+      { cards: true, lastEventId: `${epoch}:${beforeRewriteSeq}` },
+      DEVICE_ID,
+    );
 
     // Cursor from AT the rewrite snapshot replays only the post-rewrite frame.
     const postRewriteReplay = await openResumableStream(
@@ -8968,7 +9070,10 @@ test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cur
       DEVICE_ID,
     );
     try {
-      await postRewriteReplay.until(() => postRewriteReplay.frames.length === 1, "post-rewrite replay");
+      await postRewriteReplay.until(
+        () => postRewriteReplay.frames.length === 1,
+        "post-rewrite replay",
+      );
       assert.equal(postRewriteReplay.frames[0]!.type, "partial");
       assert.equal(postRewriteReplay.frames[0]!.seq, rewriteSeq + 1);
       assert.equal(postRewriteReplay.frames[0]!.payload.text, "Post-rewrite partial");

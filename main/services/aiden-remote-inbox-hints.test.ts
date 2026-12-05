@@ -96,10 +96,10 @@ test("open immediately emits a ready frame, sets SSE headers, and sends heartbea
       response.chunks[0],
       'event: ready\ndata: {"protocolVersion":1,"type":"ready"}\n\n',
     );
-    assert.deepEqual(
-      parseAidenRemoteInboxHintEvent(response.parsedFrames()[0]!.data),
-      { protocolVersion: 1, type: "ready" },
-    );
+    assert.deepEqual(parseAidenRemoteInboxHintEvent(response.parsedFrames()[0]!.data), {
+      protocolVersion: 1,
+      type: "ready",
+    });
 
     await sleep(45);
     assert.ok(response.chunks.includes(": heartbeat\n\n"), "heartbeat comment should be sent");
@@ -117,7 +117,10 @@ test("notify debounces rapid domain updates into one canonical hint frame and fi
   const fullPhone = new FakeSseResponse();
 
   service.open(
-    { id: "chat-only", capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]) },
+    {
+      id: "chat-only",
+      capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]),
+    },
     chatOnly as unknown as ServerResponse,
   );
   service.open(
@@ -125,11 +128,17 @@ test("notify debounces rapid domain updates into one canonical hint frame and fi
     botOnly as unknown as ServerResponse,
   );
   service.open(
-    { id: "run-obs", capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read", "runs:observe"]) },
+    {
+      id: "run-obs",
+      capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read", "runs:observe"]),
+    },
     runObserver as unknown as ServerResponse,
   );
   service.open(
-    { id: "run-no-chat", capabilities: new Set<AidenRemoteCapability>(["inbox:events", "runs:observe"]) },
+    {
+      id: "run-no-chat",
+      capabilities: new Set<AidenRemoteCapability>(["inbox:events", "runs:observe"]),
+    },
     runWithoutChat as unknown as ServerResponse,
   );
   service.open(
@@ -187,10 +196,11 @@ test("notify debounces rapid domain updates into one canonical hint frame and fi
       event: "hint",
       data: { protocolVersion: 1, type: "hint", domains: [...AIDEN_REMOTE_INBOX_HINT_DOMAINS] },
     });
-    assert.deepEqual(
-      parseAidenRemoteInboxHintEvent(fullFrames[1]!.data),
-      { protocolVersion: 1, type: "hint", domains: [...AIDEN_REMOTE_INBOX_HINT_DOMAINS] },
-    );
+    assert.deepEqual(parseAidenRemoteInboxHintEvent(fullFrames[1]!.data), {
+      protocolVersion: 1,
+      type: "hint",
+      domains: [...AIDEN_REMOTE_INBOX_HINT_DOMAINS],
+    });
   } finally {
     service.close();
   }
@@ -232,13 +242,17 @@ test("revocation fence aborts before writing, revokeDevice drops open streams, a
   assert.throws(
     () =>
       service.open(
-        { id: "revoked-phone", capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]) },
+        {
+          id: "revoked-phone",
+          capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]),
+        },
         rejected as unknown as ServerResponse,
         () => {
           throw new AidenRemoteServiceError("credential_revoked", "Revoked", 403);
         },
       ),
-    (error: unknown) => error instanceof AidenRemoteServiceError && error.code === "credential_revoked",
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError && error.code === "credential_revoked",
   );
   assert.equal(rejected.statusCode, 0);
   assert.equal(rejected.chunks.length, 0);
@@ -279,7 +293,10 @@ test("revocation fence aborts before writing, revokeDevice drops open streams, a
   assert.throws(
     () =>
       service.open(
-        { id: "phone-c", capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]) },
+        {
+          id: "phone-c",
+          capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]),
+        },
         afterClose as unknown as ServerResponse,
       ),
     (error: unknown) => error instanceof AidenRemoteServiceError && error.status === 503,
@@ -298,11 +315,17 @@ test("bounded pending queue drops a stalled subscriber without affecting healthy
   const healthy = new FakeSseResponse();
 
   service.open(
-    { id: "stalled-phone", capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]) },
+    {
+      id: "stalled-phone",
+      capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]),
+    },
     stalled as unknown as ServerResponse,
   );
   service.open(
-    { id: "healthy-phone", capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]) },
+    {
+      id: "healthy-phone",
+      capabilities: new Set<AidenRemoteCapability>(["inbox:events", "chat:read"]),
+    },
     healthy as unknown as ServerResponse,
   );
 
@@ -312,7 +335,11 @@ test("bounded pending queue drops a stalled subscriber without affecting healthy
       service.notify("chats");
       await sleep(18);
     }
-    assert.equal(stalled.destroyed, true, "stalled subscriber must be dropped once pending queue overflows");
+    assert.equal(
+      stalled.destroyed,
+      true,
+      "stalled subscriber must be dropped once pending queue overflows",
+    );
     assert.equal(healthy.destroyed, false, "healthy subscriber stays open");
     assert.equal(healthy.parsedFrames().length, 4, "healthy subscriber got ready + 3 hints");
   } finally {
@@ -332,7 +359,8 @@ test("createAidenRemoteInboxHintTracker suppresses Bot-only chat and run changes
   const tracker = createAidenRemoteInboxHintTracker(
     {
       notify: (domain) => emitted.push(domain),
-      hasSubscribersFor: (domain) => (domain === "chats" ? hasChats : domain === "runs" ? hasRuns : false),
+      hasSubscribersFor: (domain) =>
+        domain === "chats" ? hasChats : domain === "runs" ? hasRuns : false,
     },
     {
       hostFeedChats: async () => ({
@@ -351,7 +379,9 @@ test("createAidenRemoteInboxHintTracker suppresses Bot-only chat and run changes
   assert.deepEqual(emitted, [], "Bot-only chat change must never emit a chats hint");
 
   // Regular non-Bot chat updated -> emits "chats".
-  summaries = [{ id: "chat-user-1", title: "Renamed User Chat", updatedAt: "2026-12-04T10:05:00.000Z" }];
+  summaries = [
+    { id: "chat-user-1", title: "Renamed User Chat", updatedAt: "2026-12-04T10:05:00.000Z" },
+  ];
   await tracker.noteChatsChanged();
   assert.deepEqual(emitted, ["chats"]);
 
@@ -368,7 +398,9 @@ test("createAidenRemoteInboxHintTracker suppresses Bot-only chat and run changes
   // When no subscribers hold the grants, nothing is emitted.
   hasChats = false;
   hasRuns = false;
-  summaries = [{ id: "chat-user-1", title: "Changed While Idle", updatedAt: "2026-12-04T10:10:00.000Z" }];
+  summaries = [
+    { id: "chat-user-1", title: "Changed While Idle", updatedAt: "2026-12-04T10:10:00.000Z" },
+  ];
   await tracker.noteChatsChanged();
   await tracker.noteRunChanged("chat-user-1", false);
   assert.deepEqual(emitted, ["chats", "runs"]);
@@ -437,7 +469,11 @@ test("createAidenRemoteInboxHintTracker coalesces bursts and bounds in-flight ho
   releaseFirstRead();
   await Promise.all([burst1, burst2]);
 
-  assert.equal(reads, 3, "two bursts (12 notifications total) must perform only 2 reads after baseline");
+  assert.equal(
+    reads,
+    3,
+    "two bursts (12 notifications total) must perform only 2 reads after baseline",
+  );
   assert.deepEqual(emitted, ["chats", "runs", "chats", "runs"]);
 });
 
@@ -537,7 +573,11 @@ test("createAidenRemoteInboxHintTracker preserves chat hints when a change races
     const racedChange = tracker.noteChatsChanged();
     secondGate.release();
     await Promise.all([secondSeed, racedChange]);
-    assert.deepEqual(emitted, ["chats"], "later seedBaseline must emit when visible summaries changed");
+    assert.deepEqual(
+      emitted,
+      ["chats"],
+      "later seedBaseline must emit when visible summaries changed",
+    );
 
     // Third subscriber's seed is in flight while only a Bot chat changes -> still suppressed.
     const thirdGate = armReadGate();
@@ -547,6 +587,10 @@ test("createAidenRemoteInboxHintTracker preserves chat hints when a change races
     const botOnlyChange = tracker.noteChatsChanged();
     thirdGate.release();
     await Promise.all([thirdSeed, botOnlyChange]);
-    assert.deepEqual(emitted, ["chats"], "Bot-only change racing seedBaseline must never emit a chats hint");
+    assert.deepEqual(
+      emitted,
+      ["chats"],
+      "Bot-only change racing seedBaseline must never emit a chats hint",
+    );
   }
 });

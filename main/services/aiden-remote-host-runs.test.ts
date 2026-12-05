@@ -1168,26 +1168,37 @@ test("revision 69: only a phone holding approval:plain-words gets the command's 
 
 test("revision 73: currentPendingPrompt reads only summary/pendingPrompt (never read/checkpoint) and matches SSE projections byte-for-byte", () => {
   const { registry, service } = harness();
-  const reading = { explanation: "Runs the project's tests", tags: [{ label: "Uses the internet", tone: "risk" }] };
-  registry.publish("run-1", "chat:approval", approval("approval-shell", {
-    summary: "Run command: npm test",
-    details: { kind: "command", command: "npm test" },
-    scopes: ["once", "chat", "workspace", "always"],
-    reading,
-  }));
-  registry.publish("run-1", "chat:approval", approval("approval-sched", {
-    toolName: "assistant_automation",
-    summary: "Create daily check",
-    details: {
-      kind: "scheduled-task",
-      action: "create",
-      name: "Daily check",
-      schedule: { kind: "cron", expression: "0 9 * * *" },
-      prompt: "Check CI",
-      enabled: true,
-    },
-    scopes: ["once"],
-  }));
+  const reading = {
+    explanation: "Runs the project's tests",
+    tags: [{ label: "Uses the internet", tone: "risk" }],
+  };
+  registry.publish(
+    "run-1",
+    "chat:approval",
+    approval("approval-shell", {
+      summary: "Run command: npm test",
+      details: { kind: "command", command: "npm test" },
+      scopes: ["once", "chat", "workspace", "always"],
+      reading,
+    }),
+  );
+  registry.publish(
+    "run-1",
+    "chat:approval",
+    approval("approval-sched", {
+      toolName: "assistant_automation",
+      summary: "Create daily check",
+      details: {
+        kind: "scheduled-task",
+        action: "create",
+        name: "Daily check",
+        schedule: { kind: "cron", expression: "0 9 * * *" },
+        prompt: "Check CI",
+        enabled: true,
+      },
+      scopes: ["once"],
+    }),
+  );
   registry.publish("run-1", "chat:questionnaire", questionnaire("question-1", "run-1"));
 
   // Spy on registry.read to guarantee currentPendingPrompt NEVER reads the journal/transcript checkpoint.
@@ -1200,10 +1211,36 @@ test("revision 73: currentPendingPrompt reads only summary/pendingPrompt (never 
 
   const devices = [
     phone("phone-plain"),
-    { ...phone("phone-cards"), capabilities: new Set<AidenRemoteCapability>(["runs:observe", "approval:cards"]) },
-    { ...phone("phone-words"), capabilities: new Set<AidenRemoteCapability>(["runs:observe", "approval:cards", "approval:plain-words"]) },
-    { ...phone("phone-sched"), capabilities: new Set<AidenRemoteCapability>(["runs:observe", "schedule:cards", "schedule:read"]) },
-    { ...phone("phone-all"), capabilities: new Set<AidenRemoteCapability>(["runs:observe", "approval:cards", "approval:plain-words", "schedule:cards", "schedule:read"]) },
+    {
+      ...phone("phone-cards"),
+      capabilities: new Set<AidenRemoteCapability>(["runs:observe", "approval:cards"]),
+    },
+    {
+      ...phone("phone-words"),
+      capabilities: new Set<AidenRemoteCapability>([
+        "runs:observe",
+        "approval:cards",
+        "approval:plain-words",
+      ]),
+    },
+    {
+      ...phone("phone-sched"),
+      capabilities: new Set<AidenRemoteCapability>([
+        "runs:observe",
+        "schedule:cards",
+        "schedule:read",
+      ]),
+    },
+    {
+      ...phone("phone-all"),
+      capabilities: new Set<AidenRemoteCapability>([
+        "runs:observe",
+        "approval:cards",
+        "approval:plain-words",
+        "schedule:cards",
+        "schedule:read",
+      ]),
+    },
   ];
 
   for (const device of devices) {
@@ -1223,8 +1260,16 @@ test("revision 73: currentPendingPrompt reads only summary/pendingPrompt (never 
     const sseQuestions = sseFrames
       .filter((frame) => frame.event === "question_required")
       .map((frame) => frame.data.payload);
-    assert.deepEqual(snap.approvals, sseApprovals, `approvals must match SSE byte-for-byte (${device.id})`);
-    assert.deepEqual(snap.questions, sseQuestions, `questions must match SSE byte-for-byte (${device.id})`);
+    assert.deepEqual(
+      snap.approvals,
+      sseApprovals,
+      `approvals must match SSE byte-for-byte (${device.id})`,
+    );
+    assert.deepEqual(
+      snap.questions,
+      sseQuestions,
+      `questions must match SSE byte-for-byte (${device.id})`,
+    );
     assert.equal(JSON.stringify(snap.approvals), JSON.stringify(sseApprovals));
   }
 
