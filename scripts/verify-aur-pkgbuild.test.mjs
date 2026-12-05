@@ -98,6 +98,13 @@ test("PKGBUILD verifier rejects syntax errors, version drift, missing pacman ove
   );
 
   await withMutatedPkgbuild(
+    (source) => source.replace(/depends=\([\s\S]*?\)/u, "depends=()"),
+    async (file) => {
+      assert.throws(() => verifyAurPkgbuild({ pkgbuildPath: file }), /missing required Arch packages:/u);
+    },
+  );
+
+  await withMutatedPkgbuild(
     (source) => source.replace(/ {2}'vulkan-icd-loader:[^\n]*\n/u, ""),
     async (file) => {
       assert.throws(() => verifyAurPkgbuild({ pkgbuildPath: file }), /optdepends.*vulkan-icd-loader/u);

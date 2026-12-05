@@ -68,14 +68,17 @@ package() {
   mkdir -p "${extract_dir}"
   bsdtar -xf "${deb_file}" -C "${extract_dir}"
 
-  local data_archive
-  data_archive="$(find "${extract_dir}" -maxdepth 1 -type f -name 'data.tar.*' | head -n 1)"
-  if [[ -z "${data_archive}" ]]; then
-    echo "Error: data.tar.* not found inside ${deb_file}" >&2
+  local old_nullglob
+  old_nullglob="$(shopt -p nullglob || true)"
+  shopt -s nullglob
+  local data_archives=("${extract_dir}"/data.tar.*)
+  eval "${old_nullglob}"
+  if [[ "${#data_archives[@]}" -ne 1 ]]; then
+    echo "Error: expected exactly one data.tar.* inside ${deb_file}, found ${#data_archives[@]}" >&2
     return 1
   fi
 
-  bsdtar -xf "${data_archive}" -C "${pkgdir}"
+  bsdtar -xf "${data_archives[0]}" -C "${pkgdir}"
 
   # Mark the installation as pacman-managed and remove the root DEB/RPM
   # self-update helper so Aiden cleanly disables in-app self-update and never

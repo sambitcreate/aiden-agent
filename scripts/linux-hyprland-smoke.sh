@@ -3,8 +3,8 @@
 # on Arch Linux and Omarchy.
 #
 # What this script verifies inside an isolated private D-Bus + XDG session:
-#   1. Headless Hyprland compositor startup (WLR_BACKENDS=headless,
-#      LIBSEAT_BACKEND=noop, WLR_HEADLESS_OUTPUTS=1)
+#   1. Headless Hyprland compositor startup (AQ_BACKENDS=headless,
+#      WLR_BACKENDS=headless, LIBSEAT_BACKEND=noop, WLR_HEADLESS_OUTPUTS=1)
 #   2. PipeWire + WirePlumber startup (socket availability)
 #   3. xdg-desktop-portal-hyprland startup (and xdg-desktop-portal if installed)
 #   4. gnome-keyring-daemon Secret Service startup (org.freedesktop.secrets)
@@ -87,6 +87,16 @@ if [[ "$(uname -s)" != "Linux" ]]; then
   exit 1
 fi
 
+find_hyprland_binary() {
+  for candidate in Hyprland hyprland; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      command -v "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 find_portal_binary() {
   local name="$1"
   for candidate in \
@@ -105,7 +115,6 @@ check_dependencies() {
   local missing=()
   local required_cmds=(
     dbus-run-session
-    Hyprland
     hyprctl
     pipewire
     wireplumber
@@ -121,6 +130,10 @@ check_dependencies() {
       missing+=("$cmd")
     fi
   done
+
+  if ! find_hyprland_binary >/dev/null 2>&1; then
+    missing+=("Hyprland/hyprland")
+  fi
 
   if ! command -v "$APP_BIN" >/dev/null 2>&1 && [[ ! -x "$APP_BIN" ]]; then
     missing+=("$APP_BIN")
@@ -145,43 +158,54 @@ if [[ "$CHECK_DEPS_ONLY" == true ]]; then
   exit 0
 fi
 
-# Re-exec inside an isolated session D-Bus so we never touch the host keyring,
-# portal, or Hyprland session.
+# Prepare isolated smoke directories and scrub host display/session env BEFORE
+# starting dbus-run-session so dbus-daemon and any D-Bus-activated services
+# never inherit the host's live desktop session or keyring.
 if [[ "${AIDEN_HYPRLAND_SMOKE_IN_DBUS:-0}" != "1" ]]; then
   check_dependencies
+  SMOKE_ROOT="$(mktemp -d /tmp/aiden-hyprland-smoke.XXXXXX)"
+  mkdir -p \
+    "$SMOKE_ROOT/runtime" \
+    "$SMOKE_ROOT/home" \
+    "$SMOKE_ROOT/config/hypr" \
+    "$SMOKE_ROOT/data" \
+    "$SMOKE_ROOT/cache" \
+    "$SMOKE_ROOT/logs"
+  chmod 0700 "$SMOKE_ROOT/runtime"
+
   reexec_args=(--app "$APP_BIN" --timeout "$TIMEOUT_SECONDS")
   if [[ "$KEEP_LOGS" == true ]]; then
     reexec_args+=(--keep-logs)
   fi
-  for extra in "${EXTRA_ARGS[@]}"; do
+  for extra in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do
     reexec_args+=(--extra-arg "$extra")
   done
-  exec dbus-run-session -- env AIDEN_HYPRLAND_SMOKE_IN_DBUS=1 "$0" "${reexec_args[@]}"
+
+  exec env \
+    -u DISPLAY \
+    -u WAYLAND_DISPLAY \
+    -u HYPRLAND_INSTANCE_SIGNATURE \
+    -u DBUS_SESSION_BUS_ADDRESS \
+    HOME="$SMOKE_ROOT/home" \
+    XDG_RUNTIME_DIR="$SMOKE_ROOT/runtime" \
+    XDG_CONFIG_HOME="$SMOKE_ROOT/config" \
+    XDG_DATA_HOME="$SMOKE_ROOT/data" \
+    XDG_CACHE_HOME="$SMOKE_ROOT/cache" \
+    XDG_CURRENT_DESKTOP="Hyprland" \
+    XDG_SESSION_TYPE="wayland" \
+    AQ_BACKENDS="headless" \
+    WLR_BACKENDS="headless" \
+    LIBSEAT_BACKEND="noop" \
+    WLR_HEADLESS_OUTPUTS="1" \
+    WLR_RENDERER_ALLOW_SOFTWARE="1" \
+    AIDEN_ANALYTICS="0" \
+    AIDEN_HYPRLAND_SMOKE_ROOT="$SMOKE_ROOT" \
+    dbus-run-session -- env AIDEN_HYPRLAND_SMOKE_IN_DBUS=1 "$0" "${reexec_args[@]}"
 fi
 
-SMOKE_ROOT="$(mktemp -d /tmp/aiden-hyprland-smoke.XXXXXX)"
+SMOKE_ROOT="${AIDEN_HYPRLAND_SMOKE_ROOT:?Missing AIDEN_HYPRLAND_SMOKE_ROOT}"
 LOG_DIR="$SMOKE_ROOT/logs"
-mkdir -p \
-  "$SMOKE_ROOT/runtime" \
-  "$SMOKE_ROOT/home" \
-  "$SMOKE_ROOT/config/hypr" \
-  "$SMOKE_ROOT/data" \
-  "$SMOKE_ROOT/cache" \
-  "$LOG_DIR"
-chmod 0700 "$SMOKE_ROOT/runtime"
-
-export HOME="$SMOKE_ROOT/home"
-export XDG_RUNTIME_DIR="$SMOKE_ROOT/runtime"
-export XDG_CONFIG_HOME="$SMOKE_ROOT/config"
-export XDG_DATA_HOME="$SMOKE_ROOT/data"
-export XDG_CACHE_HOME="$SMOKE_ROOT/cache"
-export XDG_CURRENT_DESKTOP="Hyprland"
-export XDG_SESSION_TYPE="wayland"
-export WLR_BACKENDS="headless"
-export LIBSEAT_BACKEND="noop"
-export WLR_HEADLESS_OUTPUTS="1"
-export WLR_RENDERER_ALLOW_SOFTWARE="1"
-export AIDEN_ANALYTICS="0"
+HYPRLAND_BIN="$(find_hyprland_binary)"
 
 PIDS=()
 
@@ -258,15 +282,16 @@ PIDS+=("$!")
 wait_for "PipeWire socket ($XDG_RUNTIME_DIR/pipewire-0)" "$TIMEOUT_SECONDS" \
   test -S "$XDG_RUNTIME_DIR/pipewire-0"
 wireplumber >"$LOG_DIR/wireplumber.log" 2>&1 &
-PIDS+=("$!")
+WIREPLUMBER_PID="$!"
+PIDS+=("$WIREPLUMBER_PID")
 sleep 0.5
-if ! kill -0 "${PIDS[-1]}" 2>/dev/null; then
+if ! kill -0 "$WIREPLUMBER_PID" 2>/dev/null; then
   echo "WirePlumber exited unexpectedly during startup." >&2
   exit 1
 fi
 echo "      OK: PipeWire and WirePlumber running"
 
-echo "[3/6] Starting headless Hyprland compositor..."
+echo "[3/6] Starting headless Hyprland compositor ($HYPRLAND_BIN)..."
 cat >"$XDG_CONFIG_HOME/hypr/hyprland.conf" <<'EOF'
 animations {
   enabled = false
@@ -277,18 +302,36 @@ misc {
 }
 EOF
 
-Hyprland --config "$XDG_CONFIG_HOME/hypr/hyprland.conf" >"$LOG_DIR/hyprland.log" 2>&1 &
+"$HYPRLAND_BIN" --config "$XDG_CONFIG_HOME/hypr/hyprland.conf" >"$LOG_DIR/hyprland.log" 2>&1 &
 PIDS+=("$!")
 
 resolve_hyprland_env() {
-  local sock
-  sock="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' | head -n 1 || true)"
+  local old_nullglob
+  old_nullglob="$(shopt -p nullglob || true)"
+  shopt -s nullglob
+  local socks=("$XDG_RUNTIME_DIR"/wayland-*)
+  local sig_dirs=("$XDG_RUNTIME_DIR"/hypr/*)
+  eval "$old_nullglob"
+
+  local sock=""
+  for candidate in ${socks[@]+"${socks[@]}"}; do
+    if [[ -S "$candidate" ]]; then
+      sock="$candidate"
+      break
+    fi
+  done
   if [[ -z "$sock" ]]; then
     return 1
   fi
   export WAYLAND_DISPLAY="$(basename "$sock")"
-  local sig_dir
-  sig_dir="$(find "$XDG_RUNTIME_DIR/hypr" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
+
+  local sig_dir=""
+  for candidate in ${sig_dirs[@]+"${sig_dirs[@]}"}; do
+    if [[ -d "$candidate" ]]; then
+      sig_dir="$candidate"
+      break
+    fi
+  done
   if [[ -z "$sig_dir" ]]; then
     return 1
   fi
@@ -297,6 +340,18 @@ resolve_hyprland_env() {
 }
 
 wait_for "headless Hyprland Wayland socket and hyprctl" "$TIMEOUT_SECONDS" resolve_hyprland_env
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+  dbus-update-activation-environment \
+    WAYLAND_DISPLAY \
+    XDG_CURRENT_DESKTOP \
+    XDG_SESSION_TYPE \
+    HYPRLAND_INSTANCE_SIGNATURE \
+    XDG_RUNTIME_DIR \
+    HOME \
+    XDG_CONFIG_HOME \
+    XDG_DATA_HOME \
+    XDG_CACHE_HOME
+fi
 echo "      OK: Hyprland ready (WAYLAND_DISPLAY=$WAYLAND_DISPLAY, HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE)"
 
 echo "[4/6] Starting xdg-desktop-portal-hyprland..."
@@ -327,7 +382,7 @@ wtype "ok" >"$LOG_DIR/wtype.log" 2>&1
 echo "      OK: wl-copy/wl-paste round-trip and wtype succeeded"
 
 echo "[6/6] Launching Aiden Agent on Wayland and checking hyprctl clients -j class..."
-"$APP_BIN" --ozone-platform=wayland "${EXTRA_ARGS[@]}" >"$LOG_DIR/aiden-agent.log" 2>&1 &
+"$APP_BIN" --ozone-platform=wayland ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} >"$LOG_DIR/aiden-agent.log" 2>&1 &
 AIDEN_PID="$!"
 PIDS+=("$AIDEN_PID")
 
