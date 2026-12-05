@@ -172,11 +172,7 @@ export function draftUserPiMessage(
   );
 }
 
-function assistantTextMessage(
-  content: string,
-  model: Model<Api>,
-  timestamp: number,
-): Message {
+function assistantTextMessage(content: string, model: Model<Api>, timestamp: number): Message {
   return {
     role: "assistant",
     content: [{ type: "text", text: content }],

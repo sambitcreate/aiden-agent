@@ -518,7 +518,10 @@ test("Swift package manifests are statically inventoried and fail closed on unwi
             "apple-foundation-models",
             "AidenFoundationModelsHelper",
           ),
-          "scripts/build-cua-s1-forms-helper.mjs": inertHelperSource("cua-s1-forms", "AidenCuaS1FormsHelper"),
+          "scripts/build-cua-s1-forms-helper.mjs": inertHelperSource(
+            "cua-s1-forms",
+            "AidenCuaS1FormsHelper",
+          ),
         },
       }),
     /Swift package targets never run in CI: \["native\/apple-foundation-models:AidenFoundationModelsHelper","native\/cua-s1-forms:AidenCuaS1FormsHelper"\]/u,

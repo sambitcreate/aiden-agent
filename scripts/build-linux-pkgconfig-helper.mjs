@@ -22,11 +22,15 @@ export async function buildLinuxPkgConfigHelper({
   const output = path.join(root, relativeOutput);
   const source = path.join(root, "native", sourceDirectory, "main.c");
   const invocation = await nativeCCompileInvocation({ source, output });
-  const { stdout } = await execute("/usr/bin/pkg-config", ["--cflags", "--libs", pkgConfigPackage], {
-    env: invocation.env,
-    timeout: 10_000,
-    maxBuffer: 16_384,
-  });
+  const { stdout } = await execute(
+    "/usr/bin/pkg-config",
+    ["--cflags", "--libs", pkgConfigPackage],
+    {
+      env: invocation.env,
+      timeout: 10_000,
+      maxBuffer: 16_384,
+    },
+  );
   await compileNativeC({
     executeFile: execute,
     executable: invocation.executable,
