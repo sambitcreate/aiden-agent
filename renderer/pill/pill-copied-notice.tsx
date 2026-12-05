@@ -2,6 +2,7 @@
 // clipboard instead of being pasted automatically.
 
 import { ClipboardCopy, ShieldAlert } from "lucide-react";
+import { Text } from "../components/ui";
 import type { DictationCopiedReason } from "../shared/dictation";
 
 export interface PillCopiedNoticeProps {
@@ -27,9 +28,11 @@ export function PillCopiedNotice(props: PillCopiedNoticeProps) {
     return (
       <>
         <ShieldAlert className="size-4 shrink-0 text-support-warning" aria-hidden="true" />
-        <span className="flex max-w-56 flex-col leading-tight" title={SECURE_INPUT_EXPLANATION}>
-          <span className="text-small-strong">Secure Input blocked paste</span>
-          <span className="text-mini text-secondary">{detail}</span>
+        <span className="flex min-w-0 max-w-56 flex-col leading-tight" title={SECURE_INPUT_EXPLANATION}>
+          <Text variant="small-strong" truncate>
+            Secure Input blocked paste
+          </Text>
+          <span className="truncate text-mini text-secondary">{detail}</span>
           <span className="sr-only">{SECURE_INPUT_EXPLANATION}</span>
         </span>
       </>
@@ -37,8 +40,10 @@ export function PillCopiedNotice(props: PillCopiedNoticeProps) {
   }
   return (
     <>
-      <ClipboardCopy className="size-4 text-secondary" aria-hidden="true" />
-      <span className="max-w-52 text-small-strong leading-tight">{detail}</span>
+      <ClipboardCopy className="size-4 shrink-0 text-secondary" aria-hidden="true" />
+      <Text variant="small-strong" className="max-w-52 line-clamp-2" title={detail}>
+        {detail}
+      </Text>
     </>
   );
 }

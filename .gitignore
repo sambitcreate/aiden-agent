@@ -16,9 +16,22 @@ xcuserdata/
 .asc/config.json
 .asc/sessions/
 
-# Agent context (auto-generated, not worth versioning)
+# Agent context (auto-generated, not worth versioning; repo-curated skills are allowlisted)
 .claude/
-.agents/
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/aiden-pr-ci/
+!.agents/skills/animate/
+!.agents/skills/animation-performance/
+!.agents/skills/break-ui/
+!.agents/skills/graphical-audit/
+!.agents/skills/graphical-convert/
+!.agents/skills/graphical-ui/
+!.agents/skills/learn-taste/
+!.agents/skills/remove-animations/
+!.agents/skills/review-animations/
+!.agents/skills/testing-aiden-agent-e2e/
 .impeccable/live/
 .memory/
 .zcode/plans/

@@ -1086,7 +1086,7 @@ export function FloatingChatApp() {
         data-testid="quick-chat-mini-modal"
       >
         {/* Single unified draggable header bar */}
-        <header className="qc-drag-region flex shrink-0 items-center justify-between gap-2 border-b border-separator/60 px-3 py-2.5">
+        <header className="qc-drag-region flex shrink-0 items-center justify-between gap-2 border-b border-separator px-3 py-2.5">
           <div className="qc-no-drag flex items-center gap-1">
             <Button
               variant="transparent"
@@ -1108,13 +1108,13 @@ export function FloatingChatApp() {
                 <DropdownMenu open={statusMenuOpen} onOpenChange={setStatusMenuOpen}>
                   <DropdownMenuTrigger asChild>
                     <Button
-                      variant="transparent"
+                      variant={chat.ephemeral ? "transparent" : "muted"}
                       size="small"
                       className={cn(
-                        "h-7 max-w-[190px] gap-1.5 px-2.5 text-xs font-medium",
+                        "max-w-[190px] gap-1.5 px-2.5 text-small-strong font-medium",
                         chat.ephemeral
-                          ? "bg-status-warning-surface text-status-warning hover:brightness-95 dark:hover:brightness-110"
-                          : "bg-control/70 text-secondary hover:bg-control hover:text-primary",
+                          ? "bg-status-warning-surface text-status-warning hover:bg-status-warning-surface/80 active:bg-status-warning-surface/70 focus-visible:bg-status-warning-surface/80"
+                          : "text-secondary hover:text-primary",
                       )}
                       aria-label={
                         chat.ephemeral
@@ -1145,11 +1145,11 @@ export function FloatingChatApp() {
                       <Text variant="small-strong" className="block truncate">
                         {chat.title || "Quick Chat"}
                       </Text>
-                      <Text variant="small" color="tertiary" className="block text-mini">
+                      <span className="block text-mini text-tertiary">
                         {chat.ephemeral
                           ? "Hidden from sidebar until saved"
                           : "Saved in Chats · No workspace"}
-                      </Text>
+                      </span>
                     </div>
                     <DropdownMenuSeparator />
                     {chat.ephemeral ? (
@@ -1188,7 +1188,7 @@ export function FloatingChatApp() {
               </div>
             ) : chat && !chat.ephemeral && activeWorkspace && !isNoWorkspace(activeWorkspace) ? (
               <span
-                className="inline-flex max-w-full items-center gap-1.5 truncate text-xs font-medium text-secondary"
+                className="inline-flex max-w-full items-center gap-1.5 truncate text-small-strong font-medium text-secondary"
                 title={chat.title || activeWorkspace.name}
                 data-testid="quick-chat-attached-workspace"
               >
@@ -1284,8 +1284,8 @@ export function FloatingChatApp() {
           ) : null}
 
           {queuedMessages.length > 0 ? (
-            <div className="flex items-center justify-between rounded-lg bg-well px-3 py-1.5 text-xs text-secondary">
-              <span>
+            <div className="flex items-center justify-between gap-2 rounded-control bg-well px-3 py-1.5 text-small text-secondary">
+              <span className="tabular-nums">
                 {queuedMessages.length === 1
                   ? "1 follow-up queued"
                   : `${queuedMessages.length} follow-ups queued`}
@@ -1293,7 +1293,6 @@ export function FloatingChatApp() {
               <Button
                 variant="transparent"
                 size="small"
-                className="h-6 px-1.5 text-xs"
                 onClick={() => setQueuedMessages([])}
               >
                 Clear

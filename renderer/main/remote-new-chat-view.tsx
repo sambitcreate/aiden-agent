@@ -1,7 +1,7 @@
 import * as React from "react";
 import { skipToken, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Loader2, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import { Composer } from "../components/composer";
 import {
   RemoteMachinePicker,
@@ -11,7 +11,7 @@ import {
   type NewChatMachineId,
 } from "../components/remote-new-chat-pickers";
 import { RemoteHostChip, RemoteHostStatusRow } from "../components/sidebar-remote";
-import { Button, Dialog, EmptyState, ScrollArea, ScrollAreaFooterStack, Text, toast } from "../components/ui";
+import { Button, Callout, Dialog, EmptyState, ScrollArea, ScrollAreaFooterStack, Text, toast } from "../components/ui";
 import { composerSurfacesFor } from "../lib/hosts/composer-surfaces";
 import { hostResultValue, isOutcomeUnknown, type HostChatCapability } from "../lib/hosts/host-chat-adapter";
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
@@ -122,10 +122,11 @@ export function RemoteNewChatPane(props: RemoteNewChatPaneProps) {
           {/* The composer carries its own column inset, as in a local chat. */}
           <div className="aiden-dock-inset chat-content-column flex flex-col gap-2 pb-2 empty:hidden">
             {unresolved ? (
-              <div
+              <Callout
+                color="warning"
                 role="alert"
                 data-remote-new-chat-unresolved="true"
-                className="flex items-start gap-2.5 rounded-card bg-status-warning-surface p-3"
+                className="flex-row items-start gap-2.5"
               >
                 <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-warning" aria-hidden="true" />
                 <div className="min-w-0 flex-1">
@@ -147,11 +148,10 @@ export function RemoteNewChatPane(props: RemoteNewChatPaneProps) {
                     Open chat
                   </Button>
                   <Button variant="accent" size="small" disabled={unresolved.retrying || unavailable} onClick={props.onRetry}>
-                    {unresolved.retrying ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
                     Retry
                   </Button>
                 </div>
-              </div>
+              </Callout>
             ) : null}
             {unavailable ? <RemoteHostStatusRow host={host} onReconnect={props.onReconnect} onManage={props.onManage} /> : null}
           </div>
@@ -402,10 +402,10 @@ export function RemoteNewChatRoute({ hostId, workspaceId, onOpenChat, onSelectMa
 
   if (list.isPending) {
     return (
-      <div className="flex h-full min-h-0 items-center justify-center" aria-label="Loading">
-        <Text variant="small" color="secondary">
-          Loading…
-        </Text>
+      <div role="status" className="aiden-dock-inset chat-content-column flex h-full min-h-0 flex-col justify-center gap-3 py-8" aria-label="Loading">
+        <div className="mx-auto h-5 w-44 rounded-pill bg-control motion-safe:animate-pulse" />
+        <div className="mx-auto h-3 w-72 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
+        <span className="sr-only">Loading…</span>
       </div>
     );
   }

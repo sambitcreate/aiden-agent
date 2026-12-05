@@ -106,7 +106,7 @@ export function ComputerUsePermissionChecklist({
               <span
                 aria-hidden="true"
                 className={cn(
-                  "grid size-5 shrink-0 place-items-center rounded-full",
+                  "grid size-5 shrink-0 place-items-center rounded-pill",
                   granted === true
                     ? "bg-status-green-surface text-status-green"
                     : granted === false
@@ -114,7 +114,7 @@ export function ComputerUsePermissionChecklist({
                       : "text-tertiary",
                 )}
               >
-                <Icon className={cn("size-3.5", granted == null && "animate-spin")} />
+                <Icon className={cn("size-3.5", granted == null && "motion-safe:animate-spin motion-reduce:animate-none")} />
               </span>
               <span className="min-w-0 flex-1 text-primary">{label}</span>
               <span className="shrink-0 text-secondary">{permissionStateLabel(granted)}</span>
@@ -145,7 +145,7 @@ export function ComputerUsePermissionChecklist({
               disabled={checking}
               aria-busy={checking || undefined}
             >
-              {checking ? <Loader2 className="animate-spin" /> : null}
+              {checking ? <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" /> : null}
               Check again
             </Button>
           ) : null}
@@ -157,7 +157,7 @@ export function ComputerUsePermissionChecklist({
               disabled={request.pending}
               aria-busy={request.pending || undefined}
             >
-              {request.pending ? <Loader2 className="animate-spin" /> : null}
+              {request.pending ? <Loader2 className="motion-safe:animate-spin motion-reduce:animate-none" /> : null}
               Open System Settings
             </Button>
           ) : null}
@@ -327,7 +327,7 @@ export function ComputerUseContinueCallout({
       <div className="flex items-start gap-2.5">
         <span
           className={cn(
-            "grid size-8 shrink-0 place-items-center rounded-full",
+            "grid size-8 shrink-0 place-items-center rounded-pill",
             ready ? "bg-status-green-surface text-status-green" : "bg-status-warning-surface text-status-warning",
           )}
         >

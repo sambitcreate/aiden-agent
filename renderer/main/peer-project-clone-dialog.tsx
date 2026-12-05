@@ -2,6 +2,7 @@ import * as React from "react";
 import { skipToken, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { Button, Dialog, Text } from "../components/ui";
+import { Checkbox } from "../components/ui-primitives";
 import { workspacesApi } from "../lib/ipc";
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
 import { RemoteHostAdapter } from "../lib/hosts/remote-host-adapter";
@@ -91,16 +92,16 @@ export function PeerProjectCloneDialog({ workspaceId, onClose, onCreated }: Peer
   };
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }} title="Add project to another computer" description="Clone the repository on a paired computer. That computer uses its own Git credentials. Local edits and unpushed commits stay here." confirmLabel={busy ? "Cloning project…" : "Clone project"} confirmDisabled={busy || !source.data || !host || !place || total > PEER_PROJECT_FILES_MAX_BYTES} busy={busy} onConfirm={submit} size="large">
     <div className="flex flex-col gap-4">
-      {source.isPending ? <Text variant="small" color="secondary">Reading project…</Text> : source.error ? <Text variant="small" color="secondary" role="alert">{source.error.message}</Text> : source.data ? <Text variant="small" color="secondary" className="break-words">{source.data.name} · {source.data.url}</Text> : null}
+      {source.isPending ? <Text variant="small" color="secondary">Reading project…</Text> : source.error ? <Text variant="small" color="status-red" role="alert">{source.error.message}</Text> : source.data ? <Text variant="small" color="secondary" className="break-words">{source.data.name} · {source.data.url}</Text> : null}
       {available.length ? <div className="flex flex-wrap gap-2" role="group" aria-label="Destination computer">{available.map(row => <Button key={row.id} size="small" variant={row.id === host?.id ? "filled" : "transparent"} disabled={busy} aria-pressed={row.id === host?.id} onClick={() => { setTarget(row.id); setPlace(null); }}>{row.name}</Button>)}</div> : <Text variant="small" color="secondary">Connect a paired computer running a version of Aiden that supports project cloning. Allow project creation and folder browsing there.</Text>}
       {host && adapter && bound ? <>
         <Text variant="small" color="secondary">Choose the parent folder on {host.name}. A new {source.data?.repositoryName ?? "repository"} folder will be created inside it.</Text>
         <RemoteFolderList hostLabel={host.name} roots={roots.data} rootsError={roots.error?.message ?? null} place={place} pages={children.data?.pages ?? []} loading={location ? children.isFetching : roots.isFetching} error={children.error?.message ?? null} hasMore={Boolean(children.hasNextPage)} busy={busy} onOpen={setPlace} onLoadMore={() => { void children.fetchNextPage(); }} />
       </> : null}
       <PeerProjectEnvironmentFiles source={source.data} selected={selected} disabled={busy} onToggle={name => setSelected(current => { const next = new Set(current); if (next.has(name)) next.delete(name); else next.add(name); return next; })} />
-      {total > PEER_PROJECT_FILES_MAX_BYTES ? <Text variant="small" color="secondary" role="alert">Choose up to 512 KiB of environment files.</Text> : null}
-      {busy ? <div className="flex items-center gap-2" role="status"><Loader2 className="size-4 animate-spin" aria-hidden="true" /><Text variant="small">Cloning and copying selected files. This can take up to 90 seconds.</Text><Button size="small" variant="transparent" onClick={() => { stopRequested.current = true; if (request.current) void workspacesApi.cancelPeerClone(request.current); }}>Stop</Button></div> : null}
-      {error ? <Text variant="small" color="secondary" className="break-words" role="alert">{error}</Text> : null}
+      {total > PEER_PROJECT_FILES_MAX_BYTES ? <Text variant="small" color="status-red" role="alert">Choose up to 512 KiB of environment files.</Text> : null}
+      {busy ? <div className="flex items-center gap-2" role="status"><Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" /><Text variant="small">Cloning and copying selected files. This can take up to 90 seconds.</Text><Button size="small" variant="transparent" onClick={() => { stopRequested.current = true; if (request.current) void workspacesApi.cancelPeerClone(request.current); }}>Stop</Button></div> : null}
+      {error ? <Text variant="small" color="status-red" className="break-words" role="alert">{error}</Text> : null}
     </div>
   </Dialog>;
 }
@@ -109,6 +110,17 @@ export function PeerProjectEnvironmentFiles({ source, selected, disabled, onTogg
   return <fieldset disabled={disabled} className="flex min-w-0 flex-col gap-2">
     <legend className="text-small font-medium text-primary">Optional environment files</legend>
     <Text variant="small" color="secondary">These files may contain secrets. Nothing is selected by default. Only ignored root-level .env and .dev.vars files are offered, up to 128 KiB each. Existing files on the destination are never overwritten.</Text>
-    {source?.files.length ? source.files.map(file => <label key={file.name} className="flex items-center gap-2 text-small text-primary"><input type="checkbox" role="checkbox" className="accent-current focus-visible:outline-2 focus-visible:outline-focus-ring" checked={selected.has(file.name)} onChange={() => onToggle(file.name)} /><span className="min-w-0 flex-1 truncate">{file.name}</span><span className="text-secondary">{file.bytes.toLocaleString()} bytes</span></label>) : <Text variant="small" color="secondary">No eligible environment files.</Text>}
+    {source?.files.length ? source.files.map(file => (
+      <div key={file.name} className="flex min-w-0 items-center justify-between gap-2">
+        <Checkbox
+          className="min-w-0 flex-1"
+          checked={selected.has(file.name)}
+          disabled={disabled}
+          onCheckedChange={() => onToggle(file.name)}
+          label={<span className="block truncate">{file.name}</span>}
+        />
+        <span className="shrink-0 tabular-nums text-small text-secondary">{file.bytes.toLocaleString()} bytes</span>
+      </div>
+    )) : <Text variant="small" color="secondary">No eligible environment files.</Text>}
   </fieldset>;
 }

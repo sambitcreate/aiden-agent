@@ -7,7 +7,8 @@ import * as React from "react";
 import { useReportGoalView } from "../lib/use-report-goal-view";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Ellipsis, Loader2, Pause, Play, Square } from "lucide-react";
+import { Ellipsis, Pause, Play, Square } from "lucide-react";
+import { returnFocus } from "../lib/focus-return";
 import { BotAvatar as BotAvatarMark } from "../components/bot-avatar";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
 import { AccessRequestCard } from "../components/bots/access-request-card";
@@ -259,7 +260,7 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
     // The row leaves the page, so keyboard focus moves on first: the next Remove, else the composer.
     const removes = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-bot-queued-remove]"));
     const next = removes[removes.indexOf(button) + 1];
-    (next ?? composerRef.current)?.focus();
+    returnFocus([next, composerRef.current]);
     setRemoving((ids) => new Set(ids).add(submissionId));
     try {
       const outcome = await peerHostsApi.call(hostId, {
@@ -954,7 +955,6 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
         ) : (
           <div className="flex justify-center">
             <Button variant="muted" size="small" disabled={loadingOlder} onClick={() => void loadOlder()} data-remote-load-older="true">
-              {loadingOlder ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
               Load older messages
             </Button>
           </div>
@@ -1027,7 +1027,7 @@ function RemoteBotMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button iconOnly variant="transparent" size="small" aria-label={`More for ${name}`} disabled={disabled}>
+        <Button iconOnly variant="bar" size="small" aria-label={`More for ${name}`} disabled={disabled}>
           <Ellipsis />
         </Button>
       </DropdownMenuTrigger>

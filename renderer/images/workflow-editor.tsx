@@ -155,9 +155,9 @@ export function WorkflowEditor({ workflowId }: { workflowId: string }) {
         title={doc.title}
         actions={
           <>
-            <Text variant="small" color="secondary">{SAVE_LABELS[controller.saveState]}</Text>
-            <Button variant="transparent" iconOnly aria-label="Undo" disabled={!controller.canUndo} onClick={controller.undo}><Undo2 /></Button>
-            <Button variant="transparent" iconOnly aria-label="Redo" disabled={!controller.canRedo} onClick={controller.redo}><Redo2 /></Button>
+            <Text variant="small" color="secondary" className="tabular-nums">{SAVE_LABELS[controller.saveState]}</Text>
+            <Button variant="bar" size="small" iconOnly aria-label="Undo" disabled={!controller.canUndo} onClick={controller.undo}><Undo2 /></Button>
+            <Button variant="bar" size="small" iconOnly aria-label="Redo" disabled={!controller.canRedo} onClick={controller.redo}><Redo2 /></Button>
             <Button
               ref={runAction}
               variant={run.running ? "muted" : "accent"}
@@ -205,51 +205,57 @@ export function WorkflowEditor({ workflowId }: { workflowId: string }) {
               onConnect={(connection) => controller.apply({ type: "connect", edgeId: crypto.randomUUID(), ...connectionOf(connection) })}
               emptyState={<EmptyState placement="inline" title="Add a node to start" description="Add a Prompt, a Generate Image and an Output node, then connect them." />}
             />
-            <div role="toolbar" aria-label="Add node" className="glass-surface absolute left-1/2 top-3 flex -translate-x-1/2 gap-1 rounded-button p-1 shadow-control">
+            <div
+              role="toolbar"
+              aria-label="Add node"
+              className="glass-surface absolute left-1/2 top-2 z-10 flex w-max max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-wrap gap-0.5 rounded-button p-1 shadow-control"
+            >
               {ADDABLE_NODES.map((entry) => (
-                <Button key={entry.type} size="small" variant="transparent" onClick={() => controller.addNode(entry.type)}>
+                <Button key={entry.type} size="small" variant="bar" onClick={() => controller.addNode(entry.type)}>
                   <Plus />
                   {entry.label}
                 </Button>
               ))}
             </div>
             {notices.length > 0 || saveError !== null || conflict || deleted ? (
-              <Callout role="alert" color="red" className="absolute bottom-3 left-14 max-w-md">
-                {notices.map((notice) => <Text key={notice.key}>{notice.text}</Text>)}
-                {saveError !== null ? <Text>Aiden could not save your latest changes. {saveError}</Text> : null}
-                {notices.length > 0 || saveError !== null ? (
-                  <div className="flex flex-wrap gap-1">
-                    {saveError !== null ? <Button size="small" variant="muted" onClick={controller.retrySave}>Retry</Button> : null}
-                    <Button size="small" variant="transparent" onClick={dismissNotices}>Dismiss</Button>
-                  </div>
-                ) : null}
-                {conflict ? (
-                  <>
-                    <Text>This workflow changed somewhere else. Keep your version, or discard your changes and reload.</Text>
+              <div className="absolute bottom-3 left-14 z-10 max-w-md rounded-card bg-popover shadow-popover">
+                <Callout role="alert" color="red">
+                  {notices.map((notice) => <Text key={notice.key}>{notice.text}</Text>)}
+                  {saveError !== null ? <Text>Aiden could not save your latest changes. {saveError}</Text> : null}
+                  {notices.length > 0 || saveError !== null ? (
                     <div className="flex flex-wrap gap-1">
-                      <Button size="small" variant="muted" disabled={controller.resolving} onClick={controller.keepMine}>Keep My Version</Button>
-                      <Button size="small" variant="transparent" disabled={controller.resolving} onClick={() => setConfirmReload(true)}>Discard and Reload…</Button>
+                      {saveError !== null ? <Button size="small" variant="muted" onClick={controller.retrySave}>Retry</Button> : null}
+                      <Button size="small" variant="transparent" onClick={dismissNotices}>Dismiss</Button>
                     </div>
-                  </>
-                ) : null}
-                {deleted ? (
-                  <>
-                    <Text>This workflow was deleted, so your changes cannot be saved.</Text>
-                    <Button
-                      size="small"
-                      variant="muted"
-                      className="self-start"
-                      onClick={() => {
-                        // Nothing is left to save to; leaving drops the edits instead of asking.
-                        controller.discard();
-                        void navigate({ to: "/images" });
-                      }}
-                    >
-                      Back to Images
-                    </Button>
-                  </>
-                ) : null}
-              </Callout>
+                  ) : null}
+                  {conflict ? (
+                    <>
+                      <Text>This workflow changed somewhere else. Keep your version, or discard your changes and reload.</Text>
+                      <div className="flex flex-wrap gap-1">
+                        <Button size="small" variant="muted" disabled={controller.resolving} onClick={controller.keepMine}>Keep My Version</Button>
+                        <Button size="small" variant="transparent" disabled={controller.resolving} onClick={() => setConfirmReload(true)}>Discard and Reload…</Button>
+                      </div>
+                    </>
+                  ) : null}
+                  {deleted ? (
+                    <>
+                      <Text>This workflow was deleted, so your changes cannot be saved.</Text>
+                      <Button
+                        size="small"
+                        variant="muted"
+                        className="self-start"
+                        onClick={() => {
+                          // Nothing is left to save to; leaving drops the edits instead of asking.
+                          controller.discard();
+                          void navigate({ to: "/images" });
+                        }}
+                      >
+                        Back to Images
+                      </Button>
+                    </>
+                  ) : null}
+                </Callout>
+              </div>
             ) : null}
           </div>
           <EditorSidePanel

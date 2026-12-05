@@ -44,7 +44,7 @@ export function AskUserQuestionRecap({ recap }: { recap: AskUserQuestionRecapV1 
         {recap.items.map((item, index) => (
           <li
             key={index}
-            className="ask-user-question-recap-card max-w-full select-text px-3.5 py-2.5"
+            className="max-w-full select-text rounded-card bg-well px-3.5 py-2.5"
           >
             <p className="break-words text-small text-secondary">{item.question}</p>
             <RecapAnswer item={item} outcome={recap.outcome} />

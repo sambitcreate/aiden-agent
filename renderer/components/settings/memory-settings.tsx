@@ -48,7 +48,7 @@ export function MemorySettings() {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div>
       <FieldSet title="Memory controls">
         <Field
           label="Use memory"

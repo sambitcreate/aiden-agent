@@ -2481,7 +2481,7 @@ function QuickViewCard({
       onFocusCapture={() => panel.activateSurface("quick-view")}
       onPointerDownCapture={() => panel.activateSurface("quick-view")}
       className={cn(
-        "quick-view-card no-drag absolute top-14 z-30 -m-1.5 flex max-h-[calc(100%-3.5rem)] flex-col gap-2 overflow-y-auto p-2 text-primary transition-[right,width,opacity,transform] duration-300 ease-out motion-reduce:transition-none",
+        "quick-view-card no-drag absolute top-14 z-30 -m-1.5 flex max-h-[calc(100%-3.5rem)] flex-col gap-2 overflow-y-auto p-2 text-primary transition-[right,width,opacity,transform] duration-(--motion-large-duration) ease-emphasized motion-reduce:transition-none",
         (!open || !presented) && "translate-x-[calc(100%+0.75rem)] opacity-0",
       )}
       style={{
@@ -2783,7 +2783,7 @@ export function EnvironmentWorkbench({
       <div
         aria-hidden="true"
         className={cn(
-          "h-full shrink-0 transition-[width] duration-300 ease-out motion-reduce:transition-none",
+          "h-full shrink-0 transition-[width] duration-(--motion-large-duration) ease-emphasized motion-reduce:transition-none",
           resizing && "transition-none",
         )}
         style={{ width: fullOpen && inline ? renderedWidth : 0 }}

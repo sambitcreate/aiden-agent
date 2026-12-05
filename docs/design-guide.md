@@ -1,5 +1,7 @@
 # Aiden design guide
 
+> See [`DESIGN.md`](../DESIGN.md) for the canonical design-token reference, theme preset contract, typography/spacing/z-index ladders, and the `.agents/skills/` UI skill map (`graphical-ui`, `graphical-audit`, `graphical-convert`, `animate`, `review-animations`, `remove-animations`, `animation-performance`, `break-ui`, `learn-taste`).
+
 ## Reusable action shapes
 
 Use the shared `Button` from `renderer/components/ui.tsx` for actions, including
@@ -14,13 +16,19 @@ for emphasis; do not add a separate pill or circular button variant.
 | Linux window controls (minimize, maximize/restore, close) and the Linux main menu button | `WindowControls` / `Button` with `variant="bar"` and `size="small"` | The same 28px bar squircle with 14px custom glyphs, separated from the header tools by a 16px separator. Close stays neutral on hover (closing is guarded, not destructive). Top bars that reach the window's top-right corner add the cluster's width to their right padding (`useTrailingWindowControlsClearance`) |
 | A custom visual that must follow a button's silhouette, such as its artwork mask | `.squircle-control` | The same button radius and corner shape |
 | Joined actions, such as an action with a separate menu trigger | `.squircle-control.squircle-action-group` around direct `Button` children | 16px outer corners, square internal seams |
+| Non-squircle interactive targets (circular ports/thumbs/avatars/info buttons, full-width flush rows, backdrops) | `data-shape="circle"`, `data-shape="flush"`, or `.no-squircle` | Explicit opt-out from the global `16px squircle` rule (`circle` → `var(--radius-pill)` + `corner-shape: round`; `flush` → `0` radius) |
+| Borderless radio choice cards | `RadioChoiceCard` (`renderer/components/ui.tsx`) | `rounded-card`, `bg-list-selection` when selected, zero decorative borders, `RadioGroupItem` indicator |
+| Full-width interactive card rows | `FieldRowButton` (`renderer/components/ui.tsx`) | Flush row inside an `overflow-visible` card with inset `[--keyboard-focus-offset:-2px]` and `hover:bg-list-hover` |
+| Searchable list & Settings filter bars | `ListSearchField` (`renderer/components/list-search-field.tsx`) | Borderless filled `bg-input focus-within:bg-control` (`fullWidth`, `clearable`, `placeholder`, `inputRef`, `@max-[540px]:` stacking) |
+| Status & metadata pills | `Badge` (`renderer/components/ui.tsx`) with `size="default"` or `size="compact"` | `shrink-0 whitespace-nowrap` borderless soft semantic fills (`bg-status-*-surface text-status-*`) |
 | Chat composer | `.composer-shell` | `--radius-composer: 40px` and `corner-shape: squircle` |
 | Tool approval card above the composer (workspace and Bot chats), and its answered status line | `.composer-shell` on the card, `.approval-well` for its code and note wells, `.approval-icon-tile` for the icon | The composer's 40px squircle; wells use the composer radius less the card's 16px padding; the icon tile is a 14px squircle |
 
 The renderer's action rule also covers existing `button`, `[role="button"]`, and
 `[data-slot="button"]` elements, including the compact dictation window. Reuse
 that rule instead of adding per-screen geometry. Radio indicators, checkboxes,
-and switch tracks retain their recognizable selection shapes. Text fields keep
+switch tracks, and elements marked `data-shape="circle"`, `data-shape="flush"`,
+or `.no-squircle` opt out cleanly from the global squircle. Text fields keep
 their existing field geometry and focus treatment.
 
 Use native CSS geometry in the Electron renderer. Keep shadows on the shaped
@@ -134,25 +142,39 @@ keeps the summary card.
 
 Aiden adopts the structural layer of the Untitled theme (`GUI.md`, `gui/`) while keeping its own radii and preset palettes:
 
-- **Motion.** Controls, menus, and popovers use `--motion-duration` (200ms) with `--motion-easing`; popovers enter from `--motion-popup-scale` (0.96). Shared buttons settle by `--motion-press-distance` (1px) while held. Tailwind exposes the curves as `ease-standard` and `ease-emphasized`. Shared dialogs keep their deliberate near-instant entrance and the sidebar keeps its 300ms width timing with the emphasized curve. Every motion is removed under Reduce Motion. See [Motion](#motion) for the tokens, Reduce Motion and exit presence.
-- **Dialog sizes.** The shared `Dialog` is 440px by default, `large` (680px) for searchable lists, `wide` (860px) for a dialog with its own vertical tab list such as Workspace settings, and `full` for an image's full view. All cap at 85% of the window height and scroll their body.
+- **Motion.** Controls, menus, popovers, and dialogs use `--motion-duration` (200ms) with `--motion-easing` and enter from `--motion-popup-scale` (0.96); quick micro-transitions and exits use `--motion-fast-duration` / `--motion-exit-duration` (120ms) with `--motion-decelerate-easing` (never `ease-in` exits). Shared buttons settle by `--motion-press-distance` (1px) while held. Tailwind exposes the curves as `ease-standard`, `ease-emphasized`, and `ease-decelerate`. The sidebar keeps its 300ms width timing with the emphasized curve. Every motion is removed under Reduce Motion. See [Motion](#motion) for tokens, compositor safety, Reduce Motion, and exit presence.
+- **Dialog sizes.** The shared `Dialog` is 440px by default, `large` (680px) for searchable lists, `wide` (860px) for a dialog with its own vertical tab list such as Workspace settings, and `full` (`max-h-[94vh]`) for an image's full view. `default`, `large`, and `wide` cap at 85% of the window height and scroll their body; `full` caps at `94vh`.
 - **Surfaces.** Cards, sheets, popovers, and floating panels have no outline: fill and the existing elevation tokens define their edge. Inset row separators and header separators remain.
 - **Fields.** Inputs, textareas, and select triggers rest on the `--surface-input` fill with their neutral resting border; focus deepens the fill to `--surface-control`. No accent border or ring.
-- **Buttons.** Labeled buttons use roomier horizontal padding (12/16/20px for small/medium/large) at the existing heights.
+- **Buttons.** Labeled buttons use roomier horizontal padding (12/16/20px for small/medium/large) with `min-h-*` vertical resilience so `18px` UI font never clips labels.
 - **Type.** Text tokens follow Untitled's step ratios anchored to the UI font-size preference (at 14px: mini 10/14, small 12/16, regular 14/20, large-strong 16/24, heading1 24/32; heading2 stays 18/24).
 
 ## Motion
 
 **Tokens.** Curves and durations come from the tokens in `renderer/styles.css`:
-`--motion-duration` (200ms) with `--motion-easing` for controls, menus and
-popovers, `--motion-large-duration` (360ms) with `--motion-large-easing` for
-panels, drawers and disclosure, and `--motion-decelerate-easing`
-(`cubic-bezier(0, 0, 0.2, 1)`) for hover lifts, tooltips and quick popover
-entrances. Tailwind reads them as `duration-(--motion-duration)`,
-`ease-standard` and `ease-emphasized`. A deliberately snappier step (150ms) may
-keep its own duration with a token curve. A one-off curve (activity marks shared
-with iOS and Android, the image scan, a Web Animations keyframe, which cannot
-read a CSS variable) needs a `literal-motion` allowance with its reason.
+`--motion-duration` (200ms) with `--motion-easing` for controls, menus, dialogs
+and popovers, `--motion-fast-duration` / `--motion-exit-duration` (120ms) with
+`--motion-decelerate-easing` (`cubic-bezier(0, 0, 0.2, 1)`) for hover lifts,
+tooltips, streaming reveals, and quick exits (never `ease-in`), and
+`--motion-large-duration` (360ms) with `--motion-large-easing` for panels,
+drawers and disclosure. Tailwind reads them as `duration-(--motion-duration)`,
+`duration-(--motion-fast-duration)`, `ease-standard`, `ease-emphasized`, and
+`ease-decelerate`. A one-off curve (activity marks shared with iOS and Android,
+the image scan, a Web Animations keyframe, which cannot read a CSS variable)
+needs a `literal-motion` allowance with its reason.
+
+**Compositor safety & origin.** Animate only GPU-composited properties
+(`transform`, `opacity`, `clip-path`) on interactive and streaming hot paths —
+never `transition-all`, never `height`/`width`/`margin` reflow loops (for
+example `Progress` scales via `transform: scaleX(...)` and `.live-outline`
+rotates a conic layer behind a stationary edge mask), and never `filter: blur()`
+on frequent transitions. Popovers derive entrance/exit offsets from Radix
+`[data-side]` (`--popover-shift-x/y`) and anchor scale from
+`--radix-*-transform-origin` (including `Tooltip` via
+`--radix-tooltip-content-transform-origin`). Show agent/read activity with
+`AidenActivityMark` rather than `Loader2` spinners, and prefix every
+`animate-spin`/`animate-pulse` utility with `motion-safe:`. Pause continuous
+animations while offscreen or when `:root[data-document-hidden]` is set.
 
 **Reduce Motion follows Aiden's setting.** The appearance runtime writes
 `:root[data-reduce-motion]`, folding in the system preference only when the
@@ -221,9 +243,14 @@ every surface and on hovered or selected rows. A highlighted menu row turns all 
 its content, including icons and secondary labels, to the row's foreground;
 destructive rows highlight with the danger fill rather than the accent.
 
-Preserve neutral `focus-visible` outlines on non-text controls, accessible labels
-for icon actions, disabled semantics, and existing hit-target sizes. Rings are
-for keyboard navigation only: after a click, `renderer/lib/input-modality.ts`
+Preserve neutral `focus-visible` outlines on non-text controls (including native
+`range`, `color`, `checkbox`, and `radio` inputs), accessible labels
+for icon actions, disabled semantics, and existing hit-target sizes. Because the
+global keyboard focus rule sets `outline-offset: var(--keyboard-focus-offset, 2px) !important`,
+adjust inset or outset rings by setting `--keyboard-focus-offset` (for example
+`[--keyboard-focus-offset:-2px]` on full-width card rows like `FieldRowButton`
+or `3px` on swatches) rather than raw `outline-offset` or stacked `focus-visible:ring-2`.
+Rings are for keyboard navigation only: after a click, `renderer/lib/input-modality.ts`
 marks `<html data-input-modality="pointer">` and every ring is hidden until the
 next navigation key, so style rings with `:focus-visible` and never on `:focus`
 or hover. Text-entry
@@ -619,6 +646,9 @@ misses source-grep tests that use `indexOf` or `split` instead of `match` or
 `includes`, an OpenRouter base URL that is joined with a catalog path in
 another file, and a default session reached dynamically (unpackaged builds
 replace its setters with throwing stubs after the dispatchers claim them).
+`no-decorative-status-border`, `no-stacked-focus-ring` and `no-raw-color-literal`
+skip design mode (`renderer/design/`), which its owners migrate separately; the
+other rules still check it.
 
 An exception needs a reason. For one line, put
 `// check-aiden-rules: allow <rule> <why>` (or `/* … */` in CSS) on that line or
@@ -628,11 +658,17 @@ most N hits. The list only shrinks: an entry that no longer matches, or whose
 `max` is above the real count, fails until you remove it or lower `max`. There
 is no `--update`.
 
-## Verification
+## Verification & UI Skills
+
+Follow [`DESIGN.md`](../DESIGN.md) and the specialized repo skills under `.agents/skills/`:
+- **Theme & UI authoring:** `graphical-ui`, `graphical-audit`, `graphical-convert`
+- **Motion & performance:** `animate`, `review-animations`, `remove-animations`, `animation-performance`
+- **Resilience & governance:** `break-ui` (adversarial stress-testing across worst-case strings, narrow `@container` panes, `18px` font size, and Monochrome Dark), `learn-taste` (turning design corrections into durable rules)
 
 Check shared and custom actions in onboarding, the chat toolbar and composer,
 queued-message dialogs, Settings, and compact windows. Exercise hover, keyboard
-focus, disabled states, light and dark themes, narrow layouts, and overflow
-menus. The interactive [element specimen](chatgpt-ui-element-specimen.html)
-demonstrates the same geometry. Extend the button appearance contract and
-Electron interaction tests when these rules change.
+focus, disabled states, light and dark themes (including Monochrome Dark),
+Reduce Motion, `12px`–`18px` UI font sizes, narrow container layouts, and
+overflow menus. The interactive [element specimen](chatgpt-ui-element-specimen.html)
+and `npm run dev:sink` demonstrate the same geometry. Extend the button
+appearance contract and Electron interaction tests when these rules change.
