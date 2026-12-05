@@ -440,3 +440,113 @@ test("createAidenRemoteInboxHintTracker coalesces bursts and bounds in-flight ho
   assert.equal(reads, 3, "two bursts (12 notifications total) must perform only 2 reads after baseline");
   assert.deepEqual(emitted, ["chats", "runs", "chats", "runs"]);
 });
+
+test("createAidenRemoteInboxHintTracker preserves chat hints when a change races initial or later baseline seeding", async () => {
+  // Case 1: initial seedBaseline() is in flight when a visible chat changes and
+  // the seed read resolves with the post-change summaries.
+  {
+    let summaries = [{ id: "chat-user-1", title: "v1" }];
+    const emitted: AidenRemoteInboxHintDomain[] = [];
+    let releaseSeed: (() => void) | undefined;
+
+    const tracker = createAidenRemoteInboxHintTracker(
+      {
+        notify: (domain) => emitted.push(domain),
+        hasSubscribersFor: () => true,
+      },
+      {
+        hostFeedChats: async () => {
+          if (!releaseSeed) {
+            await new Promise<void>((resolve) => {
+              releaseSeed = resolve;
+            });
+          }
+          // Returns the post-change summaries when the seed resolves.
+          return { summaries: summaries.map((row) => ({ ...row })), botChatIds: new Set() };
+        },
+      },
+      { debounceMs: 5 },
+    );
+
+    const seedPromise = tracker.seedBaseline();
+    while (!releaseSeed) await sleep(2);
+
+    summaries = [{ id: "chat-user-1", title: "v2" }];
+    const changePromise = tracker.noteChatsChanged();
+    releaseSeed();
+
+    await Promise.all([seedPromise, changePromise]);
+    assert.deepEqual(
+      emitted,
+      ["chats"],
+      "a chat change racing initial seedBaseline must not be swallowed when seed observes post-change state",
+    );
+  }
+
+  // Case 2: an existing subscriber already has baseline v1; a second subscriber's
+  // seedBaseline() is in flight when a visible chat changes to v2, and later a
+  // Bot-only change races another seedBaseline() without emitting.
+  {
+    let summaries = [{ id: "chat-user-1", title: "v1" }];
+    const botChatIds = new Set(["chat-bot-1"]);
+    const emitted: AidenRemoteInboxHintDomain[] = [];
+    let pendingGate: { entered: () => void; release: Promise<void> } | undefined;
+    const armReadGate = (): { entered: Promise<void>; release: () => void } => {
+      let markEntered = () => {};
+      let releaseRead = () => {};
+      const entered = new Promise<void>((resolve) => {
+        markEntered = resolve;
+      });
+      const release = new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+      pendingGate = { entered: markEntered, release };
+      return { entered, release: releaseRead };
+    };
+
+    const tracker = createAidenRemoteInboxHintTracker(
+      {
+        notify: (domain) => emitted.push(domain),
+        hasSubscribersFor: () => true,
+      },
+      {
+        hostFeedChats: async () => {
+          const gate = pendingGate;
+          if (gate) {
+            pendingGate = undefined;
+            gate.entered();
+            await gate.release;
+          }
+          return {
+            summaries: summaries.map((row) => ({ ...row })),
+            botChatIds: new Set(botChatIds),
+          };
+        },
+      },
+      { debounceMs: 5 },
+    );
+
+    await tracker.seedBaseline();
+    assert.deepEqual(emitted, []);
+
+    // Second subscriber's seed is in flight while a visible chat changes v1 -> v2.
+    const secondGate = armReadGate();
+    const secondSeed = tracker.seedBaseline();
+    await secondGate.entered;
+    summaries = [{ id: "chat-user-1", title: "v2" }];
+    const racedChange = tracker.noteChatsChanged();
+    secondGate.release();
+    await Promise.all([secondSeed, racedChange]);
+    assert.deepEqual(emitted, ["chats"], "later seedBaseline must emit when visible summaries changed");
+
+    // Third subscriber's seed is in flight while only a Bot chat changes -> still suppressed.
+    const thirdGate = armReadGate();
+    const thirdSeed = tracker.seedBaseline();
+    await thirdGate.entered;
+    botChatIds.add("chat-bot-2");
+    const botOnlyChange = tracker.noteChatsChanged();
+    thirdGate.release();
+    await Promise.all([thirdSeed, botOnlyChange]);
+    assert.deepEqual(emitted, ["chats"], "Bot-only change racing seedBaseline must never emit a chats hint");
+  }
+});

@@ -267,6 +267,7 @@ export function createAidenRemoteInboxHintTracker(
 } {
   const debounceMs = Math.max(0, options.debounceMs ?? AIDEN_REMOTE_INBOX_HINT_TRACKER_DEBOUNCE_MS);
   let lastNonBotSignature: string | undefined;
+  let chatChangeGeneration = 0;
   let pendingSeed = false;
   let pendingChats = false;
   const pendingRunChatIds = new Set<string>();
@@ -285,6 +286,7 @@ export function createAidenRemoteInboxHintTracker(
     const batchChats = pendingChats;
     const batchRunChatIds = [...pendingRunChatIds];
     const batchWaiters = pendingWaiters;
+    const startChatChangeGeneration = chatChangeGeneration;
     pendingSeed = false;
     pendingChats = false;
     pendingRunChatIds.clear();
@@ -297,10 +299,12 @@ export function createAidenRemoteInboxHintTracker(
       const { summaries, botChatIds } = await chats.hostFeedChats();
       if (needChats) {
         const nextSignature = JSON.stringify(summaries);
+        const racedByChatChange =
+          batchChats || chatChangeGeneration !== startChatChangeGeneration;
         const changed =
-          batchChats &&
-          lastNonBotSignature !== undefined &&
-          nextSignature !== lastNonBotSignature;
+          lastNonBotSignature !== undefined
+            ? nextSignature !== lastNonBotSignature
+            : racedByChatChange;
         lastNonBotSignature = nextSignature;
         if (changed) hints.notify("chats");
       }
@@ -365,6 +369,7 @@ export function createAidenRemoteInboxHintTracker(
     },
     noteChatsChanged: () => {
       if (!hints.hasSubscribersFor("chats")) return Promise.resolve();
+      chatChangeGeneration += 1;
       pendingChats = true;
       return enqueueWaiter(false);
     },
