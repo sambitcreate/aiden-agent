@@ -315,7 +315,8 @@ test("production updater awaits downloads and exposes a sender-scoped retry entr
   assert.doesNotMatch(service, /checkForUpdatesAndNotify/u);
   assert.match(service, /DOWNLOAD_STALL_TIMEOUT_MS/u);
   assert.match(service, /appUpdateRetryDelay\(this\.retryAttempt\)/u);
-  assert.match(handler, /event\.sender\.id !== mainWindow\.webContents\.id/u);
+  assert.match(handler, /if \(!mainWindowFor\(event\)\)/u);
+  assert.match(main, /event\.sender\.id === mainWindow\.webContents\.id/u);
   assert.match(handler, /appUpdateService\.checkNow\(false\)/u);
 });
 
