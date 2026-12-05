@@ -341,10 +341,21 @@ enum AidenStateMatrix {
     ) -> XCUIElement {
         // On a Duo the page's header carries compose rather than the navigation bar.
         let compose = app.buttons["New chat"].firstMatch
+        // Chats' header has a New chat button too, so compose only counts
+        // once Workspaces is the chosen tab or its root is showing.
+        func workspacesCompose(within seconds: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            repeat {
+                let onWorkspaces = tab("Workspaces", in: app).isSelected || tabRoot("Workspaces", in: app).exists
+                if onWorkspaces, compose.exists { return true }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            } while Date() < deadline
+            return false
+        }
         openArea("Workspaces", in: app)
-        if compose.waitForExistence(timeout: timeout) { return compose }
+        if workspacesCompose(within: timeout) { return compose }
         openArea("Workspaces", in: app)
-        if compose.waitForExistence(timeout: 5) { return compose }
+        if workspacesCompose(within: 5) { return compose }
         capture("no-new-chat-button", in: testCase)
         let tree = XCTAttachment(string: app.debugDescription)
         tree.name = "no-new-chat-button-tree"
