@@ -70,7 +70,7 @@ export function ScheduledTasksSettings() {
   return (
     <>
       {authoritativeError ? (
-        <Callout className="mb-4 flex-row items-center justify-between gap-4" color="red">
+        <Callout className="mb-7 flex-row items-center justify-between gap-4" color="red">
           <div>
             <Text variant="strong">Scheduled task settings are unavailable</Text>
             <Text as="p" variant="small" color="secondary" className="mt-0.5">
@@ -107,7 +107,7 @@ export function ScheduledTasksSettings() {
             }
             disabled={settings.isLoading || saving || authoritativeError}
           >
-            <SelectTrigger aria-label="Default scheduled task mode">
+            <SelectTrigger size="small" aria-label="Default scheduled task mode">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -131,7 +131,7 @@ export function ScheduledTasksSettings() {
             }}
             disabled={settings.isLoading || saving || authoritativeError}
           >
-            <SelectTrigger aria-label="Default scheduled task permission">
+            <SelectTrigger size="small" aria-label="Default scheduled task permission">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -201,7 +201,7 @@ export function ScheduledTasksSettings() {
           description="Workspace scripts take precedence over global scripts with the same file name."
           orientation="vertical"
         >
-          <div className="rounded-control bg-background px-3 py-2 font-mono text-small text-secondary">
+          <div className="rounded-control bg-well px-3 py-2 font-mono text-small text-secondary">
             &lt;workspace&gt;/.aiden/scripts/
             <br />
             ~/.aiden/scripts/
@@ -271,14 +271,14 @@ export function ScheduledTasksSettings() {
         ) : (
           (tasks.data ?? []).slice(0, 6).map((task, index) => (
             <React.Fragment key={task.id}>
-              {index > 0 ? <Separator /> : null}
+              {index > 0 ? <Separator className="mx-4 w-auto" /> : null}
               <div className="flex items-center gap-3 px-4 py-3">
                 <span
                   className={`size-2 shrink-0 rounded-full ${
                     task.lastResult === "error" || task.lastResult === "blocked"
-                      ? "bg-red"
+                      ? "bg-status-red"
                       : task.enabled
-                        ? "bg-green"
+                        ? "bg-status-green"
                         : "bg-tertiary"
                   }`}
                   aria-hidden="true"

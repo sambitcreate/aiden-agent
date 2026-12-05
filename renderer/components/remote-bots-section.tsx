@@ -158,7 +158,7 @@ function RemoteBotRow({
         aria-label={`${bot.name}, on ${host.label}${line && line.kind !== "preview" ? `, ${line.spoken}` : ""}${unread ? ", unread" : ""}`}
         aria-description={line?.kind === "preview" ? line.text : bot.purpose}
         className={cn(
-          "flex w-full min-w-0 items-center gap-2.5 rounded-control px-2 py-1.5 text-left outline-none transition-[background-color] duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-selection focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent motion-reduce:transition-none",
+          "flex w-full min-w-0 items-center gap-2.5 rounded-control px-2 py-1.5 text-left outline-none transition-[background-color] duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-selection focus-visible:outline focus-visible:outline-2 [--keyboard-focus-offset:-2px] focus-visible:outline-focus-ring disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent motion-reduce:transition-none",
           current && "bg-list-selection hover:bg-list-selection",
         )}
         onClick={() => onOpen(host.id, bot.id)}

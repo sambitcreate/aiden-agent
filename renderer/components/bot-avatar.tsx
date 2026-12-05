@@ -281,7 +281,7 @@ export function BotAvatar({
             : size === "hero"
               ? "squircle-control size-16 rounded-button p-2"
               : size === "preview"
-                ? "size-36 rounded-[2rem] p-5"
+                ? "size-36 rounded-dialog p-5"
                 : "size-9 rounded-card p-1.5"
       }`}
     >
@@ -298,7 +298,7 @@ export function BotAvatar({
         />
       ) : null}
       {showPhoto && busy ? (
-        <span className="absolute bottom-0 right-0 grid place-items-center rounded-full bg-background p-px text-primary">
+        <span className="absolute bottom-0 right-0 grid place-items-center rounded-pill bg-background p-px text-primary">
           <AidenActivityMark mark="glance" size={size === "large" || size === "hero" || size === "preview" ? 14 : 10} />
         </span>
       ) : null}

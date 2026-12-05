@@ -286,7 +286,7 @@ function ProposedInstructions({ proposed, previous }: { proposed: string; previo
           variant="small"
           color={line.kind === "same" ? "secondary" : "primary"}
           className={cn(
-            "min-h-[1lh] whitespace-pre-wrap rounded-sm px-1.5 [overflow-wrap:anywhere]",
+            "min-h-[1lh] whitespace-pre-wrap rounded-xs px-1.5 [overflow-wrap:anywhere]",
             line.kind === "added" && "bg-status-green-surface",
             line.kind === "removed" && "bg-status-red-surface line-through",
           )}

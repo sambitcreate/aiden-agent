@@ -67,7 +67,7 @@ function ColourRadios({ current, choose, disabled }: { current: BotAvatarAppeara
             disabled={disabled}
             onClick={() => choose(color)}
             onKeyDown={(event) => colors.onKeyDown(event, color)}
-            className="grid size-8 place-items-center rounded-full outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-45"
+            className="grid size-8 place-items-center rounded-pill outline-none disabled:opacity-45"
             style={{ backgroundColor: `var(--bot-avatar-${color})` }}
           >
             {checked ? <Check aria-hidden="true" className="size-4 text-[var(--bot-avatar-face)]" /> : null}
@@ -97,7 +97,7 @@ function ShapeRadios({ current, choose, disabled }: { current: BotAvatarAppearan
             disabled={disabled}
             onClick={() => choose(shape)}
             onKeyDown={(event) => shapes.onKeyDown(event, shape)}
-            className={`grid size-10 place-items-center rounded-control p-1.5 outline-none transition-colors duration-150 hover:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-45 motion-reduce:transition-none ${
+            className={`grid size-10 place-items-center rounded-control p-1.5 outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover disabled:opacity-45 motion-reduce:transition-none ${
               checked ? "bg-list-selection" : ""
             }`}
           >

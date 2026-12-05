@@ -19,6 +19,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
@@ -480,17 +481,12 @@ export function ProviderEditor({
             </div>
           </Field>
         ) : (
-          <Text variant="small" color="tertiary">
+          <Text as="p" variant="small" color="tertiary" className="px-4 py-3">
             {`No models loaded. Discover models after entering a valid endpoint${needsKey ? " and API key." : "."}`}
           </Text>
         )}
       </FieldSet>
-      <details className="settings-card mb-6 min-w-0 rounded-card bg-well">
-        <summary className="cursor-pointer px-4 py-3 text-small-strong text-primary">
-          Advanced
-          <Text as="span" variant="small" color="tertiary" className="mt-1 block font-normal">Connection settings and model options</Text>
-        </summary>
-        <FieldSet className="mb-0">
+      <SettingsDisclosure title="Advanced" summary="Connection settings and model options">
           <Field label="API format">
             <Select
               value={kind}
@@ -542,7 +538,7 @@ export function ProviderEditor({
             description="Choose a PNG or SVG up to 512 KB. Aiden normalizes it locally and shares only the bounded PNG with paired iOS devices."
           >
             <div className="flex items-center gap-3">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-control bg-well text-secondary">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
                 <ProviderIcon
                   providerId={provider.id}
                   providerLabel={label.trim() || provider.label}
@@ -586,20 +582,19 @@ export function ProviderEditor({
             </div>
           </Field>
 
-        </FieldSet>
-
-      <Button
-        className="mt-4"
-        variant="transparent"
-        size="small"
-        aria-expanded={moreOptions}
-        aria-controls="custom-model-options"
-        onClick={() => setMoreOptions((value) => !value)}
-      >
-        Model options
-      </Button>
+      <div className="px-4 py-3">
+        <Button
+          variant="transparent"
+          size="small"
+          aria-expanded={moreOptions}
+          aria-controls="custom-model-options"
+          onClick={() => setMoreOptions((value) => !value)}
+        >
+          Model options
+        </Button>
+      </div>
       {moreOptions ? (
-        <section id="custom-model-options" className="mt-3 min-w-0">
+        <section id="custom-model-options" className="min-w-0 px-4 pb-4">
           <FieldSet>
             <Field
               label="llama.cpp classification"
@@ -666,7 +661,7 @@ export function ProviderEditor({
           />
         </section>
       ) : null}
-      </details>
+      </SettingsDisclosure>
     </Dialog>
   );
 }

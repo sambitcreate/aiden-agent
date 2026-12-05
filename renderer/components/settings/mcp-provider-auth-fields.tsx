@@ -35,7 +35,7 @@ export function McpProviderAuthFields(props: {
         <Text variant="small" color="secondary">No provider keys are shared with connectors.</Text>
       ) : (
         <Select value={props.providerId || "none"} onValueChange={(id) => props.onProviderChange(id === "none" ? "" : id)}>
-          <SelectTrigger aria-label="Provider API key"><SelectValue placeholder="Do not share" /></SelectTrigger>
+          <SelectTrigger size="small" aria-label="Provider API key"><SelectValue placeholder="Do not share" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="none">Do not share</SelectItem>
             {props.providers.map((provider) => (

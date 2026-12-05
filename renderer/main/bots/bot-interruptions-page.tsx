@@ -3,7 +3,7 @@
 // Choices save as they change.
 
 import { Minus, Plus } from "lucide-react";
-import { Button, Field, FieldSet, Switch } from "../../components/ui";
+import { Button, Field, FieldSet, Input, Switch } from "../../components/ui";
 import { BOT_INTERRUPTIONS_MAX_DAILY_LIMIT, type BotInterruptions } from "../../shared/bots";
 
 /** "10:00 PM" for "22:00", in the person's own clock style. */
@@ -38,19 +38,19 @@ export function BotInterruptionsFields({
         {value.quietHours.enabled ? (
           <>
             <Field label="From">
-              <input
+              <Input
                 type="time"
                 aria-label="Quiet from"
-                className="justify-self-end rounded-control bg-input px-2 py-1 text-regular text-primary outline-none"
+                className="w-auto justify-self-end"
                 value={value.quietHours.start}
                 onChange={(event) => event.target.value && setQuiet({ start: event.target.value })}
               />
             </Field>
             <Field label="Until">
-              <input
+              <Input
                 type="time"
                 aria-label="Quiet until"
-                className="justify-self-end rounded-control bg-input px-2 py-1 text-regular text-primary outline-none"
+                className="w-auto justify-self-end"
                 value={value.quietHours.end}
                 onChange={(event) => event.target.value && setQuiet({ end: event.target.value })}
               />
@@ -74,7 +74,7 @@ export function BotInterruptionsFields({
             >
               <Minus />
             </Button>
-            <output aria-label="Notifications a day" className="min-w-6 text-center text-strong text-primary">
+            <output aria-label="Notifications a day" className="min-w-6 text-center text-strong font-medium tabular-nums text-primary">
               {value.dailyLimit}
             </output>
             <Button

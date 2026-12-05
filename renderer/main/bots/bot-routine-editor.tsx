@@ -14,6 +14,7 @@ import {
   Text,
   Textarea,
 } from "../../components/ui";
+import { Segmented } from "../../components/ui-primitives";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
@@ -198,7 +199,7 @@ export function BotRoutineEditor({
       returnFocus={returnFocus}
       submitOnEnter={false}
     >
-      <div className="space-y-4">
+      <div className="@container space-y-4">
         {error ? (
           <Callout color="red" role="alert">
             <Text variant="small-strong" color="red">
@@ -223,25 +224,14 @@ export function BotRoutineEditor({
           <Text id={`${formId}-often`} variant="small-strong">
             How often
           </Text>
-          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-labelledby={`${formId}-often`}>
-            {FREQUENCIES.map((option) => {
-              const selected = kind === option.kind;
-              return (
-                <Button
-                  key={option.kind}
-                  role="radio"
-                  aria-checked={selected}
-                  size="small"
-                  variant="transparent"
-                  disabled={busy}
-                  className={selected ? "bg-list-selection text-primary" : "text-secondary"}
-                  onClick={() => setKind(option.kind)}
-                >
-                  {option.label}
-                </Button>
-              );
-            })}
-          </div>
+          <Segmented
+            aria-labelledby={`${formId}-often`}
+            value={kind}
+            onValueChange={setKind}
+            disabled={busy}
+            className="flex-wrap"
+            options={FREQUENCIES.map((option) => ({ value: option.kind, label: option.label }))}
+          />
         </div>
         {kind === "weekly" ? (
           <div className="flex flex-col gap-1.5">
@@ -276,7 +266,7 @@ export function BotRoutineEditor({
             </div>
           </div>
         ) : null}
-        <div className="grid grid-cols-2 gap-3 max-[420px]:grid-cols-1">
+        <div className="grid grid-cols-2 gap-3 @max-[420px]:grid-cols-1">
           {kind === "once" ? (
             <div className="flex min-w-0 flex-col gap-1.5">
               <FieldLabel htmlFor={`${formId}-date`} className="text-small-strong">
@@ -344,7 +334,14 @@ export function BotRoutineEditor({
         </div>
         {routine ? (
           <div className="pt-1">
-            <Button variant="transparent" size="small" className="text-status-red" disabled={busy} onClick={() => void remove()}>
+            <Button
+              variant="transparent"
+              size="small"
+              className="text-status-red"
+              data-live-guard="confirm"
+              disabled={busy}
+              onClick={() => void remove()}
+            >
               <Trash2 /> Delete routine
             </Button>
           </div>

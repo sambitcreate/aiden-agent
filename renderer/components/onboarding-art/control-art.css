@@ -79,8 +79,8 @@
 }
 .oa-live-pill-control .oa-icon { width: 10px; height: 10px; }
 .oa-live-pill-end {
-  background: color-mix(in srgb, var(--support-red) 18%, transparent);
-  color: var(--support-red);
+  background: color-mix(in srgb, var(--bot-avatar-coral) 18%, transparent);
+  color: var(--bot-avatar-coral);
 }
 
 /* Meet your Bots */
@@ -456,7 +456,7 @@
 .oa-goal-card > .oa-icon { width: 10px; height: 10px; }
 .oa-goal-foot { display: grid; gap: 5px; padding: 10px 7px 0; }
 .oa-goal-bar { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 9px; background: var(--surface-well); }
-.oa-goal-badge { display: grid; place-items: center; width: 16px; height: 16px; flex: none; border-radius: 999px; background: var(--oa-fill); color: var(--text-secondary); }
+.oa-goal-badge { display: grid; place-items: center; width: 16px; height: 16px; flex: none; border-radius: var(--radius-pill); background: var(--oa-fill); color: var(--text-secondary); }
 .oa-goal-badge .oa-icon { width: 8px; height: 8px; }
 .oa-goal-bar-text { display: grid; gap: 3px; min-width: 0; flex: 1; font-size: 7.5px; line-height: 9px; white-space: nowrap; }
 .oa-goal-bar-text .oa-bar { height: 4px; }

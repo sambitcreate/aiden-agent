@@ -35,11 +35,12 @@ import {
   SelectValue,
   SettingsDisclosure,
   Switch,
+  RadioChoiceCard,
   RadioGroup,
-  RadioGroupItem,
   Text,
   toast,
 } from "../ui";
+import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { CopyButton } from "../copy-button";
 import { InfoHint } from "../ui-info-hint";
 import { AcceptConnectionRequestsField } from "./remote-connection-requests-field";
@@ -460,15 +461,7 @@ export function RemoteAccessSettings() {
   };
 
   if (settingsQuery.isLoading) {
-    return (
-      <FieldSet title="Connection">
-        <Field label="Status" description="Checking Aiden's local remote service.">
-          <span className="flex items-center justify-end gap-2 text-small text-secondary">
-            <Loader2 className="size-4 animate-spin" /> Checking…
-          </span>
-        </Field>
-      </FieldSet>
-    );
+    return <BotPageSkeleton label="Checking Remote Access" groups={[2, 2]} />;
   }
 
   if (!settingsQuery.data) {
@@ -528,20 +521,16 @@ export function RemoteAccessSettings() {
             }} className="grid gap-2" aria-label="Where will you use Aiden?" disabled={busy !== null}>
               {([ ["tailscale", "Away from home", `Uses Tailscale on your ${hostLabel} and phone.`],
                 ["lan", "On the same Wi-Fi", "No Tailscale needed. Use the same local network."] ] as const).map(([value, title, description]) => (
-                <label key={value} className={`flex cursor-pointer items-center gap-3 rounded-control p-3 ${selectedTransport === value ? "bg-list-selection" : "bg-well"}`}>
-                  <RadioGroupItem value={value} />
-                  <span><Text variant="small-strong" className="block">{title}</Text>
-                    <Text variant="small" color="secondary" className="block">{description}</Text></span>
-                </label>
+                <RadioChoiceCard key={value} value={value} title={title} description={description} />
               ))}
             </RadioGroup>
-            <Button className="self-start" variant="accent" disabled={busy !== null} onClick={() => {
+            <Button size="small" className="self-start" variant="accent" disabled={busy !== null} onClick={() => {
               if (selectedReady) { void beginPairing(selectedTransport); return; }
               setSetupError(null);
               setSetupReview({ transport: selectedTransport, instanceId: snapshot.instanceId,
                 enabled: status.enabled, connectionMode: status.connectionMode });
             }}>
-              {busy === "pairing" ? <Loader2 className="animate-spin" /> : <Smartphone />}
+              {busy === "pairing" ? <Loader2 className="motion-safe:animate-spin" /> : <Smartphone />}
               {busy === "pairing" ? "Preparing connection…" : hasSavedConnection ? "Add device" : "Connect a device"}
             </Button>
             {setupError ? <Callout color="red" role="alert">{setupError}</Callout> : null}
@@ -564,7 +553,7 @@ export function RemoteAccessSettings() {
           description="Connect Aiden On The Go while Aiden is running."
         >
           <div className="flex items-center justify-end gap-2">
-            {busy === "enabled" ? <Loader2 className="size-4 animate-spin text-secondary" /> : null}
+            {busy === "enabled" ? <Loader2 className="size-4 text-secondary motion-safe:animate-spin" /> : null}
             <Badge color={status.running ? "green" : status.error ? "red" : undefined}>{summary}</Badge>
             <Switch
               checked={status.enabled}
@@ -614,13 +603,13 @@ export function RemoteAccessSettings() {
                 displayNameDraft.trim() === snapshot.displayName
               }
             >
-              {busy === "displayName" ? <Loader2 className="animate-spin" /> : null}
+              {busy === "displayName" ? <Loader2 className="motion-safe:animate-spin" /> : null}
               Save
             </Button>
           </form>
         </Field>
         {status.error ? (
-          <div className="flex items-start gap-2 px-4 py-3 text-small text-red" role="alert">
+          <div className="flex items-start gap-2 px-4 py-3 text-small text-status-red" role="alert">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" />
             <span>{status.error}</span>
           </div>
@@ -632,7 +621,7 @@ export function RemoteAccessSettings() {
           label="Add a device"
           description="Scan a one-time code in Aiden On The Go. Pairing expires after five minutes."
         >
-          <div className="flex justify-end max-[540px]:justify-start">
+          <div className="flex justify-end @max-[540px]:justify-start">
             {availablePairingTransports.length <= 1 ? (
               <Button
                 size="small"
@@ -643,14 +632,14 @@ export function RemoteAccessSettings() {
                   if (transport) void beginPairing(transport);
                 }}
               >
-                {busy === "pairing" ? <Loader2 className="animate-spin" /> : <Plus />}
+                {busy === "pairing" ? <Loader2 className="motion-safe:animate-spin" /> : <Plus />}
                 Add device
               </Button>
             ) : (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button size="small" variant="accent" disabled={busy !== null}>
-                    {busy === "pairing" ? <Loader2 className="animate-spin" /> : <Plus />}
+                    {busy === "pairing" ? <Loader2 className="motion-safe:animate-spin" /> : <Plus />}
                     Add device <ChevronDown />
                   </Button>
                 </DropdownMenuTrigger>
@@ -700,12 +689,12 @@ export function RemoteAccessSettings() {
           </>
         )}
         {groups.previous.length > 0 ? (
-          <details className="group border-t border-separator">
+          <details className="group relative before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-separator">
             <summary className="flex cursor-default list-none items-center justify-between px-4 py-3 text-small-strong text-secondary outline-none hover:bg-list-hover focus-visible:bg-list-selection [&::-webkit-details-marker]:hidden">
               <span>Previous connections</span>
-              <span className="flex items-center gap-2 text-tertiary">
+              <span className="flex items-center gap-2 tabular-nums text-tertiary">
                 {groups.previous.length}
-                <ChevronDown className="size-4 transition-transform duration-150 group-open:rotate-180" />
+                <ChevronDown className="size-4 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180 motion-reduce:transition-none" />
               </span>
             </summary>
             {groups.previous.map((device) => (
@@ -729,7 +718,7 @@ export function RemoteAccessSettings() {
               aidenRemoteApi.setConnectionMode(value as AidenRemoteConnectionMode))}
             disabled={busy !== null}
           >
-            <SelectTrigger aria-label="Remote Access connection mode">
+            <SelectTrigger size="small" aria-label="Remote Access connection mode">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -743,9 +732,9 @@ export function RemoteAccessSettings() {
           <Callout aria-live="polite" color={status.error ? "red" : undefined}>
             <div className="flex items-center gap-2">
               {status.running ? (
-                <CheckCircle2 className="size-4 text-green" />
+                <CheckCircle2 className="size-4 text-status-green" />
               ) : status.error ? (
-                <TriangleAlert className="size-4 text-red" />
+                <TriangleAlert className="size-4 text-status-red" />
               ) : (
                 <Network className="size-4 text-tertiary" />
               )}
@@ -806,7 +795,7 @@ export function RemoteAccessSettings() {
                     disabled={!status.enabled || busy !== null}
                     onClick={() => void mutate("tailscale", aidenRemoteApi.disconnectTailscale, tailscaleError)}
                   >
-                    {busy === "tailscale" ? <Loader2 className="animate-spin" /> : <Network />}
+                    {busy === "tailscale" ? <Loader2 className="motion-safe:animate-spin" /> : <Network />}
                     Disconnect
                   </Button>
                 ) : status.tailscaleRouteState === "available" ? (
@@ -816,7 +805,7 @@ export function RemoteAccessSettings() {
                     disabled={!status.enabled || busy !== null || !status.tailscaleInstalled}
                     onClick={() => void mutate("tailscale", aidenRemoteApi.connectTailscale, tailscaleError)}
                   >
-                    {busy === "tailscale" ? <Loader2 className="animate-spin" /> : <Network />}
+                    {busy === "tailscale" ? <Loader2 className="motion-safe:animate-spin" /> : <Network />}
                     Connect
                   </Button>
                 ) : status.tailscaleRouteState === "other_aiden_stale" ? (
@@ -826,7 +815,7 @@ export function RemoteAccessSettings() {
                     disabled={!status.enabled || busy !== null}
                     onClick={() => void reviewTailscaleTakeover()}
                   >
-                    {busy === "tailscaleReview" ? <Loader2 className="animate-spin" /> : <TriangleAlert />}
+                    {busy === "tailscaleReview" ? <Loader2 className="motion-safe:animate-spin" /> : <TriangleAlert />}
                     Review takeover
                   </Button>
                 ) : status.tailscaleRouteState === "reconciliation_required" ? (
@@ -836,7 +825,7 @@ export function RemoteAccessSettings() {
                     disabled={!status.enabled || busy !== null}
                     onClick={() => void mutate("tailscale", aidenRemoteApi.reconcileTailscale, tailscaleError)}
                   >
-                    {busy === "tailscale" ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                    {busy === "tailscale" ? <Loader2 className="motion-safe:animate-spin" /> : <RefreshCw />}
                     Verify update
                   </Button>
                 ) : null}
@@ -856,9 +845,9 @@ export function RemoteAccessSettings() {
           label="Approved folders"
           description="Paired devices can explore only these roots. Hidden and system folders remain excluded. Roots cannot overlap."
         >
-          <div className="flex justify-end max-[540px]:justify-start">
+          <div className="flex justify-end @max-[540px]:justify-start">
             <Button size="small" disabled={busy !== null} onClick={() => void mutate("addRoot", aidenRemoteApi.addApprovedRoot)}>
-              {busy === "addRoot" ? <Loader2 className="animate-spin" /> : <Plus />} Add folder
+              {busy === "addRoot" ? <Loader2 className="motion-safe:animate-spin" /> : <Plus />} Add folder
             </Button>
           </div>
         </Field>
@@ -888,7 +877,7 @@ export function RemoteAccessSettings() {
         onConfirm={async () => { if (setupReview && await beginPairing(setupReview.transport, setupReview)) setSetupReview(null); }}>
         <Text as="p" variant="small" color="secondary">Paired devices can use the workspaces and capabilities this {hostLabel} allows. Your AI keys stay on this {hostLabel}; requests still go to the AI service you choose.</Text>
         <Text as="p" variant="small" color="secondary" className="mt-3">Keep Aiden running. Remove a device’s access here at any time. Closing the code window stops pairing; phone access stays on until you turn it off.</Text>
-        <details className="mt-3 text-small"><summary className="cursor-pointer rounded-control focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring">Review folder browsing access</summary>
+        <details className="mt-3 text-small"><summary className="rounded-xs">Review folder browsing access</summary>
           <Text as="p" variant="small" color="secondary" className="mt-2">{snapshot.approvedRoots.length ? snapshot.approvedRoots.map((root) => root.label).join(", ") : "No additional folders approved for browsing."} Existing permitted workspaces{capabilities.bots ? " and Bot access" : ""} stay unchanged.</Text>
         </details>
         {setupError ? <Callout color="red" role="alert" className="mt-3">{setupError}</Callout> : null}
@@ -919,13 +908,13 @@ export function RemoteAccessSettings() {
                 />
                 {effectivePairingLifecycle.state === "finishing" ? (
                   <div className="absolute inset-0 flex flex-col items-center justify-center gap-3" role="status" aria-live="polite">
-                    <Loader2 className="size-8 animate-spin text-accent-text" />
+                    <Loader2 className="size-8 text-accent-text motion-safe:animate-spin" />
                     <Text variant="strong">Finishing connection</Text>
                   </div>
                 ) : null}
               </div>
             ) : (
-              <div className="flex size-64 items-center justify-center rounded-card bg-well"><Loader2 className="animate-spin" /></div>
+              <div className="flex size-64 items-center justify-center rounded-card bg-well"><Loader2 className="motion-safe:animate-spin" /></div>
             )}
             <Badge color={pairingPresentation.tone}>
               {pairingPresentation.badge}

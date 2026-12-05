@@ -28,7 +28,7 @@ export function ConnectionIconTile({
     <span
       aria-hidden
       className={cn(
-        "squircle-control flex shrink-0 items-center justify-center bg-well text-strong",
+        "squircle-control flex shrink-0 items-center justify-center bg-well text-primary",
         size === "small" ? "size-6" : "size-8",
         className,
       )}

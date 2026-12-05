@@ -6,6 +6,7 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertDialog,
+  Badge,
   Dialog,
   Text,
   Callout,
@@ -286,7 +287,7 @@ export function TelegramSettings() {
             placeholder={hasToken ? "••••••••••••" : "Paste your bot token from @BotFather"}
           />
           <Button
-            size="medium"
+            size="small"
             variant={!keyDraft.trim() && hasToken ? "destructive" : "filled"}
             onClick={saveKey}
             disabled={!keyDraft.trim() && !hasToken}
@@ -298,7 +299,7 @@ export function TelegramSettings() {
       {telegram.data ? (
         <Field orientation="vertical" className="justify-center">
           <Disclosure key={String(hasToken)} title="How to connect" defaultOpen={!hasToken}>
-            <ol className="text-secondary list-decimal space-y-1 py-2 pl-6 text-regular">
+            <ol className="text-secondary list-decimal space-y-1 py-2 pl-6 text-small">
               <li>
                 Open Telegram and message <strong>@BotFather</strong>.
               </li>
@@ -344,9 +345,9 @@ export function TelegramSettings() {
           </SelectContent>
         </Select>
         {folderWorkspaceCount === 0 && (
-          <p className="text-secondary text-regular">
+          <Text as="p" variant="small" color="secondary" className="mt-1">
             Add a folder workspace from the sidebar to enable project automation.
-          </p>
+          </Text>
         )}
       </Field>
 
@@ -410,17 +411,17 @@ export function TelegramSettings() {
                 </Select>
               )}
             {selectedProvider && visibleModels.length === 0 && currentHiddenModel ? (
-              <p className="text-secondary text-regular">
+              <Text as="p" variant="small" color="secondary">
                 {currentHiddenModel} is hidden. Show a model in Provider Settings before changing
                 this bot's model.
-              </p>
+              </Text>
             ) : null}
           </div>
         ) : (
-          <p className="text-secondary text-regular">
+          <Text as="p" variant="small" color="secondary">
             Configure at least one provider in Settings → Providers, then return here to select it
             for Telegram.
-          </p>
+          </Text>
         )}
       </Field>
 
@@ -431,30 +432,43 @@ export function TelegramSettings() {
           label="Connection"
           description="Keep Aiden running on this device. After connecting, send /start to your bot from your own Telegram account."
         >
-          <div className="flex flex-wrap items-center gap-3">
-            <Button size="medium" variant="filled" onClick={() => { setConnectionError(null); setConnectionReview(true); }} disabled={polling || connecting || disconnecting}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="small" variant="filled" onClick={() => { setConnectionError(null); setConnectionReview(true); }} disabled={polling || connecting || disconnecting}>
               Connect
             </Button>
-            <Button ref={disconnectRef} size="medium" variant="muted" onClick={disconnect} disabled={!enabled || disconnecting}>
+            <Button ref={disconnectRef} size="small" variant="muted" onClick={disconnect} disabled={!enabled || disconnecting}>
               Disconnect
             </Button>
-            <span className="min-w-0 break-words text-secondary text-regular">
-              {lastError ? "Needs attention" : polling ? (allowedUserId !== undefined ? "● Connected" : "Pair your Telegram account") : "○ Disconnected"}
-              {queuedCount > 0 ? ` · ${queuedCount} queued` : ""}
+            <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
+              {lastError ? (
+                <Badge color="warning">Needs attention</Badge>
+              ) : polling ? (
+                allowedUserId !== undefined ? (
+                  <Badge color="green">Connected</Badge>
+                ) : (
+                  <Badge color="blue">Pair your Telegram account</Badge>
+                )
+              ) : (
+                <Badge>Disconnected</Badge>
+              )}
+              {queuedCount > 0 ? (
+                <Text variant="small" color="secondary" className="tabular-nums">
+                  {queuedCount} queued
+                </Text>
+              ) : null}
             </span>
           </div>
         </Field>
       )}
 
       {!hasToken ? <Text as="p" variant="small" color="secondary" className="p-4">Save your bot token in section 1 to connect.</Text> : null}
-      {connectionError ? <Callout color="red" role="alert">{connectionError}</Callout> : null}
       {allowedUserId !== undefined && (
         <Field
           label="Paired owner"
           description="The Telegram account currently authorized to control Aiden."
         >
           <div className="flex items-center gap-3">
-            <span className="text-secondary text-regular">User ID: {allowedUserId}</span>
+            <Text variant="small" color="secondary" className="tabular-nums">User ID: {allowedUserId}</Text>
             <Button size="small" variant="muted" onClick={() => { pairingResetRef.current = false; setResetPairingOpen(true); }}>
               Reset pairing
             </Button>
@@ -464,20 +478,23 @@ export function TelegramSettings() {
 
       {lastError && (
         <Field label="Last error">
-          <p className="text-red text-regular">{lastError}</p>
+          <Text as="p" variant="small" color="status-red">{lastError}</Text>
         </Field>
       )}
 
       <Field
-        label="⚠ Security notice"
+        label="Security notice"
         description="Telegram turns run with full unattended authority — no approval prompts. Only the paired owner can trigger turns. Disconnect to stop immediately."
       >
-        <p className="text-secondary text-regular">
-          This is the same trust boundary as scheduled tasks: the paired owner can run mutating
-          tools silently from their phone. Keep the bot private.
-        </p>
+        <Callout color="warning">
+          <Text as="p" variant="small">
+            This is the same trust boundary as scheduled tasks: the paired owner can run mutating
+            tools silently from their phone. Keep the bot private.
+          </Text>
+        </Callout>
       </Field>
     </FieldSet>
+    {connectionError ? <Callout color="red" role="alert" className="mb-7">{connectionError}</Callout> : null}
     <Disclosure title="Advanced Telegram settings" className="mb-7" contentClassName="pl-0">
       <FieldSet className="mt-2 mb-0">
       <Field
@@ -636,7 +653,7 @@ export function TelegramSettings() {
           label="Recent diagnostics"
           description="Redacted, process-local transport and recovery events for this profile."
         >
-          <div className="space-y-1 text-regular text-secondary">
+          <div className="space-y-1 text-small text-secondary">
             {telegram.data?.recentDiagnostics
               .slice(-5)
               .reverse()
@@ -648,7 +665,6 @@ export function TelegramSettings() {
           </div>
         </Field>
       )}
-
       </FieldSet>
     </Disclosure>
     <Dialog open={connectionReview} onOpenChange={setConnectionReview}

@@ -2,7 +2,7 @@ import { assertBotCanSavePendingChanges } from "../../lib/bot-local-pending";
 import { BotRoutineModelButton } from "./bot-routine-models";
 import * as React from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
-import { Button, Field, FieldSet, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Text, Textarea } from "../../components/ui";
+import { AlertDialog, Button, Callout, Field, FieldSet, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Text, Textarea } from "../../components/ui";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { formatRelativeTime } from "../../lib/relative-time";
@@ -194,10 +194,11 @@ function WatchManager({ bot, api }: { bot: { id: string; name: string }; api: Bo
       : { action: "create", input: { ...config, botId: bot.id, sourceChoiceId: draft.sourceChoiceId!, mutationId } });
   };
   const template = list?.templates.find((item) => item.kind === draft?.condition.kind);
+  const removingWatch = removing ? list?.watches.find((watch) => watch.id === removing) ?? null : null;
 
-  return <FieldSet title="Connected-app watches">
+  return <><FieldSet title="Connected-app watches">
     <Field label="Watch while Aiden is running" description={`Checks continue away from the Bots screen while this ${localComputerNoun(platform)} is awake. Connect and grant the app in this Bot’s Access settings first.`} />
-    {error && <Field orientation="vertical" label="Watch needs attention"><Text color="red" role="alert">{error}</Text><Button size="small" variant="transparent" onClick={() => void reload()}>Refresh watches</Button></Field>}
+    {error && <Field orientation="vertical" label="Watch needs attention"><Callout color="red" role="alert" className="flex flex-wrap items-center justify-between gap-2"><Text variant="small" color="status-red">{error}</Text><Button size="small" variant="filled" onClick={() => void reload()}>Refresh watches</Button></Callout></Field>}
     {notice && <Field orientation="vertical" label={<span role="status">{notice}</span>} />}
     {pending && <Field orientation="vertical" label="Change waiting for confirmation" description="The original request is saved on this device. Retry it to confirm the outcome before making another change.">
       <Button size="small" disabled={busy} onClick={() => void perform(pending)}>Retry same request</Button>
@@ -207,7 +208,14 @@ function WatchManager({ bot, api }: { bot: { id: string; name: string }; api: Bo
       <Button size="small" disabled={disabled} onClick={() => { setDraft({ ...draft, expectedRevision: conflict.revision }); setConflict(null); setError(null); }}>Keep my edits against this version</Button>
       <Button size="small" variant="transparent" disabled={disabled} onClick={() => edit(conflict)}>Load saved version</Button>
     </Field>}
-    {!list && !error && <Field label="Loading watches…" />}
+    {!list && !error && (
+      <div role="status" aria-label="Loading watches" className="relative px-4 py-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden">
+        <span className="grid gap-2">
+          <span className="h-3 w-36 rounded-pill bg-control motion-safe:animate-pulse" />
+          <span className="h-2.5 w-48 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
+        </span>
+      </div>
+    )}
     {list && !list.supported && <Field label="Watches unavailable" description={list.unavailableReason} />}
     {list?.watches.map((watch) => <Field key={watch.id} orientation="vertical" label={watch.name} description={<>{watch.source.providerLabel} · {watch.source.accountLabel} · {watch.source.resourceLabel}<span className="mt-0.5 block">Every {watch.everyMinutes} minutes · {watchStatus(watch)}</span></>}>
       <div className="flex flex-wrap items-center gap-2">
@@ -217,7 +225,6 @@ function WatchManager({ bot, api }: { bot: { id: string; name: string }; api: Bo
         <BotRoutineModelButton botId={bot.id} routineId={watch.id} routineName={watch.name} disabled={disabled} />
         <Button iconOnly size="small" variant="transparent" aria-label={`Edit watch ${watch.name}`} disabled={disabled} onClick={() => edit(watch)}><Pencil /></Button>
         <Button iconOnly size="small" variant="transparent" aria-label={`Remove watch ${watch.name}`} disabled={disabled} onClick={() => setRemoving(watch.id)}><Trash2 /></Button>
-        {removing === watch.id && <><Text variant="small">Remove this watch?</Text><Button size="small" disabled={disabled} onClick={() => void perform({ action: "remove", input: identity(watch) })}>Remove watch</Button><Button size="small" variant="transparent" disabled={disabled} onClick={() => setRemoving(null)}>Keep watch</Button></>}
       </div>
     </Field>)}
     {list?.supported && !list.watches.length && !draft && <Field label="No connected-app watches" description="Choose a mailbox or calendar and tell your Bot what to do when something meaningful changes." />}
@@ -252,10 +259,22 @@ function WatchManager({ bot, api }: { bot: { id: string; name: string }; api: Bo
         <Text variant="small" color="tertiary">{draft.condition.kind === "calendar"
           ? "The first Calendar check can report events already in the upcoming window."
           : "The first successful Mail check records a baseline without waking the Bot."} Test check previews matching metadata without saving that baseline or running the Bot.</Text>
-        <div className="flex flex-wrap gap-2"><Button size="small" disabled={disabled || !valid} onClick={save}>{draft.id ? "Save watch" : "Add watch"}</Button><Button size="small" variant="filled" disabled={disabled || (!draft.sourceChoiceId && !draft.id)} onClick={() => void readAction(() => api.testCheck(draft.sourceChoiceId ? { botId: bot.id, sourceChoiceId: draft.sourceChoiceId, condition: draft.condition } : { botId: bot.id, id: draft.id!, expectedRevision: draft.expectedRevision! }))}>{draft.id && !draft.sourceChoiceId ? "Test saved watch" : "Test check"}</Button><Button size="small" variant="transparent" disabled={disabled} onClick={() => { setDraft(null); setPreview(null); setConflict(null); }}>Cancel</Button></div>
+        <div className="flex flex-wrap gap-2"><Button size="small" variant="accent" disabled={disabled || !valid} onClick={save}>{draft.id ? "Save watch" : "Add watch"}</Button><Button size="small" variant="filled" disabled={disabled || (!draft.sourceChoiceId && !draft.id)} onClick={() => void readAction(() => api.testCheck(draft.sourceChoiceId ? { botId: bot.id, sourceChoiceId: draft.sourceChoiceId, condition: draft.condition } : { botId: bot.id, id: draft.id!, expectedRevision: draft.expectedRevision! }))}>{draft.id && !draft.sourceChoiceId ? "Test saved watch" : "Test check"}</Button><Button size="small" variant="transparent" disabled={disabled} onClick={() => { setDraft(null); setPreview(null); setConflict(null); }}>Cancel</Button></div>
       </div>
     </Field>}
-    {preview && <Field orientation="vertical" label="Test check result" description={`${preview.itemCount} matching items · ${preview.changeCount} changes · ${preview.result}. No baseline saved and no Bot run started.`}><ul className="space-y-1 text-sm text-secondary">{preview.preview.map((label, index) => <li key={index}>{label}</li>)}</ul></Field>}
+    {preview && <Field orientation="vertical" label="Test check result" description={`${preview.itemCount} matching items · ${preview.changeCount} changes · ${preview.result}. No baseline saved and no Bot run started.`}><ul className="space-y-1 text-small text-secondary">{preview.preview.map((label, index) => <li key={index}>{label}</li>)}</ul></Field>}
     {list?.supported && !draft && <Field label="Add a connected-app watch"><Button size="small" variant="filled" disabled={disabled || list.watches.length >= limits.watches} onClick={() => { setDraft(emptyDraft()); setSources(null); setPreview(null); setError(null); }}><Plus /> Add watch</Button></Field>}
-  </FieldSet>;
+  </FieldSet>
+  {removingWatch && (
+    <AlertDialog
+      open
+      title="Remove this watch?"
+      description={`“${removingWatch.name}” will stop checking ${removingWatch.source.providerLabel} · ${removingWatch.source.resourceLabel}.`}
+      confirmLabel="Remove watch"
+      confirmVariant="destructive"
+      busy={disabled}
+      onOpenChange={(open) => { if (!open) setRemoving(null); }}
+      onConfirm={() => void perform({ action: "remove", input: identity(removingWatch) })}
+    />
+  )}</>;
 }
