@@ -12,6 +12,7 @@ import * as React from "react";
 import {
   Button,
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -33,6 +34,7 @@ import { focusRegionEntry } from "../lib/focus-regions";
 import { ariaKeyShortcut, prettyAccelerator } from "../shared/keybindings";
 import { APP_DEVICE_NAMES, APP_DEVICES, isAppDevice, type AppDevice } from "../shared/design-canvas/app-devices";
 import { APP_DEFAULT_VIEWPORT, APP_FRAME_LIMITS, isAppViewportSide } from "../shared/design-canvas/app-frame";
+import type { ReadyForDevStatus } from "../shared/design-canvas/ready-for-dev";
 import type { DesignFrame } from "../shared/design-canvas/schema";
 import { adoptAsksAiden, adoptMessage, toastAdoptLocked, type AdoptOpener, type AdoptState, type AppAdopt } from "./app-adopt";
 
@@ -354,6 +356,10 @@ export function AppMoreMenu({
   onRemove,
   onCheckConsistency,
   onExplore,
+  onToggleReady,
+  onReconfirmReady,
+  onHandoffPr,
+  readyStatus,
   onAdopt,
   adopt,
   direction,
@@ -373,6 +379,13 @@ export function AppMoreMenu({
    * once the menu has closed (the open menu hides the rest of the window).
    */
   onExplore?(): boolean;
+  /** H7: toggles Ready for Dev on this frame; left out, no item. */
+  onToggleReady?(): void;
+  /** H7: refreshes Ready for Dev on a stale frame; left out (or not stale), no item. */
+  onReconfirmReady?(): void;
+  /** H8: adds an "Implement & open PR" handoff chip and answers whether focus should go to the composer. */
+  onHandoffPr?(): boolean;
+  readyStatus?: ReadyForDevStatus;
   /**
    * 5c (S246): opens Adopt for this direction; left out (or no `direction`),
    * no item. Answers whether a dialog opened or took focus (round 1, m1).
@@ -507,6 +520,30 @@ export function AppMoreMenu({
               }}
             >
               Explore 3 directions
+            </DropdownMenuItem>
+          ) : null}
+          {onToggleReady || onHandoffPr ? <DropdownMenuSeparator /> : null}
+          {onToggleReady ? (
+            <DropdownMenuCheckboxItem
+              disabled={locked}
+              checked={readyStatus !== undefined && readyStatus.state !== "none"}
+              onCheckedChange={onToggleReady}
+            >
+              Ready for dev
+            </DropdownMenuCheckboxItem>
+          ) : null}
+          {onReconfirmReady && readyStatus?.state === "stale" ? (
+            <DropdownMenuItem disabled={locked} onSelect={onReconfirmReady}>
+              Re-confirm ready for dev
+            </DropdownMenuItem>
+          ) : null}
+          {onHandoffPr ? (
+            <DropdownMenuItem
+              onSelect={() => {
+                toComposer.current = onHandoffPr();
+              }}
+            >
+              Implement &amp; open PR
             </DropdownMenuItem>
           ) : null}
           {onAdopt && direction ? (

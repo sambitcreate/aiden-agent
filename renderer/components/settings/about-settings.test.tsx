@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { softwareUpdateDescription, updateRestartError } from "./about-settings";
+import { softwareUpdateDescription } from "./about-settings";
+import { updateRestartError } from "../../shared/app-update";
 
 const source = readFileSync(new URL("./about-settings.tsx", import.meta.url), "utf8");
 
