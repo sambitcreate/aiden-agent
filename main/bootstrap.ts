@@ -8,6 +8,7 @@ import { pruneExpiredDiagnosticCrashDumps } from "./services/diagnostic-support.
 import { installProcessDiagnostics } from "./services/process-diagnostics.js";
 import { installProcessStartupIpcAdmission } from "./services/startup-ipc-admission.js";
 import { applyLinuxGraphicsFlags } from "./linux-graphics-flags.js";
+import { applyLinuxPasswordStore } from "./linux-password-store.js";
 import { desktopVersionRequested } from "./desktop-cli-core.js";
 import { configureRuntimeProfile } from "./runtime-profile.js";
 import { parseCaptureAcceptanceLaunch } from "./services/gemini-live/display-capture-acceptance-core.js";
@@ -21,6 +22,7 @@ if (desktopVersionRequested(process.argv, process.defaultApp === true)) {
   app.exit(0);
 } else {
   applyLinuxGraphicsFlags();
+  applyLinuxPasswordStore(app.commandLine);
   const runtimeProfile = configureRuntimeProfile();
   const productionDiagnosticsDisabled =
     runtimeProfile.id === "production" && process.env.AIDEN_DISABLE_PRODUCTION_DIAGNOSTICS === "1";

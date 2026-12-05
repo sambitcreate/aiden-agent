@@ -8,7 +8,12 @@ export function applyLinuxGraphicsFlags(): void {
   const ozonePlatformOverride = app.commandLine.hasSwitch("ozone-platform")
     ? app.commandLine.getSwitchValue("ozone-platform")
     : undefined;
-  if (!shouldSuppressOzoneWaylandVulkan(process.platform, process.env, ozonePlatformOverride)) {
+  if (
+    !shouldSuppressOzoneWaylandVulkan(process.platform, process.env, ozonePlatformOverride, {
+      commandLine: app.commandLine,
+      argv: process.argv,
+    })
+  ) {
     return;
   }
   app.commandLine.appendSwitch(

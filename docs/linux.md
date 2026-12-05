@@ -8,7 +8,8 @@ libraries and owns replacement or removal. AppImage is the portable fallback.
 ## Install
 
 The cross-platform installer detects macOS or Linux, the native architecture,
-and common Debian or RPM distribution families:
+and common Debian or RPM distribution families (other distributions, including
+Arch and Omarchy, get the AppImage):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/sambitcreate/aiden-agent/main/install.sh | sh
@@ -25,7 +26,8 @@ installer needs `gh` 2.68 or newer and stops with an OS-specific install or
 upgrade hint otherwise; Linux distribution archives can be much older (Ubuntu
 26.04 ships 2.46, which has no `gh attestation` command), so install `gh` from
 the [GitHub CLI package repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md)
-on Linux (or `brew install gh` / `https://cli.github.com` on macOS) when the
+on Linux (`sudo pacman -S github-cli` on Arch-family hosts, or `brew install gh` /
+`https://cli.github.com` on macOS) when the
 installed copy is missing or rejected. Pass an independently reviewed release
 commit for the strictest path:
 
@@ -40,6 +42,19 @@ not approval for the separate Computer Use runtime boundary. Use `--user` for a
 writable AppImage under `~/.local/share/aiden-agent`, or `--download-only DIR`
 to retain the verified package without installing it. `--plan --version X.Y.Z`
 prints the platform decision without network access.
+
+An AppImage install also writes
+`applications/com.sambitcreate.aiden-agent.desktop` (launching
+`~/.local/bin/aiden-agent`) and, when the AppImage carries one, the icon at
+`icons/hicolor/512x512/apps/aiden-agent.png` under `$XDG_DATA_HOME` (default
+`~/.local/share`), then refreshes the
+desktop and icon caches when `update-desktop-database` or
+`gtk-update-icon-cache` is installed. It refuses symlinked or directory
+destinations, and skips the desktop entry when the home path contains `=` or a control
+character such as a tab, which desktop entries cannot launch. When neither `fusermount3` nor
+`fusermount` is found, it prints how to install FUSE (`sudo pacman -S fuse3` on
+Arch) or use `--appimage-extract-and-run`. `--plan` and `--download-only` never
+touch these files.
 
 You can also download the package for your architecture manually from
 [GitHub Releases](https://github.com/sambitcreate/aiden-agent/releases):
@@ -94,6 +109,14 @@ without a usable FUSE mount can still use AppImage's extraction fallback:
 Aiden deliberately refuses to save secrets when Electron reports the Linux
 `basic_text` backend. Unlock or configure the desktop keyring and restart Aiden;
 the app will not silently downgrade credentials to reversible local storage.
+Chromium only picks a keyring on desktops it recognizes (GNOME, KDE, Xfce,
+Cinnamon and similar), so on others, such as Hyprland, sway, or niri, Aiden
+checks the local session D-Bus once at launch for an active or activatable
+`org.freedesktop.secrets` (then `org.kde.kwalletd6` or `org.kde.kwalletd5`) and
+passes the matching `--password-store` (`gnome-libsecret`, `kwallet6`, or
+`kwallet5`). An explicit `--password-store` always wins. On those desktops, run
+`gnome-keyring-daemon` (or another Secret Service provider) in the session, or
+launch Aiden with `--password-store=gnome-libsecret`.
 Keyless local connections such as LM Studio and Ollama do not use secret
 storage and remain available when no keyring session is running.
 
@@ -157,7 +180,10 @@ native subagents and [hooks](hooks.md) use the same contracts as macOS. Linux-sp
 - Ctrl-based app and global shortcuts, including the Wayland Global Shortcuts
   portal on desktops that implement it;
 - Vulkan disabled on Wayland sessions to avoid Chromium's Ozone incompatibility
-  warning (pass `--ozone-platform=x11` to keep the default feature set);
+  warning (pass `--ozone-platform=x11` to keep the default feature set). This,
+  the screen-share picker, and floating-window placement follow the
+  `--ozone-platform` Chromium actually selected: an explicit switch wins,
+  otherwise `XDG_SESSION_TYPE=wayland` selects Wayland;
 - editor and terminal discovery through `PATH`, Snap command locations,
   JetBrains Toolbox scripts, and common Flatpak application IDs — including
   Antigravity, T3 Code, Linux terminals (`xdg-terminal-exec` preferred on
@@ -228,8 +254,11 @@ macOS Accessibility transaction (see [Dictation paste](#dictation-paste)), and
 copies the transcript when no tool works. To use hold-to-dictate, choose Hold
 in Settings → Voice & Speech and assign a shortcut in your desktop’s Global Shortcuts
 portal. Hold setup requires the package's desktop entry to be installed under a
-system or user applications directory; development runs and non-integrated
-AppImages retain toggle dictation. Setup is explicit for each app session; startup never opens a permission
+system or user applications directory (`$XDG_DATA_HOME/applications`, default
+`~/.local/share/applications`, or an `applications` directory under
+`$XDG_DATA_DIRS`); the installer writes it for AppImage installs, while
+development runs and AppImages run without the installer retain toggle
+dictation. Setup is explicit for each app session; startup never opens a permission
 dialog. Aiden suggests its own dictation shortcut (for example `CTRL+SHIFT+d`)
 as the preferred trigger when the portal can express it. The desktop may assign
 a different trigger, which Aiden displays. If

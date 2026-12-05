@@ -119,6 +119,66 @@ release_requires_full_provenance() {
   }'
 }
 
+is_arch_linux() {
+  printf '%s\n' "$1" | awk '
+    BEGIN { found = 0 }
+    /^(ID|ID_LIKE)=/ {
+      val = substr($0, index($0, "=") + 1)
+      sub(/#.*/, "", val)
+      gsub(/["'\'']/, "", val)
+      n = split(tolower(val), parts, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        if (parts[i] == "arch" || parts[i] == "archlinux") found = 1
+      }
+    }
+    END { exit !found }
+  '
+}
+
+# Desktop-entry string unescaping runs before Exec unquoting, so a literal
+# backslash, double quote, dollar, or backtick inside the quoted path needs
+# two backslash layers. The spec forbids "=" in the executable path and raw
+# control characters (tab, carriage return, ...) in any string value, so such
+# paths get no desktop entry.
+format_desktop_exec() {
+  path_value=$1
+  case "$path_value" in
+    *=* | *[[:cntrl:]]*) return 1 ;;
+  esac
+  case "$path_value" in
+    *[![:alnum:]_./+:@-]*)
+      escaped=$(printf '%s' "$path_value" | sed 's/\\/\\\\\\\\/g; s/"/\\\\"/g; s/\$/\\\\$/g; s/`/\\\\`/g; s/%/%%/g')
+      printf '"%s" %%U' "$escaped"
+      ;;
+    *)
+      printf '%s %%U' "$path_value"
+      ;;
+  esac
+}
+
+extract_appimage_icon() {
+  appimage_file=$1
+  icon_target=$2
+  extract_root=$3
+  mkdir -p "$extract_root"
+  for pattern in \
+    'usr/share/icons/hicolor/512x512/apps/aiden-agent.png' \
+    'resources/app-icon.png' \
+    'aiden-agent.png' \
+    '.DirIcon'; do
+    (
+      cd "$extract_root" &&
+      "$appimage_file" --appimage-extract "$pattern" >/dev/null 2>&1
+    ) || true
+    candidate="$extract_root/squashfs-root/$pattern"
+    if [ ! -L "$candidate" ] && [ -f "$candidate" ] && [ -s "$candidate" ]; then
+      cp "$candidate" "$icon_target"
+      return 0
+    fi
+  done
+  return 1
+}
+
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
@@ -203,9 +263,9 @@ if [ "$os" = "macos" ]; then
   [ "$format" = "dmg" ] || fail "macOS requires the dmg format."
   asset="Aiden-Agent-Beta-${requested_version}-${arch}.dmg"
 else
+  os_release=""
+  [ -r /etc/os-release ] && os_release=$(cat /etc/os-release)
   if [ "$format" = "auto" ]; then
-    os_release=""
-    [ -r /etc/os-release ] && os_release=$(cat /etc/os-release)
     if printf '%s\n' "$os_release" | grep -Eiq '(^|[=[:space:]\"])(debian|ubuntu|mint)([[:space:]\"]|$)' && has apt-get; then
       format="deb"
     elif printf '%s\n' "$os_release" | grep -Eiq '(^|[=[:space:]\"])(fedora|rhel|centos|rocky|almalinux)([[:space:]\"]|$)' && has dnf; then
@@ -281,6 +341,9 @@ else
   if [ "$os" = "macos" ]; then
     gh_install_hint="brew install gh or https://cli.github.com"
     gh_upgrade_hint="brew upgrade gh or https://cli.github.com"
+  elif is_arch_linux "$os_release"; then
+    gh_install_hint="sudo pacman -S github-cli or https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+    gh_upgrade_hint="sudo pacman -Syu github-cli or https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
   else
     gh_install_hint="https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
     gh_upgrade_hint="https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
@@ -377,14 +440,35 @@ if [ "$os" = "linux" ]; then
     appimage)
       app_dir="$HOME/.local/share/aiden-agent"
       bin_dir="$HOME/.local/bin"
-      mkdir -p "$app_dir" "$bin_dir"
+      # Desktop lookup (and the portal's app registration) searches
+      # $XDG_DATA_HOME, so integration files follow an absolute override.
+      data_home="$HOME/.local/share"
+      case "${XDG_DATA_HOME:-}" in
+        /*) data_home=$XDG_DATA_HOME ;;
+      esac
+      applications_dir="$data_home/applications"
+      icon_theme_dir="$data_home/icons/hicolor"
+      icon_dir="$icon_theme_dir/512x512/apps"
       app_destination="$app_dir/Aiden-Agent.AppImage"
       launcher="$bin_dir/aiden-agent"
+      desktop_file="$applications_dir/com.sambitcreate.aiden-agent.desktop"
+      icon_destination="$icon_dir/aiden-agent.png"
+      case "$launcher" in
+        *'
+'*) fail "HOME must not contain a newline." ;;
+      esac
+      mkdir -p "$app_dir" "$bin_dir" "$applications_dir" "$icon_dir"
       if [ -L "$app_destination" ] || [ -d "$app_destination" ]; then
         fail "existing AppImage destination is not a regular file."
       fi
       if [ -d "$launcher" ] && [ ! -L "$launcher" ]; then
         fail "existing aiden-agent launcher is a directory."
+      fi
+      if [ -L "$desktop_file" ] || [ -d "$desktop_file" ]; then
+        fail "existing desktop entry destination is not a regular file."
+      fi
+      if [ -L "$icon_destination" ] || [ -d "$icon_destination" ]; then
+        fail "existing icon destination is not a regular file."
       fi
       linux_stage_parent=$(mktemp -d "$app_dir/.install.XXXXXX") ||
         fail "could not create private AppImage staging."
@@ -396,8 +480,70 @@ if [ "$os" = "linux" ]; then
       rmdir "$linux_stage_parent"
       linux_stage_parent=""
       ln -sfnT "$app_destination" "$launcher"
+
+      desktop_installed=false
+      if desktop_exec=$(format_desktop_exec "$launcher"); then
+        linux_stage_parent=$(mktemp -d "$applications_dir/.install.XXXXXX") ||
+          fail "could not create private desktop entry staging."
+        chmod 700 "$linux_stage_parent"
+        staged_desktop="$linux_stage_parent/com.sambitcreate.aiden-agent.desktop"
+        cat > "$staged_desktop" <<EOF
+[Desktop Entry]
+Name=Aiden Agent
+Comment=A desktop AI workspace agent for local and hosted models
+Exec=${desktop_exec}
+Terminal=false
+Type=Application
+Icon=aiden-agent
+StartupWMClass=com.sambitcreate.aiden-agent
+Categories=Development;
+EOF
+        chmod 644 "$staged_desktop"
+        mv -fT "$staged_desktop" "$desktop_file"
+        rmdir "$linux_stage_parent"
+        linux_stage_parent=""
+        desktop_installed=true
+      fi
+
+      icon_installed=false
+      extracted_icon="$temporary/aiden-agent.png"
+      if extract_appimage_icon "$app_destination" "$extracted_icon" "$temporary/icon-extract"; then
+        linux_stage_parent=$(mktemp -d "$icon_dir/.install.XXXXXX") ||
+          fail "could not create private icon staging."
+        chmod 700 "$linux_stage_parent"
+        staged_icon="$linux_stage_parent/aiden-agent.png"
+        cp "$extracted_icon" "$staged_icon"
+        chmod 644 "$staged_icon"
+        mv -fT "$staged_icon" "$icon_destination"
+        rmdir "$linux_stage_parent"
+        linux_stage_parent=""
+        icon_installed=true
+      fi
+
+      if has update-desktop-database; then
+        update-desktop-database "$applications_dir" >/dev/null 2>&1 || true
+      fi
+      if [ "$icon_installed" = true ] && has gtk-update-icon-cache; then
+        gtk-update-icon-cache -f -t "$icon_theme_dir" >/dev/null 2>&1 || true
+      fi
+
       printf 'Installed Aiden Agent at %s\n' "$app_destination"
+      if [ "$desktop_installed" = true ]; then
+        printf 'Installed desktop entry at %s\n' "$desktop_file"
+      else
+        printf 'Note: skipped the desktop entry because the launcher path contains "=" or a control character, which desktop entries cannot launch.\n'
+      fi
+      if [ "$icon_installed" = true ]; then
+        printf 'Installed icon at %s\n' "$icon_destination"
+      fi
       printf 'Run %s/aiden-agent or add that directory to PATH.\n' "$bin_dir"
+      if ! has fusermount3 && ! has fusermount; then
+        if is_arch_linux "$os_release"; then
+          printf 'Note: FUSE (fusermount3/fusermount) was not found. Install fuse3 (sudo pacman -S fuse3) or run %s --appimage-extract-and-run.\n' "$launcher"
+        else
+          printf 'Note: FUSE (fusermount3/fusermount) was not found. Install FUSE (fuse3 / libfuse2) or run %s --appimage-extract-and-run.\n' "$launcher"
+        fi
+      fi
       ;;
   esac
   exit 0

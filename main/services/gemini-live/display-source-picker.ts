@@ -1,4 +1,4 @@
-import { isWaylandSession } from "../../linux-wayland-vulkan-core.js";
+import { resolveLinuxDisplayBackend } from "../../linux-display-backend-core.js";
 import type { LiveDisplaySourceSummary } from "../../../renderer/shared/assistant-live.js";
 
 /**
@@ -14,8 +14,13 @@ export function liveDisplayPickerMode(
   env: NodeJS.ProcessEnv = process.env,
   ozonePlatformOverride?: string,
 ): LiveDisplayPickerMode {
-  if (ozonePlatformOverride?.trim().toLowerCase() === "x11") return "list";
-  return isWaylandSession(env) ? "portal" : "list";
+  return resolveLinuxDisplayBackend({
+    env,
+    ozonePlatform: ozonePlatformOverride,
+    argv: [],
+  }) === "wayland"
+    ? "portal"
+    : "list";
 }
 
 /** Electron's desktopCapturer, narrowed to what Live uses. */
