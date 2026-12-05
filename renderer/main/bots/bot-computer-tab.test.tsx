@@ -21,7 +21,18 @@ beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
 function computer(overrides: Partial<BotComputerStatus> = {}): BotComputerStatus {
-  return { botId: "bot-1", vmName: VM, state: "stopped", baseBuild: "25G83", outdated: false, controller: "bot", ...overrides };
+  return {
+    botId: "bot-1",
+    vmName: VM,
+    computerId: VM,
+    computerName: "Ada's computer",
+    shared: false,
+    state: "stopped",
+    baseBuild: "25G83",
+    outdated: false,
+    controller: "bot",
+    ...overrides,
+  };
 }
 
 function status(computers: BotComputerStatus[]): BotComputersStatus {
@@ -29,13 +40,15 @@ function status(computers: BotComputerStatus[]): BotComputersStatus {
     setup: { kind: "ready", baseBuild: "25G83", baseVersion: "26.6.2", updateAvailable: false },
     settings: { ...DEFAULT_BOT_COMPUTERS_SETTINGS },
     diskUsedBytes: 0,
+    vms: [],
     computers,
     requirements: {
-      downloadBytes: 19_772_231_540,
-      baseDiskBytes: 50_000_000_000,
-      setupFreeBytes: 84_196_731_252,
-      memoryPerComputerBytes: 8 * 1024 ** 3,
-      baseVersion: "26.6.2",
+      downloadBytes: 3_221_225_472,
+      baseDiskBytes: 8_000_000_000,
+      setupFreeBytes: 24_696_061_952,
+      memoryPerComputerBytes: 4 * 1024 ** 3,
+      baseVersion: "13",
+      maxRunningLimit: 4,
     },
   };
 }
@@ -115,6 +128,23 @@ test("Computer card joins Activity while the Bot has a computer, and a saved Com
 
   act(() => emitBotTestNotification(BOT_COMPUTERS_CHANGED_CHANNEL, status([])));
   await waitFor(() => assert.equal(computerCard() === null, true, "the computer was removed"));
+});
+
+test("on the shared computer the Activity card names that computer and says when the Bot is waiting its turn", async () => {
+  openPanelOn("activity");
+  const shared = computer({ computerId: "shared", computerName: "Shared computer", shared: true, state: "running" });
+  await mountBotChat({ computers: [shared] });
+  await waitFor(() => assert.ok(computerCard()));
+  assert.equal(computerCard()!.getAttribute("aria-label"), "Shared computer", "other Bots use it too, so it is not named for this Bot");
+
+  act(() =>
+    emitBotTestNotification(
+      BOT_COMPUTERS_CHANGED_CHANNEL,
+      status([{ ...shared, activeBotId: "bot-2", queuePosition: 1, activity: "Ben is using Chromium" }]),
+    ),
+  );
+  await waitFor(() => assert.match(computerCard()!.textContent ?? "", /Waiting its turn \(#1\)/u));
+  assert.doesNotMatch(computerCard()!.textContent ?? "", /Ben is using Chromium/u, "another Bot's activity is not this Bot's");
 });
 
 test("a Computer view restored at launch never starts the computer; the person opening it from Activity does", async () => {
@@ -435,4 +465,52 @@ test("reopening a chat whose remembered view still shows a sign-in answered sinc
   });
   assert.equal(screen.queryByRole("group", { name: "Planner needs you" }), null);
   assert.equal(botPanel().getAttribute("data-state"), "closed");
+});
+
+test("a shared computer shows its name badge and a live queue banner when another Bot holds it", async () => {
+  openPanelOn("computer");
+  const sharedRunning = computer({
+    vmName: "aiden-vm-shared",
+    computerId: "shared",
+    computerName: "Shared computer",
+    shared: true,
+    state: "running",
+    controller: "bot",
+    activeBotId: "bot-2",
+    queuePosition: 1,
+  });
+  await mountBotChat(
+    { computers: [sharedRunning] },
+    {
+      "bots:list": () => [
+        { id: "bot-1", name: "Planner" },
+        { id: "bot-2", name: "Researcher" },
+      ],
+    },
+  );
+  const panel = botPanel();
+  await waitFor(() => {
+    const badge = panel.querySelector("[data-bot-computer-name]");
+    assert.equal(badge?.textContent, "Shared computer");
+  });
+  const banner = await waitFor(() => {
+    const el = panel.querySelector("[data-bot-computer-queue]");
+    assert.ok(el);
+    return el;
+  });
+  assert.equal(banner.textContent, "Waiting for Researcher on Shared computer (queue #1)");
+  const readOnlyNotice = panel.querySelector("[data-bot-computer-read-only]");
+  assert.equal(readOnlyNotice?.textContent, "Researcher is using it · Click or type to take over");
+  const screenEl = panel.querySelector("[data-bot-computer-screen]");
+  assert.match(screenEl?.getAttribute("aria-label") ?? "", /Researcher is using it/u);
+
+  // Once taken over by the person, the status line names the shared computer.
+  act(() =>
+    emitBotTestNotification(
+      BOT_COMPUTERS_CHANGED_CHANNEL,
+      status([{ ...sharedRunning, controller: "person", activeBotId: undefined, queuePosition: undefined }]),
+    ),
+  );
+  await waitFor(() => assert.ok(within(panel).getByText("You're using Shared computer")));
+  assert.equal(panel.querySelector("[data-bot-computer-queue]"), null);
 });

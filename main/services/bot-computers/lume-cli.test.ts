@@ -20,7 +20,7 @@ function option(args: string[], name: string): string | undefined {
 
 test("every operation names Aiden's storage; clone names it as source and destination", () => {
   const commands: LumeCommand[] = [
-    { op: "create", name: BOT_COMPUTER_BASE_VM, ipsw: "/tmp/restore.ipsw", unattended: "tahoe" },
+    { op: "create", os: "linux", name: BOT_COMPUTER_BASE_VM, cpu: 4, memoryGb: 4, diskSizeGb: 24, display: "1280x800" },
     { op: "run", name: botVm, vncPassword: "Zq7Tn2Lw9Rk4Hm6X", sharedDir: "/Users/person/Bots/ada/Computer" },
     { op: "get", name: botVm },
     { op: "list" },
@@ -35,18 +35,64 @@ test("every operation names Aiden's storage; clone names it as source and destin
   const clone = lumeArgs({ op: "clone", source: BOT_COMPUTER_BASE_VM, target: botVm }, storage);
   assert.equal(option(clone, "--source-storage"), storage);
   assert.equal(option(clone, "--dest-storage"), storage);
-  assert.equal(clone.includes("--storage"), false, "clone has no --storage flag in Lume 0.6.1");
+  assert.equal(clone.includes("--storage"), false, "clone has no --storage flag in Lume 0.8.0");
 });
 
-test("run is detached and headless with the shared folder tagged read-write", () => {
+test("run is detached and headless without host audio or clipboard devices, with the shared folder tagged read-write", () => {
   const args = lumeArgs(
     { op: "run", name: botVm, vncPassword: "Zq7Tn2Lw9Rk4Hm6X", sharedDir: "/Users/person/Bots/ada/Computer", logFile: "/tmp/ada.log" },
     storage,
   );
   assert.ok(args.includes("--detach"));
   assert.equal(option(args, "--display"), "none");
+  assert.ok(args.includes("--no-audio-device"));
+  assert.ok(args.includes("--no-clipboard-device"));
+  assert.equal(args.includes("--clipboard"), false);
   assert.equal(option(args, "--shared-dir"), "/Users/person/Bots/ada/Computer:rw");
   assert.equal(option(args, "--log-file"), "/tmp/ada.log");
+});
+
+test("Linux create omits macOS-only flags and run accepts --mount and --disk-path", () => {
+  const create = lumeArgs(
+    { op: "create", os: "linux", name: BOT_COMPUTER_BASE_VM, cpu: 4, memoryGb: 4, diskSizeGb: 24, display: "1280x800" },
+    storage,
+  );
+  assert.deepEqual(create, [
+    "create",
+    BOT_COMPUTER_BASE_VM,
+    "--os",
+    "linux",
+    "--cpu",
+    "4",
+    "--memory",
+    "4GB",
+    "--disk-size",
+    "24GB",
+    "--display",
+    "1280x800",
+    "--storage",
+    storage,
+  ]);
+  assert.equal(create.includes("--ipsw"), false);
+  assert.equal(create.includes("--unattended"), false);
+
+  const run = lumeArgs(
+    {
+      op: "run",
+      name: BOT_COMPUTER_BASE_VM,
+      vncPassword: "Zq7Tn2Lw9Rk4Hm6X",
+      sharedDir: "/Users/person/Bots/base/Computer",
+      mount: "/tmp/cidata.iso",
+      diskPath: "/tmp/debian.raw",
+      logFile: "/tmp/base.log",
+    },
+    storage,
+  );
+  assert.ok(run.includes("--no-audio-device"));
+  assert.ok(run.includes("--no-clipboard-device"));
+  assert.equal(option(run, "--mount"), "/tmp/cidata.iso");
+  assert.equal(option(run, "--disk-path"), "/tmp/debian.raw");
+  assert.equal(option(run, "--log-file"), "/tmp/base.log");
 });
 
 test("delete always passes --force and ssh puts its options before the VM name", () => {
@@ -64,9 +110,16 @@ test("a shared folder with a colon, a relative path or a foreign VM name is refu
   refuse({ op: "get", name: "my-own-vm" });
   // A `name:tag` reaching `lume run` would make it pull from a registry.
   refuse({ op: "run", name: "macos-sequoia:latest", vncPassword: "Zq7Tn2Lw9Rk4Hm6X", sharedDir: "/tmp/x" });
-  refuse({ op: "create", name: BOT_COMPUTER_BASE_VM, ipsw: "latest", unattended: "tahoe" });
+  refuse({ op: "create", os: "linux", name: BOT_COMPUTER_BASE_VM, diskSizeGb: 8 });
+  refuse({ op: "create", os: "linux", name: BOT_COMPUTER_BASE_VM, memoryGb: 1 });
+  refuse({ op: "create", os: "linux", name: BOT_COMPUTER_BASE_VM, display: "wide" });
+  refuse({ op: "run", name: botVm, vncPassword: "Zq7Tn2Lw9Rk4Hm6X", sharedDir: "/tmp/x", mount: "relative/cidata.iso" });
+  refuse({ op: "run", name: botVm, vncPassword: "Zq7Tn2Lw9Rk4Hm6X", sharedDir: "/tmp/x", diskPath: "relative/disk.raw" });
+  refuse({ op: "run", name: botVm, vnc: "disabled", vncPassword: "Zq7Tn2Lw9Rk4Hm6X", sharedDir: "/tmp/shared" });
+  refuse({ op: "run", name: botVm, sharedDir: "/tmp/shared" });
   refuse({ op: "list" }, "relative/vms");
   refuse({ op: "serve" } as unknown as LumeCommand);
+  refuse({ op: "cp" } as unknown as LumeCommand);
 });
 
 test("VM names hash the Bot id and never carry it", () => {
@@ -201,4 +254,38 @@ test("onSpawn hears that the executable started, and never fires for one that co
     (error: unknown) => error instanceof BotComputerError && error.code === "lume_failed" && /is missing/u.test(error.message),
   );
   assert.equal(spawned, 1, "a missing executable never started");
+});
+
+test("lumeArgs supports --vnc disabled without --vnc-password for Linux VMs and keeps all security flags", () => {
+  const args = lumeArgs(
+    {
+      op: "run",
+      name: botVm,
+      vnc: "disabled",
+      sharedDir: "/Users/a/Bot/Computer",
+      mount: "/Users/a/seed.iso",
+      logFile: "/Users/a/vm.log",
+    },
+    storage,
+  );
+  assert.deepEqual(args, [
+    "run",
+    botVm,
+    "--detach",
+    "--display",
+    "none",
+    "--no-audio-device",
+    "--no-clipboard-device",
+    "--vnc",
+    "disabled",
+    "--shared-dir",
+    "/Users/a/Bot/Computer:rw",
+    "--storage",
+    storage,
+    "--mount",
+    "/Users/a/seed.iso",
+    "--log-file",
+    "/Users/a/vm.log",
+  ]);
+  assert.equal(args.includes("--vnc-password"), false);
 });
