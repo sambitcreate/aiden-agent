@@ -6,6 +6,8 @@ import {
   getConnectorCatalogEntry,
   isConnectorAvailable,
   isConnectorOffered,
+  isSelfHostedConnectorUrl,
+  normalizeConnectorUrl,
 } from "./connector-catalog.js";
 
 const ids = (search: string, category: string | "all" = "all") =>
@@ -44,6 +46,16 @@ test("catalog entries are unique, documented, and reachable only over HTTPS, thi
     }
     if (entry.auth.kind === "apiKey")
       assert.equal(new URL(entry.auth.keyHelpUrl).protocol, "https:");
+    if (entry.selfHosted) {
+      for (const link of [
+        entry.selfHosted.cloudDocsUrl,
+        entry.selfHosted.selfHostedDocsUrl,
+        entry.selfHosted.selfHostedKeyHelpUrl,
+      ]) {
+        if (link)
+          assert.equal(new URL(link).protocol, "https:", `${entry.id} self-hosted link is HTTPS`);
+      }
+    }
   }
 });
 
@@ -118,4 +130,42 @@ test("searching for a Mac app iMCP reaches finds the iMCP card with its hint", (
     assert.match(imcp.entry.aliasHint ?? "", /through iMCP/u);
   }
   assert.deepEqual(ids("imcp"), ["imcp"]);
+});
+
+test("Umami Analytics is cataloged under Data & Analytics with Cloud and Self-hosted URL helpers", () => {
+  const umami = getConnectorCatalogEntry("umami");
+  assert.ok(umami && !umami.macApp);
+  assert.equal(umami.name, "Umami Analytics");
+  assert.equal(umami.category, "Data & Analytics");
+  assert.equal(umami.url, "https://cloud.umami.is/mcp");
+  assert.equal(umami.auth.kind, "apiKey");
+  assert.equal(umami.auth.headerName, "Authorization");
+  assert.equal(umami.auth.headerValuePrefix, "Bearer ");
+  assert.ok(umami.selfHosted);
+  assert.ok(ids("umami").includes("umami"));
+  assert.ok(ids("web analytics", "Data & Analytics").includes("umami"));
+
+  assert.equal(isSelfHostedConnectorUrl(umami, "https://cloud.umami.is/mcp"), false);
+  assert.equal(isSelfHostedConnectorUrl(umami, undefined), false);
+  assert.equal(isSelfHostedConnectorUrl(umami, "https://analytics.example.com/mcp"), true);
+  assert.equal(isSelfHostedConnectorUrl(umami, "http://localhost:3000/mcp"), true);
+
+  assert.equal(
+    normalizeConnectorUrl("https://analytics.example.com", "/mcp"),
+    "https://analytics.example.com/mcp",
+  );
+  assert.equal(
+    normalizeConnectorUrl("  https://analytics.example.com/  ", "/mcp"),
+    "https://analytics.example.com/mcp",
+  );
+  assert.equal(
+    normalizeConnectorUrl("https://analytics.example.com/mcp", "/mcp"),
+    "https://analytics.example.com/mcp",
+  );
+  assert.equal(
+    normalizeConnectorUrl("https://analytics.example.com/umami/mcp", "/mcp"),
+    "https://analytics.example.com/umami/mcp",
+  );
+  assert.equal(normalizeConnectorUrl("http://localhost:3000", "/mcp"), "http://localhost:3000/mcp");
+  assert.equal(normalizeConnectorUrl("not a url", "/mcp"), "not a url");
 });

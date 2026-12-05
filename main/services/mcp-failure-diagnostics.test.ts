@@ -369,6 +369,27 @@ test("hosts outside the bundled connectors are recorded only as a category", () 
   );
   assert.equal(linear.fields?.serverHost, "mcp.linear.app");
   assert.equal(linear.fields?.serverHostKind, undefined);
+  // Umami Cloud records its public catalog host; self-hosted Umami never records the private hostname.
+  const umamiCloud = recorded(
+    mcpFailureEvent(
+      "mcp-degraded",
+      { id: "preset-umami", transport: "http", url: "https://cloud.umami.is/mcp" },
+      new McpTimeoutError(1),
+      { phase: "mcp-prewarm" },
+    ),
+  );
+  assert.equal(umamiCloud.fields?.serverHost, "cloud.umami.is");
+  assert.equal(umamiCloud.fields?.serverHostKind, undefined);
+  const umamiSelfHosted = recorded(
+    mcpFailureEvent(
+      "mcp-degraded",
+      { id: "preset-umami", transport: "http", url: "https://analytics.private.example/mcp" },
+      new McpTimeoutError(1),
+      { phase: "mcp-prewarm" },
+    ),
+  );
+  assert.equal(umamiSelfHosted.fields?.serverHost, undefined);
+  assert.equal(umamiSelfHosted.fields?.serverHostKind, "custom");
 });
 
 test("recorded events never contain URLs, paths, tokens, client secrets or stdio arguments", async () => {

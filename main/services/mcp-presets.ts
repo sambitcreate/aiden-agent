@@ -1,4 +1,7 @@
-import { validateMcpServerMetadata } from "../../renderer/shared/mcp-oauth-config.js";
+import {
+  isMcpLoopbackHost,
+  validateMcpServerMetadata,
+} from "../../renderer/shared/mcp-oauth-config.js";
 // Built-in connectors from Aiden's catalog (`renderer/shared/connector-catalog.ts`)
 // as first-class presets: the user connects with an API key (encrypted via
 // secrets.ts), a browser OAuth sign-in, or, for a server on this device, no
@@ -13,6 +16,7 @@ import path from "node:path";
 import {
   CONNECTOR_CATALOG,
   isConnectorAvailable,
+  normalizeConnectorUrl,
   type ConnectorMacApp,
   type HttpConnectorCatalogEntry,
   type MacAppMcpPreset,
@@ -154,6 +158,16 @@ export function assertMcpPresetServer(
   } catch {
     throw new Error(`${declaredPreset.name} needs a valid server address.`);
   }
+  if (declaredPreset.selfHosted) {
+    const allowedProtocol =
+      url.protocol === "https:" || (url.protocol === "http:" && isMcpLoopbackHost(url.hostname));
+    if (Boolean(url.username || url.password || url.hash) || !allowedProtocol) {
+      throw new Error(
+        `${declaredPreset.name} needs an HTTPS server address (or HTTP on localhost), without credentials or a fragment.`,
+      );
+    }
+    return declaredPreset;
+  }
   if (
     Boolean(url.username || url.password) ||
     url.origin !== MCP_PRESET_ALLOWED_ORIGINS[declaredPreset.id]
@@ -215,13 +229,21 @@ export function serverFromPreset(
     presetId: preset.id,
     enabled: true,
   };
+  const resolvedUrl =
+    preset.transport === "http"
+      ? location?.trim()
+        ? preset.selfHosted
+          ? normalizeConnectorUrl(location, preset.selfHosted.defaultPath)
+          : location.trim()
+        : preset.url
+      : undefined;
   const server: McpServer =
     preset.transport === "stdio"
       ? { ...base, transport: "stdio", command: location?.trim() ?? "", args: [] }
       : {
           ...base,
           transport: preset.transport,
-          url: location?.trim() || preset.url,
+          url: resolvedUrl,
           oauth: preset.auth.kind === "oauth" ? true : undefined,
         };
   assertMcpPresetServer(server, host);

@@ -40,6 +40,46 @@ interface ConnectorCatalogBase {
   aliasHint?: string;
 }
 
+/**
+ * Optional self-hosted mode for a connector that also runs on a person's own
+ * server (e.g. Umami Analytics). Hosted mode connects only to the catalog's
+ * official HTTPS origin; self-hosted mode accepts any HTTPS URL (or plain HTTP
+ * on loopback for a local instance) without credentials or a fragment, and its
+ * API key is bound to that exact URL.
+ */
+export interface ConnectorSelfHostedOption {
+  /** Label for the vendor-hosted option (e.g. "Umami Cloud"). */
+  cloudLabel: string;
+  /** Helper line under the vendor-hosted option. */
+  cloudDescription: string;
+  /** Label for the self-hosted option (e.g. "Self-hosted"). */
+  selfHostedLabel: string;
+  /** Helper line under the self-hosted option. */
+  selfHostedDescription: string;
+  /** Example endpoint shown in the self-hosted URL field. */
+  urlPlaceholder: string;
+  /** Helper line explaining the endpoint path and server prerequisites. */
+  urlDescription: string;
+  /** Default MCP path appended when someone enters a bare instance origin (e.g. "/mcp"). */
+  defaultPath?: string;
+  /** API key label in Cloud mode (defaults to `auth.keyLabel`). */
+  cloudKeyLabel?: string;
+  /** API key placeholder in Cloud mode. */
+  cloudKeyPlaceholder?: string;
+  /** API key label in self-hosted mode (defaults to `auth.keyLabel`). */
+  selfHostedKeyLabel?: string;
+  /** API key placeholder in self-hosted mode. */
+  selfHostedKeyPlaceholder?: string;
+  /** Documentation link in Cloud mode (defaults to `docsUrl`). */
+  cloudDocsUrl?: string;
+  /** Documentation link in self-hosted mode (defaults to `docsUrl`). */
+  selfHostedDocsUrl?: string;
+  /** Help link under the API key input in self-hosted mode. */
+  selfHostedKeyHelpUrl?: string;
+  /** Link text for the self-hosted key help link. */
+  selfHostedKeyHelpLabel?: string;
+}
+
 /** A Streamable HTTP server: a hosted service, or one on this device's loopback. */
 export interface HttpConnectorCatalogEntry extends ConnectorCatalogBase {
   /** Default Streamable HTTP endpoint. */
@@ -50,6 +90,8 @@ export interface HttpConnectorCatalogEntry extends ConnectorCatalogBase {
    * origin is accepted for it.
    */
   local?: true;
+  /** Optional self-hosted server configuration alongside the hosted Cloud endpoint. */
+  selfHosted?: ConnectorSelfHostedOption;
   macApp?: never;
 }
 
@@ -93,6 +135,7 @@ export interface MacAppConnectorCatalogEntry extends ConnectorCatalogBase {
   auth: { kind: "none" };
   url?: never;
   local?: never;
+  selfHosted?: never;
 }
 
 export type ConnectorCatalogEntry = HttpConnectorCatalogEntry | MacAppConnectorCatalogEntry;
@@ -380,6 +423,43 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     auth: oauth,
   },
   {
+    id: "umami",
+    name: "Umami Analytics",
+    tagline: "Website traffic, events, funnels and retention from Umami Cloud or your own server.",
+    vendor: "By Umami",
+    category: "Data & Analytics",
+    docsUrl: "https://docs.umami.is/docs/mcp",
+    url: "https://cloud.umami.is/mcp",
+    auth: {
+      kind: "apiKey",
+      headerName: "Authorization",
+      headerValuePrefix: "Bearer ",
+      keyLabel: "Umami Cloud API key",
+      keyHelpUrl: "https://cloud.umami.is/settings/api-keys",
+    },
+    selfHosted: {
+      cloudLabel: "Umami Cloud",
+      cloudDescription:
+        "Hosted at cloud.umami.is/mcp. Uses a Cloud API key (Pro, Business or Enterprise).",
+      selfHostedLabel: "Self-hosted",
+      selfHostedDescription:
+        "Your own Umami v3.4.0+ server with MCP_ENABLED=1 and a self-hosted API key.",
+      urlPlaceholder: "https://analytics.example.com/mcp",
+      urlDescription:
+        "Your Umami instance’s /mcp endpoint (HTTPS, or HTTP on localhost). Include any base path, e.g. /umami/mcp.",
+      defaultPath: "/mcp",
+      cloudKeyLabel: "Umami Cloud API key",
+      cloudKeyPlaceholder: "api_…",
+      selfHostedKeyLabel: "Umami API key",
+      selfHostedKeyPlaceholder: "umami_…",
+      cloudDocsUrl: "https://docs.umami.is/docs/cloud/mcp",
+      selfHostedDocsUrl: "https://docs.umami.is/docs/mcp",
+      selfHostedKeyHelpUrl: "https://docs.umami.is/docs/mcp#step-2-create-an-api-key",
+      selfHostedKeyHelpLabel: "How to create a self-hosted API key",
+    },
+    searchAliases: ["Umami Cloud", "Web Analytics", "Website Analytics"],
+  },
+  {
     id: "dropbox",
     name: "Dropbox",
     tagline: "Find files, save generated content and create sharing links.",
@@ -443,6 +523,53 @@ export function isConnectorOffered(
   host: { macAppConnectors: boolean },
 ): boolean {
   return !entry.macApp || host.macAppConnectors;
+}
+
+/**
+ * Whether `url` points at a self-hosted endpoint rather than the catalog's
+ * hosted Cloud origin. Returns false for connectors without a self-hosted mode
+ * or when `url` is blank.
+ */
+export function isSelfHostedConnectorUrl(
+  entry: Pick<HttpConnectorCatalogEntry, "url" | "selfHosted">,
+  url: string | undefined,
+): boolean {
+  if (!entry.selfHosted) return false;
+  const trimmed = url?.trim();
+  if (!trimmed) return false;
+  try {
+    return new URL(trimmed).origin !== new URL(entry.url).origin;
+  } catch {
+    return trimmed !== entry.url;
+  }
+}
+
+/**
+ * Normalize a user-entered self-hosted endpoint URL. When `defaultPath` is set
+ * (e.g. `"/mcp"`) and the person entered a bare instance origin with no path
+ * or query string (`https://analytics.example.com` or with a trailing slash),
+ * appends `defaultPath`. Explicit paths (including custom base paths like
+ * `/umami/mcp`) and unparseable strings are returned trimmed as-is.
+ */
+export function normalizeConnectorUrl(raw: string, defaultPath?: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || !defaultPath) return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return trimmed;
+  }
+  if (
+    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+    parsed.pathname !== "/" ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    return trimmed;
+  }
+  const normalizedPath = defaultPath.startsWith("/") ? defaultPath : `/${defaultPath}`;
+  return `${parsed.origin}${normalizedPath}`;
 }
 
 export interface ConnectorSearchResult {
