@@ -383,7 +383,7 @@ export function FloatingComposer({
         "composer-shell flex flex-col gap-2 p-2.5",
         variant === "starter"
           ? compactStage
-            ? "qc-starter-card bg-popover shadow-none"
+            ? "qc-starter-card qc-compact-card h-full w-full bg-popover shadow-none"
             : "qc-starter-card bg-popover shadow-dialog"
           : "bg-popover shadow-composer",
         dragActive && "bg-list-hover",
@@ -426,7 +426,7 @@ export function FloatingComposer({
       ) : null}
 
       {/* Top row: textarea + (State 1 only) Expand button */}
-      <div className="flex items-start gap-2">
+      <div className={cn("flex items-start gap-2", compactStage && "min-h-0 flex-1")}>
         <Textarea
           ref={inputRef}
           density="compact"
@@ -437,7 +437,10 @@ export function FloatingComposer({
           onPaste={(event) => void handlePaste(event)}
           placeholder={variant === "starter" ? "Ask Aiden anything…" : "Follow up…"}
           aria-label={variant === "starter" ? "Ask Aiden anything" : "Reply in Quick Chat"}
-          className="qc-textarea max-h-[140px] flex-1 border-0 bg-transparent px-1.5 py-0.5 outline-none hover:border-transparent focus:bg-transparent"
+          className={cn(
+            "qc-textarea max-h-[140px] flex-1 border-0 bg-transparent px-1.5 py-0.5 outline-none hover:border-transparent focus:bg-transparent",
+            compactStage && "max-h-full",
+          )}
           data-testid="quick-chat-input"
         />
         {variant === "starter" && onExpand ? (

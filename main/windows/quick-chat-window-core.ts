@@ -5,6 +5,7 @@
 import type { BrowserWindowConstructorOptions } from "electron";
 import {
   QUICK_CHAT_COMPACT_STAGE_ARGUMENT,
+  QUICK_CHAT_COMPACT_STARTER_SIZE,
   type QuickChatWindowMode,
 } from "../../renderer/shared/quick-chat.js";
 import { isTilingWindowManager } from "../../renderer/shared/window-chrome.js";
@@ -38,7 +39,7 @@ export const QUICK_CHAT_COMPACT_STAGE_SIZES: Record<
   QuickChatWindowMode,
   { width: number; height: number }
 > = {
-  starter: { width: 512, height: 132 },
+  starter: { ...QUICK_CHAT_COMPACT_STARTER_SIZE },
   "starter-popover": { width: 512, height: 492 },
   modal: { width: 460, height: 592 },
 };

@@ -34,6 +34,7 @@ import { ChatApprovalCard } from "../components/chat-approval-card";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
 import { AttachWorkspaceDialog } from "../components/attach-workspace-dialog";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
+import { QUICK_CHAT_COMPACT_STARTER_SIZE } from "../shared/quick-chat";
 import {
   chatsApi,
   createChatTurnId,
@@ -1061,7 +1062,10 @@ export function FloatingChatApp() {
         data-compact-stage={compactStage ? "true" : undefined}
         data-testid="quick-chat-stage-starter"
       >
-        <div className="w-full max-w-[512px]">
+        <div
+          className={compactStage ? "flex w-full shrink-0" : "w-full max-w-[512px]"}
+          style={compactStage ? { height: QUICK_CHAT_COMPACT_STARTER_SIZE.height } : undefined}
+        >
           <FloatingComposer
             variant="starter"
             compactStage={compactStage}
@@ -1118,7 +1122,7 @@ export function FloatingChatApp() {
       <div
         className={cn(
           "qc-modal-card flex h-full w-full flex-col overflow-hidden rounded-sheet bg-background",
-          compactStage ? "shadow-none" : "shadow-dialog",
+          compactStage ? "qc-compact-card shadow-none" : "shadow-dialog",
         )}
         role="dialog"
         aria-label="Aiden Quick Chat"
