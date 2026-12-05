@@ -306,7 +306,11 @@ export function FileFrame({
         flush
         status={
           <>
-            <ReadyForDevBadge frame={frame} lastSavedAtMs={lastSavedAtMs} openComments={openComments} />
+            <ReadyForDevBadge
+              frame={frame}
+              lastSavedAtMs={lastSavedAtMs}
+              openComments={openComments}
+            />
             <span>{docHeight === null ? `${designWidth}` : `${designWidth} × ${docHeight}`}</span>
           </>
         }

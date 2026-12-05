@@ -332,12 +332,19 @@ export function pageActionWrote(workspaceId: string, appRoot: string, at: number
 const fileSavedAt = new Map<string, number>();
 const fileSaveKey = (workspaceId: string, filePath: string) => `${workspaceId}\u0000${filePath}`;
 
-export function noteFileSaved(workspaceId: string, filePath: string, at: number = Date.now()): void {
+export function noteFileSaved(
+  workspaceId: string,
+  filePath: string,
+  at: number = Date.now(),
+): void {
   fileSavedAt.set(fileSaveKey(workspaceId, filePath), at);
   emit();
 }
 
-export function fileLastChangedEpochMs(workspaceId: string, filePath: string | undefined): number | null {
+export function fileLastChangedEpochMs(
+  workspaceId: string,
+  filePath: string | undefined,
+): number | null {
   if (!filePath) return null;
   return fileSavedAt.get(fileSaveKey(workspaceId, filePath)) ?? null;
 }

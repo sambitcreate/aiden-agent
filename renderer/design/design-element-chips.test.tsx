@@ -662,7 +662,9 @@ test("H8: renders kind='handoff' chips with semantic Ready, Needs review, and Dr
   });
   const { container } = render(<Row onFocusComposer={() => {}} />);
   assert.equal(container.querySelector("img"), null);
-  const items = within(screen.getByRole("list", { name: "Design elements for Aiden" })).getAllByRole("listitem");
+  const items = within(
+    screen.getByRole("list", { name: "Design elements for Aiden" }),
+  ).getAllByRole("listitem");
   assert.equal(items.length, 3);
   assert.equal(items[0]!.getAttribute("data-chip-kind"), "handoff");
   assert.ok(items[0]!.className.includes("bg-status-green-surface"));

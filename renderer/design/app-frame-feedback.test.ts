@@ -132,7 +132,11 @@ test("signals record when they came; a mount's first ready doesn't, and listener
     ["f1", 20],
   ]);
   assert.equal(frameFeedback("f1").lastSignalAt, 30);
-  assert.equal(frameFeedback("f1").lastChangedEpochMs, null, "mount/reload signals do not mark a Ready for Dev frame code-saved");
+  assert.equal(
+    frameFeedback("f1").lastChangedEpochMs,
+    null,
+    "mount/reload signals do not mark a Ready for Dev frame code-saved",
+  );
 });
 
 test("H7: only markFrameUpdated sets lastChangedEpochMs, and noteFileSaved tracks static file saves per workspace", () => {

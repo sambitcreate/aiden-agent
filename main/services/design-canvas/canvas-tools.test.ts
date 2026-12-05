@@ -6296,7 +6296,11 @@ test("6a (S399, m7, m9): canvas_place_frame kind component places grouped cards 
 
 test("H7: canvas_update_frame sets and clears readyForDev on eligible frames, refuses notes, and canvas_read reports staleness", async (t) => {
   const { call, store } = await setup(t, { designLive: true, apps: liveApps() });
-  const placed = await call("canvas_place_frame", { kind: "app", title: "Pricing", route: "/pricing" });
+  const placed = await call("canvas_place_frame", {
+    kind: "app",
+    title: "Pricing",
+    route: "/pricing",
+  });
   const note = await call("canvas_place_frame", { kind: "note", title: "Scratch", text: "ideas" });
 
   // Notes cannot be marked ready for dev.
@@ -6371,8 +6375,16 @@ test("H7: canvas_duplicate with variants strips readyForDev from variants while 
   const { call, store, workspace } = await setup(t);
   await fs.mkdir(path.join(workspace, "design"), { recursive: true });
   await fs.writeFile(path.join(workspace, "design", "hero.html"), "<h1>Hero</h1>");
-  const placed = await call("canvas_place_frame", { kind: "file", title: "Hero", path: "design/hero.html" });
-  const marked = await call("canvas_update_frame", { id: placed.frame.id, dark: true, readyForDev: true });
+  const placed = await call("canvas_place_frame", {
+    kind: "file",
+    title: "Hero",
+    path: "design/hero.html",
+  });
+  const marked = await call("canvas_update_frame", {
+    id: placed.frame.id,
+    dark: true,
+    readyForDev: true,
+  });
   assert.equal(marked.frame.readyForDev.markedBy, "aiden");
 
   const duped = await call("canvas_duplicate", {
@@ -6384,7 +6396,9 @@ test("H7: canvas_duplicate with variants strips readyForDev from variants while 
   });
   assert.equal(duped.status, "duplicated");
   const doc = await store.get("chat-1");
-  const variants = doc.frames.filter((entry) => entry.kind === "file" && entry.id !== placed.frame.id);
+  const variants = doc.frames.filter(
+    (entry) => entry.kind === "file" && entry.id !== placed.frame.id,
+  );
   assert.equal(variants.length, 2);
   for (const variant of variants) {
     assert.equal(variant.readyForDev, undefined, "variant must not inherit readyForDev");
@@ -6393,7 +6407,9 @@ test("H7: canvas_duplicate with variants strips readyForDev from variants while 
   const original = read.inView.find((entry: { id: string }) => entry.id === placed.frame.id);
   assert.equal(original?.readyForDev?.markedBy, "aiden");
   for (const variant of variants) {
-    const summary = [...read.inView, ...read.outsideFrames].find((entry: { id: string }) => entry.id === variant.id);
+    const summary = [...read.inView, ...read.outsideFrames].find(
+      (entry: { id: string }) => entry.id === variant.id,
+    );
     assert.equal(summary?.readyForDev, undefined);
   }
 });

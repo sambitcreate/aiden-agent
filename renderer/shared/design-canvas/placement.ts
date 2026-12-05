@@ -313,7 +313,13 @@ export function copyFrames(
       return { x: clampCoord(end.x + dx), y: clampCoord(end.y + dy) };
     }) as DesignFrame["ends"];
     // A copy is a new frame the person hasn't measured (4c, S195) or approved Ready for Dev (H7).
-    const { locked, groupId: _groupId, measures: _measures, readyForDev: _readyForDev, ...unlocked } = frame;
+    const {
+      locked,
+      groupId: _groupId,
+      measures: _measures,
+      readyForDev: _readyForDev,
+      ...unlocked
+    } = frame;
     added.push({
       ...unlocked,
       ...(locked && options.keepGroupLock && isDesignContainer(frame.kind) ? { locked } : {}),

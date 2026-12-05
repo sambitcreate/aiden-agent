@@ -1252,7 +1252,10 @@ test("H7: readyForDev round-trips on app, component, and file frames; malformed 
     canvas({
       frames: [
         componentFrame({ id: "c-ready", readyForDev: stamp }),
-        componentFrame({ id: "c-bad-ready", readyForDev: { markedAt: "not-a-date", markedBy: "person" } }),
+        componentFrame({
+          id: "c-bad-ready",
+          readyForDev: { markedAt: "not-a-date", markedBy: "person" },
+        }),
         {
           id: "f-ready",
           kind: "file",

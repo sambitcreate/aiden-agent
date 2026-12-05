@@ -6,7 +6,11 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { emptyDesignCanvas, type DesignFrame } from "../shared/design-canvas/schema";
 import { createReadyForDev } from "../shared/design-canvas/ready-for-dev";
 import { markFrameUpdated, resetFrameFeedbackForTests } from "./app-frame-feedback";
-import { recordBoardSaveForTests, resetBoardSaveGenerationsForTests, useBoardSaveGenerations } from "./component-snapshots";
+import {
+  recordBoardSaveForTests,
+  resetBoardSaveGenerationsForTests,
+  useBoardSaveGenerations,
+} from "./component-snapshots";
 import { DesignSidePanel, type DesignSidePanelProps } from "./design-side-panel";
 import type { DesignTweakOps } from "./design-tweaks-panel";
 
@@ -243,7 +247,10 @@ test("H7: live app saves occurring while the canvas is unmounted mark a Ready fr
 
   // Unmount (e.g., user switches to another chat), then a save lands in appRoot "web".
   firstMount.unmount();
-  recordBoardSaveForTests({ workspaceId: "ws-unmount", appRoot: "web" }, approvedAt.getTime() + 60_000);
+  recordBoardSaveForTests(
+    { workspaceId: "ws-unmount", appRoot: "web" },
+    approvedAt.getTime() + 60_000,
+  );
 
   // Remount: frame must show Needs re-review with code-saved reason.
   render(<Harness />);
