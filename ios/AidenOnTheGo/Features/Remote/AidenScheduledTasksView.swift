@@ -760,6 +760,8 @@ struct AidenScheduledTaskDetailView: View {
     }
 
     var body: some View {
+        let cardFill = AidenSettingsTokens.cardFill(palette)
+        let pageBackground = AidenSettingsTokens.pageBackground(palette)
         List {
             if !model.canReadSchedules {
                 ContentUnavailableView(
@@ -783,6 +785,7 @@ struct AidenScheduledTaskDetailView: View {
                     }
                     if let prompt = task.prompt { Text(prompt).textSelection(.enabled) }
                 }
+                .listRowBackground(cardFill)
                 if model.canWriteSchedules {
                     Section("Actions") {
                         Button("Run now", systemImage: "play.fill") { isConfirmingRun = true }
@@ -798,9 +801,10 @@ struct AidenScheduledTaskDetailView: View {
                                 systemImage: "arrow.clockwise"
                             )
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondary)
                         }
                     }
+                    .listRowBackground(cardFill)
                     .disabled(!model.isConnected || model.isMutating)
                 } else {
                     Section {
@@ -809,11 +813,12 @@ struct AidenScheduledTaskDetailView: View {
                             systemImage: "eye"
                         )
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondary)
                     }
+                    .listRowBackground(cardFill)
                 }
                 Section("Run history") {
-                    if runs.isEmpty { Text("No completed runs yet.").foregroundStyle(.secondary) }
+                    if runs.isEmpty { Text("No completed runs yet.").foregroundStyle(palette.secondary) }
                     ForEach(runs) { run in
                         VStack(alignment: .leading, spacing: AidenSpacing.xs) {
                             HStack { Text(run.status.capitalized).font(.headline); Spacer(); Text(run.startedAt, style: .relative).font(.caption) }
@@ -822,22 +827,41 @@ struct AidenScheduledTaskDetailView: View {
                         }
                     }
                 }
+                .listRowBackground(cardFill)
             } else {
                 ContentUnavailableView("Task removed", systemImage: "trash")
+                    .listRowBackground(Color.clear)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(pageBackground.ignoresSafeArea())
         .navigationTitle(task?.name ?? "Task")
         .sheet(isPresented: $isEditing) {
             if let task, task.canBeginEdit(hasCurrentMcpInventory: model.hasCurrentMcpInventory) {
                 AidenScheduledTaskEditor(model: model, task: task) { isEditing = false }
             } else {
-                ContentUnavailableView(
-                    "Connector list required",
-                    systemImage: "arrow.clockwise",
-                    description: Text("Refresh scheduled tasks before editing this legacy task so Aiden can freeze its exact connector access.")
-                )
-                .padding(AidenSpacing.l)
+                NavigationStack {
+                    ContentUnavailableView(
+                        "Connector list required",
+                        systemImage: "arrow.clockwise",
+                        description: Text("Refresh scheduled tasks before editing this legacy task so Aiden can freeze its exact connector access.")
+                    )
+                    .padding(AidenSpacing.l)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(pageBackground.ignoresSafeArea())
+                    .navigationTitle("Edit task")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Close") { isEditing = false } }
+                    }
+                }
             }
+        }
+        .alert("Scheduled tasks", isPresented: Binding(
+            get: { model.presentedError != nil && !isEditing },
+            set: { if !$0 { model.presentedError = nil } }
+        )) { Button("OK") { model.presentedError = nil } } message: {
+            Text(model.presentedError ?? "")
         }
         .confirmationDialog("Run this task now?", isPresented: $isConfirmingRun, titleVisibility: .visible) {
             if model.canManageSchedules, let task {
@@ -886,7 +910,11 @@ struct AidenScheduledTaskEditor: View {
     let task: AidenScheduledTask?
     let onSaved: () -> Void
     @State private var draft: AidenScheduledTaskDraft
+    @State private var cadence: AidenScheduledCadence
+    @State private var isAdvancedScheduleExpanded: Bool
     @State private var preview: [Date] = []
+    @State private var isLoadingPreview = false
+    @State private var previewTask: Task<Void, Never>?
     @State private var isReviewing = false
     @Environment(\.dismiss) private var dismiss
 
@@ -894,12 +922,21 @@ struct AidenScheduledTaskEditor: View {
         self.model = model
         self.task = task
         self.onSaved = onSaved
-        _draft = State(initialValue: task.map {
+        let configuredTimezone = model.settings?.defaultTimezone
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultTimezone = (configuredTimezone?.isEmpty == false)
+            ? configuredTimezone!
+            : TimeZone.current.identifier
+        let initialDraft: AidenScheduledTaskDraft = task.map {
             AidenScheduledTaskDraft(
                 task: $0,
                 currentMcpServers: model.hasCurrentMcpInventory ? model.mcpServers : nil
             )
-        } ?? AidenScheduledTaskDraft())
+        } ?? AidenScheduledTaskDraft.newManualDefault(timezone: defaultTimezone)
+        let parsedCadence = AidenScheduledCadence.parse(cron: initialDraft.schedule)
+        _draft = State(initialValue: initialDraft)
+        _cadence = State(initialValue: parsedCadence)
+        _isAdvancedScheduleExpanded = State(initialValue: parsedCadence.kind == .custom)
     }
 
     private var reviewValidationMessage: String? {
@@ -956,131 +993,335 @@ struct AidenScheduledTaskEditor: View {
         )
     }
 
+    private var scheduleTimeBinding: Binding<Date> {
+        Binding(
+            get: {
+                Calendar.current.date(
+                    bySettingHour: cadence.hour,
+                    minute: cadence.minute,
+                    second: 0,
+                    of: Date()
+                ) ?? Date()
+            },
+            set: { date in
+                let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+                cadence.hour = components.hour ?? 9
+                cadence.minute = components.minute ?? 0
+                syncScheduleFromCadence()
+            }
+        )
+    }
+
+    private func syncScheduleFromCadence() {
+        draft.schedule = cadence.cronExpression
+    }
+
+    private func clearPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        isLoadingPreview = false
+        preview = []
+    }
+
+    private func loadPreview() {
+        let requestedSchedule = draft.schedule
+        let requestedTimezone = draft.timezone
+        let snapshot = draft
+        previewTask?.cancel()
+        isLoadingPreview = true
+        previewTask = Task {
+            defer {
+                if draft.schedule == requestedSchedule && draft.timezone == requestedTimezone {
+                    isLoadingPreview = false
+                }
+            }
+            do {
+                let runs = try await model.preview(snapshot)
+                guard !Task.isCancelled,
+                      draft.schedule == requestedSchedule,
+                      draft.timezone == requestedTimezone else { return }
+                preview = runs
+            } catch {
+                guard !Task.isCancelled,
+                      !aidenIsCancellation(error),
+                      draft.schedule == requestedSchedule,
+                      draft.timezone == requestedTimezone else { return }
+                model.presentedError = error.localizedDescription
+            }
+        }
+    }
+
+    private var canPreviewSchedule: Bool {
+        model.isConnected
+            && !isLoadingPreview
+            && !draft.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !draft.timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
+        let cardFill = AidenSettingsTokens.cardFill(palette)
+        let pageBackground = AidenSettingsTokens.pageBackground(palette)
         NavigationStack {
             Group {
                 if model.canManageSchedules {
                     Form {
-                        Section("Task") {
-                    TextField("Name", text: $draft.name)
-                    Picker("Mode", selection: $draft.mode) {
-                        ForEach(AidenScheduledTaskMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    Picker("Workspace", selection: $draft.workspaceId) {
-                        Text("No workspace").tag(String?.none)
-                        ForEach(model.workspaceChoices(keeping: draft.workspaceId)) { Text($0.name).tag(Optional($0.id)) }
-                    }
-                }
-                Section("Schedule") {
-                    TextField("Cron schedule (advanced)", text: $draft.schedule)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField("Timezone", text: $draft.timezone)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Preview next runs") {
-                        Task { do { preview = try await model.preview(draft) } catch { model.presentedError = error.localizedDescription } }
-                    }
-                    ForEach(preview, id: \.self) { Text($0.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary) }
-                }
-                if draft.mode == .llm {
-                    Section("Ask Aiden") {
-                        TextEditor(text: $draft.prompt).frame(minHeight: 120)
-                        if let currentHiddenProvider {
-                            LabeledContent("Current provider", value: "\(currentHiddenProvider.label) · Hidden")
-                        }
-                        Picker("Provider", selection: providerPickerSelection) {
-                            Text("Default").tag(String?.none)
-                            ForEach(providers) { provider in
-                                Label {
-                                    Text(provider.label)
-                                } icon: {
-                                    AidenProviderIcon(
-                                        providerID: provider.id,
-                                        providerLabel: provider.label,
-                                        artwork: provider.artwork,
-                                        size: 16
-                                    )
+                        Section("What should Aiden do?") {
+                            TextField("Daily repository brief", text: $draft.name)
+                                .accessibilityLabel(Text("Name"))
+                            Picker("Mode", selection: $draft.mode) {
+                                ForEach(AidenScheduledTaskMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
+                            if draft.mode == .llm {
+                                TextField(
+                                    "Summarize unread Git changes and highlight anything risky.",
+                                    text: $draft.prompt,
+                                    axis: .vertical
+                                )
+                                .lineLimit(4...10)
+                                .accessibilityLabel(Text("Prompt"))
+                            } else {
+                                Picker("Aiden script", selection: $draft.scriptId) {
+                                    Text("Choose a script").tag(String?.none)
+                                    ForEach(model.scripts) { Text($0.name).tag(Optional($0.id)) }
                                 }
-                                .tag(Optional(provider.id))
-                            }
-                        }
-                        if let currentHiddenModel {
-                            LabeledContent("Current model", value: "\(currentHiddenModel.label) · Hidden")
-                        }
-                        Picker("Model", selection: modelPickerSelection) {
-                            Text("Default").tag(String?.none)
-                            ForEach(models) { candidate in
-                                Text(candidate.label).tag(Optional(candidate.id))
-                            }
-                        }
-                    }
-                    if !model.mcpServers.isEmpty
-                        || !draft.mcpServerIds.isEmpty
-                        || task?.usesLegacyInheritedMcpAccess == true {
-                        Section("Connectors") {
-                            if task?.usesLegacyInheritedMcpAccess == true {
-                                Text("This legacy task inherits every enabled connector. Saving freezes access to the exact enabled connectors listed here.")
+                                Text("Only scripts inventoried by Aiden Agent can be selected. The phone never sends a path.")
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.secondary)
                             }
-                            ForEach(model.mcpServers) { server in
-                                Toggle(server.name, isOn: Binding(
-                                    get: { draft.mcpServerIds.contains(server.id) },
-                                    set: { selected in
-                                        draft.setMcpServer(id: server.id, selected: selected)
+                        }
+                        .listRowBackground(cardFill)
+
+                        Section {
+                            Picker("Repeat", selection: Binding(
+                                get: { cadence.kind },
+                                set: { kind in
+                                    cadence.kind = kind
+                                    if kind == .custom {
+                                        cadence.customCron = draft.schedule
+                                        isAdvancedScheduleExpanded = true
+                                    } else {
+                                        syncScheduleFromCadence()
+                                    }
+                                }
+                            )) {
+                                ForEach(AidenScheduledCadence.Kind.allCases) { kind in
+                                    Text(kind.title).tag(kind)
+                                }
+                            }
+
+                            switch cadence.kind {
+                            case .minutes:
+                                Stepper(
+                                    "Every \(cadence.intervalMinutes) minutes",
+                                    value: Binding(
+                                        get: { cadence.intervalMinutes },
+                                        set: { cadence.intervalMinutes = $0; syncScheduleFromCadence() }
+                                    ),
+                                    in: 2...59
+                                )
+                            case .hourly:
+                                Picker("Minute", selection: Binding(
+                                    get: { cadence.minute },
+                                    set: { cadence.minute = $0; syncScheduleFromCadence() }
+                                )) {
+                                    Text("At the start of the hour").tag(0)
+                                    Text("15 minutes past").tag(15)
+                                    Text("30 minutes past").tag(30)
+                                    Text("45 minutes past").tag(45)
+                                    if ![0, 15, 30, 45].contains(cadence.minute) {
+                                        Text(
+                                            cadence.minute == 1
+                                                ? "1 minute past"
+                                                : "\(cadence.minute) minutes past"
+                                        ).tag(cadence.minute)
+                                    }
+                                }
+                            case .daily, .weekdays:
+                                DatePicker("Time", selection: scheduleTimeBinding, displayedComponents: .hourAndMinute)
+                            case .weekly:
+                                Picker("Day", selection: Binding(
+                                    get: { cadence.weekday },
+                                    set: { cadence.weekday = $0; syncScheduleFromCadence() }
+                                )) {
+                                    ForEach(AidenScheduledCadence.weekdayNames, id: \.day) { item in
+                                        Text(item.title).tag(item.day)
+                                    }
+                                }
+                                DatePicker("Time", selection: scheduleTimeBinding, displayedComponents: .hourAndMinute)
+                            case .monthly:
+                                Stepper(
+                                    "Day \(cadence.dayOfMonth) of month",
+                                    value: Binding(
+                                        get: { cadence.dayOfMonth },
+                                        set: { cadence.dayOfMonth = $0; syncScheduleFromCadence() }
+                                    ),
+                                    in: 1...31
+                                )
+                                DatePicker("Time", selection: scheduleTimeBinding, displayedComponents: .hourAndMinute)
+                            case .custom:
+                                EmptyView()
+                            }
+
+                            LabeledContent("Timezone") {
+                                TextField("America/New_York", text: $draft.timezone)
+                                    .multilineTextAlignment(.trailing)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
+
+                            DisclosureGroup("Advanced schedule", isExpanded: $isAdvancedScheduleExpanded) {
+                                TextField("0 9 * * 1-5", text: Binding(
+                                    get: { draft.schedule },
+                                    set: { newValue in
+                                        draft.schedule = newValue
+                                        cadence.kind = .custom
+                                        cadence.customCron = newValue
                                     }
                                 ))
-                                    .aidenSwitchStyle()
-                                .disabled(
-                                    !draft.mcpServerIds.contains(server.id)
-                                        && draft.mcpServerIds.count >= AidenScheduledTaskDraft.maximumMcpServerCount
-                                )
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.body.monospaced())
+                                .accessibilityLabel(Text("Custom cron schedule"))
                             }
-                            ForEach(unavailableSelectedMcpServerIDs, id: \.self) { serverID in
-                                Toggle(isOn: Binding(
-                                    get: { draft.mcpServerIds.contains(serverID) },
-                                    set: { selected in
-                                        draft.setMcpServer(id: serverID, selected: selected)
-                                    }
-                                )) {
-                                    VStack(alignment: .leading, spacing: AidenSpacing.xs) {
-                                        Text("Unavailable connection")
-                                        Text(serverID)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+
+                            LabeledContent(
+                                "Summary",
+                                value: AidenScheduledTaskPresentation.cadence(schedule: draft.schedule)
+                            )
+
+                            Button {
+                                loadPreview()
+                            } label: {
+                                HStack {
+                                    Text("Preview next runs")
+                                    if isLoadingPreview {
+                                        Spacer()
+                                        ProgressView()
+                                            .controlSize(.small)
                                     }
                                 }
-                                    .aidenSwitchStyle()
                             }
-                            if model.mcpServers.isEmpty {
-                                Text("No connectors are currently enabled. Saving freezes this task with no connector access.")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                            .disabled(!canPreviewSchedule)
+
+                            ForEach(preview, id: \.self) {
+                                Text($0.formatted(date: .abbreviated, time: .shortened))
+                                    .foregroundStyle(palette.secondary)
                             }
-                            Text("Only enabled server names are shown. Connection details and credentials remain on your computer.")
-                                .font(.footnote).foregroundStyle(.secondary)
+                        } header: {
+                            Text("When should it run?")
+                        }
+                        .listRowBackground(cardFill)
+
+                        if draft.mode == .llm {
+                            Section("Run context") {
+                                if let currentHiddenProvider {
+                                    LabeledContent("Current provider", value: "\(currentHiddenProvider.label) · Hidden")
+                                }
+                                Picker("Provider", selection: providerPickerSelection) {
+                                    Text("App default").tag(String?.none)
+                                    ForEach(providers) { provider in
+                                        Label {
+                                            Text(provider.label)
+                                        } icon: {
+                                            AidenProviderIcon(
+                                                providerID: provider.id,
+                                                providerLabel: provider.label,
+                                                artwork: provider.artwork,
+                                                size: 16
+                                            )
+                                        }
+                                        .tag(Optional(provider.id))
+                                    }
+                                }
+                                if let currentHiddenModel {
+                                    LabeledContent("Current model", value: "\(currentHiddenModel.label) · Hidden")
+                                }
+                                Picker("Model", selection: modelPickerSelection) {
+                                    Text("App default").tag(String?.none)
+                                    ForEach(models) { candidate in
+                                        Text(candidate.label).tag(Optional(candidate.id))
+                                    }
+                                }
+                            }
+                            .listRowBackground(cardFill)
+
+                            if !model.mcpServers.isEmpty
+                                || !draft.mcpServerIds.isEmpty
+                                || task?.usesLegacyInheritedMcpAccess == true {
+                                Section("Connectors") {
+                                    if task?.usesLegacyInheritedMcpAccess == true {
+                                        Text("This legacy task inherits every enabled connector. Saving freezes access to the exact enabled connectors listed here.")
+                                            .font(.footnote)
+                                            .foregroundStyle(palette.secondary)
+                                    }
+                                    ForEach(model.mcpServers) { server in
+                                        Toggle(server.name, isOn: Binding(
+                                            get: { draft.mcpServerIds.contains(server.id) },
+                                            set: { selected in
+                                                draft.setMcpServer(id: server.id, selected: selected)
+                                            }
+                                        ))
+                                            .aidenSwitchStyle()
+                                        .disabled(
+                                            !draft.mcpServerIds.contains(server.id)
+                                                && draft.mcpServerIds.count >= AidenScheduledTaskDraft.maximumMcpServerCount
+                                        )
+                                    }
+                                    ForEach(unavailableSelectedMcpServerIDs, id: \.self) { serverID in
+                                        Toggle(isOn: Binding(
+                                            get: { draft.mcpServerIds.contains(serverID) },
+                                            set: { selected in
+                                                draft.setMcpServer(id: serverID, selected: selected)
+                                            }
+                                        )) {
+                                            VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+                                                Text("Unavailable connection")
+                                                Text(serverID)
+                                                    .font(.caption)
+                                                    .foregroundStyle(palette.secondary)
+                                            }
+                                        }
+                                            .aidenSwitchStyle()
+                                    }
+                                    if model.mcpServers.isEmpty {
+                                        Text("No connectors are currently enabled. Saving freezes this task with no connector access.")
+                                            .font(.footnote)
+                                            .foregroundStyle(palette.secondary)
+                                    }
+                                    Text("Only enabled server names are shown. Connection details and credentials remain on your computer.")
+                                        .font(.footnote)
+                                        .foregroundStyle(palette.secondary)
+                                }
+                                .listRowBackground(cardFill)
+                            }
+                        }
+
+                        Section("Access and notifications") {
+                            Picker("Workspace", selection: $draft.workspaceId) {
+                                Text("No workspace").tag(String?.none)
+                                ForEach(model.workspaceChoices(keeping: draft.workspaceId)) { Text($0.name).tag(Optional($0.id)) }
+                            }
+                            Picker("Permission", selection: $draft.permission) {
+                                ForEach(AidenScheduledTaskPermission.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
+                            .disabled(draft.mode == .script)
+                            Toggle("Notify after runs", isOn: $draft.notify)
+                                .aidenSwitchStyle()
+                            Text("Enabled tasks run on your computer while Aiden is open. Full permission can edit files and run commands without asking.")
+                                .font(.footnote)
+                                .foregroundStyle(palette.secondary)
+                        }
+                        .listRowBackground(cardFill)
+
+                        if let validation = reviewValidationMessage {
+                            Section {
+                                Text(validation).foregroundStyle(palette.dangerText)
+                            }
+                            .listRowBackground(cardFill)
                         }
                     }
-                } else {
-                    Section("Script") {
-                        Picker("Aiden script", selection: $draft.scriptId) {
-                            Text("Choose a script").tag(String?.none)
-                            ForEach(model.scripts) { Text($0.name).tag(Optional($0.id)) }
-                        }
-                        Text("Only scripts inventoried by Aiden Agent can be selected. The phone never sends a path.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                Section("Unattended access") {
-                    Picker("Permission", selection: $draft.permission) {
-                        ForEach(AidenScheduledTaskPermission.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    Toggle("Notify on the computer", isOn: $draft.notify)
-                        .aidenSwitchStyle()
-                    Text("Enabled tasks can run on your computer while this phone is disconnected. Full permission can edit files and run commands without asking.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                        if let validation = reviewValidationMessage { Section { Text(validation).foregroundStyle(palette.dangerText) } }
-                    }
+                    .scrollContentBackground(.hidden)
+                    .background(pageBackground.ignoresSafeArea())
                 } else {
                     ContentUnavailableView(
                         "Schedule write access required",
@@ -1088,15 +1329,30 @@ struct AidenScheduledTaskEditor: View {
                         description: Text("Task fields are hidden because this paired device no longer has permission to manage scheduled tasks.")
                     )
                     .padding(AidenSpacing.l)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(pageBackground.ignoresSafeArea())
                 }
             }
             .navigationTitle(task == nil ? "New task" : "Edit task")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Review") { isReviewing = true }
                         .disabled(!model.canManageSchedules || reviewValidationMessage != nil)
                 }
+            }
+            .alert("Scheduled tasks", isPresented: Binding(
+                get: { model.presentedError != nil && !isReviewing },
+                set: { if !$0 { model.presentedError = nil } }
+            )) { Button("OK") { model.presentedError = nil } } message: {
+                Text(model.presentedError ?? "")
+            }
+            .onChange(of: draft.schedule) { _, _ in
+                clearPreview()
+            }
+            .onChange(of: draft.timezone) { _, _ in
+                clearPreview()
             }
             .onChange(of: draft.mode) { _, mode in
                 if mode == .script {
@@ -1105,16 +1361,16 @@ struct AidenScheduledTaskEditor: View {
                     Task { await model.loadScripts(workspaceId: draft.workspaceId) }
                 }
             }
-                .onChange(of: draft.providerId) { _, providerId in
-                    guard let providerId,
-                          let provider = providers.first(where: { $0.id == providerId }) else {
-                        draft.modelId = nil
-                        return
-                    }
-                    if !provider.visibleModels.contains(where: { $0.id == draft.modelId }) {
-                        draft.modelId = provider.visibleModels.first?.id
-                    }
+            .onChange(of: draft.providerId) { _, providerId in
+                guard let providerId,
+                      let provider = providers.first(where: { $0.id == providerId }) else {
+                    draft.modelId = nil
+                    return
                 }
+                if !provider.visibleModels.contains(where: { $0.id == draft.modelId }) {
+                    draft.modelId = provider.visibleModels.first?.id
+                }
+            }
             .onChange(of: draft.workspaceId) { _, workspaceId in
                 if workspaceId != nil { draft.setWorkspace(workspaceId) }
                 if draft.mode == .script { draft.scriptId = nil; Task { await model.loadScripts(workspaceId: workspaceId) } }
@@ -1128,67 +1384,99 @@ struct AidenScheduledTaskEditor: View {
                 if draft.modelId == nil { draft.modelId = model.catalog?.defaults["modelId"] }
                 if draft.mode == .script { await model.loadScripts(workspaceId: draft.workspaceId) }
             }
+            .onDisappear {
+                previewTask?.cancel()
+                previewTask = nil
+                isLoadingPreview = false
+            }
             .sheet(isPresented: $isReviewing) {
-                if model.canManageSchedules {
-                    NavigationStack {
-                    Form {
-                        Section("Final review") {
-                            LabeledContent("Task", value: draft.name)
-                            LabeledContent(
-                                "Schedule",
-                                value: AidenScheduledTaskPresentation.cadence(schedule: draft.schedule)
-                            )
-                            LabeledContent("Timezone", value: draft.timezone)
-                            LabeledContent("Mode", value: draft.mode.title)
-                            LabeledContent("Workspace", value: selectedWorkspaceName)
-                            LabeledContent("Permission", value: draft.permission.title)
-                            if draft.mode == .llm {
-                                LabeledContent("Provider", value: selectedProvider?.label ?? String(localized: "Default"))
-                                LabeledContent("Model", value: selectedModel?.label ?? String(localized: "Default"))
-                                LabeledContent("Connectors") {
-                                    Text(draft.mcpAccessReviewSummary(currentMcpServers: model.mcpServers))
-                                        .multilineTextAlignment(.trailing)
+                NavigationStack {
+                    if model.canManageSchedules {
+                        Form {
+                            Section("Review your task") {
+                                LabeledContent("Task", value: draft.name)
+                                LabeledContent(
+                                    "Schedule",
+                                    value: AidenScheduledTaskPresentation.cadence(schedule: draft.schedule)
+                                )
+                                LabeledContent("Timezone", value: draft.timezone)
+                                LabeledContent("Mode", value: draft.mode.title)
+                                LabeledContent("Workspace", value: selectedWorkspaceName)
+                                LabeledContent("Permission", value: draft.permission.title)
+                                if draft.mode == .llm {
+                                    LabeledContent("Provider", value: selectedProvider?.label ?? String(localized: "App default"))
+                                    LabeledContent("Model", value: selectedModel?.label ?? String(localized: "App default"))
+                                    LabeledContent("Connectors") {
+                                        Text(draft.mcpAccessReviewSummary(currentMcpServers: model.mcpServers))
+                                            .multilineTextAlignment(.trailing)
+                                    }
+                                } else {
+                                    LabeledContent("Script", value: selectedScriptName)
                                 }
-                            } else {
-                                LabeledContent("Script", value: selectedScriptName)
+                                LabeledContent("Notifications", value: draft.notify ? "On" : "Off")
                             }
-                            LabeledContent("Notifications", value: draft.notify ? "On" : "Off")
+                            .listRowBackground(cardFill)
+                            if draft.mode == .llm, !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Section("What Aiden will do") {
+                                    Text(draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines))
+                                        .font(.body)
+                                }
+                                .listRowBackground(cardFill)
+                            }
+                            Section {
+                                Text("Confirm only if this unattended work should run on your computer while the phone is disconnected.")
+                            }
+                            .listRowBackground(cardFill)
                         }
-                        Section { Text("Confirm only if this unattended work should run on your computer while the phone is disconnected.") }
-                    }
-                    .navigationTitle("Review task")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Back") { isReviewing = false } }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button(task == nil ? "Create" : "Save") {
-                                Task { if await model.save(draft, replacing: task) { isReviewing = false; onSaved(); dismiss() } }
+                        .scrollContentBackground(.hidden)
+                        .background(pageBackground.ignoresSafeArea())
+                        .navigationTitle("Review task")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Back") { isReviewing = false } }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(task == nil ? "Create" : "Save") {
+                                    Task { if await model.save(draft, replacing: task) { isReviewing = false; onSaved(); dismiss() } }
+                                }
+                                .disabled(
+                                    !model.canManageSchedules
+                                        || reviewValidationMessage != nil
+                                        || model.isMutating
+                                )
                             }
-                            .disabled(
-                                !model.canManageSchedules
-                                    || reviewValidationMessage != nil
-                                    || model.isMutating
-                            )
+                        }
+                    } else {
+                        ContentUnavailableView(
+                            "Schedule write access required",
+                            systemImage: "lock.shield",
+                            description: Text("Close this review and restore schedule write access before saving the task.")
+                        )
+                        .padding(AidenSpacing.l)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(pageBackground.ignoresSafeArea())
+                        .navigationTitle("Review task")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Close") { isReviewing = false } }
                         }
                     }
                 }
-                } else {
-                    ContentUnavailableView(
-                        "Schedule write access required",
-                        systemImage: "lock.shield",
-                        description: Text("Close this review and restore schedule write access before saving the task.")
-                    )
-                    .padding(AidenSpacing.l)
+                .alert("Scheduled tasks", isPresented: Binding(
+                    get: { model.presentedError != nil },
+                    set: { if !$0 { model.presentedError = nil } }
+                )) { Button("OK") { model.presentedError = nil } } message: {
+                    Text(model.presentedError ?? "")
                 }
             }
             .onChange(of: model.canManageSchedules) { _, canManage in
                 if !canManage {
-                    preview = []
+                    clearPreview()
                     isReviewing = false
                 }
             }
             .onChange(of: model.hasCurrentMcpInventory) { _, hasInventory in
                 if !hasInventory, task?.usesLegacyInheritedMcpAccess == true {
-                    preview = []
+                    clearPreview()
                     isReviewing = false
                 }
             }
@@ -1197,6 +1485,7 @@ struct AidenScheduledTaskEditor: View {
 }
 
 struct AidenScheduledSettingsView: View {
+    @Environment(\.aidenPalette) private var palette
     @Bindable var model: AidenScheduledTasksModel
     @Environment(\.dismiss) private var dismiss
     @State private var enabled = true
@@ -1206,7 +1495,13 @@ struct AidenScheduledSettingsView: View {
     @State private var notify = true
     @State private var timezone = TimeZone.current.identifier
 
+    private var trimmedTimezone: String {
+        timezone.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var body: some View {
+        let cardFill = AidenSettingsTokens.cardFill(palette)
+        let pageBackground = AidenSettingsTokens.pageBackground(palette)
         NavigationStack {
             Group {
                 if model.canManageSchedules {
@@ -1220,10 +1515,19 @@ struct AidenScheduledSettingsView: View {
                                 .aidenSwitchStyle()
                             Toggle("Default notifications", isOn: $notify)
                                 .aidenSwitchStyle()
-                            TextField("Default timezone", text: $timezone)
+                            LabeledContent("Default timezone") {
+                                TextField("America/New_York", text: $timezone)
+                                    .multilineTextAlignment(.trailing)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
                         }
+                        .listRowBackground(cardFill)
                         Section { Text("Disabling scheduled tasks stops active scheduled work without deleting task definitions.") }
+                            .listRowBackground(cardFill)
                     }
+                    .scrollContentBackground(.hidden)
+                    .background(pageBackground.ignoresSafeArea())
                 } else {
                     ContentUnavailableView(
                         "Schedule write access required",
@@ -1231,9 +1535,12 @@ struct AidenScheduledSettingsView: View {
                         description: Text("Settings are hidden because this paired device cannot change scheduled tasks.")
                     )
                     .padding(AidenSpacing.l)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(pageBackground.ignoresSafeArea())
                 }
             }
             .navigationTitle("Task settings")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1241,12 +1548,23 @@ struct AidenScheduledSettingsView: View {
                         Task {
                             if await model.updateSettings(AidenScheduledSettingsMutation(
                                 enabled: enabled, defaultMode: mode, defaultPermission: permission,
-                                defaultMcpEnabled: mcpEnabled, defaultNotify: notify, defaultTimezone: timezone
+                                defaultMcpEnabled: mcpEnabled, defaultNotify: notify, defaultTimezone: trimmedTimezone
                             )) { dismiss() }
                         }
                     }
-                    .disabled(!model.canManageSchedules || !model.isConnected || model.isMutating)
+                    .disabled(
+                        !model.canManageSchedules
+                            || !model.isConnected
+                            || model.isMutating
+                            || trimmedTimezone.isEmpty
+                    )
                 }
+            }
+            .alert("Scheduled tasks", isPresented: Binding(
+                get: { model.presentedError != nil },
+                set: { if !$0 { model.presentedError = nil } }
+            )) { Button("OK") { model.presentedError = nil } } message: {
+                Text(model.presentedError ?? "")
             }
             .task {
                 guard model.canManageSchedules else { return }
@@ -1254,7 +1572,8 @@ struct AidenScheduledSettingsView: View {
                     enabled = settings.enabled; mode = settings.defaultMode
                     permission = settings.defaultPermission; notify = settings.defaultNotify
                     mcpEnabled = settings.defaultMcpEnabled
-                    timezone = settings.defaultTimezone
+                    let loadedTimezone = settings.defaultTimezone.trimmingCharacters(in: .whitespacesAndNewlines)
+                    timezone = loadedTimezone.isEmpty ? TimeZone.current.identifier : loadedTimezone
                 }
             }
             .onChange(of: model.canManageSchedules) { _, canManage in

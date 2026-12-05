@@ -24,7 +24,6 @@ import { APPROVAL_MODES, type ApprovalMode } from "../../renderer/shared/approva
 import { commandExplanation, type CommandTag } from "../../renderer/shared/command-reading.js";
 import type { BotTranscriptEntry } from "../../renderer/shared/bot-live.js";
 import {
-  BOT_SETTINGS_FIELDS,
   botInstructionsDiff,
   botSettingsHeldTitle,
   botSettingsReceiptLabel,
@@ -181,6 +180,26 @@ export const BOT_SETTINGS_HELD_REASONS = ["not_owner", "outside_content", "widen
 export const BOT_INSTRUCTIONS_MAX = 32_000;
 const DIFF_LINES_MAX = 2_000;
 
+/**
+ * The settings fields revision 61 phones decode, listed rather than derived:
+ * iOS and Android decode `fields` strictly, so a change naming any other
+ * `update_bot` field (`computer`, or one added later) is never sent and is
+ * answered on the Mac. Widening this list is a Remote revision change.
+ */
+export const AIDEN_REMOTE_BOT_SETTINGS_FIELDS = [
+  "name",
+  "description",
+  "look",
+  "instructions",
+  "dailyCheckIns",
+  "notifications",
+  "model",
+] as const satisfies readonly BotSettingsField[];
+export type AidenRemoteBotSettingsField = (typeof AIDEN_REMOTE_BOT_SETTINGS_FIELDS)[number];
+function isRemoteSettingsField(field: string): field is AidenRemoteBotSettingsField {
+  return (AIDEN_REMOTE_BOT_SETTINGS_FIELDS as readonly string[]).includes(field);
+}
+
 export interface AidenRemoteBotSettingsChangeEntry {
   type: "settings_change";
   id: string;
@@ -190,7 +209,7 @@ export interface AidenRemoteBotSettingsChangeEntry {
   status: (typeof BOT_SETTINGS_CHANGE_STATUSES)[number];
   /** "Instructions updated" / "Settings updated", or "Update instructions?" / "Update settings?". */
   title: string;
-  fields: BotSettingsField[];
+  fields: AidenRemoteBotSettingsField[];
   /** One line per changed field ("Name: Chief → Planner"). */
   lines: string[];
   heldReason?: (typeof BOT_SETTINGS_HELD_REASONS)[number];
@@ -265,13 +284,15 @@ export function projectBotUxEntry(entry: BotTranscriptEntry, id: string, created
   switch (entry.type) {
     case "settings_change": {
       const change = entry.change;
+      // A computer change (or any field phones can't decode) stays on the Mac.
+      if (!change.fields.every(isRemoteSettingsField)) return undefined;
       const held = change.mode === "held";
       const previous = held && change.previousInstructions !== undefined ? clip(change.previousInstructions, BOT_INSTRUCTIONS_MAX) : undefined;
       const proposed = held && change.instructions !== undefined ? clip(change.instructions, BOT_INSTRUCTIONS_MAX) : undefined;
       const diff = proposed !== undefined && change.previousInstructions !== undefined
         ? botInstructionsDiff(change.previousInstructions, change.instructions!)
         : undefined;
-      const fields = change.fields.filter((field) => (BOT_SETTINGS_FIELDS as readonly string[]).includes(field));
+      const fields = change.fields.filter(isRemoteSettingsField);
       return {
         type: "settings_change",
         id,
@@ -345,7 +366,7 @@ export function parseAidenRemoteBotUxEntry(value: unknown): AidenRemoteBotUxEntr
         mode,
         status: member(value.status, BOT_SETTINGS_CHANGE_STATUSES, "Settings change status"),
         title: text(value.title, "Settings change title", 80),
-        fields: list(value.fields, "Settings change fields", BOT_SETTINGS_FIELDS.length, (field) => member(field, BOT_SETTINGS_FIELDS, "Settings change field")),
+        fields: list(value.fields, "Settings change fields", AIDEN_REMOTE_BOT_SETTINGS_FIELDS.length, (field) => member(field, AIDEN_REMOTE_BOT_SETTINGS_FIELDS, "Settings change field")),
         lines: list(value.lines, "Settings change lines", 10, (line) => text(line, "Settings change line", 400)),
         ...(has(value, "heldReason") ? { heldReason: member(value.heldReason, BOT_SETTINGS_HELD_REASONS, "Settings change heldReason") } : {}),
         ...(has(value, "instructions") ? { instructions: text(value.instructions, "Settings change instructions", BOT_INSTRUCTIONS_MAX, { blank: true }) } : {}),

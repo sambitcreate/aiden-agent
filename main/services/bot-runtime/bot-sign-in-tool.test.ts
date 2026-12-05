@@ -7,7 +7,7 @@ import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { getCurrentTools, type ToolCall } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { Harness, MemoryStorage, ToolResultEntry, type Conversation } from "@earendil-works/pi-durable";
+import { ToolResultEntry, type Conversation } from "@earendil-works/pi-durable";
 import type { BotTranscriptEntry } from "../../../renderer/shared/bot-live.js";
 import {
   BUILT_IN_BROWSER_PROFILES,
@@ -26,13 +26,14 @@ import { createBotRegistry, type BotRegistry } from "./bot-extension.js";
 import { openBotHandoff } from "./bot-handoff-open.js";
 import { createBotHandoffs, type BotHandoffs } from "./bot-handoffs.js";
 import { createBotHarnessHost, type BotHarnessHost } from "./harness-host.js";
-import { signInCandidate, type BotSignInDeps } from "./bot-sign-in-tool.js";
+import { botSignInDescription, signInCandidate, type BotSignInDeps } from "./bot-sign-in-tool.js";
 import { createBotToolAssembly, type BotAdmission } from "./bot-tool-assembly.js";
 import type { BotToolFacts } from "./bot-tool-policy.js";
 import { projectBotTranscript } from "./live-projection.js";
 import { spawnHarnessChild } from "./test-support/child.js";
 import { recordingDeps } from "./test-support/fixtures.js";
 import { createFauxModels, FAUX_MODEL_REF, waitFor, type FauxModels } from "./test-support/faux.js";
+import { openBotHarness } from "./test-support/harness.js";
 import { SIGN_IN_ARGS, SIGN_IN_TOOL_NAME, signInEntries } from "./test-support/handoff-fixtures.js";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -74,11 +75,7 @@ async function answerRows(conversation: Conversation): Promise<Array<Extract<Bot
 
 async function memoryHarness(botId: string, handoffs: BotHandoffs, fauxModels: FauxModels, deps: BotSignInDeps = {}) {
   const extension = recordingDeps({ tools: signInEntries(handoffs, botId, deps) });
-  const registry: BotRegistry = createBotRegistry(botId, extension);
-  await registry.refresh();
-  const harness = await Harness.open(new MemoryStorage(), { models: fauxModels.models, registry }, ctx);
-  registry.attachHarness(harness);
-  const root = await harness.root(ctx, { agent: { model: FAUX_MODEL_REF } });
+  const { harness, root } = await openBotHarness({ botId, deps: extension, fauxModels, ctx });
   return { harness, root };
 }
 
@@ -541,4 +538,11 @@ test("sign-in is offered only with the Browser in the Bot's access, and refused 
     allowed: false,
     reason: "Sign-in needs the Browser or a computer in this Bot's access.",
   });
+});
+
+test("sign_in description names Chromium on Linux computers and never Safari", () => {
+  assert.match(botSignInDescription({ browser: false, computer: true }), /signs in in Chromium there/u);
+  assert.match(botSignInDescription({ browser: true, computer: true }), /signs in in Chromium on it/u);
+  assert.doesNotMatch(botSignInDescription({ browser: false, computer: true }), /Safari/u);
+  assert.doesNotMatch(botSignInDescription({ browser: true, computer: true }), /Safari/u);
 });

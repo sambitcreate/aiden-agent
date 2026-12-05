@@ -1409,6 +1409,8 @@ A holder's Bot session (snapshot, page and SSE `entry`) includes `settings_chang
 }
 ```
 
+`fields` names only `name`, `description`, `look`, `instructions`, `dailyCheckIns`, `notifications` and `model`. A change that also switches the Bot's computer (`update_bot` `computer`) is never sent, card or receipt, and is answered on the Mac.
+
 `held` is the card a run the person did not start produced (Apply, Edit on the Mac, Dismiss); it carries the full proposed and previous instructions (at most 32,000 characters each) and a line diff when it fits (2,000 lines). `applied` is a receipt with Undo when `undoable`. `lines` holds at most 10 lines of 400.
 
 `POST /bots/{botId}/settings-changes/{changeId}/respond` with exactly `{"decision":"apply"|"dismiss"|"undo"}` (no query, no Idempotency-Key; the desktop service serializes and compare-and-swaps). It needs `bot:read`, `bot:write` and `bot:settings-changes`. `200 {changeId, status, message?}`; an Undo the Mac cannot make answers `200` with `status: "undo_refused"`. `409 revision_conflict` with the Mac's message when the Bot's settings moved or the change is no longer waiting; `400 invalid_request` for any other body (`edit` included: Edit happens on the Mac).

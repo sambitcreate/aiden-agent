@@ -92,11 +92,14 @@ import {
   parseBotComputerStatus,
   parseBotComputersStatus,
   parseBotComputerViewerGrant,
+  parseBotComputerVmStatus,
+  type BotComputerAssignTarget,
   type BotComputerPointer,
   type BotComputersSettings,
   type BotComputersStatus,
   type BotComputerStatus,
   type BotComputerViewerGrant,
+  type BotComputerVmStatus,
 } from "../shared/bot-computers.js";
 import type { AgentsInstructionNotice } from "../shared/agents-instructions-notice";
 import type { ChatForkPosition } from "../shared/chat-copy-contract";
@@ -1351,10 +1354,16 @@ async function botComputersStatus(channel: string): Promise<BotComputersStatus> 
   return status;
 }
 
-async function botComputer(channel: string, botId: string): Promise<BotComputerStatus> {
-  const computer = parseBotComputerStatus(await invoke<unknown>(channel, botId));
+async function botComputer(channel: string, ...args: unknown[]): Promise<BotComputerStatus> {
+  const computer = parseBotComputerStatus(await invoke<unknown>(channel, ...args));
   if (!computer) throw new Error("Aiden returned an invalid Bot computer.");
   return computer;
+}
+
+async function botComputerVm(channel: string, ...args: unknown[]): Promise<BotComputerVmStatus> {
+  const vm = parseBotComputerVmStatus(await invoke<unknown>(channel, ...args));
+  if (!vm) throw new Error("Aiden returned an invalid Linux computer.");
+  return vm;
 }
 
 /** Settings → Computers & VMs → Bot computers and the profile's Computer section (Apple silicon only). */
@@ -1366,10 +1375,22 @@ export const botComputersApi = {
   removeEverything: () => botComputersStatus(BOT_COMPUTER_CHANNELS.removeEverything),
   updateSettings: (patch: Partial<BotComputersSettings>) =>
     invoke<BotComputersSettings>(BOT_COMPUTER_CHANNELS.updateSettings, patch),
+  dismissMigrationNotice: () => botComputersStatus(BOT_COMPUTER_CHANNELS.dismissMigrationNotice),
   give: (botId: string) => botComputer(BOT_COMPUTER_CHANNELS.give, botId),
-  reset: (botId: string) => botComputer(BOT_COMPUTER_CHANNELS.reset, botId),
+  reset: (botId: string, options?: { force?: boolean }) =>
+    botComputer(BOT_COMPUTER_CHANNELS.reset, botId, ...(options === undefined ? [] : [options])),
   remove: (botId: string) => invoke<void>(BOT_COMPUTER_CHANNELS.remove, botId),
   stop: (botId: string) => invoke<void>(BOT_COMPUTER_CHANNELS.stop, botId),
+  assignComputer: (botId: string, target: BotComputerAssignTarget) =>
+    botComputer(BOT_COMPUTER_CHANNELS.assignComputer, botId, target),
+  createComputer: (name?: string) =>
+    botComputerVm(BOT_COMPUTER_CHANNELS.createComputer, ...(name === undefined ? [] : [name])),
+  renameComputer: (computerId: string, name: string) =>
+    botComputerVm(BOT_COMPUTER_CHANNELS.renameComputer, computerId, name),
+  deleteComputer: (computerId: string, options?: { force?: boolean }) =>
+    invoke<void>(BOT_COMPUTER_CHANNELS.deleteComputer, computerId, options),
+  resetComputer: (computerId: string, options?: { force?: boolean }) =>
+    botComputerVm(BOT_COMPUTER_CHANNELS.resetComputer, computerId, ...(options === undefined ? [] : [options])),
   /** The Computer tab's stream target. `start` boots a stopped computer; only a person's switch to the tab passes it. */
   viewerGrant: async (botId: string, options: { start: boolean }): Promise<BotComputerViewerGrant> => {
     const grant = parseBotComputerViewerGrant(await invoke<unknown>(BOT_COMPUTER_CHANNELS.viewerGrant, botId, options));
@@ -1380,16 +1401,6 @@ export const botComputersApi = {
   giveBack: (botId: string) => botComputer(BOT_COMPUTER_CHANNELS.giveBack, botId),
   pointer: async (botId: string): Promise<BotComputerPointer | null> =>
     parseBotComputerPointer(await invoke<unknown>(BOT_COMPUTER_CHANNELS.pointer, botId)),
-  /** Element control (the guest driver lane) on a ready base without it; progress arrives as broadcasts. */
-  setUpElementControl: () => botComputersStatus(BOT_COMPUTER_CHANNELS.setUpElementControl),
-  checkPermissions: () => invoke<void>(BOT_COMPUTER_CHANNELS.checkPermissions),
-  skipPermissions: () => invoke<void>(BOT_COMPUTER_CHANNELS.skipPermissions),
-  /** The base computer's screen while setup waits for the person's grants. */
-  baseViewerGrant: async (): Promise<BotComputerViewerGrant> => {
-    const grant = parseBotComputerViewerGrant(await invoke<unknown>(BOT_COMPUTER_CHANNELS.baseViewerGrant));
-    if (!grant) throw new Error("Aiden returned an invalid viewer grant.");
-    return grant;
-  },
   onChanged: (handler: (status: BotComputersStatus) => void) =>
     onNotification<unknown>(BOT_COMPUTERS_CHANGED_CHANNEL, (payload) => {
       const status = parseBotComputersStatus(payload);

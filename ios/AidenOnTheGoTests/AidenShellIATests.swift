@@ -1,4 +1,6 @@
 #if DEBUG
+import SwiftUI
+import UIKit
 import XCTest
 @testable import AidenOnTheGo
 
@@ -325,6 +327,439 @@ final class AidenShellIATests: XCTestCase {
         XCTAssertEqual(dock.accessibilityName(of: .chats), "Chats, 3 chats need you")
         XCTAssertEqual(dock.accessibilityName(of: .bots), "Bots")
         XCTAssertEqual(AidenDock(selection: .chats, needsYouCount: 0, onSelect: { _ in }).accessibilityName(of: .chats), "Chats")
+    }
+
+    /// Every visible dock tab has a distinct, loadable filled symbol when chosen,
+    /// separate from its outlined resting icon.
+    func testEachDockTabHasADistinctLoadableFilledSymbol() {
+        let selectedSymbols = AidenAppTab.barTabs.map(\.selectedDockSymbol)
+        XCTAssertEqual(Set(selectedSymbols).count, AidenAppTab.barTabs.count, "Every dock tab needs a distinct chosen icon")
+
+        for tab in AidenAppTab.barTabs {
+            XCTAssertFalse(tab.selectedDockSymbol.isEmpty, "\(tab) has an empty selectedDockSymbol")
+            XCTAssertNotEqual(tab.selectedDockSymbol, tab.dockSymbol, "\(tab) should switch from outline to fill when chosen")
+            if tab.usesCustomDockSymbol {
+                XCTAssertNotNil(
+                    UIImage(named: tab.selectedDockSymbol, in: .main, with: nil),
+                    "\(tab) selectedDockSymbol \(tab.selectedDockSymbol) did not load from the app bundle"
+                )
+            } else {
+                XCTAssertNotNil(
+                    UIImage(systemName: tab.selectedDockSymbol),
+                    "\(tab) selectedDockSymbol \(tab.selectedDockSymbol) is not a valid SF Symbol"
+                )
+            }
+        }
+    }
+
+    /// On compact Chats root, the unified bottom chrome coordinates the tab bar,
+    /// Home composer, and running accessory across keyboard and composer states:
+    /// Home's composer stays mounted while the keyboard is up, and stale
+    /// `isComposerExpanded` never hides the running accessory when Home's
+    /// composer isn't actually shown.
+    func testBottomChromePlanCoordinatesCompactChatsRootAcrossKeyboardAndComposerStates() {
+        let idle = AidenBottomChromePlan.resolve(
+            besideList: false,
+            tab: .chats,
+            showsConversation: false,
+            isAtRoot: true,
+            keyboardIsUp: false,
+            hasNoComputers: false,
+            runningHome: .accessory,
+            isComposerExpanded: false
+        )
+        XCTAssertTrue(idle.showsTabBar)
+        XCTAssertTrue(idle.showsHomeComposer)
+        XCTAssertTrue(idle.showsRunningAccessory)
+
+        let keyboardUp = AidenBottomChromePlan.resolve(
+            besideList: false,
+            tab: .chats,
+            showsConversation: false,
+            isAtRoot: true,
+            keyboardIsUp: true,
+            hasNoComputers: false,
+            runningHome: .accessory,
+            isComposerExpanded: true
+        )
+        XCTAssertFalse(keyboardUp.showsTabBar, "The tab bar stayed up while the keyboard was up")
+        XCTAssertTrue(keyboardUp.showsHomeComposer, "Home's composer unmounted when the keyboard rose")
+        XCTAssertFalse(keyboardUp.showsRunningAccessory, "The running accessory stayed up over the keyboard")
+
+        let expandedWithoutKeyboard = AidenBottomChromePlan.resolve(
+            besideList: false,
+            tab: .chats,
+            showsConversation: false,
+            isAtRoot: true,
+            keyboardIsUp: false,
+            hasNoComputers: false,
+            runningHome: .accessory,
+            isComposerExpanded: true
+        )
+        XCTAssertTrue(expandedWithoutKeyboard.showsTabBar, "The tab bar didn't return once the keyboard dismissed")
+        XCTAssertTrue(expandedWithoutKeyboard.showsHomeComposer, "Home's composer hid while expanded")
+        XCTAssertFalse(expandedWithoutKeyboard.showsRunningAccessory, "The running accessory crowded the active composer")
+
+        let noComputersWithStaleExpanded = AidenBottomChromePlan.resolve(
+            besideList: false,
+            tab: .chats,
+            showsConversation: false,
+            isAtRoot: true,
+            keyboardIsUp: false,
+            hasNoComputers: true,
+            runningHome: .accessory,
+            isComposerExpanded: true
+        )
+        XCTAssertTrue(noComputersWithStaleExpanded.showsTabBar)
+        XCTAssertFalse(noComputersWithStaleExpanded.showsHomeComposer, "Home's composer showed with no paired computers")
+        XCTAssertTrue(noComputersWithStaleExpanded.showsRunningAccessory, "Stale composer expansion hid the running accessory when no composer was shown")
+    }
+
+    /// Home's composer stays on Chats root (Current IA); other compact tabs hide
+    /// it, a pushed conversation hides all bottom chrome, and regular width leaves
+    /// all compact bottom chrome off for the system tabs and split composer.
+    func testBottomChromePlanPreservesCurrentIAAndYieldsToConversationsAndRegularWidth() {
+        for tab in [AidenAppTab.bots, .workspaces, .inbox] {
+            let plan = AidenBottomChromePlan.resolve(
+                besideList: false,
+                tab: tab,
+                showsConversation: false,
+                isAtRoot: true,
+                keyboardIsUp: false,
+                hasNoComputers: false,
+                runningHome: .accessory,
+                isComposerExpanded: true
+            )
+            XCTAssertTrue(plan.showsTabBar, "\(tab) hid the tab bar")
+            XCTAssertFalse(plan.showsHomeComposer, "\(tab) showed Home's composer")
+            XCTAssertTrue(plan.showsRunningAccessory, "\(tab) let stale composer expansion hide the running accessory")
+        }
+
+        let conversation = AidenBottomChromePlan.resolve(
+            besideList: false,
+            tab: .chats,
+            showsConversation: true,
+            isAtRoot: false,
+            keyboardIsUp: false,
+            hasNoComputers: false,
+            runningHome: .accessory,
+            isComposerExpanded: false
+        )
+        XCTAssertFalse(conversation.showsTabBar)
+        XCTAssertFalse(conversation.showsHomeComposer)
+        XCTAssertFalse(conversation.showsRunningAccessory)
+
+        let pushedNonConversation = AidenBottomChromePlan.resolve(
+            besideList: false,
+            tab: .chats,
+            showsConversation: false,
+            isAtRoot: false,
+            keyboardIsUp: false,
+            hasNoComputers: false,
+            runningHome: .accessory,
+            isComposerExpanded: false
+        )
+        XCTAssertTrue(pushedNonConversation.showsTabBar)
+        XCTAssertFalse(pushedNonConversation.showsHomeComposer, "Home's composer showed under a pushed page")
+        XCTAssertTrue(pushedNonConversation.showsRunningAccessory)
+
+        for runningHome in [AidenRunningHome.inboxRow, .accessory] {
+            let regular = AidenBottomChromePlan.resolve(
+                besideList: true,
+                tab: .chats,
+                showsConversation: false,
+                isAtRoot: true,
+                keyboardIsUp: false,
+                hasNoComputers: false,
+                runningHome: runningHome,
+                isComposerExpanded: false
+            )
+            XCTAssertFalse(regular.showsTabBar, "Regular width showed the compact tab bar")
+            XCTAssertFalse(regular.showsHomeComposer, "Regular width showed the compact Home composer")
+            XCTAssertFalse(regular.showsRunningAccessory, "Regular width showed the compact running accessory")
+        }
+    }
+
+    /// Loupe scrubbing resolves the nearest tab from each slot's frame geometry,
+    /// across gaps and past either edge, in both LTR and RTL frame arrangements.
+    func testDockScrubbingResolvesTabsByFrameGeometryInLTRAndRTL() {
+        XCTAssertNil(AidenDockScrubbing.tab(atX: 50, frames: [:]))
+
+        let ltrFrames: [AidenAppTab: CGRect] = [
+            .chats: CGRect(x: 0, y: 0, width: 60, height: 48),
+            .bots: CGRect(x: 80, y: 0, width: 60, height: 48),
+            .workspaces: CGRect(x: 160, y: 0, width: 60, height: 48),
+        ]
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: -40, frames: ltrFrames), .chats)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 30, frames: ltrFrames), .chats)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 64, frames: ltrFrames), .chats)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 76, frames: ltrFrames), .bots)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 110, frames: ltrFrames), .bots)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 144, frames: ltrFrames), .bots)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 156, frames: ltrFrames), .workspaces)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 190, frames: ltrFrames), .workspaces)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 300, frames: ltrFrames), .workspaces)
+
+        let rtlFrames: [AidenAppTab: CGRect] = [
+            .workspaces: CGRect(x: 0, y: 0, width: 60, height: 48),
+            .bots: CGRect(x: 80, y: 0, width: 60, height: 48),
+            .chats: CGRect(x: 160, y: 0, width: 60, height: 48),
+        ]
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: -40, frames: rtlFrames), .workspaces)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 30, frames: rtlFrames), .workspaces)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 64, frames: rtlFrames), .workspaces)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 76, frames: rtlFrames), .bots)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 110, frames: rtlFrames), .bots)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 144, frames: rtlFrames), .bots)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 156, frames: rtlFrames), .chats)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 190, frames: rtlFrames), .chats)
+        XCTAssertEqual(AidenDockScrubbing.tab(atX: 300, frames: rtlFrames), .chats)
+    }
+
+    /// Dragging within the tab span tracks the finger 1:1, while dragging past
+    /// either end gives damped rubber-band travel.
+    func testDockScrubbingClampsCenterXInsideBoundsAndRubberBandsPastEdges() {
+        let minX: CGFloat = 30
+        let maxX: CGFloat = 190
+        let factor: CGFloat = 0.25
+
+        for x in [minX, 75, 110, maxX] {
+            XCTAssertEqual(
+                AidenDockScrubbing.clampedCenterX(x, minX: minX, maxX: maxX, rubberBandFactor: factor),
+                x,
+                accuracy: 0.0001
+            )
+        }
+
+        let nearLeading = AidenDockScrubbing.clampedCenterX(10, minX: minX, maxX: maxX, rubberBandFactor: factor)
+        let farLeading = AidenDockScrubbing.clampedCenterX(-30, minX: minX, maxX: maxX, rubberBandFactor: factor)
+        XCTAssertLessThan(nearLeading, minX)
+        XCTAssertGreaterThan(nearLeading, 10)
+        XCTAssertLessThan(farLeading, nearLeading)
+        XCTAssertGreaterThan(farLeading, -30)
+
+        let nearTrailing = AidenDockScrubbing.clampedCenterX(210, minX: minX, maxX: maxX, rubberBandFactor: factor)
+        let farTrailing = AidenDockScrubbing.clampedCenterX(250, minX: minX, maxX: maxX, rubberBandFactor: factor)
+        XCTAssertGreaterThan(nearTrailing, maxX)
+        XCTAssertLessThan(nearTrailing, 210)
+        XCTAssertGreaterThan(farTrailing, nearTrailing)
+        XCTAssertLessThan(farTrailing, 250)
+
+        XCTAssertEqual(minX - nearLeading, nearTrailing - maxX, accuracy: 0.0001)
+    }
+
+    /// Under Reduce Motion the loupe never stretches beyond its resting width,
+    /// and post-scrub taps are deterministically swallowed inside the window.
+    func testDockLoupeReduceMotionAndPostScrubTapSuppression() {
+        let base: CGFloat = 66
+        for (velocity, lift) in [(CGFloat(0), CGFloat(0)), (0, 1), (600, 1), (-1200, 1)] {
+            XCTAssertEqual(
+                AidenDockScrubbing.lensWidth(baseWidth: base, velocityX: velocity, lift: lift, reduceMotion: true),
+                base,
+                accuracy: 0.0001
+            )
+        }
+        XCTAssertGreaterThan(
+            AidenDockScrubbing.lensWidth(baseWidth: base, velocityX: 600, lift: 1, reduceMotion: false),
+            base
+        )
+
+        let t0 = ContinuousClock.now
+        XCTAssertFalse(AidenDockScrubbing.shouldSuppressTap(now: t0, lastScrubEndedAt: nil))
+        XCTAssertTrue(AidenDockScrubbing.shouldSuppressTap(now: t0.advanced(by: .milliseconds(50)), lastScrubEndedAt: t0))
+        XCTAssertFalse(AidenDockScrubbing.shouldSuppressTap(now: t0.advanced(by: .milliseconds(350)), lastScrubEndedAt: t0))
+    }
+
+    /// The loupe state resets cleanly on disappear, never re-lifts for hidden
+    /// docks or scrub commits, and coordinates cross-dock scrub suppression.
+    @MainActor
+    func testDockLoupeLifecycleAndCrossDockScrubCoordination() {
+        var state = AidenDockLoupeState()
+        XCTAssertFalse(state.isActive)
+
+        // Visible tab tap animates flight and lifts.
+        XCTAssertEqual(
+            state.handleSelectionChange(targetX: 120, isShowing: true, wasScrubCommitted: false, reduceMotion: false),
+            .animateFlight
+        )
+        XCTAssertTrue(state.isActive)
+        XCTAssertEqual(state.lift, 1)
+        XCTAssertEqual(state.centerX, 120)
+
+        // Disappearing mid-flight resets cleanly to rest (no stuck loupe on Back).
+        state.resetToRest()
+        XCTAssertFalse(state.isActive)
+        XCTAssertEqual(state.lift, 0)
+        XCTAssertNil(state.centerX)
+
+        // Hidden decks snap without re-lifting, while the departing deck
+        // participates in the same flight curve so overlapping crossfades never
+        // show two pills at once.
+        XCTAssertEqual(
+            state.handleSelectionChange(targetX: 200, isShowing: false, isDeparting: false, wasScrubCommitted: false, reduceMotion: false),
+            .snap
+        )
+        XCTAssertFalse(state.isActive)
+
+        XCTAssertEqual(
+            state.handleSelectionChange(targetX: 200, isShowing: false, isDeparting: true, wasScrubCommitted: false, reduceMotion: false),
+            .animateFlight
+        )
+        XCTAssertTrue(state.isActive)
+        state.resetToRest()
+
+        XCTAssertEqual(
+            state.handleSelectionChange(targetX: 200, isShowing: true, wasScrubCommitted: true, reduceMotion: false),
+            .snap
+        )
+        XCTAssertFalse(state.isActive)
+
+        // Cross-dock scrub coordinator matches recent commits for the target bar tab only.
+        let coordinator = AidenDockScrubCoordinator()
+        let start = ContinuousClock.now
+        coordinator.recordCommit(of: .workspaces, at: start)
+        XCTAssertTrue(coordinator.isRecentCommit(for: .workspaces, now: start.advanced(by: .milliseconds(100))))
+        XCTAssertFalse(coordinator.isRecentCommit(for: .bots, now: start.advanced(by: .milliseconds(100))))
+        XCTAssertFalse(coordinator.isRecentCommit(for: .workspaces, now: start.advanced(by: .milliseconds(600))))
+    }
+
+    /// Floating composer pills hide worktree controls for non-Git folders,
+    /// surface main + existing + new worktree options for Git workspaces, keep
+    /// switching available from an existing managed worktree, and filter folders
+    /// by name, repository, or branch.
+    @MainActor
+    func testHomeWorktreeOptionsAndWorkspaceSearch() {
+        let notes = AidenWorkspace(
+            id: "ws_notes",
+            name: "Notes",
+            permission: .ask,
+            hasFolder: true,
+            isManagedWorktree: false,
+            branchName: nil,
+            repositoryName: nil,
+            git: AidenWorkspaceGitSummary(isRepo: false, branch: nil, uncommitted: nil),
+            createdAt: now,
+            updatedAt: now,
+            revision: "rev-1"
+        )
+        let repo = AidenWorkspace(
+            id: "ws_app",
+            name: "Aiden Agent",
+            permission: .ask,
+            hasFolder: true,
+            isManagedWorktree: false,
+            branchName: "main",
+            repositoryName: "Aiden Agent",
+            git: AidenWorkspaceGitSummary(isRepo: true, branch: "main", uncommitted: 0),
+            createdAt: now,
+            updatedAt: now,
+            revision: "rev-2"
+        )
+        let managed = AidenWorkspace(
+            id: "ws_wt",
+            name: "Upload retry",
+            permission: .ask,
+            hasFolder: true,
+            isManagedWorktree: true,
+            branchName: "fix/upload-retry",
+            repositoryName: "Aiden Agent",
+            git: AidenWorkspaceGitSummary(isRepo: true, branch: "fix/upload-retry", uncommitted: 0),
+            createdAt: now,
+            updatedAt: now,
+            revision: "rev-3"
+        )
+        let folders = [notes, repo, managed]
+        let remoteWorktrees = [
+            AidenGitWorktree(id: "ws_app", name: "Aiden Agent", branch: "main", managed: false),
+            AidenGitWorktree(id: "ws_wt", name: "Upload retry", branch: "fix/upload-retry", managed: true),
+        ]
+
+        // Non-Git folder omits the worktree pill.
+        XCTAssertNil(
+            AidenHomeWorktreeOptions.resolve(
+                selected: notes,
+                folders: folders,
+                remoteWorktrees: nil,
+                offersNewWorktree: { _ in true },
+                startsInNewWorktree: false
+            )
+        )
+
+        // Primary Git repo lists main + existing worktree + create new.
+        let onMain = AidenHomeWorktreeOptions.resolve(
+            selected: repo,
+            folders: folders,
+            remoteWorktrees: remoteWorktrees,
+            offersNewWorktree: { $0 == repo.id },
+            startsInNewWorktree: false
+        )
+        XCTAssertEqual(onMain?.workspacePillTitle, "Aiden Agent")
+        XCTAssertEqual(onMain?.pillTitle, "main")
+        XCTAssertEqual(onMain?.primary?.id, "ws_app")
+        XCTAssertEqual(onMain?.existingWorktrees.map(\.id), ["ws_wt"])
+        XCTAssertEqual(onMain?.canCreateNewWorktree, true)
+        XCTAssertEqual(onMain?.isHighlighted, false)
+
+        // Selecting an existing managed worktree keeps the repo pill and still
+        // offers switching back to main or starting a new worktree from main.
+        let onExisting = AidenHomeWorktreeOptions.resolve(
+            selected: managed,
+            folders: folders,
+            remoteWorktrees: remoteWorktrees,
+            offersNewWorktree: { $0 == repo.id },
+            startsInNewWorktree: false
+        )
+        XCTAssertEqual(onExisting?.workspacePillTitle, "Aiden Agent")
+        XCTAssertEqual(onExisting?.pillTitle, "fix/upload-retry")
+        XCTAssertEqual(onExisting?.primary?.id, "ws_app")
+        XCTAssertEqual(onExisting?.canCreateNewWorktree, true)
+        XCTAssertEqual(onExisting?.isHighlighted, true)
+
+        // Choosing New worktree highlights the pill with its canonical label.
+        let onNew = AidenHomeWorktreeOptions.resolve(
+            selected: repo,
+            folders: folders,
+            remoteWorktrees: remoteWorktrees,
+            offersNewWorktree: { $0 == repo.id },
+            startsInNewWorktree: true
+        )
+        XCTAssertEqual(onNew?.pillTitle, AidenNewWorktreeCopy.toggle)
+        XCTAssertEqual(onNew?.isHighlighted, true)
+
+        // Re-choosing the already-selected primary folder clears startsInNewWorktree
+        // so the user can turn "New worktree" back off from the worktree pill.
+        let composerModel = AidenHomeComposerModel(
+            defaults: AidenDemoHosts.isolatedDefaults(),
+            saveDelay: .zero
+        )
+        composerModel.choose(folder: repo.id, on: "studio")
+        composerModel.startsInNewWorktree = true
+        composerModel.choose(folder: repo.id, on: "studio")
+        XCTAssertFalse(composerModel.startsInNewWorktree)
+
+        // Suppressing the tab bar during an active environment-sheet round trip
+        // keeps the dock hidden without hiding Home's composer.
+        let sheetRoundTrip = AidenBottomChromePlan.resolve(
+            besideList: false,
+            tab: .chats,
+            showsConversation: false,
+            isAtRoot: true,
+            keyboardIsUp: false,
+            hasNoComputers: false,
+            runningHome: .accessory,
+            isComposerExpanded: true,
+            suppressesTabBar: true
+        )
+        XCTAssertFalse(sheetRoundTrip.showsTabBar)
+        XCTAssertTrue(sheetRoundTrip.showsHomeComposer)
+
+        // Search filters workspaces by name, repository, and branch, and gates Just chat.
+        XCTAssertEqual(AidenHomeWorktreeOptions.matchingFolders(folders, query: "retry").map(\.id), ["ws_wt"])
+        XCTAssertEqual(AidenHomeWorktreeOptions.matchingFolders(folders, query: "notes").map(\.id), ["ws_notes"])
+        XCTAssertEqual(AidenHomeWorktreeOptions.matchingFolders(folders, query: "main").map(\.id), ["ws_app"])
+        XCTAssertTrue(AidenHomeWorktreeOptions.matchesJustChat(query: ""))
+        XCTAssertTrue(AidenHomeWorktreeOptions.matchesJustChat(query: "just"))
+        XCTAssertFalse(AidenHomeWorktreeOptions.matchesJustChat(query: "notes"))
     }
 
     /// A notification's chat opens beside Chats' list. With a page pushed over

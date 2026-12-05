@@ -15,11 +15,11 @@ struct AidenDrawerPinButton: View {
     }
 }
 
-/// The drawer: the person's pins and recent chats, scrolling over the pages
-/// with no tab of their own, which stay in view as a row of buttons above a
-/// search entry that opens Search (`AidenSearchPage`). At
-/// compact width it lies under the screen, which slides aside to show it; at
-/// regular width it lays over the content (`AidenDrawerOverlay`).
+/// The drawer: top navigation shortcuts (Scheduled, Usage, Computers) above
+/// scrolling Pinned and Recents lists, with floating bottom controls (New pill
+/// on the leading edge, paired Search + Settings glass capsule on the trailing
+/// edge). At compact width it lies under the screen, which slides aside to show
+/// it; at regular width it lays over the content (`AidenDrawerOverlay`).
 struct AidenDrawerView<Compose: View>: View {
     /// The shell's. The entry shows its query and opens its page.
     let search: AidenSearchModel
@@ -35,7 +35,7 @@ struct AidenDrawerView<Compose: View>: View {
     let onOpenComputers: () -> Void
     let onClose: () -> Void
     /// Counts the times Search went back to this drawer. Zero lands VoiceOver
-    /// on the heading; after Search it lands on the entry the person left from.
+    /// on the top item; after Search it lands on the entry the person left from.
     var searchReturns = 0
     /// New chat, or Add Computer with none paired.
     @ViewBuilder let compose: () -> Compose
@@ -43,18 +43,25 @@ struct AidenDrawerView<Compose: View>: View {
     static var recentsLimit: Int { 12 }
 
     @Environment(\.aidenPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// VoiceOver lands on the heading when the drawer opens.
+    @ScaledMetric(relativeTo: .body) private var scaledRowIconSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .title3) private var scaledNavIconSize: CGFloat = 20
+    /// VoiceOver lands on the first top navigation item when the drawer opens.
     @AccessibilityFocusState private var headingIsFocused: Bool
     @AccessibilityFocusState private var searchEntryIsFocused: Bool
 
+    /// Optical row glyph size, scaling with Dynamic Type while staying balanced at AX sizes.
+    private var rowIconSize: CGFloat { min(scaledRowIconSize, 26) }
+    private var rowIconColumnWidth: CGFloat { max(24, rowIconSize.rounded(.up)) }
+    private var navIconSize: CGFloat { min(scaledNavIconSize, 26) }
+    private var navIconColumnWidth: CGFloat { max(28, navIconSize.rounded(.up)) }
+
     var body: some View {
         VStack(spacing: 0) {
-            header
+            topNavigation
             sections
                 .frame(maxHeight: .infinity)
-            shortcuts
-            bottomBar
         }
         .background(palette.sidebar.ignoresSafeArea())
         .foregroundStyle(palette.foreground)
@@ -72,18 +79,65 @@ struct AidenDrawerView<Compose: View>: View {
         .accessibilityAction(.escape, onClose)
     }
 
-    // MARK: Header
+    // MARK: Top navigation
 
-    /// The concept's header: the name alone. The screen pushed aside is the
-    /// close target (`AidenDrawerOverlay`), so there's no close button here.
-    private var header: some View {
-        Text("Aiden")
-            .font(.title.bold())
-            .accessibilityAddTraits(.isHeader)
+    /// Scheduled tasks, Usage, and Computers pinned at the top of the drawer,
+    /// always reachable without scrolling past Pinned or Recents.
+    private var topNavigation: some View {
+        VStack(alignment: .leading, spacing: AidenSpacing.xs) {
+            topNavRow(
+                String(localized: "Scheduled"),
+                accessibilityName: String(localized: "Scheduled tasks"),
+                systemImage: "calendar.badge.clock"
+            ) {
+                onOpen(.scheduled)
+            }
             .accessibilityFocused($headingIsFocused)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.horizontal, AidenSpacing.xl)
-            .padding(.top, AidenSpacing.s)
+
+            topNavRow(
+                String(localized: "Usage"),
+                systemImage: "chart.bar.xaxis"
+            ) {
+                onOpen(.usage)
+            }
+            .disabled(usageUnavailable)
+
+            topNavRow(
+                String(localized: "Computers"),
+                systemImage: "desktopcomputer",
+                action: onOpenComputers
+            )
+        }
+        .padding(.leading, AidenSpacing.xxl)
+        .padding(.trailing, AidenSpacing.xl)
+        .padding(.top, AidenSpacing.l)
+        .padding(.bottom, AidenSpacing.m)
+    }
+
+    private func topNavRow(
+        _ title: String,
+        accessibilityName: String? = nil,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: AidenSpacing.m) {
+                Image(systemName: systemImage)
+                    .font(.system(size: navIconSize, weight: .regular))
+                    .foregroundStyle(palette.foreground)
+                    .frame(width: navIconColumnWidth, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(palette.foreground)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: AidenDrawerBarMetrics.topRowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AidenDrawerRowPressStyle())
+        .accessibilityLabel(accessibilityName ?? title)
     }
 
     // MARK: Sections
@@ -114,14 +168,14 @@ struct AidenDrawerView<Compose: View>: View {
                         .contextMenu { AidenDrawerPinButton(pin: item.pin, store: pins) }
                     }
                 } header: {
-                    sectionHeader("Pinned")
+                    sectionHeader("Pinned", topPadding: AidenSpacing.s)
                 }
             }
             Section {
                 if recents.isEmpty, inboxStore.listState == .loading {
                     // The first load: rows to come, not an empty flash.
                     AidenChatListSkeleton(rowCount: 4, accessibilityText: "Loading chats")
-                        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.s, bottom: 0, trailing: AidenSpacing.s))
+                        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.m, bottom: 0, trailing: AidenSpacing.s))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 } else if recents.isEmpty {
@@ -130,34 +184,42 @@ struct AidenDrawerView<Compose: View>: View {
                         .foregroundStyle(palette.secondary)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xxl, bottom: 0, trailing: AidenSpacing.xl))
                 } else {
                     ForEach(recents) { entry in
-                        row(
+                        recentRow(
                             entry.title,
-                            systemImage: "bubble.left",
                             detail: entry.isOnline ? nil : String(localized: "offline")
                         ) { openChat(entry) }
                     }
-                    row(String(localized: "Show all chats"), systemImage: "bubble.left.and.bubble.right", action: onShowAllChats)
-                        .foregroundStyle(palette.accent)
+                    recentRow(
+                        String(localized: "Show all chats"),
+                        isSecondary: true,
+                        action: onShowAllChats
+                    )
                 }
             } header: {
-                sectionHeader("Recents")
+                sectionHeader("Recents", topPadding: pinned.isEmpty ? AidenSpacing.s : AidenSpacing.xl)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, 44)
+        .environment(\.defaultMinListRowHeight, 46)
+        .contentMargins(.bottom, AidenDrawerBarMetrics.bottomFeatherHeight, for: .scrollContent)
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+        .aidenComposerSoftScrollEdge()
     }
 
-    private func sectionHeader(_ title: LocalizedStringKey) -> some View {
+    private func sectionHeader(_ title: LocalizedStringKey, topPadding: CGFloat = AidenSpacing.m) -> some View {
         Text(title)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(palette.secondary)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(palette.foreground)
             .accessibilityAddTraits(.isHeader)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, AidenSpacing.xl)
-            .padding(.vertical, AidenSpacing.xs)
+            .padding(.leading, AidenSpacing.xxl)
+            .padding(.trailing, AidenSpacing.xl)
+            .padding(.top, topPadding)
+            .padding(.bottom, AidenSpacing.s)
             .background(palette.sidebar)
             .listRowInsets(EdgeInsets())
     }
@@ -185,15 +247,17 @@ struct AidenDrawerView<Compose: View>: View {
                         )
                     } else {
                         Image(systemName: systemImage)
+                            .font(.system(size: rowIconSize, weight: .regular))
                             .foregroundStyle(palette.secondary)
                     }
                 }
-                .frame(width: 24)
+                .frame(width: rowIconColumnWidth, alignment: .center)
                 .accessibilityHidden(true)
                 // The body size every other list uses, not the smaller
                 // in-app UI size the drawer would otherwise inherit.
                 Text(title)
                     .font(.body)
+                    .foregroundStyle(palette.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if needsYou {
@@ -208,13 +272,44 @@ struct AidenDrawerView<Compose: View>: View {
                         .foregroundStyle(palette.secondary)
                 }
             }
+            .padding(.vertical, AidenSpacing.xs)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xl, bottom: 0, trailing: AidenSpacing.l))
+        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xxl, bottom: 0, trailing: AidenSpacing.xl))
+    }
+
+    /// Clean typography-led recent chat row aligned on the drawer's leading rail.
+    private func recentRow(
+        _ title: String,
+        detail: String? = nil,
+        isSecondary: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: AidenSpacing.s) {
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(isSecondary ? palette.secondary : palette.foreground)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let detail {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(palette.secondary)
+                }
+            }
+            .padding(.vertical, AidenSpacing.xs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: AidenSpacing.xxl, bottom: 0, trailing: AidenSpacing.xl))
     }
 
     private func openChat(_ entry: AidenChatListEntry) {
@@ -222,194 +317,182 @@ struct AidenDrawerView<Compose: View>: View {
         onOpen(entry.route)
     }
 
-    // MARK: Shortcuts
+    // MARK: Floating bottom bar
 
-    /// Scheduled tasks, Usage and Computers: always in view above the bar, so
-    /// reaching them never means scrolling past the recents. At accessibility
-    /// text sizes, where three across can't hold their names, they stack.
-    private var shortcuts: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: AidenSpacing.s))
-            : AnyLayout(HStackLayout(spacing: AidenDrawerBarMetrics.spacing))
-        return layout {
-            shortcut(String(localized: "Scheduled"), accessibilityName: String(localized: "Scheduled tasks"), systemImage: "calendar.badge.clock") {
-                onOpen(.scheduled)
-            }
-            shortcut(String(localized: "Usage"), systemImage: "chart.bar.xaxis") { onOpen(.usage) }
-                .disabled(usageUnavailable)
-            shortcut(String(localized: "Computers"), systemImage: "desktopcomputer", action: onOpenComputers)
-        }
-        .padding(.horizontal, AidenSpacing.l)
-        .padding(.top, AidenSpacing.s)
-    }
-
-    private func shortcut(
-        _ title: String,
-        accessibilityName: String? = nil,
-        systemImage: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-        }
-        .buttonStyle(AidenDrawerShortcutButtonStyle(stacked: dynamicTypeSize.isAccessibilitySize))
-        .accessibilityLabel(accessibilityName ?? title)
-    }
-
-    // MARK: Bottom bar
-
+    /// Floating bottom controls matching the sidebar layout: a prominent New
+    /// pill on the leading edge and a paired Search + Settings Liquid Glass
+    /// capsule on the trailing edge, resting comfortably above the bottom safe
+    /// area over a soft progressive fade.
     private var bottomBar: some View {
-        // The concept's bar: 48pt raised circle, a raised capsule, and the
-        // dark compose circle, 10pt apart and 16pt from the edges.
-        HStack(spacing: AidenDrawerBarMetrics.spacing) {
-            Button { onOpen(.settings) } label: {
-                Label("Settings", systemImage: "gearshape")
+        let composeLabel = coordinator.installationStore.installations.isEmpty
+            ? String(localized: "Add")
+            : String(localized: "New")
+        return AidenGlassContainer(spacing: AidenSpacing.s) {
+            HStack(spacing: AidenDrawerBarMetrics.spacing) {
+                compose()
+                    .buttonStyle(AidenDrawerComposePillButtonStyle(compactTitle: composeLabel))
+
+                Spacer(minLength: AidenSpacing.s)
+
+                HStack(spacing: 0) {
+                    searchButton
+                    settingsButton
+                }
+                .padding(.horizontal, AidenSpacing.xs)
+                .frame(minHeight: AidenDrawerBarMetrics.height)
+                .aidenChromeGlass(isInteractive: true, in: Capsule())
             }
-            .buttonStyle(AidenDrawerIconButtonStyle(fill: .raised))
-            searchField
-            // The style reaches the shell's own button, so its whole 48pt
-            // circle takes the tap, not only the glyph.
-            compose()
-                .buttonStyle(AidenDrawerIconButtonStyle(fill: .prominent))
+            .padding(.horizontal, AidenSpacing.xl)
+            .padding(.top, AidenSpacing.s)
+            .padding(.bottom, AidenSpacing.m)
+            .contentShape(Rectangle())
+            .background(alignment: .bottom) {
+                bottomFadeBackdrop
+            }
         }
-        .padding(.horizontal, AidenSpacing.l)
-        .padding(.vertical, AidenSpacing.s)
     }
 
-    /// Opens Search. It reads as the field it opens: the magnifier and
-    /// "Search", or the query the page still holds.
-    private var searchField: some View {
-        Button { search.isPresented = true } label: {
-            HStack(spacing: AidenSpacing.s) {
-                Image(systemName: "magnifyingglass")
-                    .font(.body)
-                    .foregroundStyle(palette.secondary)
-                Text(search.hasQuery ? search.query : String(localized: "Search"))
-                    .font(.body)
-                    .foregroundStyle(search.hasQuery ? palette.foreground : palette.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder
+    private var bottomFadeBackdrop: some View {
+        if !reduceTransparency {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                palette.sidebar.opacity(0.76)
             }
-            .padding(.horizontal, AidenSpacing.l)
-            .frame(maxWidth: .infinity, minHeight: AidenDrawerBarMetrics.height)
-            .background {
-                Capsule()
-                    .fill(palette.raised)
-                    .shadow(color: palette.foreground.opacity(0.06), radius: 5, y: 2)
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black.opacity(0.70), location: 0.55),
+                            .init(color: .black, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: AidenDrawerBarMetrics.bottomFeatherHeight)
+                    Rectangle().fill(.black)
+                }
             }
-            .contentShape(Capsule())
+            .padding(.top, -AidenDrawerBarMetrics.bottomFeatherHeight)
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        } else {
+            palette.sidebar
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(AidenSettingsTokens.separator(palette))
+                        .frame(height: 0.5)
+                }
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
-        .buttonStyle(.plain)
+    }
+
+    private var searchButton: some View {
+        Button { search.isPresented = true } label: {
+            Image(systemName: "magnifyingglass")
+                .font(.title3.weight(.regular))
+                .foregroundStyle(search.hasQuery ? palette.accent : palette.foreground)
+                .frame(width: AidenDrawerBarMetrics.pairedButtonWidth, height: AidenDrawerBarMetrics.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AidenDrawerPairedIconPressStyle())
         .accessibilityLabel("Search chats and Bots")
         .accessibilityValue(search.hasQuery ? search.query : "")
         .accessibilityIdentifier("aiden.drawer.search")
         .accessibilityFocused($searchEntryIsFocused)
     }
+
+    private var settingsButton: some View {
+        Button { onOpen(.settings) } label: {
+            Image(systemName: "gearshape")
+                .font(.title3.weight(.regular))
+                .foregroundStyle(palette.foreground)
+                .frame(width: AidenDrawerBarMetrics.pairedButtonWidth, height: AidenDrawerBarMetrics.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AidenDrawerPairedIconPressStyle())
+        .accessibilityLabel("Settings")
+    }
 }
 
-/// The drawer bar's measurements (concept 03).
+/// The drawer bar's measurements.
 private enum AidenDrawerBarMetrics {
     static let height: CGFloat = 48
+    static let topRowHeight: CGFloat = 48
+    static let pairedButtonWidth: CGFloat = 48
     static let spacing: CGFloat = 10
+    static let bottomFeatherHeight: CGFloat = 24
 }
 
-/// A drawer shortcut: its symbol over its name on a raised tile, like the
-/// bar's buttons below it. Stacked (accessibility text sizes), the symbol
-/// leads its name on a full-width row instead.
-private struct AidenDrawerShortcutButtonStyle: ButtonStyle {
-    let stacked: Bool
+/// Subtle press feedback for the top navigation rows.
+private struct AidenDrawerRowPressStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.aidenReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        Tile(configuration: configuration, stacked: stacked)
+        configuration.label
+            .opacity(isEnabled ? (configuration.isPressed ? 0.55 : 1) : 0.4)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+/// Prominent floating compose pill (`New` / `Add`) using the palette's solid
+/// accent fill and guaranteed-contrast ink, preserving the underlying button's
+/// full accessibility label (`New chat` / `Add Computer`).
+private struct AidenDrawerComposePillButtonStyle: ButtonStyle {
+    let compactTitle: String
+
+    func makeBody(configuration: Configuration) -> some View {
+        Pill(configuration: configuration, compactTitle: compactTitle)
     }
 
-    private struct Tile: View {
+    private struct Pill: View {
         let configuration: Configuration
-        let stacked: Bool
-        /// One icon height for every tile, so the titles line up whatever
-        /// each symbol's own height.
-        @ScaledMetric(relativeTo: .title3) private var iconHeight: CGFloat = 26
+        let compactTitle: String
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.aidenPalette) private var palette
         @Environment(\.aidenReduceMotion) private var reduceMotion
 
         var body: some View {
-            Group {
-                if stacked {
-                    configuration.label
-                        .labelStyle(.titleAndIcon)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, AidenSpacing.l)
-                        .padding(.vertical, AidenSpacing.m)
-                } else {
-                    VStack(spacing: AidenSpacing.xs) {
-                        configuration.label
-                            .labelStyle(.iconOnly)
-                            .font(.title3)
-                            .frame(height: iconHeight)
-                            .foregroundStyle(palette.secondary)
-                        configuration.label
-                            .labelStyle(.titleOnly)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 64)
-                    .padding(.horizontal, AidenSpacing.xs)
-                }
+            HStack(spacing: AidenSpacing.s) {
+                configuration.label
+                    .labelStyle(.iconOnly)
+                    .font(.body.weight(.semibold))
+                Text(compactTitle)
+                    .font(.body.weight(.semibold))
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
             }
-            .font(.body)
-            .foregroundStyle(palette.foreground)
+            .foregroundStyle(palette.onFillAccent)
+            .padding(.horizontal, AidenSpacing.xl)
+            .frame(minHeight: AidenDrawerBarMetrics.height)
             .background {
-                RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous)
-                    .fill(palette.raised)
-                    .shadow(color: palette.foreground.opacity(0.06), radius: 5, y: 2)
+                Capsule()
+                    .fill(palette.fillAccent)
+                    .shadow(color: palette.foreground.opacity(0.10), radius: 8, y: 3)
             }
-            .contentShape(RoundedRectangle(cornerRadius: AidenRadius.control, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.4)
+            .contentShape(Capsule())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.72 : 1) : 0.4)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
             .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
         }
     }
 }
 
-/// The drawer bar's round buttons (concept 03): Settings raised on a soft
-/// shadow, compose on the foreground colour. The whole circle takes the tap.
-private struct AidenDrawerIconButtonStyle: ButtonStyle {
-    enum Fill { case raised, prominent }
-    let fill: Fill
+/// Subtle press feedback for icons inside the paired Search + Settings glass pill.
+private struct AidenDrawerPairedIconPressStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.aidenReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        IconLabel(configuration: configuration, fill: fill)
-    }
-
-    private struct IconLabel: View {
-        let configuration: Configuration
-        let fill: Fill
-        @Environment(\.isEnabled) private var isEnabled
-        @Environment(\.aidenPalette) private var palette
-        @Environment(\.aidenReduceMotion) private var reduceMotion
-
-        var body: some View {
-            configuration.label
-                .labelStyle(.iconOnly)
-                .font(.title3)
-                .foregroundStyle(fill == .prominent ? palette.canvas : palette.foreground)
-                .frame(width: AidenDrawerBarMetrics.height, height: AidenDrawerBarMetrics.height)
-                .background {
-                    if fill == .prominent {
-                        Circle().fill(palette.foreground)
-                    } else {
-                        Circle()
-                            .fill(palette.raised)
-                            .shadow(color: palette.foreground.opacity(0.08), radius: 5, y: 2)
-                    }
-                }
-                .contentShape(Circle())
-                .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.4)
-                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
-        }
+        configuration.label
+            .opacity(isEnabled ? (configuration.isPressed ? 0.55 : 1) : 0.4)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: configuration.isPressed)
     }
 }
 

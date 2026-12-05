@@ -12,12 +12,41 @@ export interface LumeInvocation {
 /**
  * Every Lume operation Aiden runs. There is deliberately no `serve` (an
  * unauthenticated HTTP API on localhost:7777), `pull`, `update`, `push`,
- * `ipsw` or `setup`: none of them can be expressed.
+ * `ipsw`, `cp` or `setup`: none of them can be expressed.
+ *
+ * `ssh` uses Lume's default preset credentials without ever placing a rotated
+ * secret on argv, so it applies only before guest SSH hardening turns off
+ * password login; post-hardening commands and file copies use Aiden's own
+ * key-authenticated, host-key-pinned `/usr/bin/ssh`.
  */
 export type LumeCommand =
-  | { op: "create"; name: string; ipsw: string; unattended: "tahoe" }
+  | {
+      op: "create";
+      os: "linux";
+      name: string;
+      cpu?: number;
+      memoryGb?: number;
+      diskSizeGb?: number;
+      display?: string;
+    }
   | { op: "clone"; source: string; target: string }
-  | { op: "run"; name: string; vncPassword: string; sharedDir: string; logFile?: string }
+  | {
+      op: "run";
+      name: string;
+      /**
+       * Lume's built-in VNC policy. `"disabled"` (Linux VMs) passes `--vnc disabled`
+       * so Lume opens no host VNC listener at all (macOS's `_VZVNCServer` binds `*:port`).
+       * Omit or set `"enabled"` (macOS VMs) to pass `--vnc-password`.
+       */
+      vnc?: "enabled" | "disabled";
+      vncPassword?: string;
+      sharedDir: string;
+      logFile?: string;
+      /** For Linux VMs only: read-only disk image / ISO to attach (e.g. cloud-init `cidata` ISO). */
+      mount?: string;
+      /** Optional override path to the primary disk image file (`--disk-path`). */
+      diskPath?: string;
+    }
   | { op: "get"; name: string }
   | { op: "list" }
   | { op: "stop"; name: string; force?: boolean; timeoutSeconds?: number }
@@ -55,20 +84,37 @@ export function lumeArgs(command: LumeCommand, storage: string): string[] {
   requireAbsolute(storage, "Aiden's VM storage");
   switch (command.op) {
     case "create": {
-      const ipsw = requireAbsolute(command.ipsw, "The restore image");
-      if (command.unattended !== "tahoe") throw new BotComputerError("invalid", "Unknown unattended preset.");
-      return [
-        "create",
-        requireName(command.name),
-        "--os",
-        "macOS",
-        "--ipsw",
-        ipsw,
-        "--unattended",
-        command.unattended,
-        "--storage",
-        storage,
-      ];
+      if (command.os !== "linux") {
+        throw new BotComputerError("invalid", "Only Linux Bot computers can be created.");
+      }
+      const args = ["create", requireName(command.name), "--os", "linux"];
+      if (command.cpu !== undefined) {
+        if (!Number.isSafeInteger(command.cpu) || command.cpu < 1 || command.cpu > 32) {
+          throw new BotComputerError("invalid", "Linux VM CPU count must be a whole number between 1 and 32.");
+        }
+        args.push("--cpu", String(command.cpu));
+      }
+      if (command.memoryGb !== undefined) {
+        if (!Number.isSafeInteger(command.memoryGb) || command.memoryGb < 2 || command.memoryGb > 128) {
+          throw new BotComputerError("invalid", "Linux VM memory must be a whole number of GB (at least 2 GB).");
+        }
+        args.push("--memory", `${command.memoryGb}GB`);
+      }
+      if (command.diskSizeGb !== undefined) {
+        // Lume 0.8.0 enforces a 10 GB minimum for Linux VMs (Create.swift).
+        if (!Number.isSafeInteger(command.diskSizeGb) || command.diskSizeGb < 10 || command.diskSizeGb > 1024) {
+          throw new BotComputerError("invalid", "Linux VM disk size must be a whole number of GB (at least 10 GB).");
+        }
+        args.push("--disk-size", `${command.diskSizeGb}GB`);
+      }
+      if (command.display !== undefined) {
+        if (!/^\d{3,4}x\d{3,4}$/u.test(command.display)) {
+          throw new BotComputerError("invalid", "VM display resolution must be WIDTHxHEIGHT.");
+        }
+        args.push("--display", command.display);
+      }
+      args.push("--storage", storage);
+      return args;
     }
     case "clone":
       return [
@@ -86,7 +132,12 @@ export function lumeArgs(command: LumeCommand, storage: string): string[] {
       if (sharedDir.includes(":")) {
         throw new BotComputerError("invalid", "The shared folder path can't contain a colon.");
       }
-      if (!/^[A-Za-z0-9-]{8,64}$/u.test(command.vncPassword)) {
+      const vncDisabled = command.vnc === "disabled";
+      if (vncDisabled) {
+        if (command.vncPassword !== undefined) {
+          throw new BotComputerError("invalid", "A VNC password cannot be passed when Lume VNC is disabled.");
+        }
+      } else if (typeof command.vncPassword !== "string" || !/^[A-Za-z0-9-]{8,64}$/u.test(command.vncPassword)) {
         throw new BotComputerError("invalid", "The VNC password has an unexpected shape.");
       }
       const args = [
@@ -95,13 +146,16 @@ export function lumeArgs(command: LumeCommand, storage: string): string[] {
         "--detach",
         "--display",
         "none",
-        "--vnc-password",
-        command.vncPassword,
+        "--no-audio-device",
+        "--no-clipboard-device",
+        ...(vncDisabled ? ["--vnc", "disabled"] : ["--vnc-password", command.vncPassword!]),
         "--shared-dir",
         `${sharedDir}:rw`,
         "--storage",
         storage,
       ];
+      if (command.mount !== undefined) args.push("--mount", requireAbsolute(command.mount, "The mount image"));
+      if (command.diskPath !== undefined) args.push("--disk-path", requireAbsolute(command.diskPath, "The disk image"));
       if (command.logFile !== undefined) args.push("--log-file", requireAbsolute(command.logFile, "The Lume log"));
       return args;
     }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { deferred } from "../shared/async-test-support.js";
 import {
   chmod,
   lstat,
@@ -567,14 +568,6 @@ test("Bot home delete refuses a directory that replaced the owned home", async (
 
 function workspaceUuid(index: number): string {
   return `30000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
-}
-
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((grant) => {
-    resolve = grant;
-  });
-  return { promise, resolve };
 }
 
 test("resolve in a 50-Bot fleet inspects only the target Bot while full audits inspect all Bots", async () => {

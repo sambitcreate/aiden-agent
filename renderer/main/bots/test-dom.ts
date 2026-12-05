@@ -1,5 +1,6 @@
 // Must stay the first import: it selects TanStack Router's client behaviour.
 import "./test-env";
+import assert from "node:assert/strict";
 import { isServer } from "@tanstack/router-core/isServer";
 import { Window } from "happy-dom";
 import { invalidateBotCanonicalPhotos } from "../../lib/bot-canonical-photo-cache";
@@ -117,13 +118,14 @@ const BOT_TEST_IPC_DEFAULTS: Record<string, (...args: unknown[]) => unknown> = {
     setup: { kind: "not_set_up" },
     settings: { ...DEFAULT_BOT_COMPUTERS_SETTINGS },
     diskUsedBytes: 0,
+    vms: [],
     computers: [],
     requirements: {
-      downloadBytes: 19_772_231_540,
-      baseDiskBytes: 50_000_000_000,
-      setupFreeBytes: 84_196_731_252,
-      memoryPerComputerBytes: 8 * 1024 ** 3,
-      baseVersion: "26.6.2",
+      downloadBytes: 3_221_225_472,
+      baseDiskBytes: 8_000_000_000,
+      setupFreeBytes: 20_401_094_656,
+      memoryPerComputerBytes: 4 * 1024 ** 3,
+      baseVersion: "13",
     },
   }),
 };
@@ -178,6 +180,13 @@ export function installBotTestIpc(
     },
   };
   return calls;
+}
+
+/** Returns the mounted Bot panel element (works even when closed / aria-hidden). */
+export function botPanel(): HTMLElement {
+  const panel = document.getElementById("bot-panel");
+  assert.ok(panel, "the Bot panel is mounted");
+  return panel;
 }
 
 installBotTestDom();
