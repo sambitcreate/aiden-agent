@@ -763,8 +763,8 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     "continue-on-error: ${{ vars.ALLOW_FAIL }}",
   ]) {
     const disabledIosStepWorkflows = readWorkflows().replace(
-      "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-",
-      `      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        ${iosStepGuard}\n        run: >-`,
+      "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        shell: bash",
+      `      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        ${iosStepGuard}\n        shell: bash`,
     );
     assert.throws(
       () => validateRegistry({ workflows: disabledIosStepWorkflows }),
@@ -783,14 +783,14 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
   );
 
   const blockingIosStepWorkflows = readWorkflows().replace(
-    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-",
-    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        continue-on-error: ${{ false }}\n        run: >-",
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        shell: bash",
+    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        continue-on-error: ${{ false }}\n        shell: bash",
   );
   assert.doesNotThrow(() => validateRegistry({ workflows: blockingIosStepWorkflows }));
 
   const conditionalIosRunWorkflows = readWorkflows().replace(
-    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-\n          xcodebuild test-without-building",
-    "      - name: Run Aiden On The Go shell UI smoke tests on the simulator\n        run: >-\n          false && xcodebuild test-without-building",
+    /(phase="ios \/ test \(shell UI\)"[\s\S]*?\n {10})xcodebuild test-without-building/u,
+    "$1false && xcodebuild test-without-building",
   );
   assert.throws(
     () => validateRegistry({ workflows: conditionalIosRunWorkflows }),

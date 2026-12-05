@@ -67,7 +67,7 @@ Every PR that changes what you see (F2, F3, F4: Settings, the Computer tab, the 
 
 - `scripts/ci-timings.mjs` already lists every job and step. Split each job's wait into queue (job created to started) and waiting on other jobs, which today are one number.
 - Add a "First failure" block at the top of the CI summary: which job, which step, the first failed test, and a link, even when a rerun later passed.
-- Add named phase timings to the chart test (browser launch, page ready, screenshot, close) and to the iOS job (simulator boot, build, test), so a stall says where it stalled.
+- Add named phase timings to the chart test (browser launch, page ready, screenshot, close) and to the iOS job (build, unit test, shell UI test; `xcodebuild` boots the simulator inside the unit-test phase), so a stall says where it stalled.
 - Tests: extend `scripts/ci-timings.test.mjs` with recorded job fixtures. Docs: `docs/ci.md`.
 
 ### 2. A1: Lume 0.6.1 to 0.8.0
