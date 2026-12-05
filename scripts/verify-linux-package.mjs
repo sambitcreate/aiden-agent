@@ -52,14 +52,39 @@ const REQUIRED_GENERATIVE_UI_LIBRARY_FILES = Object.freeze([
   "katex.min.css",
 ]);
 
-async function assertAbsent(file) {
+async function assertAbsent(
+  file,
+  message = `Linux package contains a macOS-only artifact: ${file}`,
+) {
   try {
     await access(file);
   } catch (error) {
     if (error?.code === "ENOENT") return;
     throw error;
   }
-  throw new Error(`Linux package contains a macOS-only artifact: ${file}`);
+  throw new Error(message);
+}
+
+export async function verifyLinuxPackageUpdateHelper(
+  root,
+  resources = path.join(root, "resources"),
+) {
+  let packageType = "";
+  try {
+    packageType = readFileSync(path.join(resources, "package-type"), "utf8").trim();
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const helper = path.join(root, "Helpers", LINUX_PACKAGE_INSTALL_HELPER);
+  if (packageType === "pacman") {
+    await assertAbsent(
+      helper,
+      `Arch/pacman package must not ship ${LINUX_PACKAGE_INSTALL_HELPER}: ${helper}`,
+    );
+    return;
+  }
+  // Root runs this to install DEB/RPM updates; it must ship executable.
+  await assertRegularFile(helper, { executable: true });
 }
 
 async function containsNativeModule(directory) {
@@ -372,10 +397,7 @@ export async function verifyLinuxPackage(appDirectory) {
       executable: true,
     });
   }
-  // Root runs this to install DEB/RPM updates; it must ship executable.
-  await assertRegularFile(path.join(root, "Helpers", LINUX_PACKAGE_INSTALL_HELPER), {
-    executable: true,
-  });
+  await verifyLinuxPackageUpdateHelper(root, resources);
   for (const forbidden of [
     path.join(root, "Helpers", "CuaDriver.app"),
     path.join(root, "Helpers", "Aiden Foundation Models Helper.app"),

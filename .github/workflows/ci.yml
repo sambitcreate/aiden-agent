@@ -1185,6 +1185,35 @@ jobs:
           # re-run replaces it.
           overwrite: true
 
+      - name: Prepare baseline-verified DEB for Arch acceptance
+        if: ${{ needs.changes.outputs.linux == 'true' && matrix.arch == 'x64' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          deb_files=(release/linux-distribution/*.deb)
+          test "${#deb_files[@]}" -eq 1
+          deb_name="$(basename "${deb_files[0]}")"
+          (
+            cd release/linux-distribution
+            sha256sum "$deb_name" > deb.sha256
+          )
+
+      - name: Upload baseline-verified DEB for Arch acceptance
+        if: ${{ needs.changes.outputs.linux == 'true' && matrix.arch == 'x64' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-deb-x64-${{ github.run_id }}
+          path: |
+            release/linux-distribution/*.deb
+            release/linux-distribution/deb.sha256
+          if-no-files-found: error
+          retention-days: 1
+          # Run-scoped, not attempt-scoped: re-running only linux-arch must still
+          # find the DEB from the linux attempt that built it, and a linux
+          # re-run replaces it.
+          overwrite: true
+
       - name: Smoke the installed GUI without a keyring session
         if: ${{ needs.changes.outputs.linux == 'true' }}
         shell: bash
@@ -1477,3 +1506,152 @@ jobs:
             fi
           done
           test "$(aiden-agent --no-sandbox --version)" = "$expected_version"
+
+  linux-arch:
+    name: Linux x64 · Arch Linux
+    needs: [changes, linux]
+    if: ${{ needs.changes.outputs.linux == 'true' }}
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    timeout-minutes: 60
+    steps:
+      - name: Install Arch Linux build and runtime prerequisites
+        run: >-
+          pacman -Syu --noconfirm --needed
+          git base-devel python dbus
+          gtk3 libnotify nss libxss libxtst xdg-utils at-spi2-core
+          util-linux-libs libsecret alsa-lib glib2 tar bzip2 openssl iproute2
+
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-archlinux-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Verify Arch Linux contracts, native helpers, and PKGBUILD
+        run: |
+          set -euo pipefail
+          node scripts/verify-aur-pkgbuild.mjs
+          npm run test:linux-contracts
+          npm run test:linux-native
+
+      - name: Download baseline-verified DEB
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
+        with:
+          name: linux-deb-x64-${{ github.run_id }}
+          path: release/linux-arch-smoke
+
+      - name: Install baseline-verified DEB via AUR PKGBUILD
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          deb_files=(release/linux-arch-smoke/*.deb)
+          test "${#deb_files[@]}" -eq 1
+          (
+            cd release/linux-arch-smoke
+            sha256sum --check deb.sha256
+          )
+          stage_root="$(mktemp -d)"
+          trap 'rm -rf "$stage_root"' EXIT
+          mkdir -p "$stage_root/src" "$stage_root/pkg"
+          cp -- "${deb_files[0]}" "$stage_root/src/"
+          # makepkg would fetch the tagged LICENSE; this checkout is the same file.
+          cp -- LICENSE "$stage_root/src/LICENSE-$(node -p 'require("./package.json").version')"
+          bash -euo pipefail -c 'source "$1"; CARCH="x86_64" srcdir="$2" pkgdir="$3" package' -- \
+            packaging/aur/aiden-agent-bin/PKGBUILD "$stage_root/src" "$stage_root/pkg"
+          test "$(cat "$stage_root/pkg/opt/Aiden Agent/resources/package-type")" = "pacman"
+          cmp -- LICENSE "$stage_root/pkg/usr/share/licenses/aiden-agent-bin/LICENSE"
+          if [[ -e "$stage_root/pkg/opt/Aiden Agent/Helpers/aiden-package-install" ]]; then
+            echo "AUR package() did not remove Helpers/aiden-package-install" >&2
+            exit 1
+          fi
+          cp -a "$stage_root/pkg/opt/." /opt/
+          cp -a "$stage_root/pkg/usr/." /usr/
+
+      - name: Verify installed Arch package, libraries, and runtimes
+        env:
+          AIDEN_ANALYTICS: "0"
+        run: |
+          set -euo pipefail
+          node scripts/verify-linux-package.mjs "/opt/Aiden Agent"
+          test "$(cat "/opt/Aiden Agent/resources/package-type")" = "pacman"
+          for binary in \
+            "/opt/Aiden Agent/aiden-agent" \
+            "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
+            "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
+            "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
+            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
+            "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            ldd_output="$(ldd "$binary")" || {
+              printf '%s\n' "$binary" "$ldd_output" >&2
+              exit 1
+            }
+            if printf '%s\n' "$ldd_output" | grep -q "not found"; then
+              printf '%s\n' "$binary" "$ldd_output" >&2
+              exit 1
+            fi
+          done
+          test -f /usr/share/applications/com.sambitcreate.aiden-agent.desktop
+          grep -F 'StartupWMClass=com.sambitcreate.aiden-agent' /usr/share/applications/com.sambitcreate.aiden-agent.desktop
+          expected_version="$(node -p 'require("./package.json").version')"
+          test "$(aiden-agent --no-sandbox --version)" = "$expected_version"
+
+          # Verify @transcribe-cpp shared libraries (all non-Vulkan libraries resolve
+          # cleanly) and CPU fallback when vulkan-icd-loader is absent.
+          if pacman -Q vulkan-icd-loader >/dev/null 2>&1; then
+            echo "Expected vulkan-icd-loader to be absent for Arch CPU fallback verification" >&2
+            exit 1
+          fi
+          speech_dir="/opt/Aiden Agent/resources/app.asar.unpacked/node_modules/@transcribe-cpp/linux-x64-cpu-vulkan"
+          shopt -s nullglob
+          speech_libs=("$speech_dir"/*.so)
+          test "${#speech_libs[@]}" -gt 0
+          for lib in "${speech_libs[@]}"; do
+            if [[ "$(basename "$lib")" == "libggml-vulkan.so" ]]; then
+              continue
+            fi
+            ldd_output="$(ldd "$lib")" || {
+              printf '%s\n' "$lib" "$ldd_output" >&2
+              exit 1
+            }
+            if printf '%s\n' "$ldd_output" | grep -q "not found"; then
+              printf '%s\n' "$lib" "$ldd_output" >&2
+              exit 1
+            fi
+          done
+          TRANSCRIBE_LIBRARY="$speech_dir/libtranscribe.so" node --input-type=module -e '
+            import { initialize, backendAvailable, getAvailableBackends } from "transcribe-cpp";
+            await initialize();
+            const backends = getAvailableBackends();
+            console.log("Arch transcribe-cpp backends:", JSON.stringify(backends));
+            if (!backendAvailable("cpu")) {
+              throw new Error("Expected transcribe-cpp CPU backend to be available on Arch without Vulkan.");
+            }
+            if (backendAvailable("vulkan")) {
+              throw new Error("Expected transcribe-cpp Vulkan backend to be unavailable without vulkan-icd-loader.");
+            }
+          '
+
+          # Verify .tar.bz2 extraction (tar + bzip2) used by speech model downloads.
+          bz2_smoke="$(mktemp -d)"
+          trap 'rm -rf "$bz2_smoke"' EXIT
+          printf 'aiden-arch-bz2-ok\n' > "$bz2_smoke/payload.txt"
+          tar -cjf "$bz2_smoke/test.tar.bz2" -C "$bz2_smoke" payload.txt
+          mkdir -p "$bz2_smoke/out"
+          tar -xjf "$bz2_smoke/test.tar.bz2" -C "$bz2_smoke/out"
+          test "$(cat "$bz2_smoke/out/payload.txt")" = "aiden-arch-bz2-ok"

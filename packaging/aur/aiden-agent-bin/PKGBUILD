@@ -1,0 +1,130 @@
+# Maintainer: Sambit Biswas <sambit@chatwithaiden.com>
+pkgname=aiden-agent-bin
+_pkgname=aiden-agent
+pkgver=0.72.0
+pkgrel=1
+pkgdesc="A desktop AI workspace agent for local and hosted models"
+arch=('x86_64' 'aarch64')
+url="https://github.com/sambitcreate/aiden-agent"
+license=('MIT')
+depends=(
+  'gtk3'
+  'libnotify'
+  'nss'
+  'libxss'
+  'libxtst'
+  'xdg-utils'
+  'at-spi2-core'
+  'util-linux-libs'
+  'libsecret'
+  'alsa-lib'
+  'glib2'
+  'tar'
+  'bzip2'
+  'openssl'
+  'iproute2'
+)
+optdepends=(
+  'vulkan-icd-loader: Vulkan GPU acceleration for local speech transcription'
+  'wtype: Wayland keystroke simulation for dictation paste'
+  'ydotool: compositor-agnostic keystroke simulation for dictation paste'
+  'avahi: local network discovery (mDNS) for Aiden Remote'
+  'tailscale: private tailnet connectivity for Aiden Remote'
+  'gnome-keyring: Secret Service keyring for provider and bot credentials'
+)
+provides=("${_pkgname}=${pkgver}")
+conflicts=("${_pkgname}")
+options=('!strip' '!debug')
+noextract=(
+  "Aiden-Agent-${pkgver}-amd64-linux.deb"
+  "Aiden-Agent-${pkgver}-arm64-linux.deb"
+)
+# Aiden's own MIT license text: the release DEB ships only Electron/Chromium
+# notices, so fetch the tagged LICENSE (its digest is stable across releases;
+# scripts/verify-aur-pkgbuild.mjs checks it against the repository LICENSE).
+source=("LICENSE-${pkgver}::https://raw.githubusercontent.com/sambitcreate/aiden-agent/v${pkgver}/LICENSE")
+sha256sums=('04345e25390759d21fcbb171239f51d7354dbc664e50cecf56571a8f4b63d943')
+source_x86_64=("Aiden-Agent-${pkgver}-amd64-linux.deb::${url}/releases/download/v${pkgver}/Aiden-Agent-${pkgver}-amd64-linux.deb")
+source_aarch64=("Aiden-Agent-${pkgver}-arm64-linux.deb::${url}/releases/download/v${pkgver}/Aiden-Agent-${pkgver}-arm64-linux.deb")
+# Replace 'SKIP' with the SLSA-verified SHA-256 digests from the release
+# SHA256SUMS asset before publishing to AUR (never push 'SKIP' to AUR).
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local deb_arch
+  case "${CARCH}" in
+    x86_64) deb_arch="amd64" ;;
+    aarch64) deb_arch="arm64" ;;
+    *)
+      echo "Error: unsupported architecture: ${CARCH}" >&2
+      return 1
+      ;;
+  esac
+
+  local deb_file="${srcdir}/Aiden-Agent-${pkgver}-${deb_arch}-linux.deb"
+  if [[ ! -f "${deb_file}" ]]; then
+    echo "Error: expected source archive not found: ${deb_file}" >&2
+    return 1
+  fi
+
+  local extract_dir="${srcdir}/deb-extract-${deb_arch}"
+  rm -rf "${extract_dir}"
+  mkdir -p "${extract_dir}"
+  bsdtar -xf "${deb_file}" -C "${extract_dir}"
+
+  local old_nullglob
+  old_nullglob="$(shopt -p nullglob || true)"
+  shopt -s nullglob
+  local data_archives=("${extract_dir}"/data.tar.*)
+  eval "${old_nullglob}"
+  if [[ "${#data_archives[@]}" -ne 1 ]]; then
+    echo "Error: expected exactly one data.tar.* inside ${deb_file}, found ${#data_archives[@]}" >&2
+    return 1
+  fi
+
+  bsdtar -xf "${data_archives[0]}" -C "${pkgdir}"
+
+  # Mark the installation as pacman-managed and remove the root DEB/RPM
+  # self-update helper so Aiden cleanly disables in-app self-update and never
+  # misidentifies an AUR install as a Debian package.
+  install -dm755 "${pkgdir}/opt/Aiden Agent/resources"
+  printf 'pacman\n' > "${pkgdir}/opt/Aiden Agent/resources/package-type"
+  chmod 0644 "${pkgdir}/opt/Aiden Agent/resources/package-type"
+  rm -f "${pkgdir}/opt/Aiden Agent/Helpers/aiden-package-install"
+
+  # Arch kernels enable unprivileged user namespaces by default; keep
+  # chrome-sandbox non-setuid.
+  if [[ -f "${pkgdir}/opt/Aiden Agent/chrome-sandbox" ]]; then
+    chmod 0755 "${pkgdir}/opt/Aiden Agent/chrome-sandbox"
+  fi
+
+  # Strip group/other write permissions across the unpacked application tree
+  # without following symlinks.
+  find "${pkgdir}/opt/Aiden Agent" -not -type l -exec chmod go-w {} +
+
+  # Expose /usr/bin/aiden-agent (the Debian package creates this in postinst).
+  install -dm755 "${pkgdir}/usr/bin"
+  ln -sf "/opt/Aiden Agent/aiden-agent" "${pkgdir}/usr/bin/aiden-agent"
+
+  # Normalize desktop entry and icon permissions.
+  if [[ -f "${pkgdir}/usr/share/applications/com.sambitcreate.aiden-agent.desktop" ]]; then
+    chmod 0644 "${pkgdir}/usr/share/applications/com.sambitcreate.aiden-agent.desktop"
+  fi
+  if [[ -d "${pkgdir}/usr/share/icons" ]]; then
+    find "${pkgdir}/usr/share/icons" -not -type l -exec chmod go-w {} +
+  fi
+
+  # Install Aiden's MIT license (required by Arch for MIT packages) and the
+  # bundled Electron/Chromium notices.
+  install -dm755 "${pkgdir}/usr/share/licenses/${pkgname}"
+  install -m644 "${srcdir}/LICENSE-${pkgver}" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  if [[ -f "${pkgdir}/opt/Aiden Agent/LICENSE.electron.txt" ]]; then
+    install -m644 "${pkgdir}/opt/Aiden Agent/LICENSE.electron.txt" \
+      "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.electron.txt"
+  fi
+  if [[ -f "${pkgdir}/opt/Aiden Agent/LICENSES.chromium.html" ]]; then
+    install -m644 "${pkgdir}/opt/Aiden Agent/LICENSES.chromium.html" \
+      "${pkgdir}/usr/share/licenses/${pkgname}/LICENSES.chromium.html"
+  fi
+}
