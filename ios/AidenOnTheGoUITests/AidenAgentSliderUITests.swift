@@ -83,11 +83,7 @@ final class AidenAgentSliderUITests: XCTestCase {
             scenario: .busy,
             extraArguments: ["-AidenDemoAgentSlider", "-aiden.model-preference.v1", "reset"]
         )
-        AidenStateMatrix.openArea("Workspaces", in: app)
-        // On a Duo the page's header carries compose rather than the navigation bar.
-        let compose = app.buttons["New chat"].firstMatch
-        XCTAssertTrue(compose.waitForExistence(timeout: 10), "No New chat button")
-        compose.tap()
+        AidenStateMatrix.newChatButton(in: app, testCase: self).tap()
         // The sheet names the stop a new chat starts on.
         let agent = app.descendants(matching: .any)["newchat.agent"].firstMatch
         XCTAssertTrue(agent.waitForExistence(timeout: 10), "New chat doesn't show the agent")

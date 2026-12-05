@@ -328,6 +328,58 @@ enum AidenStateMatrix {
         if filter.waitForExistence(timeout: 10), !filter.isSelected { filter.tap() }
     }
 
+    /// Opens Workspaces and returns its New chat button. A tab tap that lands
+    /// while the app is still settling after launch can be lost, so the tab is
+    /// tried once more before the test fails. The failure names what was on
+    /// screen and keeps a screenshot and the element tree in the `.xcresult`.
+    static func newChatButton(
+        in app: XCUIApplication,
+        testCase: XCTestCase,
+        timeout: TimeInterval = 15,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement {
+        // On a Duo the page's header carries compose rather than the navigation bar.
+        let compose = app.buttons["New chat"].firstMatch
+        openArea("Workspaces", in: app)
+        if compose.waitForExistence(timeout: timeout) { return compose }
+        openArea("Workspaces", in: app)
+        if compose.waitForExistence(timeout: 5) { return compose }
+        capture("no-new-chat-button", in: testCase)
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "no-new-chat-button-tree"
+        tree.lifetime = .keepAlways
+        testCase.add(tree)
+        XCTFail("No New chat button after opening Workspaces twice: \(screenState(of: app))", file: file, line: line)
+        return compose
+    }
+
+    /// A one-line account of the screen, for failure messages.
+    static func screenState(of app: XCUIApplication) -> String {
+        let running = switch app.state {
+        case .runningForeground: "in the foreground"
+        case .runningBackground, .runningBackgroundSuspended: "in the background"
+        case .notRunning: "not running"
+        default: "in an unknown state"
+        }
+        let workspaces = tab("Workspaces", in: app)
+        let tabState = workspaces.exists
+            ? "Workspaces tab \(workspaces.isSelected ? "selected" : "not selected")"
+            : "no Workspaces tab"
+        let bars = app.navigationBars.allElementsBoundByIndex.map(\.identifier).filter { !$0.isEmpty }
+        let drawer = app.buttons["Close menu"].exists ? "drawer open" : "drawer closed"
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        let alertState = alert.exists ? "system alert \"\(alert.label)\"" : "no system alert"
+        return [
+            "app \(running)",
+            tabState,
+            tabRoot("Workspaces", in: app).exists ? "at the Workspaces root" : "not at the Workspaces root",
+            bars.isEmpty ? "no navigation bars" : "navigation bars \(bars)",
+            drawer,
+            alertState,
+        ].joined(separator: "; ")
+    }
+
     /// The recents the dock's chosen tab opens when it's tapped again.
     static func dockRecents(in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any)["aiden.dockRecents"].firstMatch
