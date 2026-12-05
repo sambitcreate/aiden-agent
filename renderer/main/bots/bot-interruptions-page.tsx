@@ -15,6 +15,30 @@ export function clockLabel(time: string): string {
   });
 }
 
+function QuietTimeField({
+  label,
+  ariaLabel,
+  value,
+  onChange,
+}: {
+  label: string;
+  ariaLabel: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Field label={label}>
+      <Input
+        type="time"
+        aria-label={ariaLabel}
+        className="w-auto justify-self-end"
+        value={value}
+        onChange={(event) => event.target.value && onChange(event.target.value)}
+      />
+    </Field>
+  );
+}
+
 /** The editable part of the page, separate from saving so it can be tested alone. */
 export function BotInterruptionsFields({
   value,
@@ -46,24 +70,18 @@ export function BotInterruptionsFields({
         </Field>
         {value.quietHours.enabled ? (
           <>
-            <Field label="From">
-              <Input
-                type="time"
-                aria-label="Quiet from"
-                className="w-auto justify-self-end"
-                value={value.quietHours.start}
-                onChange={(event) => event.target.value && setQuiet({ start: event.target.value })}
-              />
-            </Field>
-            <Field label="Until">
-              <Input
-                type="time"
-                aria-label="Quiet until"
-                className="w-auto justify-self-end"
-                value={value.quietHours.end}
-                onChange={(event) => event.target.value && setQuiet({ end: event.target.value })}
-              />
-            </Field>
+            <QuietTimeField
+              label="From"
+              ariaLabel="Quiet from"
+              value={value.quietHours.start}
+              onChange={(start) => setQuiet({ start })}
+            />
+            <QuietTimeField
+              label="Until"
+              ariaLabel="Quiet until"
+              value={value.quietHours.end}
+              onChange={(end) => setQuiet({ end })}
+            />
           </>
         ) : null}
       </FieldSet>
