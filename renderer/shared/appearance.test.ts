@@ -790,7 +790,10 @@ test("status primitives keep semantic fills and icons without decorative edges",
     ui.indexOf("export function RadioGroupItem"),
     ui.indexOf("export function Command("),
   );
-  assert.match(radio, /bg-tertiary[\s\S]*hover:bg-secondary/u);
+  // Unchecked radios are an empty recessed well like an unchecked Checkbox, never a
+  // text-color fill that reads as selected or disabled.
+  assert.match(radio, /bg-control-hover shadow-control-pressed[\s\S]*hover:bg-control-active/u);
+  assert.doesNotMatch(radio, /\bbg-(?:tertiary|secondary)\b/u);
   assert.match(radio, /data-\[state=checked\]:bg-fill-accent/u);
   assert.match(radio, /Indicator className="size-1.5 rounded-full bg-fill-accent-foreground"/u);
   assert.doesNotMatch(badge, /(?:border|ring|outline)-(?:accent|red|green|support)/u);
