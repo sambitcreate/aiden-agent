@@ -101,6 +101,13 @@ export function WorkspacePicker({
   const [cloning, setCloning] = React.useState(false);
   const blockedReasonId = React.useId();
   const cloneRef = React.useRef<CloneViewHandle | null>(null);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const noWorkspaceActive = isNoWorkspace(
     workspaces.find((entry) => entry.id === activeWorkspaceId),
   );
@@ -182,6 +189,10 @@ export function WorkspacePicker({
             else setView("list");
           }}
           onCloseAutoFocus={(event) => {
+            if (!mountedRef.current) {
+              event.preventDefault();
+              return;
+            }
             const target = returnFocusRef?.current;
             if (!target) return;
             event.preventDefault();

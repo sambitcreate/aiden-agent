@@ -6,6 +6,7 @@ import {
 } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
+import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { WorkspacePicker, type WorkspaceMenuRequest } from "./workspace-picker";
@@ -78,12 +79,11 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await wait();
   queryClient.clear();
 });
-
-const composerRef = { current: null as HTMLTextAreaElement | null };
 
 function Harness({
   workspaces,
@@ -98,6 +98,7 @@ function Harness({
   blockedReason?: string;
   busyReason?: string;
 }) {
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
@@ -773,4 +774,57 @@ test("closing the menu mid-clone cancels the clone", async () => {
   assert.deepEqual(calls.find((call) => call.channel === "workspaces:cloneCancel")?.args, [
     cloneId,
   ]);
+});
+
+test("unmounting an open menu does not pull focus back to returnFocusRef on its deferred close", async () => {
+  function RemountableHarness({
+    showPicker,
+    request,
+  }: {
+    showPicker: boolean;
+    request?: WorkspaceMenuRequest;
+  }) {
+    const composerRef = useRef<HTMLTextAreaElement | null>(null);
+    return (
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <CommandSystemProvider>
+            {showPicker ? (
+              <WorkspacePicker
+                workspaces={MANY}
+                activeWorkspaceId="api"
+                onSelectWorkspace={async () => undefined}
+                onCreateScratchWorkspace={async () => undefined}
+                onChooseNoWorkspace={async () => undefined}
+                onOpenFolder={async () => undefined}
+                openRequest={request}
+                returnFocusRef={composerRef}
+                trigger={<Button aria-label="Choose a workspace">Workspace</Button>}
+              />
+            ) : null}
+            <textarea aria-label="Composer" ref={composerRef} />
+            <input aria-label="Next destination" />
+          </CommandSystemProvider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(<RemountableHarness showPicker />);
+  });
+  await act(async () => {
+    view.rerender(<RemountableHarness showPicker request={{ nonce: 1, view: "list" }} />);
+  });
+  await wait();
+  assert.equal(search().getAttribute("aria-label"), "Search workspaces");
+
+  const nextInput = screen.getByLabelText("Next destination");
+  await act(async () => {
+    view.rerender(<RemountableHarness showPicker={false} />);
+    nextInput.focus();
+  });
+  await wait(20);
+  assert.equal(document.activeElement === nextInput, true);
 });

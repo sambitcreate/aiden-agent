@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import { LiveAudioDeviceError } from "../../lib/live-audio-devices.js";
 import type { DisplayMediaStream } from "../../lib/gemini-live-media-core.js";
 
@@ -81,8 +81,14 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+// React's scheduler yields via setImmediate after ~5 ms; draining multiple turns
+// lets render, passive effects, and microtask follow-up renders finish under load.
+const SETTLE_MACROTASK_TURNS = 8;
+
 async function settle(): Promise<void> {
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  for (let turn = 0; turn < SETTLE_MACROTASK_TURNS; turn += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
 }
 
 /**
@@ -205,15 +211,23 @@ interface HookFixture {
   unmount(): Promise<void>;
 }
 
+let activeHookUnmount: (() => Promise<void>) | null = null;
+
+afterEach(async () => {
+  await activeHookUnmount?.();
+});
+
 async function mountHook(overrides: Partial<AssistantLiveDependencies> = {}): Promise<HookFixture> {
   const document = new DOMImplementation().createDocument(
     null,
     "html",
     null,
   ) as unknown as Document;
+  const head = document.createElement("head");
   const body = document.createElement("body");
   const container = document.createElement("div");
   body.appendChild(container);
+  document.documentElement.appendChild(head);
   document.documentElement.appendChild(body);
   const elementPrototype = Object.getPrototypeOf(container) as HTMLElement &
     Record<string, unknown>;
@@ -226,6 +240,7 @@ async function mountHook(overrides: Partial<AssistantLiveDependencies> = {}): Pr
   const documentPrototype = Object.getPrototypeOf(document) as Document;
   documentPrototype.addEventListener = () => undefined;
   documentPrototype.removeEventListener = () => undefined;
+  Object.defineProperty(document, "head", { configurable: true, value: head });
   Object.defineProperty(document, "body", { configurable: true, value: body });
   const windowValue = {
     document,
@@ -342,6 +357,21 @@ async function mountHook(overrides: Partial<AssistantLiveDependencies> = {}): Pr
   await settle();
   flushSync(() => undefined);
 
+  let unmounted = false;
+  const unmount = async () => {
+    if (unmounted) return;
+    unmounted = true;
+    if (activeHookUnmount === unmount) activeHookUnmount = null;
+    flushSync(() => root.unmount());
+    await settle();
+    for (const key of keys) {
+      const descriptor = previous.get(key);
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  };
+  activeHookUnmount = unmount;
+
   return {
     controller: () => latest,
     emit: (event) => flushSync(() => handler(event)),
@@ -378,15 +408,7 @@ async function mountHook(overrides: Partial<AssistantLiveDependencies> = {}): Pr
       await settle();
       flushSync(() => undefined);
     },
-    unmount: async () => {
-      flushSync(() => root.unmount());
-      await settle();
-      for (const key of keys) {
-        const descriptor = previous.get(key);
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-        else Reflect.deleteProperty(globalThis, key);
-      }
-    },
+    unmount,
   };
 }
 
@@ -2576,27 +2598,47 @@ test("queued deferred Live launch waits through provider refresh when microphone
     "html",
     null,
   ) as unknown as Document;
+  const head = document.createElement("head");
   const body = document.createElement("body");
   const container = document.createElement("div");
   body.appendChild(container);
+  document.documentElement.appendChild(head);
   document.documentElement.appendChild(body);
   const elementPrototype = Object.getPrototypeOf(container) as HTMLElement &
     Record<string, unknown>;
   elementPrototype.addEventListener = () => undefined;
   elementPrototype.removeEventListener = () => undefined;
+  elementPrototype.querySelector = () => null;
+  elementPrototype.querySelectorAll = () => [] as unknown as NodeListOf<Element>;
+  elementPrototype.getContext = () => null;
+  elementPrototype.getBoundingClientRect = () =>
+    ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }) as DOMRect;
   Object.defineProperty(elementPrototype, "style", { configurable: true, get: () => ({}) });
+  Object.defineProperty(elementPrototype, "children", { configurable: true, get: () => [] });
+  Object.defineProperty(elementPrototype, "offsetWidth", { configurable: true, get: () => 0 });
+  Object.defineProperty(elementPrototype, "offsetHeight", { configurable: true, get: () => 0 });
   const documentPrototype = Object.getPrototypeOf(document) as Document & Record<string, unknown>;
   documentPrototype.addEventListener = () => undefined;
   documentPrototype.removeEventListener = () => undefined;
   documentPrototype.querySelector = () => null;
+  documentPrototype.querySelectorAll = () => [] as unknown as NodeListOf<Element>;
+  Object.defineProperty(document, "head", { configurable: true, value: head });
   Object.defineProperty(document, "body", { configurable: true, value: body });
   const storage = new Map<string, string>([["aiden.live.setup-complete", "true"]]);
   const windowValue = {
     document,
     event: undefined,
+    innerWidth: 1280,
+    innerHeight: 800,
     HTMLIFrameElement: class HTMLIFrameElement {},
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => undefined,
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),

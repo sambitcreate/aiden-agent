@@ -11,6 +11,14 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   TooltipProvider,
 } from "../components/ui";
 import { Tooltip } from "../components/ui-primitives";
@@ -377,4 +385,69 @@ test("an item that opens a dialog leaves focus in the dialog", async () => {
   await chooseMenuItem("Open dialog");
   const dialog = screen.getByRole("dialog");
   assert.equal(dialog.contains(document.activeElement), true, `focus is on ${focused()}`);
+});
+
+test("PopoverContent and SelectContent keep focus on an outside control that took focus while closing", async () => {
+  function OverlayFocusHarness() {
+    const [popoverOpen, setPopoverOpen] = React.useState(false);
+    const [choice, setChoice] = React.useState("low");
+    const saveRef = React.useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+          <PopoverTrigger>Primary model</PopoverTrigger>
+          <PopoverContent aria-label="Choose model">
+            <button
+              type="button"
+              onClick={() => {
+                setPopoverOpen(false);
+                queueMicrotask(() => saveRef.current?.focus());
+              }}
+            >
+              Reasoner
+            </button>
+          </PopoverContent>
+        </Popover>
+        <Select
+          value={choice}
+          onValueChange={(next) => {
+            setChoice(next);
+            queueMicrotask(() => saveRef.current?.focus());
+          }}
+        >
+          <SelectTrigger aria-label="Thinking">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="low">Low</SelectItem>
+            <SelectItem value="high">High</SelectItem>
+          </SelectContent>
+        </Select>
+        <button ref={saveRef} type="button">
+          Save model
+        </button>
+      </>
+    );
+  }
+
+  render(<OverlayFocusHarness />);
+  const popoverTrigger = screen.getByRole("button", { name: "Primary model" });
+  popoverTrigger.focus();
+  fireEvent.click(popoverTrigger);
+  const modelOption = await screen.findByRole("button", { name: "Reasoner" });
+  await act(async () => {
+    fireEvent.click(modelOption);
+  });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(focused(), "Save model", "PopoverContent leaves focus on Save model");
+
+  const selectTrigger = screen.getByRole("combobox", { name: "Thinking" });
+  selectTrigger.focus();
+  fireEvent.click(selectTrigger);
+  const highOption = await screen.findByRole("option", { name: "High" });
+  await act(async () => {
+    fireEvent.click(highOption);
+  });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(focused(), "Save model", "SelectContent leaves focus on Save model");
 });

@@ -122,7 +122,9 @@ test("the Design mode button turns design mode on and off and shows which", asyn
   assert.ok(button);
   assert.equal(button.getAttribute("aria-pressed"), "false");
   // The default key, written for this computer's keyboard.
-  assert.equal(button.getAttribute("aria-keyshortcuts"), ariaKeyShortcut("Command+Shift+L"));
+  await waitFor(() =>
+    assert.equal(button.getAttribute("aria-keyshortcuts"), ariaKeyShortcut("Command+Shift+L")),
+  );
   assert.equal(button.title, `Design mode (${prettyAccelerator("Command+Shift+L")})`);
 
   await act(async () => fireEvent.click(button));

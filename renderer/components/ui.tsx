@@ -2397,6 +2397,7 @@ export const PopoverAnchor = PopoverPrimitive.Anchor;
 export function PopoverContent({
   className,
   sideOffset = 6,
+  onCloseAutoFocus,
   onEscapeKeyDown,
   children,
   ref,
@@ -2416,6 +2417,10 @@ export function PopoverContent({
         )}
         {...props}
         {...liveGuard}
+        onCloseAutoFocus={(event) => {
+          onCloseAutoFocus?.(event);
+          if (!event.defaultPrevented && focusMovedAway(event)) event.preventDefault();
+        }}
         onEscapeKeyDown={keepOpenWhileComposing(onEscapeKeyDown)}
       >
         <UncoveredSurface>{children}</UncoveredSurface>
@@ -2703,6 +2708,7 @@ export function SelectContent({
   className,
   children,
   position = "popper",
+  onCloseAutoFocus,
   ref,
   ...props
 }: React.ComponentPropsWithRef<typeof SelectPrimitive.Content>) {
@@ -2720,6 +2726,10 @@ export function SelectContent({
         )}
         {...props}
         {...liveGuard}
+        onCloseAutoFocus={(event) => {
+          onCloseAutoFocus?.(event);
+          if (!event.defaultPrevented && focusMovedAway(event)) event.preventDefault();
+        }}
       >
         <SelectPrimitive.Viewport className="p-1">{children}</SelectPrimitive.Viewport>
       </SelectPrimitive.Content>
