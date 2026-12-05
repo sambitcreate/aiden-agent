@@ -1164,7 +1164,13 @@ final class AidenChatViewModel {
         do {
             let client = try coordinator.remoteClient(for: context)
             let result = try await client.modelCatalogConditional(ifNoneMatch: catalog != nil ? catalogETag : nil)
-            guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
+            guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else {
+                if isRemoved || !coordinator.isLive(context) {
+                    catalog = nil
+                    catalogETag = nil
+                }
+                return
+            }
             switch result {
             case .notModified:
                 // Cached catalog already matches server; skip decode and state churn.
@@ -1185,8 +1191,18 @@ final class AidenChatViewModel {
             }
         } catch {
             clearProgressStateIfCredentialRevoked(error)
-            if await coordinator.handleCredentialRevocation(error, context: context) { return }
-            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else { return }
+            if await coordinator.handleCredentialRevocation(error, context: context) {
+                catalog = nil
+                catalogETag = nil
+                return
+            }
+            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else {
+                if isRemoved || !coordinator.isLive(context) {
+                    catalog = nil
+                    catalogETag = nil
+                }
+                return
+            }
             // An optional catalog failure must not replace a readable transcript
             // with a load error or discard the last usable model choices.
             hasSettledModelCatalog = true

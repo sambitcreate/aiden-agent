@@ -887,7 +887,8 @@ final class AidenBotSessionTests: XCTestCase {
         )
 
         await model.hydrateLocalState()
-        XCTAssertTrue(model.hasLoaded)
+        XCTAssertFalse(model.showsSkeleton, "Hydrated disk transcript dismisses skeleton immediately")
+        XCTAssertFalse(model.hasLoaded, "Cards and answers still wait for the live Mac snapshot")
         XCTAssertEqual(model.entries.map(\.id), ["m1"])
         XCTAssertEqual(model.seq, 1)
         XCTAssertEqual(transport.sessionRequests, 0, "Hydration must not issue GET /session")

@@ -6630,13 +6630,17 @@ final class AidenRemoteClientTests: XCTestCase {
             await coordinator.start()
 
             XCTAssertEqual(coordinator.connectionState, .connected, outcome)
-            XCTAssertEqual(
-                accepts,
-                outcome == "not offered"
-                    ? [["tasks:read"], ["bot:handoffs"]]
-                    : [["tasks:read"], ["bot:handoffs"], ["schedule:cards"]],
-                outcome
-            )
+            let expectedAccepts: [[String]] = switch outcome {
+            case "not offered":
+                [["tasks:read"], ["bot:handoffs"]]
+            case "granted":
+                [["tasks:read"], ["bot:handoffs", "schedule:cards"]]
+            default:
+                // Batched opt-in call fails on `schedule:cards`, then falls back
+                // per-group so `bot:handoffs` is still granted without losing it.
+                [["tasks:read"], ["bot:handoffs", "schedule:cards"], ["bot:handoffs"], ["schedule:cards"]]
+            }
+            XCTAssertEqual(accepts, expectedAccepts, outcome)
             let installation = try XCTUnwrap(AidenInstallationStore(keychain: keychain).activeInstallation)
             XCTAssertTrue(installation.hasNegotiatedAccess(to: .tasksRead), outcome)
             XCTAssertTrue(installation.hasNegotiatedAccess(to: .botHandoffs), outcome)

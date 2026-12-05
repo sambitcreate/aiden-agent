@@ -1433,7 +1433,7 @@ final class AidenBotSessionModel {
     @ObservationIgnored private var retainedKeys: [Action: UUID] = [:]
     @ObservationIgnored private var retainedKeyDates: [Action: Date] = [:]
     @ObservationIgnored private let cache: AidenBotSessionCache
-    @ObservationIgnored private let botCache: AidenBotCache
+    @ObservationIgnored private let botCache: AidenBotCache?
     @ObservationIgnored private let cacheKey: AidenBotSessionKey?
     @ObservationIgnored private let outboxStore: AidenBotOutboxStore?
     @ObservationIgnored private let retryDelays: [Duration]
@@ -1529,7 +1529,7 @@ final class AidenBotSessionModel {
         allowedSupported: Bool = false,
         plansSupported: Bool = false,
         cache: AidenBotSessionCache? = nil,
-        botCache: AidenBotCache = .shared,
+        botCache: AidenBotCache? = nil,
         outboxStore: AidenBotOutboxStore? = .shared,
         isOwnerRetained: @escaping @MainActor () -> Bool = { true },
         draftStore: AidenChatDraftStore? = .shared,
@@ -1555,19 +1555,19 @@ final class AidenBotSessionModel {
         self.sharedImages = AidenSharedImageBytes(maxBytes: sharedImageBudget)
         self.transport = transport
         self.cacheKey = cacheKey
-        let cache = cache ?? .shared
-        self.cache = cache
-        self.botCache = botCache
+        let resolvedCache = cache ?? .shared
+        self.cache = resolvedCache
+        self.botCache = botCache ?? (cache == nil || resolvedCache === AidenBotSessionCache.shared ? .shared : nil)
         self.outboxStore = cacheKey == nil ? nil : outboxStore
         self.retryDelays = retryDelays
         self.requestLimit = requestLimit
         self.firstFrameFallbackDelay = firstFrameFallbackDelay
         self.now = now
         if let cacheKey {
-            entries = cache.transcript(for: cacheKey) ?? []
-            hasOlderEntries = cache.transcriptHasOlder(for: cacheKey)
+            entries = resolvedCache.transcript(for: cacheKey) ?? []
+            hasOlderEntries = resolvedCache.transcriptHasOlder(for: cacheKey)
             let now = now()
-            outbox = cache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map { Self.adopted($0, now: now) }
+            outbox = resolvedCache.adoptOutbox(for: cacheKey, owner: ObjectIdentifier(self)).map { Self.adopted($0, now: now) }
         }
     }
 
@@ -1775,7 +1775,7 @@ final class AidenBotSessionModel {
     /// without issuing a duplicate `GET /session` network snapshot alongside
     /// `listen()`, whose opening SSE frame delivers the authoritative snapshot.
     func hydrateLocalState() async {
-        if !hasLoaded, entries.isEmpty, let cacheKey, isOwnerLive(),
+        if let botCache, !hasLoaded, entries.isEmpty, let cacheKey, isOwnerLive(),
            let saved = await botCache.loadSession(
                instanceId: cacheKey.instanceId,
                deviceId: cacheKey.deviceId,
@@ -1786,7 +1786,6 @@ final class AidenBotSessionModel {
             hasOlderEntries = saved.hasOlder
             epoch = saved.epoch
             seq = saved.seq
-            hasLoaded = true
             lastPersistedSessionSignature = PersistedSessionSignature(snapshot: saved)
             cache.store(saved.entries, for: cacheKey, hasOlder: saved.hasOlder)
         }
@@ -2332,7 +2331,7 @@ final class AidenBotSessionModel {
     }
 
     private func persistSessionSnapshotNow(cacheKey: AidenBotSessionKey, epoch: String) {
-        guard !isAccessBlocked else { return }
+        guard let botCache, !isAccessBlocked else { return }
         let snapshot = AidenBotSessionDiskSnapshot(
             botId: cacheKey.botID,
             epoch: epoch,
@@ -2633,18 +2632,19 @@ final class AidenBotSessionModel {
         if let cacheKey {
             cache.purge(cacheKey)
             outboxStore?.submit(.remove, for: cacheKey)
-            let botCache = self.botCache
-            botCache.invalidateSessionFence(
-                instanceId: cacheKey.instanceId,
-                deviceId: cacheKey.deviceId,
-                botId: cacheKey.botID
-            )
-            Task {
-                await botCache.removeSession(
+            if let botCache {
+                botCache.invalidateSessionFence(
                     instanceId: cacheKey.instanceId,
                     deviceId: cacheKey.deviceId,
                     botId: cacheKey.botID
                 )
+                Task {
+                    await botCache.removeSession(
+                        instanceId: cacheKey.instanceId,
+                        deviceId: cacheKey.deviceId,
+                        botId: cacheKey.botID
+                    )
+                }
             }
         }
         // Nothing is left on disk to wait for: later messages are written as usual.
