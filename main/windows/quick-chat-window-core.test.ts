@@ -321,7 +321,7 @@ test("quickChatWindowOptions sets stable title, Wayland min/max bounds, and comp
   );
   assert.deepEqual(hyprland.webPreferences?.additionalArguments, [QUICK_CHAT_COMPACT_STAGE_ARGUMENT]);
 
-  // Forced X11 inside a Hyprland session stays on the non-Wayland path.
+  // Forced X11 inside a Hyprland session (via env or CLI flags) stays on the non-Wayland path.
   assert.equal(
     isWaylandQuickChat("linux", {
       XDG_SESSION_TYPE: "wayland",
@@ -329,6 +329,67 @@ test("quickChatWindowOptions sets stable title, Wayland min/max bounds, and comp
       ELECTRON_OZONE_PLATFORM_HINT: "x11",
     }),
     false,
+  );
+  // Empty OZONE_PLATFORM must not shadow ELECTRON_OZONE_PLATFORM_HINT=x11.
+  assert.equal(
+    isWaylandQuickChat("linux", {
+      XDG_SESSION_TYPE: "wayland",
+      HYPRLAND_INSTANCE_SIGNATURE: "sig",
+      OZONE_PLATFORM: "",
+      ELECTRON_OZONE_PLATFORM_HINT: "x11",
+    }),
+    false,
+  );
+  // CLI --ozone-platform=x11 and --ozone-platform-hint=x11 override Wayland env.
+  const xwaylandOnHyprland = quickChatWindowOptions({
+    preload: "/tmp/preload.cjs",
+    platform: "linux",
+    env: { XDG_SESSION_TYPE: "wayland", HYPRLAND_INSTANCE_SIGNATURE: "sig" },
+    argv: ["aiden-agent", "--ozone-platform=x11"],
+  });
+  assert.equal(xwaylandOnHyprland.resizable, false);
+  assert.equal(xwaylandOnHyprland.width, QUICK_CHAT_STAGE_SIZES.starter.width);
+  assert.equal(
+    isQuickChatCompactStageFromArgv(xwaylandOnHyprland.webPreferences?.additionalArguments ?? []),
+    false,
+  );
+  assert.equal(
+    isWaylandQuickChat(
+      "linux",
+      { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-1" },
+      ["aiden-agent", "--ozone-platform-hint", "x11"],
+    ),
+    false,
+  );
+  // Flags after `--` are ignored.
+  assert.equal(
+    isWaylandQuickChat(
+      "linux",
+      { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-1" },
+      ["aiden-agent", "--", "--ozone-platform=x11"],
+    ),
+    true,
+  );
+  // Explicit Wayland override wins even on an X11 session env.
+  assert.equal(
+    isWaylandQuickChat("linux", { XDG_SESSION_TYPE: "x11", OZONE_PLATFORM: "wayland" }),
+    true,
+  );
+  assert.equal(
+    isWaylandQuickChat("linux", {
+      XDG_SESSION_TYPE: "x11",
+      OZONE_PLATFORM: "",
+      ELECTRON_OZONE_PLATFORM_HINT: "wayland",
+    }),
+    true,
+  );
+  assert.equal(
+    isWaylandQuickChat(
+      "linux",
+      { XDG_SESSION_TYPE: "x11" },
+      ["aiden-agent", "--ozone-platform=wayland"],
+    ),
+    true,
   );
   assert.equal(
     shouldUseCompactQuickChatStage("linux", {

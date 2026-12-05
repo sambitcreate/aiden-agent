@@ -17,7 +17,6 @@ import { configStore } from "../services/config-store.js";
 import { captureAnalyticsReporter } from "../services/analytics/analytics-report.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { markAuxiliaryWindow, setAuxiliaryBackgroundThrottling } from "./auxiliary-windows.js";
-import { canPositionFloatingWindow } from "./pill-window-platform.js";
 import { getQuickChatPreloadPath, getWindowUrl } from "./window-paths.js";
 import {
   applyQuickChatWaylandSize,
@@ -100,6 +99,7 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
       preload: getQuickChatPreloadPath(),
       platform: process.platform,
       env: process.env,
+      argv: process.argv,
     }),
   );
 
@@ -228,13 +228,13 @@ export async function showQuickChat(source: QuickChatOpenSource = "hotkey"): Pro
   const [{ window }] = await Promise.all([ensureQuickChat(), refreshKeepOpenOnBlurSetting()]);
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
   currentMode = resolveQuickChatModeOnHide(currentMode);
-  const wayland = isWaylandQuickChat(process.platform, process.env) || !canPositionFloatingWindow();
+  const wayland = isWaylandQuickChat(process.platform, process.env, process.argv);
   if (!wayland) {
     const workArea = cursorWorkArea();
     const bounds = computeQuickChatInitialBounds(workArea, currentMode);
     window.setBounds(bounds, false);
   } else {
-    const compactStage = shouldUseCompactQuickChatStage(process.platform, process.env);
+    const compactStage = shouldUseCompactQuickChatStage(process.platform, process.env, process.argv);
     applyQuickChatWaylandSize(window, quickChatStageSize(currentMode, compactStage));
   }
   setAuxiliaryBackgroundThrottling(window, false);
@@ -283,9 +283,9 @@ export function setQuickChatMode(mode: QuickChatWindowMode): void {
   void refreshKeepOpenOnBlurSetting();
   if (!resolution.applyResize || !quickChatWindow || quickChatWindow.isDestroyed()) return;
   suppressQuickChatBlurHide(DEFAULT_BLUR_SUPPRESS_MS);
-  const wayland = isWaylandQuickChat(process.platform, process.env) || !canPositionFloatingWindow();
+  const wayland = isWaylandQuickChat(process.platform, process.env, process.argv);
   if (wayland) {
-    const compactStage = shouldUseCompactQuickChatStage(process.platform, process.env);
+    const compactStage = shouldUseCompactQuickChatStage(process.platform, process.env, process.argv);
     applyQuickChatWaylandSize(quickChatWindow, quickChatStageSize(currentMode, compactStage));
     return;
   }
