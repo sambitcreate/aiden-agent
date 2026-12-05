@@ -163,6 +163,8 @@ test("CI assigns platform work conservatively and exposes one complete required 
   }
   assert.deepEqual(jobs["linux-rpm"].needs, ["changes", "linux"]);
   assert.equal(jobs["linux-rpm"].if, `\${{ ${linuxGate} }}`);
+  assert.deepEqual(jobs["linux-arch"].needs, ["changes", "linux"]);
+  assert.equal(jobs["linux-arch"].if, `\${{ ${linuxGate} }}`);
   assert.ok(jobs.catalog.steps.some((step) => step.run === "npm run test:model-catalog"));
 });
 
@@ -753,6 +755,59 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   assert.doesNotMatch(rpmJob, /\brpm-build\b/u);
 });
 
+test("Arch installs the baseline-verified DEB through the AUR PKGBUILD instead of rebuilding native modules", async () => {
+  const workflow = await readFile(workflowUrl, "utf8");
+  const linuxJob = workflow.match(/^ {2}linux:\n[\s\S]*?(?=^ {2}\S|(?![\s\S]))/mu)?.[0];
+  const archJob = workflow.match(/^ {2}linux-arch:\n[\s\S]*?(?=^ {2}\S|(?![\s\S]))/mu)?.[0];
+
+  assert.ok(linuxJob, "Linux package job is missing");
+  assert.ok(archJob, "Linux Arch job is missing");
+  assert.match(archJob, /^ {4}container: archlinux:latest$/mu);
+  assert.match(
+    archJob,
+    /pacman -Syu --noconfirm --needed[\s\S]*\bdbus\b[\s\S]*\bbzip2\b/u,
+    "Arch job must install dbus (for dbus-run-session) and bzip2 (for .tar.bz2 extraction)",
+  );
+  const pacmanStep = workflowStep(archJob, "Install Arch Linux build and runtime prerequisites");
+  assert.doesNotMatch(
+    pacmanStep,
+    /\bvulkan-icd-loader\b/u,
+    "Arch job must omit vulkan-icd-loader so transcribe-cpp CPU fallback is exercised",
+  );
+  assert.match(linuxJob, /sha256sum "\$deb_name" > deb\.sha256/u);
+  const verifier = linuxJob.indexOf("node scripts/verify-linux-package.mjs");
+  const upload = linuxJob.indexOf("Upload baseline-verified DEB for Arch acceptance");
+  assert.ok(
+    verifier >= 0 && upload > verifier,
+    "The baseline verifier must finish before the DEB is uploaded",
+  );
+  const uploadStep = linuxJob.match(
+    /- name: Upload baseline-verified DEB for Arch acceptance\n[\s\S]*?(?=\n {6}- name:|$)/u,
+  )?.[0];
+  assert.ok(uploadStep, "Baseline DEB upload step is missing");
+  assert.match(
+    uploadStep,
+    /if: \$\{\{ needs\.changes\.outputs\.linux == 'true' && matrix\.arch == 'x64' \}\}/u,
+  );
+  assert.match(uploadStep, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/u);
+  assert.match(uploadStep, /name: linux-deb-x64-\$\{\{ github\.run_id \}\}$/mu);
+  assert.match(uploadStep, /^ {10}overwrite: true$/mu);
+
+  assert.match(archJob, /^ {4}needs: \[changes, linux\]$/mu);
+  assert.match(archJob, /actions\/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e/u);
+  assert.match(archJob, /name: linux-deb-x64-\$\{\{ github\.run_id \}\}$/mu);
+  assert.match(archJob, /sha256sum --check deb\.sha256/u);
+  assert.match(archJob, /node scripts\/verify-aur-pkgbuild\.mjs/u);
+  assert.match(archJob, /npm run test:linux-contracts/u);
+  assert.match(archJob, /npm run test:linux-native/u);
+  assert.match(archJob, /packaging\/aur\/aiden-agent-bin\/PKGBUILD/u);
+  assert.match(archJob, /node scripts\/verify-linux-package\.mjs "\/opt\/Aiden Agent"/u);
+  assert.match(archJob, /backendAvailable\("cpu"\)/u);
+  assert.match(archJob, /tar -xjf/u);
+  assert.doesNotMatch(archJob, /npx electron-builder|npm run dist:linux/u);
+  assert.doesNotMatch(archJob, /^\s+npm run build\s*$/mu);
+});
+
 test("Linux pull-request builds and E2E never grant privileges to checkout content", async () => {
   const workflow = await readFile(workflowUrl, "utf8");
   const linuxBuildJob = workflow.match(/^ {2}linux-build:\n[\s\S]*?(?=^ {2}\S|(?![\s\S]))/mu)?.[0];
@@ -1299,6 +1354,10 @@ const RUN_SCOPED_HANDOFF_UPLOADS = new Map([
   [
     "ci.yml:linux:Upload baseline-verified RPM for Fedora acceptance",
     "linux-rpm-x64-${{ github.run_id }}",
+  ],
+  [
+    "ci.yml:linux:Upload baseline-verified DEB for Arch acceptance",
+    "linux-deb-x64-${{ github.run_id }}",
   ],
 ]);
 
@@ -2843,7 +2902,7 @@ function assertElectronCacheCoverage(workflowDocs) {
         } else {
           assert.doesNotMatch(
             cacheKey,
-            /fedora-44/u,
+            /fedora-44|archlinux/u,
             `${label}: host job must not use a container-specific Electron cache key`,
           );
         }
@@ -2932,6 +2991,7 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     "ci.yml:e2e",
     "ci.yml:ios",
     "ci.yml:linux",
+    "ci.yml:linux-arch",
     "ci.yml:linux-build",
     "ci.yml:linux-e2e",
     "ci.yml:linux-rpm",
@@ -3506,7 +3566,7 @@ test("workflows and repository shell scripts contain zero standalone ! commands 
   }
 });
 
-test("all four Linux packaging jobs verify aiden-agent and all 8 native ELF helpers fail-closed", async () => {
+test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF helpers fail-closed", async () => {
   const [ciRaw, releaseRaw, installersRaw] = await Promise.all([
     readFile(workflowUrl, "utf8"),
     readFile(releaseWorkflowUrl, "utf8"),
@@ -3526,6 +3586,12 @@ test("all four Linux packaging jobs verify aiden-agent and all 8 native ELF help
       "ci.yml:linux-rpm",
       ciJobs["linux-rpm"].steps.find(
         (s) => s.name === "Install and verify baseline-verified RPM package",
+      )?.run,
+    ],
+    [
+      "ci.yml:linux-arch",
+      ciJobs["linux-arch"].steps.find(
+        (s) => s.name === "Verify installed Arch package, libraries, and runtimes",
       )?.run,
     ],
     [

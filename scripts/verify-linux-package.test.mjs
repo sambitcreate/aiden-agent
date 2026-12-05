@@ -15,6 +15,7 @@ import {
   findSharedWritableEntries,
   isElfMagic,
   linuxSpeechEngineEntries,
+  verifyLinuxPackageUpdateHelper,
   verifyLinuxSpeechEngine,
   verifyPackagedMainBundle,
 } from "./verify-linux-package.mjs";
@@ -316,5 +317,31 @@ test("Linux package verification enforces split main-process chunks and excludes
     );
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test("Linux package verification requires aiden-package-install for DEB/RPM and rejects it for pacman installs", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "aiden-linux-package-type-")));
+  try {
+    await mkdir(path.join(root, "resources"), { recursive: true });
+    await mkdir(path.join(root, "Helpers"), { recursive: true });
+    const helper = path.join(root, "Helpers", "aiden-package-install");
+
+    // DEB/RPM/unpacked builds require an executable update helper.
+    await writeFile(path.join(root, "resources", "package-type"), "deb\n", "utf8");
+    await assert.rejects(verifyLinuxPackageUpdateHelper(root), { code: "ENOENT" });
+    await writeFile(helper, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await assert.doesNotReject(verifyLinuxPackageUpdateHelper(root));
+
+    // pacman (AUR) builds must strip aiden-package-install.
+    await writeFile(path.join(root, "resources", "package-type"), "pacman\n", "utf8");
+    await assert.rejects(
+      verifyLinuxPackageUpdateHelper(root),
+      /must not ship aiden-package-install/u,
+    );
+    await rm(helper);
+    await assert.doesNotReject(verifyLinuxPackageUpdateHelper(root));
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

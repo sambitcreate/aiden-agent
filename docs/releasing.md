@@ -282,8 +282,26 @@ Never place an Apple private key, certificate password, or notarization credenti
 ## Version-line changes
 
 For every planned release, change the complete version in `package.json` and `package-lock.json`
-(for example, `0.35.0` to `0.35.1`, or `0.35.0` to `0.36.0`). The next eligible workflow run uses
-that exact version. Do not lower the version or reuse a published tag.
+(for example, `0.35.0` to `0.35.1`, or `0.35.0` to `0.36.0`), and update `pkgver` in
+[`packaging/aur/aiden-agent-bin/PKGBUILD`](../packaging/aur/aiden-agent-bin/PKGBUILD) to match.
+The next eligible workflow run uses that exact version. Do not lower the version or reuse a
+published tag.
+
+## Publishing the AUR `aiden-agent-bin` update
+
+After `Release desktop` publishes `v<version>` on GitHub Releases:
+
+1. Verify SLSA v1 provenance on `SHA256SUMS`, `Aiden-Agent-<version>-amd64-linux.deb`, and
+   `Aiden-Agent-<version>-arm64-linux.deb` using the command in
+   [Release artifact provenance](#linux-package-provenance).
+2. Update `pkgver`, reset `pkgrel=1`, and copy the verified SHA-256 digests from `SHA256SUMS` into
+   `sha256sums_x86_64` and `sha256sums_aarch64` in the AUR `aiden-agent-bin` repository (never push
+   `'SKIP'` to AUR).
+3. Validate the updated `PKGBUILD` with
+   `node scripts/verify-aur-pkgbuild.mjs /path/to/aiden-agent-bin/PKGBUILD --require-checksums`.
+4. Regenerate `.SRCINFO` on Arch Linux with `makepkg --printsrcinfo > .SRCINFO`, commit both
+   `PKGBUILD` and `.SRCINFO`, and push to AUR (see
+   [`packaging/aur/aiden-agent-bin/README.md`](../packaging/aur/aiden-agent-bin/README.md)).
 
 ## Review execution and branch gates
 
