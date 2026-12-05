@@ -34,7 +34,7 @@ function SecondaryWindowRoot({
   return (
     <QueryClientProvider client={queryClient}>
       <AppCapabilitiesProvider capabilities={capabilities}>
-        <TooltipProvider delayDuration={350}>
+        <TooltipProvider>
           {app}
           {toaster}
         </TooltipProvider>

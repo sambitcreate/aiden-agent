@@ -47,3 +47,24 @@ test("browser settings apply as they change, so the dialog offers one Done and n
   await waitFor(() => assert.deepEqual(closes, [false]));
   assert.equal(commands.length, 1, "closing sends nothing that would undo or repeat the change");
 });
+
+test("Live may not grant browser access: the access controls and their portaled options stay user-only", async () => {
+  render(
+    <AppCapabilitiesProvider capabilities={DISABLED_APP_CAPABILITIES}>
+      <BrowserSettings state={state} open onOpenChange={() => undefined} run={async () => null} />
+    </AppCapabilitiesProvider>,
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Browser settings" });
+  // Main reads the nearest data-live-guard on the element or an ancestor before every Live action.
+  const guardOf = (element: Element) => element.closest("[data-live-guard]")?.getAttribute("data-live-guard") ?? null;
+
+  assert.equal(guardOf(within(dialog).getByRole("checkbox", { name: "Allow Aiden to use browsers by default" })), "you");
+  const trigger = within(dialog).getByRole("combobox", { name: "Access in this workspace" });
+  assert.equal(guardOf(trigger), "you");
+  assert.equal(guardOf(within(dialog).getByRole("combobox", { name: "Open links in" })), null, "other rows stay open to Live");
+
+  fireEvent.click(trigger);
+  const allow = await screen.findByRole("option", { name: "Allow" });
+  assert.equal(trigger.contains(allow) || dialog.contains(allow), false, "the options are portaled out of the row");
+  assert.equal(guardOf(allow), "you");
+});

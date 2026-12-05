@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Check, Pencil, X } from "lucide-react";
 import { Badge, Button } from "./ui";
+import { Kbd } from "./ui-primitives";
 import { cn } from "../lib/ui-utils";
 import {
   ASK_USER_QUESTION_VERSION,
@@ -210,8 +211,8 @@ export function AskUserQuestionComposer({
               </Button>
             ))}
           </div>
-          <Button variant="transparent" type="button" className="ask-user-question-icon" aria-label="Close questionnaire"
-            disabled={submitting} onClick={() => void onRespond(response(true))}><X /></Button>
+          <Button variant="transparent" size="small" iconOnly type="button" className="ask-user-question-icon" aria-label="Close questionnaire"
+            disabled={submitting} onClick={() => void onRespond(response(true))}><X aria-hidden="true" /></Button>
         </div>
         <div role="tabpanel" id={`question-panel-${prompt.promptId}`}
           aria-labelledby={`question-tab-${prompt.promptId}-${activeIndex}`} className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-1.5">
@@ -273,7 +274,7 @@ export function AskUserQuestionComposer({
                   commit(answer);
                 }}
               >
-                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-control/45 text-regular text-secondary">
+                <span className="grid size-9 shrink-0 place-items-center rounded-pill bg-control/45 text-regular text-secondary">
                   {selected ? <Check className="size-4" /> : optionIndex + 1}
                 </span>
                 <span className="min-w-0 flex-1">
@@ -297,8 +298,8 @@ export function AskUserQuestionComposer({
         <div className="mt-3 flex min-h-12 shrink-0 flex-wrap items-end justify-end gap-2 px-1.5">
           <div className="min-w-0 basis-full">
             {customOpen ? (
-              <div className="text-entry-shell flex items-end gap-2 rounded-2xl bg-control/55 p-2.5">
-                <Pencil className="mb-2 size-4 shrink-0 text-secondary" />
+              <div className="text-entry-shell flex items-end gap-2 rounded-card bg-input p-2.5 transition-colors duration-(--motion-duration) ease-standard focus-within:bg-control">
+                <Pencil aria-hidden="true" className="mb-2 size-4 shrink-0 text-secondary" />
                 <textarea
                   ref={customRef}
                   data-focus-region-entry="true"
@@ -350,8 +351,8 @@ export function AskUserQuestionComposer({
                   requestAnimationFrame(() => customRef.current?.focus({ preventScroll: true }));
                 }}
               >
-                <span className="grid size-9 shrink-0 place-items-center rounded-full bg-control/45">
-                  <Pencil className="size-4" />
+                <span className="grid size-9 shrink-0 place-items-center rounded-pill bg-control/45">
+                  <Pencil aria-hidden="true" className="size-4" />
                 </span>
                 <span className="truncate text-regular">Type your own answer</span>
               </Button>
@@ -413,9 +414,9 @@ export function AskUserQuestionKeyHints({
       {hints.map((hint) => (
         <span key={hint.label} className="inline-flex items-center gap-1">
           {hint.keys.map((key) => (
-            <kbd key={key} className="ask-user-question-key">
+            <Kbd key={key} className="ask-user-question-key">
               {key}
-            </kbd>
+            </Kbd>
           ))}
           <span>{hint.label}</span>
         </span>

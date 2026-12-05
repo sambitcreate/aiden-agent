@@ -1,20 +1,30 @@
 /* xyflow theme mapped onto Aiden's semantic tokens. Imported only by lazy studio routes. */
 .studio-canvas {
-  --xy-background-color: var(--color-background);
-  --xy-background-pattern-color: var(--color-separator);
-  --xy-edge-stroke: var(--color-tertiary);
-  --xy-edge-stroke-selected: var(--color-accent);
-  --xy-connectionline-stroke: var(--color-accent);
-  --xy-selection-background-color: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  --xy-background-color: var(--surface-background);
+  --xy-background-pattern-color: var(--border-separator);
+  --xy-edge-stroke: var(--text-tertiary);
+  --xy-edge-stroke-selected: var(--accent);
+  --xy-connectionline-stroke: var(--accent);
+  --xy-selection-background-color: var(--surface-list-selection);
   --xy-selection-border: none;
-  --xy-minimap-background-color: var(--color-popover);
+  --xy-minimap-background-color: var(--surface-popover);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--surface-well) 70%, transparent);
+  --xy-minimap-node-background-color: var(--surface-control);
+  --xy-minimap-node-stroke-color: var(--border-separator);
   --xy-node-background-color: transparent;
   --xy-node-border: none;
+  --keyboard-focus-offset: -2px;
+}
+
+.studio-canvas .react-flow__minimap {
+  overflow: hidden;
+  border-radius: var(--radius-popover, 12px);
+  box-shadow: var(--elevation-popover);
 }
 
 .studio-canvas:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
+  outline-offset: var(--keyboard-focus-offset);
 }
 
 :root[data-reduce-motion="true"] .studio-canvas .react-flow__viewport {

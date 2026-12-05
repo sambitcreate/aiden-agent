@@ -5,8 +5,15 @@
 // it on the clipboard.
 
 import * as React from "react";
-import { Check, Loader2, X } from "lucide-react";
+import { Check, X } from "lucide-react";
+import { AidenActivityMark } from "../components/aiden-activity-mark";
+import { Button, Text } from "../components/ui";
 import { PillCopiedNotice, type PillCopiedNoticeProps } from "./pill-copied-notice";
+import {
+  APPEARANCE_CHANGE_EVENT,
+  prefersReducedMotion,
+  readCurrentAppearance,
+} from "../lib/appearance-runtime";
 import { PillErrorNotice } from "./pill-error-notice";
 import { onNotification } from "../lib/ipc-bridge";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
@@ -65,6 +72,26 @@ type Phase =
 
 const WAVEFORM_BARS = 9;
 const WAVEFORM_MIN_PX = 4;
+const WAVEFORM_MAX_PX = 22;
+const WAVEFORM_MIN_SCALE = Number((WAVEFORM_MIN_PX / WAVEFORM_MAX_PX).toFixed(2));
+const PILL_FONT_MIN_PX = 12;
+const PILL_FONT_MAX_PX = 15;
+
+function readClampedPillFontSize(): number {
+  const configured = readCurrentAppearance()?.uiFontSize ?? 14;
+  return Math.min(PILL_FONT_MAX_PX, Math.max(PILL_FONT_MIN_PX, configured));
+}
+
+function useClampedPillFontSize(): number {
+  const [size, setSize] = React.useState(readClampedPillFontSize);
+  React.useEffect(() => {
+    const sync = () => setSize(readClampedPillFontSize());
+    sync();
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, sync);
+    return () => window.removeEventListener(APPEARANCE_CHANGE_EVENT, sync);
+  }, []);
+  return size;
+}
 
 interface ActiveRecording {
   operationId: string;
@@ -157,18 +184,21 @@ function abortActiveCapture(
 
 function cancelDictationButton(label: string) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="transparent"
+      size="small"
+      iconOnly
       aria-label={label}
       onClick={() => void dictationApi.cancel()}
-      className="flex size-6 shrink-0 items-center justify-center rounded-full text-tertiary transition-colors duration-150 ease-out hover:bg-control hover:text-primary"
+      className="shrink-0 text-tertiary hover:text-primary"
     >
-      <X className="size-3.5" />
-    </button>
+      <X className="size-3.5" aria-hidden="true" />
+    </Button>
   );
 }
 
 export function PillApp() {
+  const pillFontSize = useClampedPillFontSize();
   const [phase, setPhase] = React.useState<Phase>("idle");
   const [errorMessage, setErrorMessage] = React.useState("");
   const [recordingHint, setRecordingHint] = React.useState("");
@@ -250,15 +280,25 @@ export function PillApp() {
   const startWaveform = React.useCallback((analyser: AnalyserNode) => {
     const bins = new Uint8Array(analyser.frequencyBinCount);
     const timeDomain = new Uint8Array(analyser.fftSize);
-    // Height is still what moves the bars (a transform or clip would squash or
-    // soften the rounded caps), so it is written only when a bar's rounded
-    // height actually changes; an unchanged frame costs no layout.
+    // Compositor-only transform: scaleY keeps 60fps audio bars off the layout
+    // path; Reduce Motion settles a still bar silhouette once and avoids
+    // ticking rAF unless VAD silence-stop needs audio samples.
     const paint = () => {
-      rafRef.current = requestAnimationFrame(paint);
+      rafRef.current = 0;
       if (silenceStopRef.current) {
         analyser.getByteTimeDomainData(timeDomain);
         silenceDetectorRef.current?.sample(analyserRms(timeDomain));
       }
+      if (prefersReducedMotion()) {
+        const resting = `scaleY(${WAVEFORM_MIN_SCALE})`;
+        for (let i = 0; i < WAVEFORM_BARS; i += 1) {
+          const bar = barRefs.current[i];
+          if (bar && bar.style.transform !== resting) bar.style.transform = resting;
+        }
+        if (silenceStopRef.current) rafRef.current = requestAnimationFrame(paint);
+        return;
+      }
+      rafRef.current = requestAnimationFrame(paint);
       // The live transcript or a hint replaces the bars; then there is nothing to draw.
       if (!barRefs.current.some(Boolean)) return;
       analyser.getByteFrequencyData(bins);
@@ -270,10 +310,11 @@ export function PillApp() {
         let sum = 0;
         for (let b = start; b < end; b += 1) sum += bins[b];
         const level = sum / Math.max(1, end - start) / 255;
-        const height = Math.round(WAVEFORM_MIN_PX + level * 18);
+        const height = WAVEFORM_MIN_PX + level * (WAVEFORM_MAX_PX - WAVEFORM_MIN_PX);
+        const scale = Number(Math.min(1, height / WAVEFORM_MAX_PX).toFixed(2));
         const bar = barRefs.current[i];
-        const next = `${height}px`;
-        if (bar && bar.style.height !== next) bar.style.height = next;
+        const next = `scaleY(${scale})`;
+        if (bar && bar.style.transform !== next) bar.style.transform = next;
       }
     };
     rafRef.current = requestAnimationFrame(paint);
@@ -803,6 +844,7 @@ export function PillApp() {
   return (
     <div
       className="flex h-full w-full items-center justify-center"
+      style={{ "--ui-font-size": `${pillFontSize}px` } as React.CSSProperties}
       role="status"
       aria-live="polite"
     >
@@ -810,9 +852,16 @@ export function PillApp() {
         <div className="aiden-pill flex min-h-10 max-w-[272px] items-center gap-2.5 rounded-pill bg-popover px-3.5 py-2 shadow-popover">
           {phase === "recording" ? (
             <>
-              <span ref={pauseWhenUnseen} className="size-2 shrink-0 animate-pulse rounded-full bg-support-red" />
+              <span
+                ref={pauseWhenUnseen}
+                className="size-2 shrink-0 motion-safe:animate-pulse rounded-pill bg-support-red"
+                aria-hidden="true"
+              />
               {recordingHint ? (
-                <span className="max-w-48 text-mini leading-tight text-secondary">
+                <span
+                  className="max-w-48 line-clamp-2 text-mini leading-tight text-secondary"
+                  title={recordingHint}
+                >
                   {recordingHint}
                 </span>
               ) : liveTranscript.committed || liveTranscript.tentative ? (
@@ -825,8 +874,8 @@ export function PillApp() {
                       ref={(el) => {
                         barRefs.current[i] = el;
                       }}
-                      className="w-[3px] rounded-full bg-accent"
-                      style={{ height: WAVEFORM_MIN_PX }}
+                      className="h-[22px] w-[3px] origin-center rounded-full bg-accent"
+                      style={{ transform: `scaleY(${WAVEFORM_MIN_SCALE})` }}
                     />
                   ))}
                 </div>
@@ -838,22 +887,22 @@ export function PillApp() {
             </>
           ) : phase === "fallback-consent" ? (
             <>
-              <span className="max-w-36 text-mini leading-tight text-secondary">
+              <span className="max-w-36 line-clamp-2 text-mini leading-tight text-secondary">
                 Retry saved audio? May cost more.
               </span>
-              <button
-                type="button"
+              <Button
+                variant="accent"
+                size="small"
                 onClick={() => recordedRetryConsent.resolve(true)}
-                className="rounded-control bg-fill-accent px-2.5 py-1 text-mini font-medium text-fill-accent-foreground transition-colors duration-150 ease-out hover:bg-fill-accent-hover active:bg-fill-accent-active"
               >
                 Retry
-              </button>
+              </Button>
               {cancelDictationButton("Cancel paid Gemini retry")}
             </>
           ) : phase === "finalizing" || phase === "fallback" || phase === "delivering" ? (
             <>
-              <Loader2 ref={pauseWhenUnseen} className="size-4 animate-spin text-secondary" />
-              <span className="text-small text-secondary">
+              <AidenActivityMark mark="helix-calm" size={16} className="shrink-0 text-secondary" />
+              <span className="min-w-0 truncate text-small text-secondary">
                 {loadingModel && phase !== "delivering"
                   ? "Loading model…"
                   : phase === "finalizing"
@@ -866,8 +915,8 @@ export function PillApp() {
             </>
           ) : phase === "pasted" ? (
             <>
-              <Check className="size-4 text-support-green" />
-              <span className="text-small-strong">Pasted</span>
+              <Check className="size-4 shrink-0 text-support-green" aria-hidden="true" />
+              <Text variant="small-strong">Pasted</Text>
             </>
           ) : phase === "copied" ? (
             <PillCopiedNotice {...copiedNotice} />

@@ -1,6 +1,7 @@
 import * as React from "react";
 import { browserApi } from "./ipc";
 import { resolveLinkOpen, type LinkRoute } from "./browser-link-routing";
+import { returnFocus } from "./focus-return";
 import type { BrowserLinkOpening } from "../shared/browser";
 import { LinkOpenDialog, type LinkOpenChoice } from "../components/link-open-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, toast } from "../components/ui";
@@ -340,7 +341,7 @@ export function LinkOpenerProvider({
   const closeMenu = (open: boolean) => {
     if (open) return;
     setMenu(null);
-    lastAnchor.current?.focus({ preventScroll: true });
+    returnFocus([lastAnchor.current], { preventScroll: true });
     lastAnchor.current = null;
   };
 

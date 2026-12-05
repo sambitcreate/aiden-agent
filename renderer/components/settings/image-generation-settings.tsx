@@ -5,11 +5,12 @@
 // controls (one provider's key or fetch, one model row), never the whole page.
 
 import * as React from "react";
-import { Check, ChevronDown, KeyRound, Loader2, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Check, ChevronDown, KeyRound, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   Badge,
   Button,
+  Callout,
   Dialog,
   DropdownMenu,
   DropdownMenuContent,
@@ -28,6 +29,8 @@ import {
   Text,
   toast,
 } from "../ui";
+import { ListSearchField } from "../list-search-field";
+import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { imageGenerationApi } from "../../lib/ipc";
 import { formatRelativeTime } from "../../lib/relative-time";
 import { ImageModelLogo, ImageProviderLogo } from "../image-model-logo";
@@ -223,19 +226,18 @@ export function ImageGenerationSettings() {
   );
 
   if (!state) {
+    if (!loadError) {
+      return <BotPageSkeleton label="Loading Image Generation settings" groups={[3, 2]} />;
+    }
     return (
-      <div className="flex flex-col items-start gap-3">
-        <Text color="secondary" role="status">
-          {loadError
-            ? "Image Generation settings could not be loaded."
-            : "Loading Image Generation settings…"}
+      <Callout color="red" role="alert" className="mb-7 flex-row items-center justify-between gap-3">
+        <Text variant="small" color="status-red">
+          Image Generation settings could not be loaded.
         </Text>
-        {loadError ? (
-          <Button variant="muted" onClick={() => void load()}>
-            Try again
-          </Button>
-        ) : null}
-      </div>
+        <Button size="small" variant="muted" onClick={() => void load()}>
+          Try again
+        </Button>
+      </Callout>
     );
   }
 
@@ -259,7 +261,7 @@ export function ImageGenerationSettings() {
           const action = provider.key.connected ? "Manage" : "Set up";
           return (
             <React.Fragment key={provider.id}>
-              {index > 0 ? <Separator /> : null}
+              {index > 0 ? <Separator className="mx-4 w-auto" /> : null}
               <ProviderSetupRow
                 icon={<ImageProviderLogo providerId={provider.id} className="size-4.5" />}
                 name={provider.name}
@@ -610,7 +612,7 @@ function DefaultModelGroup({
           disabled={busy}
           onValueChange={(value) => onChange(value === AUTOMATIC ? null : parseModelKey(value))}
         >
-          <SelectTrigger className="w-full" aria-label="Default image model">
+          <SelectTrigger size="small" className="w-full" aria-label="Default image model">
             <SelectValue>
               {currentModel ? (
                 <ModelOptionLabel model={currentModel} />
@@ -737,25 +739,22 @@ function ModelsGroup({
   return (
     <FieldSet title="Models" action={addModelButton}>
       <div className="flex flex-col gap-3 p-4">
-        <label className="relative block">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-tertiary"
-          />
-          <Input
-            type="search"
+        <div
+          onKeyDownCapture={(event) => {
+            if (!isEscapeKey(event) || !query) return;
+            event.preventDefault();
+            setQuery("");
+          }}
+        >
+          <ListSearchField
+            noun="image models"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (!isEscapeKey(event) || !query) return;
-              event.preventDefault();
-              setQuery("");
-            }}
+            onChange={setQuery}
             placeholder="Search image models"
-            aria-label="Search image models"
-            className="pl-8"
+            fullWidth
+            clearable
           />
-        </label>
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter models by provider">
             {(["all", ...IMAGE_GENERATION_PROVIDER_IDS] as const).map((option) => (

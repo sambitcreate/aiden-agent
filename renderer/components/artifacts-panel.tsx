@@ -685,7 +685,7 @@ function useArtifactButtons(workspace: Workspace, view: WorkspaceArtifactView, r
 function SkeletonRows({ widths }: { widths: readonly number[] }) {
   return widths.map((width, index) => (
     <div key={index} className="flex h-12 items-center rounded-card bg-well px-3">
-      <span className="h-2.5 animate-pulse rounded-pill bg-control" style={{ width: `${width}%` }} />
+      <span className="h-2.5 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" style={{ width: `${width}%` }} />
     </div>
   ));
 }
@@ -693,7 +693,7 @@ function SkeletonRows({ widths }: { widths: readonly number[] }) {
 function ArtifactsSkeleton() {
   return (
     <div role="status" className="space-y-3 p-4" aria-label="Loading artifacts" aria-busy="true">
-      <span className="block h-3 w-1/3 animate-pulse rounded-pill bg-control" />
+      <span className="block h-3 w-1/3 rounded-pill bg-control motion-safe:animate-pulse motion-reduce:animate-none" />
       <SkeletonRows widths={[86, 64, 78]} />
     </div>
   );
@@ -901,7 +901,7 @@ function ArtifactsHeader({
           aria-label={`Refresh ${title}`}
           title="Refresh"
         >
-          <RefreshCw className={cn(refresh.refreshing && "animate-spin")} />
+          <RefreshCw className={cn(refresh.refreshing && "motion-safe:animate-spin motion-reduce:animate-none")} />
         </Button>
       ) : null}
       <DropdownMenu>

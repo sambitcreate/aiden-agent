@@ -283,11 +283,13 @@ export function DictationShortcutSettings() {
       ) : capabilities.linuxPaste ? (
         <DictationLinuxPasteSettings />
       ) : (
-        <Callout color="blue">
-          <Text variant="small">
-            Completed transcripts are copied to the clipboard so you can paste them into any app.
-          </Text>
-        </Callout>
+        <div className="px-4 py-3">
+          <Callout color="blue">
+            <Text variant="small">
+              Completed transcripts are copied to the clipboard so you can paste them into any app.
+            </Text>
+          </Callout>
+        </div>
       )}
       {canChooseHold ? (
         <Field
@@ -327,7 +329,7 @@ export function DictationShortcutSettings() {
           label="Shortcut behavior"
           description="Press the global dictation shortcut once to start and again to stop."
         >
-          <Text as="p" variant="small" color="secondary" className="text-right max-[540px]:text-left">
+          <Text as="p" variant="small" color="secondary" className="text-right @max-[540px]:text-left">
             {ACTIVATION_LABEL.toggle}
           </Text>
         </Field>

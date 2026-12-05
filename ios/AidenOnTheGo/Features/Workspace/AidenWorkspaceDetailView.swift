@@ -7,7 +7,6 @@ struct AidenWorkspaceDetailView: View {
     let owner: AidenRemoteRequestContext
     /// What each of the workspace's chats is doing, from the Inbox.
     let chatRowStates: [String: AidenChatRowState]
-    let onRemoved: () -> Void
     let onChatUpdated: @MainActor (AidenChat) -> Void
     let onChatRemoved: @MainActor (String) -> Void
     /// Opens a chat the workspace just made, over the workspace.
@@ -18,7 +17,6 @@ struct AidenWorkspaceDetailView: View {
         workspace: AidenWorkspace,
         owner: AidenRemoteRequestContext,
         chatRowStates: [String: AidenChatRowState] = [:],
-        onRemoved: @escaping () -> Void,
         onChatUpdated: @escaping @MainActor (AidenChat) -> Void = { _ in },
         onChatRemoved: @escaping @MainActor (String) -> Void = { _ in },
         onOpenChat: @escaping @MainActor (AidenHostObjectID) -> Void
@@ -27,15 +25,19 @@ struct AidenWorkspaceDetailView: View {
         self.workspace = workspace
         self.owner = owner
         self.chatRowStates = chatRowStates
-        self.onRemoved = onRemoved
         self.onChatUpdated = onChatUpdated
         self.onChatRemoved = onChatRemoved
         self.onOpenChat = onOpenChat
     }
 
-    /// What an open Settings sheet saves through, fixed when it opens. The
-    /// sheet is presented by this value, so its content always has one.
-    @State private var settingsSheet: SettingsSheet?
+    /// The shell's Settings sheet. It sits above the split/stack switch, so
+    /// a fold or this page's rebuild on a rename neither closes it nor drops
+    /// its edits.
+    @Environment(\.aidenWorkspaceSettings) private var settingsSheet
+
+    private var objectID: AidenHostObjectID {
+        AidenHostObjectID(instanceId: owner.instanceId, deviceId: owner.deviceId, objectId: workspace.id)
+    }
 
     var body: some View {
         AidenWorkspaceChatsView(
@@ -47,12 +49,30 @@ struct AidenWorkspaceDetailView: View {
             onChatRemoved: onChatRemoved,
             onOpenChat: onOpenChat
         )
+        // A save the computer refused says so on the workspace it was for,
+        // over the page so the list doesn't jump when it comes and goes.
+        .overlay(alignment: .top) {
+            if let notice = coordinator.workspaceSaveNotices[objectID] {
+                AidenWorkspaceSaveNoticeRow(message: notice) {
+                    coordinator.dismissWorkspaceSaveNotice(objectID)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(.bar)
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button {
-                        settingsSheet = Self.settingsContext(owner: owner, coordinator: coordinator)
-                            .map(SettingsSheet.init(context:))
+                        guard let context = Self.settingsContext(owner: owner, coordinator: coordinator) else { return }
+                        settingsSheet?.present(
+                            workspace,
+                            id: objectID,
+                            context: context,
+                            confirmed: coordinator.hosts.connection(for: owner.instanceId)?
+                                .confirmedWorkspaces.first { $0.id == workspace.id }
+                        )
                     } label: {
                         Label("Workspace Settings", systemImage: "gearshape")
                     }
@@ -62,35 +82,10 @@ struct AidenWorkspaceDetailView: View {
                 }
             }
         }
-        .sheet(item: $settingsSheet) { sheet in
-            AidenWorkspaceSettingsView(
-                coordinator: coordinator,
-                workspace: workspace,
-                context: sheet.context,
-                onRemoved: {
-                    settingsSheet = nil
-                    onRemoved()
-                }
-            )
-        }
-        // A sheet that opened for another machine, or that follows the default
-        // (Git), closes rather than save somewhere new.
-        .onChange(of: owner) { _, _ in settingsSheet = nil }
-        .onChange(of: coordinator.defaultInstanceId) { old, _ in
-            if settingsSheet?.context.instanceId == old {
-                settingsSheet = nil
-            }
-        }
     }
 }
 
 extension AidenWorkspaceDetailView {
-    /// An open Settings sheet and the machine it saves on.
-    struct SettingsSheet: Identifiable {
-        let context: AidenRemoteRequestContext
-        var id: AidenRemoteRequestContext { context }
-    }
-
     /// Settings save on the workspace's own machine, through its owner context,
     /// and only while the coordinator still holds that machine's pairing.
     @MainActor
