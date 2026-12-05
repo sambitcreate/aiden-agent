@@ -177,3 +177,15 @@ test("a window that switches chats while the round is starting stops it as soon 
   assert.equal(await offered, "started");
   assert.deepEqual(h.lost, [{ chatId: "chat-1", streamId: "stream-1", documentId: "doc-a" }]);
 });
+
+test("only a focused window on the chat counts as showing it, until that window goes", () => {
+  const h = harness({ locked: true });
+  h.show("doc-a", "chat-1", false);
+  h.show("doc-b", "chat-2", true);
+  assert.equal(h.rounds.showsFocused("chat-1"), false);
+  h.show("doc-a", "chat-1", true);
+  // A locked screen stops rounds starting, not a focused window showing its chat.
+  assert.equal(h.rounds.showsFocused("chat-1"), true);
+  h.rounds.gone("doc-a");
+  assert.equal(h.rounds.showsFocused("chat-1"), false);
+});

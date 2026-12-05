@@ -5,7 +5,8 @@ import { registerBotApprovalDecisionHandler } from "./bot-approvals.js";
 import { botPlans } from "../services/bot-plans/plans-main.js";
 import { answerBotAccessRequest } from "../services/bot-runtime/bot-access-requests-main.js";
 import { publicBotApprovalPrompt } from "../services/bot-runtime/bot-approvals.js";
-import { BrowserWindow, handleIpc, ipcMain, logger, powerMonitor, shell } from "../platform.js";
+import { BrowserWindow, handleIpc, ipcMain, logger, powerMonitor } from "../platform.js";
+import { showItemInFolderWithFallback } from "../services/reveal-in-folder.js";
 import { setBotChatInFrontProbe } from "../services/bot-delivery/in-front.js";
 import { chatStore } from "../services/chat-store.js";
 import { botApplicationService } from "../services/bot-application-service-main.js";
@@ -14,6 +15,7 @@ import { BOT_DESKTOP_AUDIENCE_ID } from "../services/bot-runtime-authority-main.
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { workspaceMutationGate } from "../services/workspace-mutation-gate.js";
 import { registerBotAccessHandlers } from "./bot-access.js";
+import { botLoadRendererError } from "./bot-renderer-errors.js";
 import { registerBotTelegramHandlers } from "./bot-telegram.js";
 import { botMutationGate } from "../services/bot-mutation-gate.js";
 import { createMainBotAvatarApplicationAdapter } from "../services/bot-avatar-store-main.js";
@@ -158,8 +160,20 @@ export function registerBotHandlers(): void {
     warn: (message, error) => logger.warn("bots", message, error),
   });
   // Bots are deleted, never archived; a legacy include-archived flag is ignored.
-  handle("bots:list", async () => botApplicationService.list());
-  handle("bots:get", async (_event, id: unknown) => botApplicationService.get(parseBotId(id)));
+  handle("bots:list", async () => {
+    try {
+      return await botApplicationService.list();
+    } catch (error) {
+      throw botLoadRendererError(error);
+    }
+  });
+  handle("bots:get", async (_event, id: unknown) => {
+    try {
+      return await botApplicationService.get(parseBotId(id));
+    } catch (error) {
+      throw botLoadRendererError(error);
+    }
+  });
   handle("bots:getCanonicalPhoto", async (_event, id: unknown) => {
     const botId = parseBotId(id);
     const instanceId = await desktopInstanceId();
@@ -468,7 +482,9 @@ export function registerBotHandlers(): void {
     read: readWorkspaceFile,
     readImage: readWorkspaceImage,
     reveal: async (root, relative, signal) => {
-      shell.showItemInFolder(await resolveWorkspaceFileForReveal(root, relative, signal));
+      await showItemInFolderWithFallback(
+        await resolveWorkspaceFileForReveal(root, relative, signal),
+      );
     },
   });
   // The Bot's own browser, watched and driven in its panel's Browser tab.

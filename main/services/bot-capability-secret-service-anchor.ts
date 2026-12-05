@@ -73,7 +73,12 @@ export function createSecretServiceAuthorityCommand(
         settled = true;
         clearTimeout(timer);
         child.kill("SIGKILL");
-        reject(new BotCapabilityUnavailableError("Secret Service helper is unavailable."));
+        reject(
+          new BotCapabilityUnavailableError(
+            "Secret Service helper is unavailable.",
+            "secret-service-helper-unavailable",
+          ),
+        );
       };
       const timer = setTimeout(fail, timeoutMs);
       const capture = (target: Buffer[], chunk: Buffer): void => {
@@ -102,6 +107,53 @@ export function createSecretServiceAuthorityCommand(
     });
   };
 }
+const EXIT_UNAVAILABLE = 2;
+const EXIT_LOCKED = 3;
+const EXIT_MISSING = 4;
+const EXIT_DYNAMIC_LINKER_OR_NOT_FOUND = 127;
+
+/**
+ * Maps native helper exit codes (and the dynamic linker's missing-libsecret
+ * failure) to a closed, safe classification without copying stderr or paths.
+ */
+function classifySecretServiceFailure(
+  exitCode: number | null,
+  stderr: string,
+  operation: "read" | "write",
+): BotCapabilityUnavailableError {
+  if (exitCode === EXIT_LOCKED) {
+    return new BotCapabilityUnavailableError(
+      "Secret Service keyring is locked and unavailable.",
+      "secret-service-locked",
+    );
+  }
+  if (exitCode === EXIT_DYNAMIC_LINKER_OR_NOT_FOUND && /libsecret-1\.so\.0/u.test(stderr)) {
+    return new BotCapabilityUnavailableError(
+      "Secret Service helper is unavailable because libsecret is missing.",
+      "secret-service-missing-libsecret",
+    );
+  }
+  if (exitCode === EXIT_DYNAMIC_LINKER_OR_NOT_FOUND) {
+    return new BotCapabilityUnavailableError(
+      "Secret Service helper is unavailable.",
+      "secret-service-helper-unavailable",
+    );
+  }
+  if (exitCode === EXIT_UNAVAILABLE) {
+    return new BotCapabilityUnavailableError(
+      operation === "write"
+        ? "Secret Service authority is unavailable and could not be updated."
+        : "Secret Service authority is unavailable.",
+      "secret-service-unavailable",
+    );
+  }
+  return new BotCapabilityUnavailableError(
+    operation === "write"
+      ? "Secret Service authority could not be updated."
+      : "Secret Service authority is unavailable.",
+  );
+}
+
 interface Options extends BotCapabilityAuthorityItemOptions {
   command?: SecretServiceAuthorityCommand;
 }
@@ -112,15 +164,17 @@ function item(options: Options, service: string, label: string) {
     {
       async read(account) {
         const result = await command(["lookup", service, account]);
-        if (result.exitCode === 4 && result.stdout === "") return null;
-        if (result.exitCode !== 0)
-          throw new BotCapabilityUnavailableError("Secret Service authority is unavailable.");
+        if (result.exitCode === EXIT_MISSING && result.stdout === "") return null;
+        if (result.exitCode !== 0) {
+          throw classifySecretServiceFailure(result.exitCode, result.stderr, "read");
+        }
         return result.stdout;
       },
       async write(account, value) {
         const result = await command(["store", service, account], value);
-        if (result.exitCode !== 0 || result.stdout !== "")
-          throw new BotCapabilityUnavailableError("Secret Service authority could not be updated.");
+        if (result.exitCode !== 0 || result.stdout !== "") {
+          throw classifySecretServiceFailure(result.exitCode, result.stderr, "write");
+        }
       },
     },
     label,
