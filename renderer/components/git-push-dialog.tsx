@@ -19,7 +19,9 @@ import {
 } from "./chat-pull-requests";
 import { useLinkOpener } from "../lib/link-opener";
 import {
+  Badge,
   Button,
+  Callout,
   Dialog,
   Input,
   Label,
@@ -340,8 +342,9 @@ export function GitPushDialog({
       <div className="space-y-4" aria-busy={busy}>
         {pushedResult ? (
           <div className="space-y-3">
-            <div
-              className="flex items-center gap-2 rounded-control bg-status-green-surface px-3 py-2 text-small text-status-green"
+            <Callout
+              color="green"
+              className="flex-row items-center gap-2 rounded-control px-3 py-2 text-small"
               role="status"
             >
               <Check className="size-4 shrink-0" aria-hidden="true" />
@@ -349,18 +352,18 @@ export function GitPushDialog({
                 Pushed {pushedResult.branch} to {pushedResult.remote}/
                 {pushedResult.destinationBranch}.
               </span>
-            </div>
+            </Callout>
             {detecting ? (
-              <div
-                className="flex items-center gap-2 rounded-control bg-well px-3 py-2 text-small text-secondary"
+              <Callout
+                className="flex-row items-center gap-2 rounded-control px-3 py-2 text-small text-secondary"
                 role="status"
               >
                 <RefreshCw
-                  className="size-4 shrink-0 animate-spin"
+                  className="size-4 shrink-0 motion-safe:animate-spin motion-reduce:animate-none"
                   aria-hidden="true"
                 />
                 <span>Checking GitHub for a pull request on this branch…</span>
-              </div>
+              </Callout>
             ) : detect ? (
               detect.matches.length > 0 || detect.refreshed.length > 0 ? (
                 <div className="space-y-1.5">
@@ -368,7 +371,7 @@ export function GitPushDialog({
                     <button
                       key={`${view.host}/${view.repository}#${view.number}`}
                       type="button"
-                      className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left outline-none transition-colors hover:bg-list-hover focus-visible:bg-list-selection focus-visible:outline-none"
+                      className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-selection"
                       onClick={() => openLink(view.url)}
                     >
                       <ChatPullRequestStateIcon view={view} />
@@ -397,10 +400,9 @@ export function GitPushDialog({
                           {view.title ? ` · ${view.title}` : ""}
                         </span>
                         {linked ? (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-control bg-status-green-surface px-1.5 py-0.5 text-mini text-status-green">
-                            <Check className="size-3" aria-hidden="true" />
+                          <Badge color="green" size="compact" icon={<Check aria-hidden="true" />}>
                             Linked
-                          </span>
+                          </Badge>
                         ) : (
                           <Button
                             variant="muted"
@@ -524,8 +526,9 @@ export function GitPushDialog({
         ) : null}
 
         {busy ? (
-          <div
-            className="flex items-center gap-2 rounded-control bg-status-accent-surface px-3 py-2 text-small text-status-accent"
+          <Callout
+            color="blue"
+            className="flex-row items-center gap-2 rounded-control px-3 py-2 text-small"
             role="status"
           >
             <UploadCloud className="size-4 shrink-0" aria-hidden="true" />
@@ -533,10 +536,11 @@ export function GitPushDialog({
               Pushing the frozen commit… Workspace switching and dismissal stay
               locked.
             </span>
-          </div>
+          </Callout>
         ) : disabledReason ? (
-          <div
-            className="flex items-start gap-2 rounded-control bg-status-warning-surface px-3 py-2 text-small text-status-warning"
+          <Callout
+            color="warning"
+            className="flex-row items-start gap-2 rounded-control px-3 py-2 text-small"
             role="status"
           >
             <AlertCircle
@@ -544,10 +548,11 @@ export function GitPushDialog({
               aria-hidden="true"
             />
             <span>{disabledReason}</span>
-          </div>
+          </Callout>
         ) : error ? (
-          <div
-            className="rounded-control bg-status-red-surface px-3 py-2 text-small text-status-red"
+          <Callout
+            color="red"
+            className="rounded-control px-3 py-2 text-small"
             role="alert"
           >
             <div className="flex items-start gap-2">
@@ -564,16 +569,16 @@ export function GitPushDialog({
                 size="small"
                 disabled={refreshing}
                 onClick={() => void refreshCapability()}
-                className="mt-2 text-primary"
+                className="mt-2 self-start text-primary"
               >
                 <RefreshCw
-                  className={refreshing ? "size-3.5 animate-spin" : "size-3.5"}
+                  className={refreshing ? "size-3.5 motion-safe:animate-spin motion-reduce:animate-none" : "size-3.5"}
                   aria-hidden="true"
                 />
                 {refreshing ? "Refreshing…" : "Refresh branch state"}
               </Button>
             ) : null}
-          </div>
+          </Callout>
         ) : null}
       </div>
       {chatId && pushedResult ? (

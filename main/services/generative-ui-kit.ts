@@ -9,7 +9,7 @@ const KIT_CSS = `
 :root {
   --aiden-gap: 12px;
   --aiden-text: var(--text-primary, var(--artifact-text, #3d3f41));
-  --aiden-muted: var(--text-secondary, var(--artifact-secondary, #6b6b68));
+  --aiden-muted: var(--text-secondary, var(--artifact-secondary, #535862));
   --aiden-accent: var(--accent, var(--artifact-accent, #006ad6));
 }
 .aiden-muted { color: var(--aiden-muted); }
@@ -38,17 +38,41 @@ const KIT_CSS = `
   transition: background-color var(--motion-duration, 200ms) var(--motion-easing, ease), transform var(--motion-duration, 200ms) var(--motion-easing, ease);
 }
 .aiden-btn:hover { background: var(--surface-control-hover, rgb(0 0 0 / 0.09)); }
-.aiden-btn:active { transform: translateY(1px); }
+.aiden-btn:active { transform: translateY(var(--motion-press-distance, 1px)); }
+@media (prefers-reduced-motion: reduce) { .aiden-btn:active { transform: none; } }
 .aiden-btn:focus-visible { outline: 2px solid var(--focus-ring, #8a8a8a); outline-offset: 2px; }
 .aiden-btn:disabled { opacity: 0.5; cursor: default; }
-.aiden-btn[data-variant="accent"] { background: var(--fill-accent, var(--aiden-accent)); color: var(--fill-accent-foreground, var(--accent-foreground, #ffffff)); }
-.aiden-btn[data-variant="accent"]:hover { background: var(--fill-accent-hover, var(--accent-hover, var(--aiden-accent))); }
+.aiden-btn[data-variant="accent"] {
+  background: var(--fill-accent, var(--aiden-accent));
+  color: var(--fill-accent-foreground, var(--accent-foreground, #ffffff));
+  box-shadow: var(--elevation-control, 0 1px 2px -1px rgb(0 0 0 / 0.1), 0 4px 10px -8px rgb(0 0 0 / 0.16));
+}
+.aiden-btn[data-variant="accent"]:hover {
+  background: var(--fill-accent-hover, var(--accent-hover, var(--aiden-accent)));
+  box-shadow: var(--elevation-control-hover, 0 2px 5px -2px rgb(0 0 0 / 0.16), 0 7px 14px -10px rgb(0 0 0 / 0.2));
+}
+.aiden-btn[data-variant="accent"]:active {
+  background: var(--fill-accent-active, var(--fill-accent-hover, var(--accent-hover, var(--aiden-accent))));
+  box-shadow: var(--elevation-control-pressed, inset 0 1px 2px rgb(0 0 0 / 0.14));
+}
 .aiden-btn[data-variant="muted"] { background: var(--surface-well, rgb(0 0 0 / 0.04)); }
 .aiden-btn[data-variant="transparent"] { background: transparent; }
 .aiden-btn[data-variant="transparent"]:hover { background: var(--surface-list-hover, rgb(0 0 0 / 0.05)); }
-.aiden-btn[data-variant="destructive"] { background: var(--status-red-surface, rgb(220 50 50 / 0.1)); color: var(--status-red, #c62828); }
+.aiden-btn[data-variant="destructive"] {
+  background: var(--fill-danger, #b63129);
+  color: var(--fill-danger-foreground, #ffffff);
+  box-shadow: var(--elevation-control, 0 1px 2px -1px rgb(0 0 0 / 0.1), 0 4px 10px -8px rgb(0 0 0 / 0.16));
+}
+.aiden-btn[data-variant="destructive"]:hover {
+  background: var(--fill-danger-hover, #a92e26);
+  box-shadow: var(--elevation-control-hover, 0 2px 5px -2px rgb(0 0 0 / 0.16), 0 7px 14px -10px rgb(0 0 0 / 0.2));
+}
+.aiden-btn[data-variant="destructive"]:active {
+  background: var(--fill-danger-active, #9d2a23);
+  box-shadow: var(--elevation-control-pressed, inset 0 1px 2px rgb(0 0 0 / 0.14));
+}
 .aiden-badge {
-  display: inline-flex; align-items: center; gap: 4px;
+  display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; white-space: nowrap;
   border: 0; border-radius: var(--radius-pill, 9999px);
   padding: 2px 8px; font-size: 0.85em; font-weight: 500;
   background: var(--surface-well, rgb(0 0 0 / 0.05)); color: var(--aiden-muted);

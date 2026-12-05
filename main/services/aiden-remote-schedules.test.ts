@@ -74,6 +74,8 @@ function fixture() {
     runs: async (id: string) => histories.get(id) ?? [],
     preview: (_cron: string, _timezone: string, count = 3) => Array.from({ length: count }, (_, index) => 1_000 + index),
     scripts: async () => ["safe.sh"],
+    prepareScript: async (script: string) => ({ selection: "prepared-script", label: `${script} · Workspace .aiden/scripts` }),
+    existingScriptSelection: (_task: ScheduledTask) => ({ selection: "existing-script", label: "Existing" }),
     mcpServers: async () => [{ id: "mcp-1", name: "GitHub" }],
     settings: async () => settingsValue,
     updateSettings: async (_revision: string, patch: Record<string, unknown>) => {
@@ -129,6 +131,18 @@ test("scheduled-task projections omit runtime authority and script selections ar
   assert.deepEqual(await value.service.mcpServers(), {
     servers: [{ id: "mcp-1", name: "GitHub" }],
   });
+});
+
+test("remote script inventory isolates invalid or failing entries instead of failing the whole list", async () => {
+  const value = fixture();
+  value.application.scripts = async () => ["good.sh", " padded.sh", ".hidden.sh", "broken.sh"];
+  value.application.prepareScript = async (script: string) => {
+    if (script === "broken.sh") throw new Error("missing");
+    return { selection: `sel-${script}`, label: `${script} · Global .aiden/scripts` };
+  };
+  const inventory = await value.service.scripts("device-1", "workspace-1");
+  assert.equal(inventory.scripts.length, 1);
+  assert.equal(inventory.scripts[0]?.name, "good.sh · Global .aiden/scripts");
 });
 
 test("scheduled task run retries reuse one accepted run and history is bounded and redacted", async () => {

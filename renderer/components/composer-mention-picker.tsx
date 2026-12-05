@@ -92,7 +92,7 @@ export function ComposerMentionPicker({
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={() => onPick(candidate)}
                 className={cn(
-                  "flex min-h-9 cursor-default items-center gap-2 rounded-menu px-2.5 py-1 outline-none transition-colors duration-100",
+                  "flex min-h-9 cursor-default items-center gap-2 rounded-menu px-2.5 py-1 outline-none transition-colors duration-(--motion-duration) ease-standard",
                   selected ? "bg-control" : "hover:bg-list-hover",
                 )}
               >
@@ -148,7 +148,7 @@ export function ComposerMentionChips({
               disabled={disabled}
               onClick={() => onRemove(mention.path)}
               aria-label={`Remove mention ${mention.path}`}
-              className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary transition-colors hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary"
+              className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary"
             >
               <X aria-hidden="true" className="size-3.5" />
             </button>

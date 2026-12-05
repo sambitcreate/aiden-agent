@@ -9,7 +9,7 @@ private struct AidenBotMemoryEditTarget: Identifiable {
 
 /// Profile → Memory: what the Bot knows about you and its own notes, each a
 /// grouped card under its caption and how much room it uses. Swipe a row to
-/// edit or delete it; Erase memory at the foot asks first.
+/// edit or delete it; Forget all at the foot asks first.
 struct AidenBotMemoryView: View {
     @Bindable var model: AidenBotMemoryModel
     let canWrite: Bool
@@ -34,9 +34,9 @@ struct AidenBotMemoryView: View {
             }
             .aidenConfirmCover(isPresented: isConfirmingErase, onDismiss: { isConfirmingErase = false }) {
                 AidenConfirmCard(
-                    title: "\(AidenBotMemoryCopy.eraseConfirmation(botName: model.botName))",
+                    title: "\(AidenBotMemoryCopy.forgetConfirmation(botName: model.botName))",
                     message: "\(AidenBotMemoryCopy.cantBeUndone)",
-                    confirmTitle: "\(AidenBotMemoryCopy.eraseMemory)",
+                    confirmTitle: "\(AidenBotMemoryCopy.forgetAll)",
                     onCancel: { isConfirmingErase = false },
                     onConfirm: {
                         isConfirmingErase = false
@@ -127,7 +127,7 @@ struct AidenBotMemoryView: View {
         Button(role: .destructive) {
             isConfirmingErase = true
         } label: {
-            Text(AidenBotMemoryCopy.eraseMemory)
+            Text(AidenBotMemoryCopy.forgetAll)
                 .aidenType(.rowTitle)
                 .foregroundStyle(canWrite ? palette.danger : palette.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44)

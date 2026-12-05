@@ -8,10 +8,11 @@ import { remoteDaemonCommand } from "./daemon-control.ts";
 import { createHash } from "node:crypto";
 import { createScheduleStore, nextScheduledRuns } from "../../../main/services/schedule-store-core.js";
 import { createScheduleServiceCore } from "../../../main/services/schedule-service-core.js";
+import { scheduledTaskScriptName } from "../../../main/services/schedule-script-policy.js";
 import type { ScheduledTaskInput, ScheduledRun } from "../../../main/services/types.js";
 import { JsonStore, acquireLease, readJson } from "./state.ts";
 import { workspaceStore, accessFor, assertCliWorkspaceFolderPresent } from "./workspaces.ts";
-import { resolveScheduledScript, runScheduledScript } from "../../../main/services/schedule-script.js";
+import { assertScheduledScriptBinding, bindScheduledScript, runBoundScheduledScript } from "../../../main/services/schedule-script.js";
 import { createCliModelRuntime } from "./providers.ts";
 
 async function providerFingerprint(agentDir: string, providerId?: string, modelId?: string): Promise<string> {
@@ -42,6 +43,11 @@ export function createCliScheduler(agentDir: string) {
   const service = createScheduleServiceCore({ store,
     globallyEnabled: async () => readJson<{ scheduledTasksEnabled?: boolean }>(join(agentDir, "aiden.json"), {}).scheduledTasksEnabled !== false,
     broadcast: () => {}, warn: (message) => process.stderr.write(message + "\n"), error: (message, error) => process.stderr.write(`${message} ${String(error)}\n`),
+    // Resume rechecks the reviewed script's root, file and workspace identities; a replaced file stays paused.
+    async verifyScriptBinding(task) {
+      const workspace = (await workspaceStore(agentDir).load()).find((entry) => entry.id === task.workspaceId);
+      await assertScheduledScriptBinding(task.scriptBinding, workspace?.folderPath ?? null, scheduledTaskScriptName(task));
+    },
     execution: {
       cancel(id) { const controller = active.get(id); controller?.abort(); return !!controller; },
       cancelAll() { for (const controller of active.values()) controller.abort(); },
@@ -59,8 +65,8 @@ export function createCliScheduler(agentDir: string) {
           if (workspace.access !== "full" || accessFor(agentDir, workspace.folderPath) !== "full") throw new Error("Unattended work requires the workspace's explicit full access tier.");
           if (task.mode === "script") {
             if (task.permission !== "full") throw new Error("Script schedules require explicit full permission.");
-            const script = await resolveScheduledScript({ script: task.script!, workspaceRoot: workspace.folderPath });
-            const result = await runScheduledScript(script, { cwd: workspace.folderPath, signal: controller.signal });
+            await assertScheduledScriptBinding(task.scriptBinding, workspace.folderPath, task.script);
+            const result = await runBoundScheduledScript(task.scriptBinding, { cwd: workspace.folderPath, signal: controller.signal });
             if (result.exitCode !== 0 || result.timedOut || result.aborted || result.outputLimitExceeded) throw new Error(`Scheduled script failed: ${result.stderr || "cancelled, timed out, or exceeded output budget"}`);
             output = result.stdout;
           } else {
@@ -78,12 +84,23 @@ export function createCliScheduler(agentDir: string) {
       },
     },
   });
-  async function saveInput(input: ScheduledTaskInput, options?: { expectedUpdatedAt?: number; signal?: AbortSignal }) {
+  async function saveInput(input: ScheduledTaskInput, options?: { expectedUpdatedAt?: number; signal?: AbortSignal; bindFromDisk?: boolean }) {
     input = structuredClone(input);
     // The server has no watch, link or connector runner, so a task that would run from one never starts here.
     if (input.trigger) throw new Error("Tasks that run when something changes, from a link or from a connected app run in the desktop app only.");
     if (input.botId) return service.save(input, options);
-        if (input.mode === "script" && input.permission !== "full") throw new Error("Script schedules require explicit full permission.");
+        if (input.mode === "script") {
+          if (input.permission !== "full") throw new Error("Script schedules require explicit full permission.");
+          const workspace = (await workspaceStore(agentDir).load()).find((entry) => entry.id === input.workspaceId);
+          if (!workspace || workspace.access !== "full" || accessFor(agentDir, workspace.folderPath) !== "full") {
+            throw new Error("Script tasks require a registered workspace with Full access.");
+          }
+          if (options?.bindFromDisk) {
+            input.scriptBinding = await bindScheduledScript({ script: input.script ?? "", workspaceRoot: workspace.folderPath });
+          } else {
+            await assertScheduledScriptBinding(input.scriptBinding, workspace.folderPath, input.script);
+          }
+        }
         const servers = await storeFor(agentDir).load();
         input.mcpServerBindings = (input.mcpServerIds ?? []).map((id) => {
           const server = servers.find((item) => item.id === id && item.enabled);
@@ -153,7 +170,9 @@ export function createCliScheduler(agentDir: string) {
       case "preview": if (!value) throw new Error("Provide a quoted cron expression."); return nextScheduledRuns(value, timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, 5);
       case "save": {
         if (!value) throw new Error("Provide a JSON file containing ScheduledTaskInput.");
-        return saveInput(JSON.parse(readFileSync(value, "utf8")) as ScheduledTaskInput);
+        const parsed = JSON.parse(readFileSync(value, "utf8")) as ScheduledTaskInput;
+        delete parsed.scriptBinding;
+        return saveInput(parsed, { bindFromDisk: true });
       }
       case "remove": await service.remove(value); return { removed: value };
       case "pause": return service.pause(value);

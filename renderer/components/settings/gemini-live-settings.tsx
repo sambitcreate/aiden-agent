@@ -137,7 +137,7 @@ export function AidenLiveSettings(): React.ReactElement {
 
   return (
     <>
-      <Callout className="mb-4">
+      <Callout className="mb-7">
         <div className="flex items-center gap-3">
           <span className="block size-14 shrink-0">
             <AidenLiveMark state={liveReady ? "ready" : "unavailable"} />
@@ -248,9 +248,9 @@ export function AidenLiveSettings(): React.ReactElement {
           >
             <div className="flex items-center gap-2">
               {shortcut?.state === "active" ? (
-                <CheckCircle2 className="size-4 text-support-green" />
+                <CheckCircle2 className="size-4 text-status-green" />
               ) : (
-                <TriangleAlert className="size-4 text-support-warning" />
+                <TriangleAlert className="size-4 text-status-warning" />
               )}
               <Badge>{shortcut?.state === "active" ? "Active" : "Not active"}</Badge>
               <Button size="small" variant="filled" onClick={() => go("shortcut")}>

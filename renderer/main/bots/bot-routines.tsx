@@ -1,7 +1,7 @@
 import * as React from "react";
 import { AlarmClock, CalendarClock, ChevronRight, Clock, Plus, RotateCcw } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Switch, Text, toast } from "../../components/ui";
+import { Button, Callout, FieldRowButton, Switch, Text, toast } from "../../components/ui";
 import { returnFocus } from "../../lib/focus-return";
 import { botsApi } from "../../lib/ipc";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
@@ -122,9 +122,7 @@ export function BotRoutines({
   };
 
   const titleId = `routines-${bot.id}`;
-  const rowSeparator = "relative after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator";
-  const rowClass =
-    `bot-panel-row ${rowSeparator} flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left outline-none transition-colors duration-150 hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring motion-reduce:transition-none`;
+  const rowSeparator = "relative after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator";
 
   return (
     <section
@@ -134,11 +132,11 @@ export function BotRoutines({
       className={compact ? "settings-group mb-5 outline-none" : "settings-group mb-7 outline-none"}
     >
       {compact ? (
-        <h3 id={titleId} className="settings-group-title mb-2 px-4 text-strong text-primary">
+        <h3 id={titleId} className="settings-group-title mb-2 px-4 text-strong font-medium text-primary">
           Scheduled
         </h3>
       ) : (
-        <h2 id={titleId} className="settings-group-title mb-3 px-4 text-large-strong text-primary">
+        <h2 id={titleId} className="settings-group-title mb-3 px-4 text-large-strong font-medium text-primary">
           Routines
         </h2>
       )}
@@ -146,28 +144,27 @@ export function BotRoutines({
         {routines.isLoading ? (
           <div role="status" aria-label="Loading routines" className="relative px-4 py-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator">
             <span className="grid gap-2">
-              <span className="h-3 w-36 rounded-full bg-control motion-safe:animate-pulse" />
-              <span className="h-2.5 w-48 max-w-full rounded-full bg-control motion-safe:animate-pulse" />
+              <span className="h-3 w-36 rounded-pill bg-control motion-safe:animate-pulse" />
+              <span className="h-2.5 w-48 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
             </span>
           </div>
         ) : routines.isError ? (
-          <div
-            role="alert"
-            className="relative flex flex-wrap items-center justify-between gap-3 px-4 py-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator"
-          >
-            <Text as="p" variant="small" color="secondary">
-              Aiden couldn’t load {bot.name}’s routines.
-            </Text>
-            <Button
-              size="small"
-              variant="filled"
-              onClick={() => {
-                void routines.refetch();
-                returnFocus([() => addButtonRef.current, () => sectionRef.current], { region: null });
-              }}
-            >
-              <RotateCcw /> Try again
-            </Button>
+          <div className="relative p-3 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator">
+            <Callout color="red" role="alert" className="flex flex-wrap items-center justify-between gap-3">
+              <Text as="p" variant="small" color="status-red">
+                Aiden couldn’t load {bot.name}’s routines.
+              </Text>
+              <Button
+                size="small"
+                variant="filled"
+                onClick={() => {
+                  void routines.refetch();
+                  returnFocus([() => addButtonRef.current, () => sectionRef.current], { region: null });
+                }}
+              >
+                <RotateCcw /> Try again
+              </Button>
+            </Callout>
           </div>
         ) : list.length === 0 ? (
           <>
@@ -179,20 +176,18 @@ export function BotRoutines({
             >
               No routines yet. A routine has {bot.name} check in on a schedule.
             </Text>
-            <button type="button" className={rowClass} onClick={() => setEditing("suggestion")}>
-              <CalendarClock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-regular text-primary">Try a daily check-in</span>
-                <span className="mt-0.5 block truncate text-small text-secondary">
-                  {formatBotRoutineLabel(BOT_DAILY_CHECKIN_SUGGESTION.schedule)}
-                </span>
-              </span>
-              <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-            </button>
+            <FieldRowButton
+              className="bot-panel-row min-h-0 first:rounded-t-none!"
+              leading={<CalendarClock aria-hidden="true" className="size-4" />}
+              title="Try a daily check-in"
+              description={formatBotRoutineLabel(BOT_DAILY_CHECKIN_SUGGESTION.schedule)}
+              trailing={<ChevronRight aria-hidden="true" className="size-4 text-tertiary" />}
+              onClick={() => setEditing("suggestion")}
+            />
           </>
         ) : (
           <ul aria-label="Routines">
-            {list.map((routine) => (
+            {list.map((routine, index) => (
               <li
                 key={routine.id}
                 className={`${rowSeparator} flex min-w-0 items-center`}
@@ -201,7 +196,7 @@ export function BotRoutines({
                   <div className="flex w-full min-w-0 items-center gap-3 px-4 py-3">
                     <AlarmClock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-strong text-primary">
+                      <span className="block truncate text-strong font-medium text-primary">
                         {routine.name}
                         {routine.nextRunAt !== undefined ? (
                           <span className="font-normal text-secondary"> {botWakeUpWhen(routine.nextRunAt, Date.now())}</span>
@@ -222,15 +217,18 @@ export function BotRoutines({
                     ) : null}
                   </div>
                 ) : (
-                  <button
-                    type="button"
+                  <FieldRowButton
                     disabled={togglingIds.has(routine.id)}
-                    className="bot-panel-row flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-2 text-left outline-none transition-colors duration-150 hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-70 motion-reduce:transition-none"
+                    className={
+                      index === 0
+                        ? "bot-panel-row min-h-0 flex-1 pr-2 first:rounded-tr-none! last:rounded-b-none! after:hidden"
+                        : "bot-panel-row min-h-0 flex-1 pr-2 first:rounded-t-none! last:rounded-b-none! after:hidden"
+                    }
                     onClick={() => setEditing(routine)}
                   >
                     <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-strong text-primary">{routine.name}</span>
+                      <span className="block truncate text-strong font-medium text-primary">{routine.name}</span>
                       <span className="mt-0.5 block truncate text-small text-secondary">{routine.label}</span>
                       {routine.pendingFireCount > 0 ? (
                         <span className="mt-0.5 block text-small text-status-warning">Finishing an earlier run</span>
@@ -238,7 +236,7 @@ export function BotRoutines({
                         <span className="mt-0.5 block text-small text-status-warning">Overdue since {new Date(routine.overdueSince).toLocaleString()}</span>
                       ) : null}
                     </span>
-                  </button>
+                  </FieldRowButton>
                 )}
                 {!routine.wakeUp ? (
                   <div className="flex shrink-0 items-center gap-1 pr-3">
@@ -255,15 +253,14 @@ export function BotRoutines({
             ))}
           </ul>
         )}
-        <button
+        <FieldRowButton
           ref={addButtonRef}
-          type="button"
-          className={`${rowClass} after:hidden`}
+          className="bot-panel-row min-h-0 first:rounded-t-none! after:hidden"
           onClick={() => setEditing("new")}
         >
           <Plus aria-hidden="true" className="size-4 shrink-0 text-secondary" />
           <span className="text-regular text-primary">Add routine</span>
-        </button>
+        </FieldRowButton>
       </div>
       <BotRoutineEditor
         // Each opening starts a fresh form from the routine it edits (or a blank one).

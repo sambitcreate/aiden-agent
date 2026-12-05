@@ -11,7 +11,7 @@ import { ChatLayout, ChatIndex } from "./chat-layout";
 import { ChatPane } from "./chat-pane";
 import type { QueryClient } from "@tanstack/react-query";
 import { createAppQueryClient } from "../lib/query-client";
-import { ErrorBoundaryView } from "../components/ui";
+import { EmptyState, ErrorBoundaryView } from "../components/ui";
 import { parseRemoteNewChatSearch } from "../lib/hosts/remote-new-chat-search";
 import { parseSettingsSearch } from "../lib/settings-section";
 import { useAppCapabilities } from "../lib/app-capabilities";
@@ -70,7 +70,7 @@ const rootRoute = createRootRouteWithContext<{
     return (
       <div className="flex flex-col items-center justify-center h-screen">
         <div className="drag-region fixed top-0 left-0 right-0 h-13" />
-        <p className="text-secondary">Route not found</p>
+        <EmptyState title="Route not found" />
       </div>
     );
   },

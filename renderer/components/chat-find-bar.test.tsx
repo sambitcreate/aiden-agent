@@ -139,10 +139,19 @@ test("Esc closes the bar and gives focus back to what had it", async () => {
     message.focus();
   });
   await waitFor(() => assert.equal(document.activeElement, search()));
+  // Giving focus back must not scroll the transcript away from where the person was reading.
+  const focusOptions: (FocusOptions | undefined)[] = [];
+  const focus = message.focus.bind(message);
+  message.focus = (options?: FocusOptions) => {
+    focusOptions.push(options);
+    focus(options);
+  };
   fireEvent.keyDown(search(), { key: "Escape" });
   assert.equal(closed, 1);
   assert.equal(screen.queryByRole("search"), null);
   assert.equal(document.activeElement, message);
+  assert.deepEqual(focusOptions, [{ preventScroll: true }]);
+  message.focus = focus;
 
   // From one of the bar's buttons too.
   act(() => {

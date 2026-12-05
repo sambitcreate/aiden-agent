@@ -28,7 +28,7 @@ import { AidenActivityMark } from "./aiden-activity-mark";
 import { askMainChatToRetrySubagent, useSubagentHelperChatStore } from "../lib/subagent-helper-chat-store";
 import { subagentsApi } from "../lib/ipc";
 import { Markdown } from "./markdown";
-import { Button, HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
+import { Badge, Button, HoverCard, HoverCardContent, HoverCardTrigger } from "./ui";
 
 function fallbackMarkForRole(role: SubagentRunViewRole | undefined): ActivityMark {
   if (role === "scout") return "scan-grid";
@@ -329,7 +329,7 @@ export function SubagentChips({
         aria-controls={bodyId}
         onClick={toggle}
         data-subagent-chip-group-toggle={groupKey}
-        className="flex min-h-10 w-full [--keyboard-focus-offset:-2px] min-w-0 items-center gap-2.5 rounded-control py-1 pr-2.5 pl-1 text-left transition-colors duration-150 ease-out hover:bg-list-hover motion-reduce:transition-none"
+        className="flex min-h-10 w-full [--keyboard-focus-offset:-2px] min-w-0 items-center gap-2.5 rounded-control py-1 pr-2.5 pl-1 text-left transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none"
       >
         <SubagentMarkStack
           ringClassName="bg-transparent"
@@ -371,7 +371,7 @@ export function SubagentChips({
         <ChevronDown
           aria-hidden="true"
           className={cn(
-            "size-3.5 shrink-0 text-tertiary transition-transform duration-150 motion-reduce:transition-none",
+            "size-3.5 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
             !collapsed && "rotate-180",
           )}
         />
@@ -452,20 +452,18 @@ function SubagentGroupRow({
     <button
       type="button"
       data-subagent-chip-run-id={runId}
-      className="flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-control px-2 py-1 text-left transition-colors [--keyboard-focus-offset:-2px] duration-150 ease-out hover:bg-list-hover active:bg-list-selection motion-reduce:transition-none"
+      className="flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-control px-2 py-1 text-left transition-colors [--keyboard-focus-offset:-2px] duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection motion-reduce:transition-none"
       aria-label={`Open ${label}. Status: ${status}.${spokenModel ? ` ${spokenModel}.` : ""}`}
       onClick={(event) => onOpen(runId, event.currentTarget)}
     >
       <SubagentMark role={role} state={state} activity={run?.activity} size={16} />
       <span className="min-w-0 flex-1 truncate text-small text-primary">{label}</span>
-      {roleName ? (
-        <span className="shrink-0 rounded-full bg-control px-1.5 text-mini text-secondary">{roleName}</span>
-      ) : null}
+      {roleName ? <Badge size="compact">{roleName}</Badge> : null}
       <span
         className={cn(
           "min-w-0 max-w-[45%] shrink truncate text-mini text-tertiary",
-          state === "failed" && "text-red",
-          (state === "timed_out" || state === "needs_attention") && "text-support-warning",
+          state === "failed" && "text-status-red",
+          (state === "timed_out" || state === "needs_attention") && "text-status-warning",
         )}
         title={status}
       >

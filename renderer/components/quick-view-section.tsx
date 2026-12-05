@@ -4,6 +4,7 @@ import { useCollapsibleBody } from "../lib/use-collapsible-body";
 import { dragTargetIndex, type QuickViewSectionId } from "../lib/quick-view-layout";
 import type { ReorderHandleProps } from "../lib/reorder-draft";
 import { cn } from "../lib/ui-utils";
+import { Button } from "./ui";
 
 export interface QuickViewSectionProps {
   id: QuickViewSectionId;
@@ -197,16 +198,18 @@ export function QuickViewSection({
           </button>
         </h2>
         {headerAction ? (
-          <button
-            type="button"
+          <Button
+            variant="transparent"
+            size="small"
+            iconOnly
             aria-label={headerAction.label}
             title={headerAction.label}
             onClick={headerAction.onSelect}
             disabled={headerAction.disabled}
-            className="grid size-7 shrink-0 place-items-center rounded-control text-tertiary transition-colors hover:bg-list-hover hover:text-primary disabled:pointer-events-none disabled:opacity-45"
+            className="text-tertiary hover:text-primary"
           >
             <HeaderActionIcon aria-hidden="true" className="size-4" />
-          </button>
+          </Button>
         ) : null}
         <button
           type="button"

@@ -123,7 +123,7 @@ export function PeerHostRow({
   return (
     <div
       data-peer-host-id={host.id}
-      className="relative flex items-center gap-3 p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden max-[540px]:flex-wrap"
+      className="relative flex items-center gap-3 p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden @max-[540px]:flex-wrap"
     >
       <Laptop className="size-4 shrink-0 text-secondary" aria-hidden="true" />
       <div className="min-w-0 flex-1">
@@ -146,7 +146,7 @@ export function PeerHostRow({
         </Button>
       ) : presentation.canReconnect ? (
         <Button size="small" variant="transparent" disabled={busy} onClick={onReconnect}>
-          {busy ? <Loader2 className="animate-spin" /> : <RotateCw />}
+          {busy ? <Loader2 className="motion-safe:animate-spin" /> : <RotateCw />}
           Reconnect
         </Button>
       ) : null}
@@ -280,15 +280,16 @@ export function PeerHostsSettings({ hostLabel }: { hostLabel: string }) {
           label="Add a computer"
           description="Find another computer running Aiden nearby or on your tailnet, or use a setup code."
         >
-          <div className="flex justify-end max-[540px]:justify-start">
+          <div className="flex justify-end @max-[540px]:justify-start">
             <Button size="small" variant="accent" onClick={() => setSheet({})}>
               <Plus /> Add device
             </Button>
           </div>
         </Field>
         {list.isLoading ? (
-          <div className="flex items-center gap-2 p-4 text-small text-secondary" role="status">
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" /> Loading paired computers…
+          <div className="flex flex-col gap-2.5 p-4" role="status" aria-label="Loading paired computers">
+            <div className="h-4 w-44 rounded-xs bg-control motion-safe:animate-pulse" />
+            <div className="h-3 w-64 rounded-xs bg-control/70 motion-safe:animate-pulse" />
           </div>
         ) : list.isError ? (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-3 p-4">

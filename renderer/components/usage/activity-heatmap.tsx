@@ -53,7 +53,7 @@ export function ActivityHeatmap({ summary }: { summary: UsageSummary }) {
     <section aria-labelledby="usage-activity-heading" className="min-w-0 py-6">
       <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
         <div>
-          <Text id="usage-activity-heading" as="h2" className="text-large-strong font-medium">
+          <Text id="usage-activity-heading" as="h2" variant="large-strong">
             Model activity
           </Text>
           <Text as="p" variant="small" color="secondary" className="mt-0.5">

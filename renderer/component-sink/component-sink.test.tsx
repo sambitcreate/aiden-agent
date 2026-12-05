@@ -143,3 +143,24 @@ test("the toolbar applies a preset and scheme the way the app does, and keeps th
 
   assert.equal(localStorage.getItem(APPEARANCE_STORAGE_KEY), savedAppearance);
 });
+
+test("the toolbar controls reduce motion, contrast, font size, and the dev-only Worst case stress toggle", async () => {
+  render(<ComponentSink />);
+  const root = document.documentElement;
+
+  const reduceMotion = screen.getByRole("button", { name: "Reduce motion" });
+  assert.equal(reduceMotion.getAttribute("aria-pressed"), "false");
+  fireEvent.click(reduceMotion);
+  await waitFor(() => assert.equal(root.dataset.reduceMotion, "true"));
+  assert.equal(reduceMotion.getAttribute("aria-pressed"), "true");
+
+  const contrast = screen.getByRole("button", { name: "Contrast" });
+  assert.equal(contrast.getAttribute("aria-pressed"), "false");
+  fireEvent.click(contrast);
+  await waitFor(() => assert.equal(contrast.getAttribute("aria-pressed"), "true"));
+
+  fireEvent.click(screen.getByRole("radio", { name: "Worst case" }));
+  await waitFor(() => assert.equal(document.querySelector("[data-sink-mode]")?.getAttribute("data-sink-mode"), "worst"));
+  assert.ok(screen.getByText("Narrow 360px Settings container"));
+  assert.equal(localStorage.getItem(APPEARANCE_STORAGE_KEY), savedAppearance);
+});

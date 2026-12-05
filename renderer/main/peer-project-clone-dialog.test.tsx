@@ -13,12 +13,12 @@ import { PeerProjectCloneDialog, PeerProjectEnvironmentFiles } from "./peer-proj
 const source = { name: "Widget", repositoryName: "widget", url: "https://example.invalid/widget.git", files: [{ name: ".env", bytes: 42 }, { name: ".dev.vars", bytes: 5 }] };
 test("environment-file consent starts unchecked, names the secret risk, and disables edits during a clone", () => {
   const initial = renderToStaticMarkup(<PeerProjectEnvironmentFiles source={source} selected={new Set()} disabled={false} onToggle={() => {}} />);
-  assert.equal((initial.match(/type="checkbox"/gu) ?? []).length, 2);
-  assert.equal((initial.match(/checked=""/gu) ?? []).length, 0);
+  assert.equal((initial.match(/role="checkbox"/gu) ?? []).length, 2);
+  assert.equal((initial.match(/aria-checked="true"/gu) ?? []).length, 0);
   assert.match(initial, /may contain secrets/);
   assert.match(initial, /Nothing is selected by default/);
   const selected = renderToStaticMarkup(<PeerProjectEnvironmentFiles source={source} selected={new Set([".dev.vars"])} disabled onToggle={() => {}} />);
-  assert.equal((selected.match(/checked=""/gu) ?? []).length, 1);
+  assert.equal((selected.match(/aria-checked="true"/gu) ?? []).length, 1);
   assert.match(selected, /<fieldset[^>]*disabled=""/u);
 });
 
@@ -56,7 +56,7 @@ test("the real clone dialog waits for folder approval and sends only explicit en
     await waitFor(() => { assert.equal(screen.getByRole("button", { name: "Projects" }).textContent?.includes("Projects"), true); });
     const confirm = screen.getByRole("button", { name: "Clone project" }) as HTMLButtonElement;
     assert.equal(confirm.disabled, true);
-    assert.equal((screen.getByRole("checkbox", { name: /\.env/ }) as HTMLInputElement).checked, false);
+    assert.equal(screen.getByRole("checkbox", { name: /\.env/ }).getAttribute("aria-checked"), "false");
     fireEvent.click(screen.getByRole("button", { name: "Projects" }));
     await settle();
     assert.equal(confirm.disabled, false);

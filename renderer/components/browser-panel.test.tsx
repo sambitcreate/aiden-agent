@@ -6,6 +6,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { renderToStaticMarkup } from "react-dom/server";
 import { BrowserDeviceToolbar, BrowserEmptyState, BrowserPanel } from "./browser-panel.js";
 import { BrowserAnnotationEditor } from "./browser-annotation-editor.js";
+import { TooltipProvider } from "./ui.js";
+import { BROWSER_DEVICE_PRESETS } from "../lib/browser-ui-state.js";
 import { storedEnvironmentPanelTab, reduceEnvironmentSurfaceState } from "../lib/environment-panel-state.js";
 import {
   BROWSER_ELEMENT_GRAB_UNAVAILABLE,
@@ -41,7 +43,8 @@ test("Browser is a restorable Environment destination while Quick View stays ope
 
 test("device controls expose all reference presets, dimensions, aspect lock and rotation", () => {
   const html = renderToStaticMarkup(<BrowserDeviceToolbar tab={tab} run={async () => null} />);
-  assert.equal((html.match(/<option/g) ?? []).length, 18);
+  assert.equal(BROWSER_DEVICE_PRESETS.length, 17);
+  assert.ok(html.includes('role="combobox"'));
   for (const label of ["Browser device preset", "Viewport width", "Viewport height", "Lock viewport aspect ratio", "Rotate viewport", "Close device toolbar"]) assert.ok(html.includes(`aria-label="${label}"`));
   assert.ok(html.includes('value="375"')); assert.ok(html.includes('value="667"'));
 });
@@ -168,7 +171,7 @@ test("Grab toolbar button toggles element grab, shows active status bar, deliver
     },
   });
 
-  render(<BrowserPanel workspaceId="ws-grab" active />);
+  render(<TooltipProvider><BrowserPanel workspaceId="ws-grab" active /></TooltipProvider>);
   await screen.findByRole("tab", { name: "App" });
   const grabButton = screen.getByRole("button", { name: "Grab element" });
   const annotateButton = screen.getByRole("button", { name: "Annotate" });
@@ -340,13 +343,13 @@ test("an in-flight A -> B restore cannot activate B or hide A after a rapid retu
     },
   });
 
-  const view = render(<BrowserPanel workspaceId="ws-aba" presentationChatId="chat-a" active />);
+  const view = render(<TooltipProvider><BrowserPanel workspaceId="ws-aba" presentationChatId="chat-a" active /></TooltipProvider>);
   await screen.findByRole("tab", { name: "Page A" });
   assert.equal(presentationIntent?.chatId, "chat-a");
 
   // Switch A -> B: B dispatches restore_selection(tab-b) and suspends in flight before main admits it.
   await act(async () => {
-    view.rerender(<BrowserPanel workspaceId="ws-aba" presentationChatId="chat-b" active />);
+    view.rerender(<TooltipProvider><BrowserPanel workspaceId="ws-aba" presentationChatId="chat-b" active /></TooltipProvider>);
   });
   await waitFor(() => {
     assert.ok(releaseRestoreB, "B restore should be in flight");
@@ -354,7 +357,7 @@ test("an in-flight A -> B restore cannot activate B or hide A after a rapid retu
 
   // Rapidly switch B -> A while B's restore is still in flight: A's presentation intent lands immediately.
   await act(async () => {
-    view.rerender(<BrowserPanel workspaceId="ws-aba" presentationChatId="chat-a" active />);
+    view.rerender(<TooltipProvider><BrowserPanel workspaceId="ws-aba" presentationChatId="chat-a" active /></TooltipProvider>);
   });
   await waitFor(() => {
     assert.equal(presentationIntent?.chatId, "chat-a");

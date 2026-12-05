@@ -1,7 +1,9 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Keyboard, RotateCcw, Search } from "lucide-react";
-import { Badge, Button, Callout, FieldSet, Input, Switch, Text, toast } from "../ui";
+import { AlertTriangle, Keyboard, RotateCcw } from "lucide-react";
+import { Badge, Button, Callout, FieldSet, Switch, Text, toast } from "../ui";
+import { ListSearchField } from "../list-search-field";
+import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { shortcutApi } from "../../lib/ipc";
 import { queryKeys, useShortcuts } from "../../lib/queries";
@@ -110,6 +112,7 @@ function ShortcutRow({
           ) : null}
           <Button
             ref={recorderRef}
+            size="small"
             data-shortcut-recorder={recording ? "true" : undefined}
             aria-label={
               recording
@@ -143,7 +146,7 @@ function ShortcutRow({
         </Text>
       ) : null}
       {status?.state === "unavailable" && status.message ? (
-        <div className="mt-2 flex items-start gap-1.5 text-small text-red" role="alert">
+        <div className="mt-2 flex items-start gap-1.5 text-small text-status-red" role="alert">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span>{status.message}</span>
         </div>
@@ -278,13 +281,7 @@ export function ShortcutSettings() {
   }
 
   if (shortcuts.isLoading || !shortcuts.data) {
-    return (
-      <FieldSet title="Keyboard shortcuts">
-        <div className="px-4 py-8 text-center text-small text-secondary" role="status">
-          Loading shortcuts…
-        </div>
-      </FieldSet>
-    );
+    return <BotPageSkeleton label="Loading shortcuts" groups={[3, 4]} />;
   }
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
@@ -329,7 +326,7 @@ export function ShortcutSettings() {
   ];
 
   return (
-    <div className="flex flex-col gap-5">
+    <div>
       <div className="settings-page-heading">
         <Text as="h1" variant="heading1">
           Keyboard shortcuts
@@ -340,21 +337,19 @@ export function ShortcutSettings() {
         </Text>
       </div>
 
-      <label className="flex h-9 items-center gap-2 rounded-control border border-field bg-background px-3 focus-within:bg-input">
-        <Search className="size-4 text-tertiary" />
-        <Input
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search shortcuts…"
-          aria-label="Search keyboard shortcuts"
-          className="h-full border-0 bg-transparent px-0 hover:border-0 focus:border-0 focus:bg-transparent"
-        />
-      </label>
+      <ListSearchField
+        noun="keyboard shortcuts"
+        value={query}
+        onChange={setQuery}
+        placeholder="Search shortcuts…"
+        fullWidth
+        clearable
+        className="mb-7"
+      />
 
       {error ? (
-        <Callout role="alert" color="red">
-          <Text variant="small-strong" color="red">
+        <Callout role="alert" color="red" className="mb-7">
+          <Text variant="small-strong" color="status-red">
             Shortcut not changed
           </Text>
           <Text as="p" variant="small" color="secondary">

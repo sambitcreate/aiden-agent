@@ -5,6 +5,7 @@ import {
   PROFILE_SHARE_HEIGHT,
   PROFILE_SHARE_WIDTH,
 } from "../../lib/profile-share-data";
+import { getPresetVariant, resolveThemeTokens, uiFontStack } from "../../shared/appearance";
 import type { UsageSummary } from "../../lib/types";
 
 interface SharePalette {
@@ -17,32 +18,37 @@ interface SharePalette {
   track: string;
   separator: string;
   accent: string;
+  fontFamily: string;
+}
+
+function readLiveToken(style: CSSStyleDeclaration | null, name: string, fallback: string): string {
+  const value = style?.getPropertyValue(name).trim();
+  return value || fallback;
 }
 
 function palette(dark: boolean, accent: string): SharePalette {
-  return dark
-    ? {
-        background: "#171719",
-        panel: "#202023",
-        panelSecondary: "#1D1D20",
-        text: "#F7F7F8",
-        secondary: "#B2B2B8",
-        tertiary: "#9999A0",
-        track: "#343439",
-        separator: "#38383D",
-        accent,
-      }
-    : {
-        background: "#F3F4F5",
-        panel: "#FFFFFF",
-        panelSecondary: "#FAFAFB",
-        text: "#171719",
-        secondary: "#66666B",
-        tertiary: "#6F6F75",
-        track: "#E4E5E7",
-        separator: "#DDDEE1",
-        accent,
-      };
+  const scheme = dark ? "dark" : "light";
+  const preset = getPresetVariant("aiden", scheme);
+  const tokens = resolveThemeTokens(preset, scheme);
+  const liveStyle =
+    typeof document !== "undefined" &&
+    typeof getComputedStyle === "function" &&
+    document.documentElement.dataset.appearanceScheme === scheme
+      ? getComputedStyle(document.documentElement)
+      : null;
+
+  return {
+    background: readLiveToken(liveStyle, "--theme-canvas", preset.background),
+    panel: readLiveToken(liveStyle, "--surface-popover", tokens["--surface-popover"]),
+    panelSecondary: readLiveToken(liveStyle, "--theme-sidebar", tokens["--theme-sidebar"]),
+    text: readLiveToken(liveStyle, "--text-primary", tokens["--text-primary"]),
+    secondary: readLiveToken(liveStyle, "--text-secondary", tokens["--text-secondary"]),
+    tertiary: readLiveToken(liveStyle, "--text-tertiary", tokens["--text-tertiary"]),
+    track: readLiveToken(liveStyle, "--surface-control", tokens["--surface-control"]),
+    separator: readLiveToken(liveStyle, "--border-separator", tokens["--border-separator"]),
+    accent: accent || readLiveToken(liveStyle, "--accent", tokens["--accent"]),
+    fontFamily: readLiveToken(liveStyle, "--font-ui-family", uiFontStack("system")),
+  };
 }
 
 function truncate(value: string, maximum: number): string {
@@ -56,9 +62,6 @@ function truncate(value: string, maximum: number): string {
     ? normalized
     : `${characters.slice(0, maximum - 1).join("")}…`;
 }
-
-const FONT_FAMILY =
-  "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif";
 
 export function ProfileShareCard({
   name,
@@ -105,7 +108,7 @@ export function ProfileShareCard({
       role="img"
       aria-labelledby="profile-share-card-title profile-share-card-description"
       className="block h-auto w-full rounded-dialog shadow-popover"
-      style={{ fontFamily: FONT_FAMILY }}
+      style={{ fontFamily: colors.fontFamily }}
     >
       <title id="profile-share-card-title">{`${displayName}'s Aiden model usage profile`}</title>
       <desc id="profile-share-card-description">

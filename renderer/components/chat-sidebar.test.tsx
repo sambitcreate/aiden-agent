@@ -89,7 +89,7 @@ test("update-ready banner uses the Aiden mark and shared compact-surface motion"
   );
   assert.match(
     styles,
-    /:root\[data-reduce-motion="false"\] \.app-update-banner\[data-state="closed"\][\s\S]*120ms ease-in/u,
+    /:root\[data-reduce-motion="false"\] \.app-update-banner\[data-state="closed"\][\s\S]*var\(--motion-exit-duration\) var\(--motion-decelerate-easing\)/u,
   );
 });
 
@@ -221,10 +221,10 @@ test("allocated composer and settings widths drive their compact layouts", () =>
 test("terminal drawer keeps its exit surface until the shared motion completes", () => {
   const terminal = source("./terminal-drawer.tsx");
   const styles = source("../styles.css");
-  assert.match(terminal, /const TERMINAL_DRAWER_MOTION_MS = 300;/u);
+  assert.match(terminal, /const TERMINAL_DRAWER_EXIT_MS = 120;/u);
   assert.match(terminal, /data-state=\{open \? "open" : "closed"\}/u);
-  assert.match(terminal, /reduceMotion \? 0 : TERMINAL_DRAWER_MOTION_MS/u);
-  assert.match(styles, /\.terminal-drawer\[data-state="closed"\][\s\S]*height: 0;/u);
+  assert.match(terminal, /reduceMotion \? 0 : TERMINAL_DRAWER_EXIT_MS/u);
+  assert.match(styles, /\.terminal-drawer\[data-state="closed"\][\s\S]*opacity: 0;[\s\S]*transform: translateY\(16px\);/u);
   assert.match(styles, /:root\[data-reduce-motion="true"\] \.terminal-drawer/u);
 });
 
