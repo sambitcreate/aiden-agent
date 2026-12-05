@@ -6,6 +6,9 @@ import { Tabs, tabIds } from "../ui-primitives";
 /** The spot on the page to scroll into view, such as `links` on Appearance or `bots` on Approvals. A new `request` scrolls again. */
 export const SettingsAnchorContext = React.createContext<{ section: SettingsSection; request: number } | null>(null);
 
+/** Changes each time the person opens the section, choosing it again in the sidebar included. A page with its own subpage returns to its overview. */
+export const SettingsOpenContext = React.createContext<number>(0);
+
 /** Shared Settings page hierarchy. FieldSet and Field supply its grouped cards and rows. */
 export function SettingsPage({
   title,
@@ -37,9 +40,12 @@ export function SettingsPageHeading({
   hintContainerAs: HintContainer = "span",
   hintGap = "gap-1.5",
   actions,
+  headingId,
 }: {
   as?: "header" | "div";
   title: string;
+  /** Gives the heading an id and lets the page move focus to it, e.g. after its subpage closes. */
+  headingId?: string;
   description: React.ReactNode;
   descriptionAs?: "p" | "span";
   descriptionVariant?: "small" | "regular";
@@ -49,7 +55,11 @@ export function SettingsPageHeading({
   actions?: React.ReactNode;
 }) {
   const heading = (
-    <Text as="h1" variant="heading1">
+    <Text
+      as="h1"
+      variant="heading1"
+      {...(headingId ? { id: headingId, tabIndex: -1, className: "outline-none" } : {})}
+    >
       {title}
     </Text>
   );

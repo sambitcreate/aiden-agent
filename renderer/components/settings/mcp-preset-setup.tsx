@@ -27,6 +27,8 @@ export interface PresetSetupDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Extra refresh after a save; server and preset caches are always refreshed. */
   onSaved?: () => Promise<void> | void;
+  /** Called once Connect has saved the connector for good (not a record kept only for sign-in). */
+  onConnected?: () => void;
 }
 
 export function PresetSetupDialog(props: PresetSetupDialogProps) {
@@ -43,6 +45,7 @@ function HttpPresetSetupDialog({
   open,
   onOpenChange,
   onSaved,
+  onConnected,
 }: PresetSetupDialogProps & { preset: HttpMcpPreset }) {
   const available = isConnectorAvailable(preset);
   const queryClient = useQueryClient();
@@ -292,6 +295,7 @@ function HttpPresetSetupDialog({
         try {
           await mcpApi.save(build());
           confirmed.current = true;
+          onConnected?.();
           await persistKey();
           await refresh();
           if (enabled) {

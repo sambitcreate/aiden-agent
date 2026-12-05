@@ -6,6 +6,9 @@ import { expect, finishLmStudioOnboarding, test } from "./fixtures";
 
 const FAKE_SERVER = fileURLToPath(new URL("./mcp-stdio-fake.mjs", import.meta.url));
 
+/** A saved connector's tile on the Connectors overview: its name, then its status word. */
+const tileName = (name: string) => new RegExp(`^${name}(\\s|$)`, "u");
+
 test.describe("Settings → Connectors", () => {
   test("adds a custom local connector and shows its live status and tools", async ({ aiden }) => {
     const { page } = aiden;
@@ -44,9 +47,12 @@ test.describe("Settings → Connectors", () => {
     expect(reviews[0]).toContain(FAKE_SERVER);
 
     // Approving that review approves the command it showed, and Aiden connects in the background.
+    const tile = page.getByRole("button", { name: tileName("E2E Tools") });
+    await expect(tile).toContainText("Connected", { timeout: 20_000 });
+    await tile.click();
     const status = page.getByLabel("E2E Tools status");
-    await expect(status).toContainText("Connected", { timeout: 20_000 });
-    await expect(status).toContainText("Tools 2");
+    await expect(status).toContainText("Connected");
+    await expect(status).toContainText("2 tools");
     await expect(page.getByRole("switch", { name: "Enable E2E Tools" })).toHaveAttribute("data-state", "checked");
   });
 
@@ -65,7 +71,9 @@ test.describe("Settings → Connectors", () => {
       .getByRole("button", { name: "Connectors", exact: true })
       .click();
     const docs = page.getByRole("switch", { name: "Enable Docs" });
+    await page.getByRole("button", { name: tileName("Docs") }).click();
     await expect(docs).toHaveAttribute("data-state", "unchecked");
+    await page.getByRole("button", { name: "Back to Connectors" }).click();
 
     await page.getByRole("button", { name: "Add custom connector" }).click();
     const dialog = page.getByRole("dialog", { name: "Add custom connector" });
@@ -96,7 +104,8 @@ test.describe("Settings → Connectors", () => {
     expect(enabled).toBe(true);
 
     await aiden.app.evaluate(() => (globalThis as { __aidenReviewAnswers?: ((response: number) => void)[] }).__aidenReviewAnswers![0](1));
-    await expect(page.getByLabel("E2E Tools status")).toContainText("Connected", { timeout: 20_000 });
+    await expect(page.getByRole("button", { name: tileName("E2E Tools") })).toContainText("Connected", { timeout: 20_000 });
+    await page.getByRole("button", { name: tileName("Docs") }).click();
     await expect(docs).toHaveAttribute("data-state", "checked");
   });
 });
@@ -125,7 +134,7 @@ test("Composio metadata and Calendar read checks are separate explicit Settings 
   await page.reload();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Connectors", exact: true }).click();
-  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await page.getByRole("button", { name: tileName("Composio") }).click();
   const tools = page.getByRole("list", { name: "Composio tools" });
   await expect(tools.getByRole("switch")).toHaveCount(1);
   expect(await aiden.app.evaluate(() => (globalThis as { composioChecks?: number }).composioChecks)).toBe(0);

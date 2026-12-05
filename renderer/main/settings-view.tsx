@@ -86,6 +86,7 @@ import { localComputerNoun, type LocalComputerNoun } from "../shared/computer-no
 import { MemoryCardIcon } from "../components/memory-card-icon";
 import {
   SettingsAnchorContext,
+  SettingsOpenContext,
   SettingsPage,
   SettingsPageTabs,
 } from "../components/settings/settings-page";
@@ -266,6 +267,9 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
       ? location.state.aidenSettingsAnchor ?? 0
       : null,
   });
+  const openRequest = useLocation({
+    select: (location) => location.search.section === initialSection ? location.state.aidenSettingsOpen ?? 0 : 0,
+  });
   const query = search.trim().toLocaleLowerCase();
   const section = resolveSettingsSection(initialSection, capabilities);
   const anchor = React.useMemo(
@@ -394,9 +398,11 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
           >
             <SettingsPageTabs page={activePage} section={section} onSelect={open}>
               <SettingsAnchorContext.Provider value={anchor}>
-                <SettingsLiveGuard section={section}>
-                  <ActiveSection />
-                </SettingsLiveGuard>
+                <SettingsOpenContext.Provider value={openRequest}>
+                  <SettingsLiveGuard section={section}>
+                    <ActiveSection />
+                  </SettingsLiveGuard>
+                </SettingsOpenContext.Provider>
               </SettingsAnchorContext.Provider>
             </SettingsPageTabs>
           </SettingsPage>

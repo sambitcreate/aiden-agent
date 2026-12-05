@@ -5,8 +5,9 @@ import {
   mcpPresetCredentialReady,
   mcpServerDraftForEditor,
   mcpServerEditorKind,
+  mcpServerTileStatus,
 } from "./mcp-preset-state.js";
-import type { McpLiveStatus, McpPreset, McpPresetState } from "./types.js";
+import type { McpLiveStatus, McpPreset, McpPresetState, McpServer } from "./types.js";
 
 const apiKeyPreset: McpPreset = {
   id: "composio",
@@ -158,4 +159,25 @@ test("removed presets reopen as custom drafts so save is not origin-locked", () 
   assert.equal(draft.oauth, true);
   assert.equal(mcpServerDraftForEditor(server, "preset").presetId, "github");
   assert.equal(mcpServerDraftForEditor(server, "loading").presetId, "github");
+});
+
+test("a saved connector's tile shows approval first, then its card or live status", () => {
+  const custom: McpServer = { id: "mcp-files", name: "Files", transport: "stdio", enabled: true, command: "npx", args: [] };
+  const connected: McpLiveStatus = { serverId: "mcp-files", state: "connected" };
+  const failed: McpLiveStatus = { serverId: "mcp-files", state: "failed", error: "boom" };
+  const tile = (patch: Partial<Parameters<typeof mcpServerTileStatus>[0]>) =>
+    mcpServerTileStatus({ server: custom, live: undefined, liveLoaded: true, awaitingApproval: false, ...patch });
+
+  assert.deepEqual(tile({ live: connected, awaitingApproval: true }), { label: "Needs approval", color: "warning" });
+  assert.deepEqual(tile({ live: connected }), { label: "Connected", color: "green" });
+  assert.deepEqual(tile({ live: failed }), { label: "Couldn’t connect", color: "red" });
+  assert.deepEqual(tile({ server: { ...custom, enabled: false }, live: connected }), { label: "Off", color: "gray" });
+  assert.equal(tile({ live: connected, liveLoaded: false }), null, "no guess before the live snapshot loads");
+
+  const notion = state(oauthPreset, { configured: true, ready: false });
+  assert.deepEqual(
+    tile({ server: { ...custom, id: notion.serverId, presetId: "notion" }, presetState: notion }),
+    { label: "Needs sign-in", color: "warning" },
+    "a catalog connector follows its card status",
+  );
 });

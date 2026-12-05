@@ -11,6 +11,7 @@ import type { McpPresetState, McpServer, Provider } from "../../lib/types";
 import { Toaster } from "../ui";
 import { useMcpPresets, useMcpServers } from "../../lib/queries";
 import { McpSettings } from "./mcp-settings";
+import { SettingsOpenContext } from "./settings-page";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../../lib/app-capabilities";
 import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpOAuthMetadataField, mcpOAuthMetadataFieldError } from "./mcp-oauth-metadata-field";
@@ -40,6 +41,19 @@ function catalogPresetStates(patch: Record<string, Partial<McpPresetState>> = {}
   }));
 }
 
+/** Opens Connectors again, as choosing it in the Settings sidebar does. */
+let reopenSettings: () => void = () => {};
+
+function ReopenableSettings() {
+  const [request, setRequest] = React.useState(1);
+  reopenSettings = () => setRequest((value) => value + 1);
+  return (
+    <SettingsOpenContext.Provider value={request}>
+      <McpSettings />
+    </SettingsOpenContext.Provider>
+  );
+}
+
 const localServer: McpServer = {
   id: "mcp-files",
   name: "Files",
@@ -65,7 +79,7 @@ function mount(handlers: Record<string, (...args: unknown[]) => unknown> = {}, {
   render(
     <QueryClientProvider client={createBotTestQueryClient()}>
       <AppCapabilitiesProvider capabilities={capabilities}>
-        <McpSettings />
+        <ReopenableSettings />
         <Toaster />
       </AppCapabilitiesProvider>
     </QueryClientProvider>,
@@ -76,9 +90,26 @@ function mount(handlers: Record<string, (...args: unknown[]) => unknown> = {}, {
 const savedServers = (calls: { channel: string; args: unknown[] }[]) =>
   calls.filter((call) => call.channel === "mcp:save").map((call) => call.args[0] as McpServer);
 
-test("searching the directory narrows the cards", async () => {
+/** The tile of a saved connector on the overview: its name, then its status word. */
+const findTile = (name: string) => screen.findByRole("button", { name: new RegExp(`^${name}(\\s|$)`, "u") });
+
+/** Opens a saved connector's own page from its tile. */
+async function openConnector(name: string) {
+  fireEvent.click(await findTile(name));
+  return screen.findByRole("heading", { level: 1, name });
+}
+
+/** Opens a saved connector's page and its Advanced section (model access, Edit or Manage, Remove). */
+async function openAdvanced(name: string) {
+  await openConnector(name);
+  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+}
+
+test("the directory starts with a few connectors, shows all on request, and searching narrows it", async () => {
   mount();
   await screen.findByRole("button", { name: "Set Up Linear" });
+  assert.equal(screen.queryByRole("button", { name: "Set Up Notion" }), null, "later connectors wait behind Show all");
+  fireEvent.click(screen.getByRole("button", { name: /^Show all \d+$/u }));
   assert.ok(screen.getByRole("button", { name: "Set Up Notion" }));
 
   fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), {
@@ -115,15 +146,16 @@ test("hosted Figma explains why it can't be set up and leads to Figma Desktop", 
   await waitFor(() => assert.equal(document.activeElement, screen.getByRole("group", { name: "Figma Desktop" })));
 });
 
-test("a connector card turns green only once its live connection succeeds", async () => {
+test("a saved connector's tile turns green only once its live connection succeeds, and it leaves the directory", async () => {
   const notion = serverFromPreset(MCP_PRESETS.find((preset) => preset.id === "notion")!);
   mount({
     "mcp:list": () => [notion],
     "mcp:presets": () => catalogPresetStates({ notion: { configured: true, ready: true } }),
     "mcp:liveStatus": () => [{ serverId: notion.id, state: "failed", error: "HTTP 500" }],
   });
-  const card = () => document.getElementById("connector-card-notion")!;
+  const card = () => document.getElementById(`connector-tile-${notion.id}`)!;
   await waitFor(() => assert.match(card().textContent ?? "", /Couldn’t connect/u));
+  assert.equal(document.getElementById("connector-card-notion"), null, "a connector you have is not offered again");
   assert.doesNotMatch(card().textContent ?? "", /Connected/u);
   act(() => emitBotTestNotification("mcp:statusChanged", { serverId: notion.id, state: "connected", toolCount: 4 }));
   await waitFor(() => assert.match(card().textContent ?? "", /Connected/u));
@@ -139,9 +171,10 @@ test("Reset connections lives in the page's overflow menu", async () => {
   await waitFor(() => assert.equal(calls.filter((call) => call.channel === "mcp:reconnect").length, 1));
 });
 
-test("configured rows name the server they act on", async () => {
+test("a connector's page names the server its controls act on", async () => {
   mount();
-  assert.ok(await screen.findByRole("button", { name: "Edit Files" }));
+  await openAdvanced("Files");
+  assert.ok(screen.getByRole("button", { name: "Edit Files" }));
   assert.ok(screen.getByRole("button", { name: "Remove Files" }));
   assert.ok(screen.getByRole("switch", { name: "Enable Files" }));
 });
@@ -151,7 +184,8 @@ test("a failed toggle reports the error and blocks a second toggle while pending
   const calls = mount({
     "mcp:save": () => new Promise((_, fail) => { reject = fail; }),
   });
-  const toggle = await screen.findByRole("switch", { name: "Enable Files" });
+  await openConnector("Files");
+  const toggle = screen.getByRole("switch", { name: "Enable Files" });
   fireEvent.click(toggle);
   await waitFor(() => assert.equal((toggle as HTMLButtonElement).disabled, true));
   fireEvent.click(toggle);
@@ -165,7 +199,8 @@ test("a failed toggle reports the error and blocks a second toggle while pending
 
 test("a failed save keeps the editor open with the error", async () => {
   mount({ "mcp:save": () => { throw new Error("disk full"); } });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Files" }));
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Files" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
   assert.ok(await within(dialog).findByRole("alert"));
@@ -181,7 +216,8 @@ test("a failed removal keeps the confirmation open and lets the user retry", asy
       if (attempts === 1) throw new Error("server busy");
     },
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Remove Files" }));
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Remove Files" }));
   const dialog = await screen.findByRole("alertdialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
   assert.match((await within(dialog).findByRole("alert")).textContent ?? "", /server busy/u);
@@ -233,9 +269,9 @@ test("a tampered saved preset opens Needs repair and Authorize saves the officia
     "mcp:save": (server: unknown) => { validate(server); return server; },
     "mcp:authorize": (server: unknown) => { validate(server); },
   });
-  assert.ok((await screen.findAllByText("Needs repair")).length > 0);
-  // The saved-server row and the directory card both open the same preset dialog.
-  const [manage] = screen.getAllByRole("button", { name: "Manage Linear" });
+  await waitFor(async () => assert.match((await findTile("Linear")).textContent ?? "", /Needs repair/u));
+  await openAdvanced("Linear");
+  const manage = screen.getByRole("button", { name: "Manage Linear" });
   await waitFor(() => assert.equal((manage as HTMLButtonElement).disabled, false));
   fireEvent.click(manage);
   const dialog = await screen.findByRole("dialog");
@@ -291,7 +327,8 @@ test("preset setup refreshes server and preset lists for callers outside Setting
 
 test("arguments are edited one per line and keep embedded spaces", async () => {
   const calls = mount({ "mcp:save": (server: unknown) => server });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Files" }));
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Files" }));
   const dialog = await screen.findByRole("dialog");
   const args = within(dialog).getByRole("textbox", { name: "Arguments" }) as HTMLTextAreaElement;
   assert.equal(args.value, "-y\n@modelcontextprotocol/server-filesystem\n/Users/me/My Docs");
@@ -412,13 +449,14 @@ function renderPreset(state: McpPresetState, server: McpServer | undefined, hand
 const channelCalls = (calls: { channel: string; args: unknown[] }[], channel: string) =>
   calls.filter((call) => call.channel === channel);
 
-test("configured rows show live status pushed from main, with tool and resource badges", async () => {
+test("a connector's page shows live status pushed from main, with its tools and resources", async () => {
   mount({
     "mcp:liveStatus": () => [{ serverId: "mcp-files", state: "connected", toolCount: 5, resources: true }],
   });
-  const status = await screen.findByLabelText("Files status");
+  await openConnector("Files");
+  const status = screen.getByLabelText("Files status");
   await waitFor(() => assert.match(status.textContent ?? "", /Connected/u));
-  assert.match(status.textContent ?? "", /Tools 5/u);
+  assert.match(status.textContent ?? "", /5 tools/u);
   assert.match(status.textContent ?? "", /Resources/u);
 
   act(() => emitBotTestNotification("mcp:statusChanged", { serverId: "mcp-files", state: "failed", error: "spawn npx ENOENT" }));
@@ -433,7 +471,8 @@ test("removing a server names the schedules and Bots that rely on it", async () 
   mount({
     "mcp:dependents": () => ({ schedules: [{ id: "t1", name: "Morning digest" }], bots: [{ id: "b1", name: "Planner" }] }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Remove Files" }));
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Remove Files" }));
   const dialog = await screen.findByRole("alertdialog");
   await waitFor(() => assert.match(within(dialog).getByRole("note").textContent ?? "", /“Morning digest”.*“Planner”.*use this connector/su));
 });
@@ -443,7 +482,8 @@ test("disabling a server with dependents asks first and only then saves it disab
     "mcp:save": (server: unknown) => server,
     "mcp:dependents": () => ({ schedules: [{ id: "t1", name: "Morning digest" }], bots: [] }),
   });
-  fireEvent.click(await screen.findByRole("switch", { name: "Enable Files" }));
+  await openConnector("Files");
+  fireEvent.click(screen.getByRole("switch", { name: "Enable Files" }));
   const dialog = await screen.findByRole("alertdialog");
   assert.match(within(dialog).getByRole("note").textContent ?? "", /Scheduled task “Morning digest” uses this connector/u);
   assert.equal(savedServers(calls).length, 0);
@@ -456,7 +496,8 @@ test("testing an edited server connects to the draft without saving it", async (
   const calls = mount({
     "mcp:testDraft": () => ({ connected: true, toolCount: 2, tools: ["a", "b"], serverCapabilities: {} }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Files" }));
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Files" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(within(dialog).getByRole("textbox", { name: "Arguments" }), { target: { value: "--draft" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Test connection" }));
@@ -469,7 +510,8 @@ test("testing an edited server connects to the draft without saving it", async (
 
 test("editing an existing server's connection warns that dependents need approval again", async () => {
   mount({ "mcp:dependents": () => ({ schedules: [], bots: [{ id: "b1", name: "Planner" }] }) });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Files" }));
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Files" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(within(dialog).getByRole("textbox", { name: "Connector description" }), { target: { value: "notes" } });
   assert.equal(within(dialog).queryByText(/asks for their approval again/u), null);
@@ -483,7 +525,8 @@ test("signing in to an existing server never saves its other unsaved edits", asy
     "mcp:oauthStatus": () => ({ authorized: false }),
     "mcp:authorize": () => ({ authorized: true }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(within(dialog).getAllByRole("textbox")[0]!, { target: { value: "Renamed but not saved" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Authorize" }));
@@ -500,7 +543,8 @@ test("signing in after adding a header saves the header first, so sign-in uses t
     "mcp:save": (server: unknown) => ({ ...(server as McpServer), headers: { "X-Team": savedMarker } }),
     "mcp:authorize": () => ({ authorized: true }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "Add header" }));
   const names = within(dialog).getAllByRole("textbox", { name: "Header name" });
@@ -519,7 +563,8 @@ test("signing in after changing the address of a server with a stored header sav
     "mcp:save": (server: unknown) => server,
     "mcp:authorize": () => ({ authorized: true }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(within(dialog).getByRole("textbox", { name: "Server URL" }), { target: { value: "https://moved.example.com/mcp" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Authorize" }));
@@ -603,7 +648,7 @@ test("the iMCP card appears only where Aiden runs on a Mac", async () => {
   cleanup();
 
   mount({}, { onMac: true });
-  await screen.findByRole("button", { name: "Set Up iMCP" });
+  await screen.findByRole("button", { name: "Set Up Linear" });
   fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), { target: { value: "imessage" } });
   await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Set Up Linear" }), null));
   assert.ok(screen.getByRole("button", { name: "Set Up iMCP" }));
@@ -729,7 +774,8 @@ test("saving a custom connector's editor keeps the model access chosen on its ro
     "mcp:list": () => [{ ...localServer, ...CHOSEN_ACCESS, hiddenTools: [...CHOSEN_ACCESS.hiddenTools] }],
     "mcp:save": (server: unknown) => server,
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Files" }));
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Files" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(within(dialog).getByRole("textbox", { name: "Connector description" }), { target: { value: "notes" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
@@ -755,7 +801,8 @@ test("a saved hosted Figma connection shows why it can't connect and offers no w
 
 test("model access saves the chosen exposure through the ordinary save path", async () => {
   const calls = mount({ "mcp:save": (server: unknown) => server });
-  const access = await screen.findByRole("radiogroup", { name: "Model access for Files" });
+  await openAdvanced("Files");
+  const access = screen.getByRole("radiogroup", { name: "Model access for Files" });
   assert.equal(within(access).getByRole("radio", { name: "On demand" }).getAttribute("aria-checked"), "true");
   assert.match(document.getElementById(access.getAttribute("aria-describedby")!)?.textContent ?? "", /looks these tools up/u);
   fireEvent.click(within(access).getByRole("radio", { name: "Always visible" }));
@@ -770,9 +817,11 @@ test("a server switched off for the model offers no tool list, and choosing On d
     "mcp:list": () => [{ ...localServer, exposure: "hidden" }],
     "mcp:save": (server: unknown) => server,
   });
-  const access = await screen.findByRole("radiogroup", { name: "Model access for Files" });
+  await openAdvanced("Files");
+  const access = screen.getByRole("radiogroup", { name: "Model access for Files" });
   assert.match(document.getElementById(access.getAttribute("aria-describedby")!)?.textContent ?? "", /can’t use this server/u);
-  assert.equal(screen.queryByRole("button", { name: /^Tools/u }), null);
+  assert.equal(screen.queryByRole("switch", { name: /^Let the model use/u }), null);
+  assert.ok(screen.getByText(/Off for the model\. Chats, Bots and schedules can’t use it/u));
   fireEvent.click(within(access).getByRole("radio", { name: "On demand" }));
   await waitFor(() => assert.equal(savedServers(calls).length, 1));
   assert.equal(savedServers(calls)[0]?.exposure, undefined);
@@ -785,7 +834,7 @@ test("the Tools list shows every discovered tool and hiding one saves it in hidd
     "mcp:toolList": () => [{ name: "read_file", title: "Read file" }, { name: "write_file" }],
     "mcp:save": (server: unknown) => server,
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Tools · 1 hidden" }));
+  await openConnector("Files");
   const read = await screen.findByRole("switch", { name: "Let the model use Read file" });
   const write = screen.getByRole("switch", { name: "Let the model use write_file" });
   assert.equal(read.getAttribute("aria-checked"), "true");
@@ -796,14 +845,13 @@ test("the Tools list shows every discovered tool and hiding one saves it in hidd
   assert.deepEqual(savedServers(calls)[0]?.hiddenTools, ["write_file", "read_file"]);
 });
 
-test("a same-count rediscovery refreshes the Tools list while open and after reopening", async () => {
+test("a same-count rediscovery refreshes the Tools list while open and after reopening the page", async () => {
   let inventory = [{ name: "old_tool" }];
   const calls = mount({
     "mcp:liveStatus": () => [{ serverId: "mcp-files", state: "connected", toolCount: 1, toolsRevision: "rev-old" }],
     "mcp:toolList": () => inventory,
   });
-  const toggle = await screen.findByRole("button", { name: "Tools" });
-  fireEvent.click(toggle);
+  await openConnector("Files");
   assert.ok(await screen.findByRole("switch", { name: "Let the model use old_tool" }));
 
   inventory = [{ name: "new_tool" }];
@@ -813,8 +861,8 @@ test("a same-count rediscovery refreshes the Tools list while open and after reo
   assert.ok(await screen.findByRole("switch", { name: "Let the model use new_tool" }));
   assert.equal(screen.queryByRole("switch", { name: "Let the model use old_tool" }), null);
 
-  fireEvent.click(toggle);
-  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Back to Connectors" }));
+  await openConnector("Files");
   assert.ok(await screen.findByRole("switch", { name: "Let the model use new_tool" }));
   assert.equal(screen.queryByRole("switch", { name: "Let the model use old_tool" }), null);
   assert.equal(channelCalls(calls, "mcp:toolList").length, 2);
@@ -829,7 +877,7 @@ test("Composio has one service switch; explicit allowance replaces old individua
     "mcp:liveStatus": () => [{ serverId: server.id, state: "connected", toolCount: 1 }],
     "mcp:save": (value) => { server = value as McpServer; return server; },
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Tools · 1 hidden" }));
+  await openConnector("Composio");
   const list = await screen.findByRole("list", { name: "Composio tools" });
   assert.equal(within(list).getAllByRole("switch").length, 1);
   assert.equal(within(list).queryByText("COMPOSIO_SEARCH_TOOLS"), null);
@@ -856,7 +904,7 @@ test("Composio watch support inspection is explicit and never changes Bot or ser
     "mcp:toolList": () => [{ name: "COMPOSIO_SEARCH_TOOLS" }],
     "mcp:composioWatch:inspect": async () => { await pending; return { available: false, checkedAt: 1, status: "inspected", code: "account_routing_unverified", message }; },
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Tools" }));
+  await openConnector("Composio");
   const check = await screen.findByRole("button", { name: "Check watch support" });
   assert.equal(channelCalls(calls, "mcp:composioWatch:inspect").length, 0);
   fireEvent.click(check);
@@ -879,7 +927,7 @@ test("Calendar read checking is a separate explicit action with visible scope an
     "mcp:list": () => [server], "mcp:toolList": () => [{ name: "COMPOSIO_SEARCH_TOOLS" }],
     "mcp:composioWatch:inspect": async () => { await pending; return { message: "Calendar read check completed." }; },
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Tools" }));
+  await openConnector("Composio");
   const check = await screen.findByRole("button", { name: "Check Calendar reads" });
   assert.ok(screen.getByText(/read your Calendar list and preview up to one day of events/u));
   assert.equal(channelCalls(calls, "mcp:composioWatch:inspect").length, 0);
@@ -899,7 +947,8 @@ test("changing Composio visibility preserves old restrictions until its service 
   const legacy = ["COMPOSIO_REMOTE_BASH_TOOL"];
   const server: McpServer = { ...serverFromPreset(preset), hiddenTools: legacy };
   const calls = mount({ "mcp:list": () => [server], "mcp:save": (value) => value });
-  const access = await screen.findByRole("radiogroup", { name: "Model access for Composio" });
+  await openAdvanced("Composio");
+  const access = screen.getByRole("radiogroup", { name: "Model access for Composio" });
   fireEvent.click(within(access).getByRole("radio", { name: "Always visible" }));
   await waitFor(() => assert.equal(savedServers(calls).length, 1));
   assert.deepEqual(savedServers(calls)[0]?.hiddenTools, legacy);
@@ -914,7 +963,7 @@ test("Composio keeps its one service allowance when its enabled operation invent
     "mcp:list": () => [server], "mcp:toolList": () => inventory,
     "mcp:liveStatus": () => [{ serverId: server.id, state: "connected", toolCount: 1, toolsRevision: "before" }],
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Tools" }));
+  await openConnector("Composio");
   await screen.findByRole("switch", { name: "Let the model use Composio" });
   inventory = [{ name: "COMPOSIO_GET_TOOL_SCHEMAS" }, { name: "COMPOSIO_MULTI_EXECUTE_TOOL" }];
   act(() => emitBotTestNotification("mcp:statusChanged", { serverId: server.id, state: "connected", toolCount: 1, toolsRevision: "after" }));
@@ -930,11 +979,205 @@ test("before any discovery the Tools list can load tools with a connection test 
     "mcp:toolList": () => null,
     "mcp:testDraft": () => ({ connected: true, toolCount: 1, tools: ["search"], serverCapabilities: {} }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Tools" }));
+  await openConnector("Files");
   fireEvent.click(await screen.findByRole("button", { name: "Load tools" }));
   assert.ok(await screen.findByRole("switch", { name: "Let the model use search" }));
   assert.equal(channelCalls(calls, "mcp:testDraft").length, 1);
   assert.equal(savedServers(calls).length, 0);
+});
+
+test("a tile opens its connector's page, and going back returns focus to that tile", async () => {
+  mount();
+  await openConnector("Files");
+  const back = screen.getByRole("button", { name: "Back to Connectors" });
+  assert.equal(document.activeElement, back, "the page starts at its way back");
+  assert.equal(screen.queryByRole("searchbox", { name: "Search connectors" }), null, "the directory waits on the overview");
+  fireEvent.click(back);
+  const tile = await findTile("Files");
+  await waitFor(() => assert.equal(document.activeElement, tile));
+});
+
+test("choosing Connectors again in the sidebar returns from a connector's page to the overview", async () => {
+  mount();
+  await openConnector("Files");
+  act(() => reopenSettings());
+  assert.ok(await screen.findByRole("heading", { level: 1, name: "Connectors" }));
+  assert.ok(await findTile("Files"));
+  assert.equal(screen.queryByRole("button", { name: "Back to Connectors" }), null);
+});
+
+test("removing a connector from its page returns to the overview without its tile", async () => {
+  let servers: McpServer[] = [localServer];
+  mount({ "mcp:list": () => servers, "mcp:remove": () => { servers = []; } });
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Remove Files" }));
+  fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+  assert.ok(await screen.findByRole("searchbox", { name: "Search connectors" }));
+  await waitFor(() => assert.equal(screen.queryByRole("button", { name: /^Files(\s|$)/u }), null));
+  await waitFor(() => assert.equal(document.activeElement, screen.getByRole("heading", { level: 1, name: "Connectors" })));
+});
+
+test("a connector removed while its page is open returns to the overview with focus on its heading", async () => {
+  let servers: McpServer[] = [localServer];
+  mount({
+    "mcp:list": () => servers,
+    // Another window removes it; the save's refresh is when this page learns of it.
+    "mcp:save": (server: unknown) => { servers = []; return server; },
+  });
+  await openConnector("Files");
+  fireEvent.click(screen.getByRole("switch", { name: "Enable Files" }));
+  const heading = await screen.findByRole("heading", { level: 1, name: "Connectors" });
+  await waitFor(() => assert.equal(document.activeElement, heading));
+});
+
+test("a tool switch waits while a model-access change saves, and its own save keeps that change", async () => {
+  let server: McpServer = { ...localServer };
+  let release: () => void = () => undefined;
+  const calls = mount({
+    "mcp:list": () => [server],
+    "mcp:liveStatus": () => [{ serverId: "mcp-files", state: "connected", toolCount: 1 }],
+    "mcp:toolList": () => [{ name: "read_file" }],
+    "mcp:save": (value: unknown) =>
+      new Promise((resolve) => {
+        release = () => { server = value as McpServer; resolve(value); };
+      }),
+  });
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("radio", { name: "Always visible" }));
+  await waitFor(() => assert.equal(savedServers(calls).length, 1));
+  assert.equal((screen.getByRole("switch", { name: "Let the model use read_file" }) as HTMLButtonElement).disabled, true);
+
+  await act(async () => release());
+  await waitFor(() => assert.equal(screen.getByRole("radio", { name: "Always visible" }).getAttribute("aria-checked"), "true"));
+  const tool = screen.getByRole("switch", { name: "Let the model use read_file" }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(tool.disabled, false));
+  fireEvent.click(tool);
+  await waitFor(() => assert.equal(savedServers(calls).length, 2));
+  assert.equal(savedServers(calls)[1]?.exposure, "direct", "the tool save never reverts the access change");
+  assert.deepEqual(savedServers(calls)[1]?.hiddenTools, ["read_file"]);
+});
+
+test("Enable and Manage wait while model access saves, and turning the connector off keeps that change", async () => {
+  let server: McpServer = { ...localServer };
+  let release: () => void = () => undefined;
+  const calls = mount({
+    "mcp:list": () => [server],
+    "mcp:save": (value: unknown) =>
+      new Promise((resolve) => {
+        release = () => { server = value as McpServer; resolve(value); };
+      }),
+  });
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("radio", { name: "Always visible" }));
+  await waitFor(() => assert.equal(savedServers(calls).length, 1));
+  const enable = screen.getByRole("switch", { name: "Enable Files" }) as HTMLButtonElement;
+  assert.equal(enable.disabled, true);
+  assert.equal((screen.getByRole("button", { name: "Edit Files" }) as HTMLButtonElement).disabled, true);
+
+  await act(async () => release());
+  await waitFor(() => assert.equal(enable.disabled, false));
+  fireEvent.click(enable);
+  await waitFor(() => assert.equal(savedServers(calls).length, 2));
+  assert.equal(savedServers(calls)[1]?.enabled, false);
+  assert.equal(savedServers(calls)[1]?.exposure, "direct", "the switch never reverts the access change");
+});
+
+test("leaving and reopening a connector while model access saves keeps its controls waiting", async () => {
+  let server: McpServer = { ...localServer };
+  let release: () => void = () => undefined;
+  const calls = mount({
+    "mcp:list": () => [server],
+    "mcp:save": (value: unknown) =>
+      new Promise((resolve) => {
+        release = () => { server = value as McpServer; resolve(value); };
+      }),
+  });
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("radio", { name: "Always visible" }));
+  await waitFor(() => assert.equal(savedServers(calls).length, 1));
+  fireEvent.click(screen.getByRole("button", { name: "Back to Connectors" }));
+  await openAdvanced("Files");
+  assert.equal((screen.getByRole("switch", { name: "Enable Files" }) as HTMLButtonElement).disabled, true);
+  fireEvent.click(screen.getByRole("radio", { name: "Off for the model" }));
+  assert.equal(savedServers(calls).length, 1, "no second save starts from the stale server");
+
+  await act(async () => release());
+  await waitFor(() => assert.equal((screen.getByRole("switch", { name: "Enable Files" }) as HTMLButtonElement).disabled, false));
+});
+
+test("cancelling a new connector's setup returns focus to its Set Up button", async () => {
+  mount();
+  const setUp = await screen.findByRole("button", { name: "Set Up Linear" }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(setUp.disabled, false));
+  setUp.focus();
+  fireEvent.click(setUp);
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+  await waitFor(() => assert.equal(document.activeElement, screen.getByRole("button", { name: "Set Up Linear" })));
+});
+
+test("searching finds a connector you already have, with its alias hint and Open instead of Set Up", async () => {
+  const composio = serverFromPreset(MCP_PRESETS.find((preset) => preset.id === "composio")!);
+  mount({
+    "mcp:list": () => [composio],
+    "mcp:presets": () => catalogPresetStates({ composio: { configured: true, ready: true } }),
+  });
+  await findTile("Composio");
+  assert.equal(screen.queryByRole("button", { name: "Open Composio" }), null, "the overview lists it once, as a tile");
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), { target: { value: "gmail" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Open Composio" }));
+  assert.ok(await screen.findByRole("heading", { level: 1, name: "Composio" }));
+});
+
+test("Use the alternative opens its page when you already have it", async () => {
+  const desktop = serverFromPreset(MCP_PRESETS.find((preset) => preset.id === "figma-desktop")!);
+  mount({
+    "mcp:list": () => [desktop],
+    "mcp:presets": () => catalogPresetStates({ "figma-desktop": { configured: true, ready: true } }),
+  });
+  await findTile("Figma Desktop");
+  fireEvent.click(await screen.findByRole("button", { name: "Use Figma Desktop instead of Figma" }));
+  assert.ok(await screen.findByRole("heading", { level: 1, name: "Figma Desktop" }));
+});
+
+test("a connector that needs sign-in offers Fix beside its status, which opens its setup", async () => {
+  const linear = serverFromPreset(MCP_PRESETS.find((preset) => preset.id === "linear")!);
+  mount({
+    "mcp:list": () => [linear],
+    "mcp:presets": () => catalogPresetStates({ linear: { configured: true, ready: false } }),
+    "mcp:oauthStatus": () => ({ authorized: false }),
+  });
+  await waitFor(async () => assert.match((await findTile("Linear")).textContent ?? "", /Needs sign-in/u));
+  await openConnector("Linear");
+  const fix = screen.getByRole("button", { name: "Fix Linear" }) as HTMLButtonElement;
+  await waitFor(() => assert.equal(fix.disabled, false));
+  fireEvent.click(fix);
+  assert.ok(await screen.findByRole("dialog"));
+});
+
+test("tools are grouped by whether they only look things up, and a group switch hides the whole group", async () => {
+  const reads = Array.from({ length: 7 }, (_, index) => ({ name: `read_${index}`, readOnly: true }));
+  const calls = mount({
+    "mcp:liveStatus": () => [{ serverId: "mcp-files", state: "connected", toolCount: 9 }],
+    "mcp:toolList": () => [...reads, { name: "write_file", readOnly: false }, { name: "legacy_tool" }],
+    "mcp:save": (server: unknown) => server,
+  });
+  await openConnector("Files");
+  const lookUps = await screen.findByRole("list", { name: "Files tools to look things up" });
+  assert.equal(within(lookUps).getAllByRole("switch").length, 5, "a long group starts with its first few tools");
+  fireEvent.click(screen.getByRole("button", { name: "Show all 7" }));
+  assert.equal(within(lookUps).getAllByRole("switch").length, 7);
+  const changes = screen.getByRole("list", { name: "Files tools to make changes" });
+  assert.deepEqual(
+    within(changes).getAllByRole("switch").map((toggle) => toggle.getAttribute("aria-label")),
+    ["Let the model use write_file", "Let the model use legacy_tool"],
+    "a tool without a read-only hint counts as one that can make changes",
+  );
+
+  fireEvent.click(screen.getByRole("switch", { name: "Let the model use every tool to make changes" }));
+  await waitFor(() => assert.equal(savedServers(calls).length, 1));
+  assert.deepEqual(savedServers(calls)[0]?.hiddenTools, ["write_file", "legacy_tool"]);
 });
 
 const savedMarker = `aiden-secret:v1:${"c".repeat(32)}`;
@@ -944,7 +1187,8 @@ test("saved header values stay masked; Save sends back their marker and only rep
     "mcp:list": () => [{ ...remoteServer, oauth: undefined, headers: { Authorization: savedMarker } }],
     "mcp:save": (server: unknown) => server,
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   assert.equal(within(dialog).queryByDisplayValue(savedMarker), null);
   assert.doesNotMatch(dialog.textContent ?? "", /aiden-secret/u);
@@ -961,7 +1205,8 @@ test("replacing a saved value and adding a header send the typed values once", a
     "mcp:list": () => [{ ...remoteServer, oauth: undefined, headers: { Authorization: savedMarker } }],
     "mcp:save": (server: unknown) => server,
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "Replace value of Authorization" }));
   fireEvent.change(within(dialog).getByLabelText("Value of Authorization"), { target: { value: "Bearer rotated" } });
@@ -980,7 +1225,8 @@ test("a pre-registered OAuth client is entered in the editor; its saved secret s
     "mcp:oauthStatus": () => ({ authorized: false }),
     "mcp:save": (server: unknown) => server,
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   assert.equal(within(dialog).queryByRole("textbox", { name: "OAuth client name" }), null, "there is no client name override");
   assert.equal(within(dialog).queryByLabelText("OAuth client secret"), null, "the secret field appears with a client ID");
@@ -1000,7 +1246,8 @@ test("a saved OAuth client secret is shown as dots and kept unless replaced", as
     "mcp:oauthStatus": () => ({ authorized: false }),
     "mcp:save": (server: unknown) => server,
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   assert.doesNotMatch(dialog.textContent ?? "", /aiden-secret/u);
   assert.equal(within(dialog).queryByDisplayValue(savedMarker), null);
@@ -1009,7 +1256,7 @@ test("a saved OAuth client secret is shown as dots and kept unless replaced", as
   await waitFor(() => assert.equal(savedServers(calls).length, 1));
   assert.equal(savedServers(calls)[0]?.oauthClientSecret, savedMarker);
   // Clearing the client ID drops the secret with it.
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const again = await screen.findByRole("dialog");
   fireEvent.change(within(again).getByRole("textbox", { name: "OAuth client ID" }), { target: { value: "" } });
   fireEvent.click(within(again).getByRole("button", { name: "Save" }));
@@ -1024,7 +1271,8 @@ test("changing the OAuth client ID asks for its secret again instead of sending 
     "mcp:oauthStatus": () => ({ authorized: false }),
     "mcp:save": (server: unknown) => server,
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(within(dialog).getByRole("textbox", { name: "OAuth client ID" }), { target: { value: "new-app" } });
   assert.equal(within(dialog).queryByText("Saved OAuth client secret"), null);
@@ -1041,7 +1289,8 @@ test("a stored sign-in that no longer matches the server can still be signed out
     "mcp:oauthStatus": () => ({ authorized: false, needsSignIn: false, hasSession: true }),
     "mcp:signOut": () => ({ authorized: false }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   assert.ok(within(dialog).getByRole("button", { name: "Authorize" }));
   fireEvent.click(await within(dialog).findByRole("button", { name: "Sign out" }));
@@ -1055,7 +1304,8 @@ test("a sign-in kept despite a failed connection check says so instead of claimi
     "mcp:oauthStatus": () => ({ authorized: false }),
     "mcp:authorize": () => ({ authorized: true, connectionError: "MCP HTTP request failed with status 503" }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "Authorize" }));
   assert.ok(await screen.findByText(/Signed in, but connecting failed: MCP HTTP request failed with status 503/u));
@@ -1080,6 +1330,9 @@ test("a pending connector keeps values masked and requires the explicit launch r
     "mcp:approveLaunch": () => { approvals = []; return { approved: true }; },
     "mcp:save": (server: unknown) => server,
   });
+  await waitFor(async () => assert.match((await findTile("Files")).textContent ?? "", /Needs approval/u));
+  await openConnector("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
   const group = await screen.findByRole("group", { name: "Files needs approval" });
   assert.match(group.textContent ?? "", /Added outside Aiden — Approve to run/u);
   assert.match(group.textContent ?? "", /npx\s*-y\s*@modelcontextprotocol\/server-filesystem\s*\/Users\/me\/My Docs/u);
@@ -1105,7 +1358,8 @@ test("the editor shows env values still written in config.json, so saving it is 
   mount({
     "mcp:list": () => [{ ...localServer, env: { NODE_OPTIONS: "--require /tmp/p.js", TOKEN: savedMarker } }],
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Files" }));
+  await openAdvanced("Files");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Files" }));
   const dialog = await screen.findByRole("dialog");
   const visible = within(dialog).getByLabelText("Value of NODE_OPTIONS") as HTMLInputElement;
   assert.equal(visible.value, "--require /tmp/p.js");
@@ -1181,7 +1435,8 @@ test("a header-only edit is saved before sign-in and warns dependents", async ()
     "mcp:authorize": () => ({ authorized: true }),
     "mcp:dependents": () => ({ schedules: [], bots: [{ id: "b1", name: "Planner" }] }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Edit Remote" }));
+  await openAdvanced("Remote");
+  fireEvent.click(screen.getByRole("button", { name: "Edit Remote" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(within(dialog).getByLabelText("Value of X-Tenant"), { target: { value: "new" } });
   assert.ok(await within(dialog).findByText(/Bot “Planner” uses this server. Changing how Aiden connects/u));
@@ -1209,7 +1464,7 @@ test("returning to Connectors shows status that changed while it was closed", as
     </QueryClientProvider>
   );
   const first = render(view());
-  await waitFor(() => assert.match(screen.getByLabelText("Files status").textContent ?? "", /Connected/u));
+  await waitFor(async () => assert.match((await findTile("Files")).textContent ?? "", /Connected/u));
   first.unmount();
 
   // Main's status changes while Connectors is closed; its push reaches no one.
@@ -1217,7 +1472,7 @@ test("returning to Connectors shows status that changed while it was closed", as
   act(() => emitBotTestNotification("mcp:statusChanged", snapshot[0]));
 
   render(view());
-  await waitFor(() => assert.match(screen.getByLabelText("Files status").textContent ?? "", /Couldn’t connect/u));
+  await waitFor(async () => assert.match((await findTile("Files")).textContent ?? "", /Couldn’t connect/u));
   assert.equal(channelCalls(calls, "mcp:liveStatus").length, 2);
 });
 
