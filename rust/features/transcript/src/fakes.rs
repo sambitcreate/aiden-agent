@@ -12,7 +12,7 @@ use aiden_transcript_core::effects::TranscriptEffect;
 use rune::Tx;
 
 use crate::host::{
-    AttachmentImage, TranscriptActions, TranscriptClock, TranscriptHost, TranscriptSnapshot, TranscriptSource,
+    AttachmentImage, ChromeInsets, TranscriptActions, TranscriptClock, TranscriptHost, TranscriptSnapshot, TranscriptSource,
 };
 use crate::ui::TranscriptUi;
 
@@ -40,6 +40,8 @@ pub struct FakeHost {
     pub images: BTreeMap<String, Option<rune::Image>>,
     /// SVG sources the drawer cannot draw.
     pub undrawable: Vec<String>,
+    /// Chrome floating over the scrollport.
+    pub insets: ChromeInsets,
 }
 
 impl FakeHost {
@@ -126,6 +128,9 @@ impl TranscriptHost for FakeHost {
     fn window_hidden(&self) -> bool {
         self.hidden
     }
+    fn chrome_insets(&self) -> ChromeInsets {
+        self.insets
+    }
 }
 
 /// Implements the transcript host traits for a test state by delegating to its [`FakeHost`]
@@ -190,6 +195,9 @@ macro_rules! delegate_transcript_host {
             }
             fn window_hidden(&self) -> bool {
                 $crate::host::TranscriptHost::window_hidden(&self.$field)
+            }
+            fn chrome_insets(&self) -> $crate::host::ChromeInsets {
+                $crate::host::TranscriptHost::chrome_insets(&self.$field)
             }
         }
     };

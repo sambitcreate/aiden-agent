@@ -25,13 +25,20 @@ pub mod strings;
 pub mod ui;
 
 pub use host::{
-    AttachmentImage, FailureActions, InterruptedReply, TranscriptActions, TranscriptClock, TranscriptHost,
+    AttachmentImage, ChromeInsets, FailureActions, InterruptedReply, TranscriptActions, TranscriptClock, TranscriptHost,
     TranscriptSnapshot, TranscriptSource,
 };
-pub use list::sync;
+pub use list::{TranscriptChrome, sync};
 pub use ui::TranscriptUi;
 
 /// The transcript view.
 pub fn view<H: TranscriptHost + 'static>(host: &H, cx: &rune::Cx<H>) -> rune::El {
     list::view(host, cx)
+}
+
+/// The transcript with the chat's toolbar and footer (composer dock) floating over its
+/// scrollport, as `ScrollArea` lays them out: the conversation runs under both, and the
+/// scrollport reserves their measured heights.
+pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &rune::Cx<H>, chrome: TranscriptChrome) -> rune::El {
+    list::view_with_chrome(host, cx, chrome)
 }

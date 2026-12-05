@@ -244,6 +244,72 @@ fn milestone_mode_needs_every_entry_ported_and_no_self_exclusions() {
 }
 
 #[test]
+fn the_ci_gate_passes_when_every_milestone_entry_is_ported() {
+    let fixture = Fixture::new("ledger");
+    let ctx = Context::load(&fixture.repo()).unwrap();
+    assert_eq!(parity::milestone_gate(&ctx, "v0.1"), Ok(()));
+}
+
+#[test]
+fn the_ci_gate_fails_on_a_pending_milestone_entry() {
+    let fixture = Fixture::new("ledger");
+    fixture.edit("rust/parity/entries/later-unassigned.json", "\"later\"", "\"v0.1\"");
+    let ctx = Context::load(&fixture.repo()).unwrap();
+    let errors = parity::milestone_gate(&ctx, "v0.1").expect_err("a pending v0.1 entry fails the gate");
+    assert_eq!(
+        errors.iter().map(|p| (p.path.as_str(), p.rule)).collect::<Vec<_>>(),
+        [("main/todo.test.ts", "milestone")]
+    );
+    assert!(errors.iter().all(|p| p.severity == Severity::Error));
+    // Another milestone's gate is unaffected.
+    assert_eq!(parity::milestone_gate(&ctx, "v0.2"), Ok(()));
+}
+
+#[test]
+fn the_ci_gate_fails_on_a_case_excluded_to_the_milestone_itself() {
+    let fixture = Fixture::new("ledger");
+    fixture.edit(
+        "rust/parity/entries/foundation.json",
+        "\"status\": \"ported\",\n    \"rust\": [\n      \"rust/features",
+        "\"status\": \"ported\",\n    \"excludedCases\": [{\"title\": \"shows the view\", \"reason\": \"soon\", \"milestone\": \"v0.1\"}],\n    \"rust\": [\n      \"rust/features",
+    );
+    let ctx = Context::load(&fixture.repo()).unwrap();
+    let errors = parity::milestone_gate(&ctx, "v0.1").expect_err("a self-exclusion fails the gate");
+    assert!(errors.iter().any(|p| p.path == "renderer/view.test.tsx" && p.rule == "milestone"), "{errors:?}");
+}
+
+#[test]
+fn the_ci_gate_rejects_an_unknown_milestone() {
+    let fixture = Fixture::new("ledger");
+    let ctx = Context::load(&fixture.repo()).unwrap();
+    let errors = parity::milestone_gate(&ctx, "v9").expect_err("unknown milestone");
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].detail.contains("unknown milestone `v9`"));
+}
+
+#[test]
+fn the_ci_gate_summary_prints_the_count_and_the_first_errors() {
+    let errors: Vec<Problem> = (0..60)
+        .map(|i| Problem {
+            severity: Severity::Error,
+            path: format!("main/f{i:02}.test.ts"),
+            rule: "milestone",
+            detail: "v0.1 entry is `pending`".to_owned(),
+        })
+        .collect();
+    let summary = parity::gate_summary("v0.1", &errors, 50);
+    let lines: Vec<&str> = summary.lines().collect();
+    assert_eq!(lines[0], "milestone gate v0.1: NOT MET, 60 errors");
+    assert_eq!(lines[1], "error: main/f00.test.ts: milestone: v0.1 entry is `pending`");
+    assert_eq!(lines[50], "error: main/f49.test.ts: milestone: v0.1 entry is `pending`");
+    assert_eq!(lines[51], "... and 10 more");
+    assert_eq!(lines[52], "run `cargo xtask parity check --milestone v0.1` for the full list");
+    assert_eq!(lines.len(), 53);
+    let short = parity::gate_summary("v0.1", &errors[..2], 50);
+    assert_eq!(short.lines().count(), 4, "no `more` line when everything is printed: {short}");
+}
+
+#[test]
 fn verify_requires_every_ported_test_to_run_and_pass() {
     let fixture = Fixture::new("ledger");
     let ctx = Context::load(&fixture.repo()).unwrap();

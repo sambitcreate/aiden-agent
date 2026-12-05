@@ -387,6 +387,32 @@ fn check_entry(
     }
 }
 
+/// The milestone gate (master plan 8.1 item 7, 7.3): `parity check --milestone <m>` reports no
+/// error. `Err` holds every error, sorted, so `ci` can print them and fail. An unknown milestone
+/// is itself an error.
+pub fn milestone_gate(ctx: &Context, milestone: &str) -> Result<(), Vec<Problem>> {
+    if !MILESTONES.contains(&milestone) {
+        return Err(vec![error("rust/parity/tests.json", "milestone", format!("unknown milestone `{milestone}`"))]);
+    }
+    let options = CheckOptions { strict: false, milestone: Some(milestone.to_owned()) };
+    let errors: Vec<Problem> = check(ctx, &options).into_iter().filter(|p| p.severity == Severity::Error).collect();
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// What `ci` prints when the gate fails: the error count, then the first `limit` errors, then
+/// how many more there are and the command that lists them all.
+pub fn gate_summary(milestone: &str, errors: &[Problem], limit: usize) -> String {
+    let mut out = format!("milestone gate {milestone}: NOT MET, {} errors\n", errors.len());
+    for p in errors.iter().take(limit) {
+        out.push_str(&format!("{p}\n"));
+    }
+    if errors.len() > limit {
+        out.push_str(&format!("... and {} more\n", errors.len() - limit));
+    }
+    out.push_str(&format!("run `cargo xtask parity check --milestone {milestone}` for the full list\n"));
+    out
+}
+
 fn resolve_test_id(ctx: &Context, id: &str, cache: &mut HashMap<PathBuf, Option<String>>) -> bool {
     let mut parts = id.split("::");
     let (Some(krate), Some(function)) = (parts.next(), id.rsplit("::").next()) else { return false };

@@ -113,27 +113,42 @@ pub enum BadgeColor {
 
 /// `Badge`: a pill on a status surface with status text, never a border.
 pub fn badge(s: impl Into<String>, color: BadgeColor, compact: bool, p: &Pal, t: &Type) -> El {
-    let (surface, ink) = match color {
+    badge_icon(s, None, color, compact, p, t)
+}
+
+/// The fill and ink a `Badge` colour draws: `bg-control`, or `bg-status-{tone}-surface
+/// text-status-{tone}`.
+pub fn badge_colors(color: BadgeColor, p: &Pal) -> (Color, Color) {
+    match color {
         BadgeColor::Gray => (p.control, p.text2),
         BadgeColor::Green => (p.status(Tone::Green).surface, p.status(Tone::Green).ink),
         BadgeColor::Red => (p.status(Tone::Red).surface, p.status(Tone::Red).ink),
         BadgeColor::Blue => (p.status(Tone::Accent).surface, p.status(Tone::Accent).ink),
         BadgeColor::Warning => (p.status(Tone::Warning).surface, p.status(Tone::Warning).ink),
-    };
-    let (min_h, px, gap, font) = if compact {
-        (18.0, 6.0, 4.0, TextStyle { weight: weight::MEDIUM, ..t.mini })
+    }
+}
+
+/// `Badge` with its optional leading `icon`: 12 pt compact, 14 pt default, in the badge's ink
+/// and hidden from assistive tech (`aria-hidden`), so the badge reads as its text alone.
+pub fn badge_icon(
+    s: impl Into<String>,
+    glyph: Option<&'static rune::Icon>,
+    color: BadgeColor,
+    compact: bool,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let (surface, ink) = badge_colors(color, p);
+    let (min_h, px, gap, font, icon_size) = if compact {
+        (18.0, 6.0, 4.0, TextStyle { weight: weight::MEDIUM, ..t.mini }, 12.0)
     } else {
-        (24.0, 8.0, 6.0, t.small_strong)
+        (24.0, 8.0, 6.0, t.small_strong, 14.0)
     };
-    row()
-        .items_center()
-        .min_h(min_h)
-        .px(px)
-        .py(2.0)
-        .gap(gap)
-        .circle()
-        .fill(surface)
-        .child(text(s).font(font).color(ink).nowrap())
+    let mut pill = row().items_center().min_h(min_h).px(px).py(2.0).gap(gap).circle().fill(surface);
+    if let Some(glyph) = glyph {
+        pill = pill.child(icon(glyph, icon_size).color(ink).a11y_hidden());
+    }
+    pill.child(text(s).font(font).color(ink).nowrap())
 }
 
 /// `Status`: a pill; `error` takes the red surface.
@@ -151,15 +166,20 @@ pub fn status(s: impl Into<String>, error: bool, p: &Pal, t: &Type) -> El {
 }
 
 /// `Callout`: radius card, fill well (or a status surface), p 12, gap 4; `role=alert` on error.
+/// A toned callout's text takes the tone's status ink (`text-status-{tone}`, nested red labels
+/// included), never an edge.
 pub fn callout(title: impl Into<String>, body: Option<String>, tone: Option<Tone>, p: &Pal, t: &Type) -> El {
-    let fill = tone.map_or(p.well, |tone| p.status(tone).surface);
+    let (fill, title_ink, body_ink) = match tone {
+        Some(tone) => (p.status(tone).surface, p.status(tone).ink, p.status(tone).ink),
+        None => (p.well, p.text, p.text2),
+    };
     let mut c =
-        col().radius(RADII.card).fill(fill).padding(12.0).gap(4.0).child(text(title).font(t.strong).color(p.text));
+        col().radius(RADII.card).fill(fill).padding(12.0).gap(4.0).child(text(title).font(t.strong).color(title_ink));
     if tone == Some(Tone::Red) {
         c = c.role("alert");
     }
     if let Some(b) = body {
-        c = c.child(text(b).font(t.small).color(p.text2));
+        c = c.child(text(b).font(t.small).color(body_ink));
     }
     c
 }

@@ -2,13 +2,14 @@
 //! pi.dev overlay, the manual models.dev refresh and failure classification.
 //!
 //! Network policy: nothing here fetches on its own except the pinned pi.dev overlay
-//! ([`pi_overlay`]), at launch and hourly with 4-hour freshness. Discovery, the models.dev
+//! ([`remote_catalog`]), at launch and hourly with 4-hour freshness. Discovery, the models.dev
 //! refresh and onboarding validation run only when the caller (an explicit user action) asks.
 //! A list price is display-only and never routes models.
 
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod catalog_service;
 pub mod discovery;
 pub mod http;
 pub mod legacy_migration;

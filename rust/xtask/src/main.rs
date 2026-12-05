@@ -9,6 +9,12 @@ use aiden_xtask::parity::{self, CheckOptions, Context, Severity};
 use aiden_xtask::paths::Repo;
 use aiden_xtask::{arch, ledger, runner, seed};
 
+/// The milestone `ci` gates on (master plan 8.1).
+const GATE_MILESTONE: &str = "v0.1";
+
+/// Gate errors `ci` prints before pointing at `parity check --milestone`.
+const GATE_SUMMARY_LINES: usize = 50;
+
 const USAGE: &str = "usage: cargo xtask <command>
 
   parity seed [--force]                 build the ledger once from the TS tree and the plan
@@ -20,7 +26,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   parity fixtures <shard>               run rust/tools/ts-fixtures/<shard>/*.mjs (dev only)
   test --profile <p> [-p <crate>]... [--fallback]
   arch-check
-  ci
+  ci                                    every check above, then the v0.1 milestone gate (fails until met)
 
 Global: --root <repo> runs against another checkout (tests use fixture trees).";
 
@@ -249,16 +255,18 @@ fn ci(repo: &Repo) -> Result<(), u8> {
     if cfg!(target_os = "macos") {
         test_cmd(repo, &["--profile".to_owned(), "golden".to_owned()])?;
     }
-    // The milestone gate (master plan 8.1 item 7) is reported on every run. It is the v0.1 exit
-    // criterion, not a structural rule, so it does not fail `ci` while v0.1 is in progress; the
-    // milestone is not met until `parity check --milestone v0.1` exits 0.
+    // The milestone gate (master plan 8.1 item 7) runs last and fails `ci` until v0.1 is met:
+    // every v0.1 entry ported or not-applicable and no case excluded to v0.1 itself. No flag
+    // bypasses it.
     let ctx = Context::load(repo).map_err(fail)?;
-    let gate = CheckOptions { strict: false, milestone: Some("v0.1".to_owned()) };
-    let errors = parity::check(&ctx, &gate).iter().filter(|p| p.severity == Severity::Error).count();
-    if errors == 0 {
-        println!("milestone gate v0.1: met");
-    } else {
-        println!("milestone gate v0.1: NOT MET ({errors} errors; run `cargo xtask parity check --milestone v0.1`)");
+    match parity::milestone_gate(&ctx, GATE_MILESTONE) {
+        Ok(()) => {
+            println!("milestone gate {GATE_MILESTONE}: met");
+            Ok(())
+        }
+        Err(errors) => {
+            eprint!("{}", parity::gate_summary(GATE_MILESTONE, &errors, GATE_SUMMARY_LINES));
+            Err(1)
+        }
     }
-    Ok(())
 }

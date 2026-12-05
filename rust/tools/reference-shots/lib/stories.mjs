@@ -1,0 +1,259 @@
+/* global console, document, getComputedStyle, window, URL */
+// Per-package reference stories: one fresh browser context per story, size and variant, the
+// story host (`/__reference-story.html`, lib/story-host.tsx) mounting `stories/<shard>/<story>.jsx`
+// inside the app's provider tree with the IPC stub answering from the story's fixture.
+//
+// A manifest (`stories/<shard>/<story>.golden.json`) says:
+//   story        the story key (directory under rust/parity/reference/<shard>/)
+//   path         the route the memory router opens (default "/")
+//   sizes        ["1280x800", ...] window sizes; variants get a `-<W>x<H>` suffix. Without it the
+//                story renders in the contract viewport and the variant has no suffix.
+//   case         { selector } the captured element (default `[data-reference-story]`), and
+//                optional `tree` (selector whose subtree is `tree.json`, default the case)
+//   steps        what the capture does before the shot (see `runStep`)
+//   expect       { alert: true } when the story is an error state that shows an alert
+//   rects        { key: { selector, rune, scope? } } rects relative to the case; `scope:
+//                "document"` looks the selector up in the whole document (portaled popovers)
+//   rune         { story, test } the Rust golden that consumes the reference
+
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+import { chromium } from "playwright";
+import { createServer } from "vite";
+
+import { installApiStub, readFixture, stubOptions } from "./api-stub.mjs";
+import { axTreeOf } from "./ax-tree.mjs";
+import { appearanceSeed, readContract, repoRoot, variants } from "./contract.mjs";
+import { referenceShotsConfig } from "../vite.config.mjs";
+
+/** The story variants: Aiden light and dark at UI size 14. */
+export function storyVariants(contract) {
+  return variants(contract).filter((v) => v.name === "aiden-light-14" || v.name === "aiden-dark-14");
+}
+
+/** `aiden-light-14` or `aiden-light-14-1280x800`. */
+export function variantName(variant, size) {
+  return size ? `${variant.name}-${size.width}x${size.height}` : variant.name;
+}
+
+function parseSize(text) {
+  const match = /^(\d+)x(\d+)$/u.exec(text);
+  if (!match) throw new Error(`bad size ${text}`);
+  return { width: Number(match[1]), height: Number(match[2]) };
+}
+
+export function readManifests(shard, story) {
+  const dir = path.join(repoRoot, "rust/tools/reference-shots/stories", shard);
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".golden.json"))
+    .sort()
+    .map((f) => {
+      const manifest = JSON.parse(readFileSync(path.join(dir, f), "utf8"));
+      if (`${manifest.story}.golden.json` !== f) throw new Error(`${shard}/${f}: story key ${manifest.story} does not match the file`);
+      return manifest;
+    })
+    .filter((m) => !story || m.story === story);
+}
+
+/** Waits until the stub has seen no new IPC call and the DOM has not changed for a while. */
+async function settle(page, { quietMs = 300, maxMs = 8000 } = {}) {
+  const started = Date.now();
+  let last = "";
+  let quietSince = Date.now();
+  while (Date.now() - started < maxMs) {
+    const now = await page.evaluate(
+      () => `${window.__aidenStub?.invoked.length ?? 0}:${document.body.innerHTML.length}:${document.getAnimations().length}`,
+    );
+    if (now !== last) {
+      last = now;
+      quietSince = Date.now();
+    } else if (Date.now() - quietSince >= quietMs) {
+      return;
+    }
+    await page.waitForTimeout(50);
+  }
+}
+
+/** One manifest step. */
+async function runStep(page, step) {
+  if (step.click) await page.locator(step.click).first().click(step.options ?? {});
+  else if (step.dblclick) await page.locator(step.dblclick).first().dblclick();
+  else if (step.rightClick) await page.locator(step.rightClick).first().click({ button: "right" });
+  else if (step.hover) await page.locator(step.hover).first().hover();
+  else if (step.focus) await page.locator(step.focus).first().focus();
+  else if (step.fill) await page.locator(step.fill.selector).first().fill(step.fill.text);
+  else if (step.type) {
+    await page.locator(step.type.selector).first().click();
+    await page.keyboard.type(step.type.text);
+  } else if (step.press) await page.keyboard.press(step.press);
+  else if (step.waitFor) await page.locator(step.waitFor).first().waitFor({ state: step.state ?? "visible" });
+  else if (step.emit) await page.evaluate(({ channel, payload }) => window.__aidenStub.emit(channel, payload), step.emit);
+  else if (step.wait) await page.waitForTimeout(step.wait);
+  else if (step.blur) await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+  else throw new Error(`unknown step ${JSON.stringify(step)}`);
+  await settle(page);
+}
+
+/** Fails on anything that means the story did not render as the app would. */
+async function assertRendered(page, manifest, variant, caseSelector) {
+  const report = await page.evaluate(
+    ({ caseSelector, allowAlert }) => {
+      const stub = window.__aidenStub ?? { unhandled: [], errors: [] };
+      const root = document.querySelector(caseSelector);
+      const rect = root?.getBoundingClientRect();
+      const text = document.body.innerText;
+      const alerts = [...document.querySelectorAll("[role=alert]")].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+      });
+      return {
+        unhandled: stub.unhandled ?? [],
+        errors: stub.errors ?? [],
+        errorView: /Something went wrong|could not render this screen/u.test(text),
+        alerts: allowAlert ? [] : alerts.map((el) => el.textContent?.slice(0, 120) ?? ""),
+        size: rect ? { width: rect.width, height: rect.height } : null,
+        theme: document.documentElement.dataset.theme,
+        reduceMotion: document.documentElement.dataset.reduceMotion,
+      };
+    },
+    { caseSelector, allowAlert: manifest.expect?.alert === true },
+  );
+  const problems = [];
+  if (report.unhandled.length) problems.push(`unhandled IPC channels:\n  ${[...new Set(report.unhandled)].join("\n  ")}`);
+  if (report.errors.length) problems.push(`render errors:\n  ${report.errors.join("\n  ")}`);
+  if (report.errorView) problems.push("the app's error view is on screen");
+  if (report.alerts.length) problems.push(`unexpected role=alert: ${JSON.stringify(report.alerts)}`);
+  if (!report.size || report.size.width === 0 || report.size.height === 0)
+    problems.push(`story root ${caseSelector} has no size (${JSON.stringify(report.size)})`);
+  if (report.reduceMotion !== "true" || report.theme !== variant.preset)
+    problems.push(`mounted with data-reduce-motion=${report.reduceMotion} data-theme=${report.theme}`);
+  if (problems.length) throw new Error(`${manifest.story} ${variant.name}: ${problems.join("\n")}`);
+}
+
+async function captureStory({ browser, origin, contract, shard, manifest, variant, size, blocked, consoleLog }) {
+  const viewport = size ?? contract.viewport;
+  const context = await browser.newContext({
+    viewport,
+    deviceScaleFactor: contract.deviceScaleFactor,
+    reducedMotion: "reduce",
+    colorScheme: variant.mode,
+  });
+  const name = variantName(variant, size);
+  // Only the local Vite origin: anything else is a bug in a story, not a reason to go online.
+  await context.route(/^(?!http:\/\/127\.0\.0\.1[:/]|data:|blob:)/u, (route) => {
+    blocked.push(`${shard}/${manifest.story}/${name}: ${route.request().url()}`);
+    return route.abort();
+  });
+  try {
+    const page = await context.newPage();
+    page.on("pageerror", (error) => consoleLog.push(`${manifest.story}/${name} pageerror: ${error.message}`));
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleLog.push(`${manifest.story}/${name} console.error: ${message.text().slice(0, 400)}`);
+    });
+    const fixture = readFixture(shard, manifest.story, { required: true });
+    await page.addInitScript(
+      installApiStub,
+      stubOptions({ fixture, storageKey: contract.storageKey, appearance: appearanceSeed(variant) }),
+    );
+    const url = new URL("/__reference-story.html", origin);
+    url.searchParams.set("shard", shard);
+    url.searchParams.set("story", manifest.story);
+    url.searchParams.set("path", manifest.path ?? "/");
+    await page.goto(url.href, { waitUntil: "networkidle" });
+    await page.waitForFunction(() => window.__aidenStub?.mounted === true || (window.__aidenStub?.errors?.length ?? 0) > 0, null, {
+      timeout: 30_000,
+    });
+    // The opaque window base under everything (RENDER_CONTRACT `base`).
+    await page.addStyleTag({ content: `html, body { background: ${variant.base} !important; }` });
+    const caseSelector = manifest.case?.selector ?? "[data-reference-story]";
+    await page.evaluate(() => window.__aidenStub.emitFixtureNotifications());
+    await settle(page);
+    await page.locator(caseSelector).first().waitFor({ state: "visible", timeout: 15_000 });
+    for (const step of manifest.steps ?? []) await runStep(page, step);
+    await page.evaluate(() => document.fonts.ready);
+    await settle(page);
+    await assertRendered(page, manifest, variant, caseSelector);
+
+    const box = page.locator(caseSelector).first();
+    await box.evaluate((el) => el.setAttribute("data-reference-shot", ""));
+    const treeSelector = manifest.case?.tree;
+    if (treeSelector && treeSelector !== caseSelector) {
+      await page.locator(treeSelector).first().evaluate((el) => el.setAttribute("data-reference-tree", ""));
+    }
+    // A story taller than its viewport is captured whole: grow the viewport for the shot only
+    // (sized stories fill their window and never grow).
+    const caseBox = await box.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { width: r.width, height: r.height };
+    });
+    const grown = !size && Math.ceil(caseBox.height) + 128 > viewport.height;
+    if (grown) await page.setViewportSize({ width: viewport.width, height: Math.ceil(caseBox.height) + 128 });
+    const dir = path.join(repoRoot, "rust/parity/reference", shard, manifest.story, name);
+    mkdirSync(dir, { recursive: true });
+    await box.screenshot({ path: path.join(dir, contract.files.png), animations: "disabled", caret: "hide" });
+    if (grown) await page.setViewportSize(viewport);
+    const rects = await box.evaluate((el, keys) => {
+      const origin = el.getBoundingClientRect();
+      const out = {};
+      for (const [key, { selector, scope }] of keys) {
+        const target = selector === ":scope" ? el : (scope === "document" ? document : el).querySelector(selector);
+        if (!target) continue;
+        const r = target.getBoundingClientRect();
+        out[key] = { x: r.x - origin.x, y: r.y - origin.y, width: r.width, height: r.height };
+      }
+      return out;
+    }, Object.entries(manifest.rects ?? {}));
+    const missing = Object.keys(manifest.rects ?? {}).filter((key) => !(key in rects));
+    if (missing.length) throw new Error(`${manifest.story} ${name}: rect selectors match nothing: ${missing.join(", ")}`);
+    writeFileSync(path.join(dir, contract.files.rects), `${JSON.stringify(rects, null, 2)}\n`);
+    const tree = await axTreeOf(page, treeSelector && treeSelector !== caseSelector ? "[data-reference-tree]" : "[data-reference-shot]");
+    writeFileSync(path.join(dir, contract.files.tree), `${JSON.stringify(tree, null, 2)}\n`);
+    return name;
+  } finally {
+    await context.close();
+  }
+}
+
+export async function runStoryShard(args) {
+  const contract = readContract();
+  const manifests = readManifests(args.shard, args.story);
+  const selected = storyVariants(contract).filter((v) => !args.variant || v.name === args.variant);
+  if (manifests.length === 0 || selected.length === 0) {
+    throw new Error(`nothing to capture for shard=${args.shard} story=${args.story ?? "*"} variant=${args.variant ?? "*"}`);
+  }
+  if (!chromium.executablePath()) throw new Error("Playwright Chromium is not installed; this tool never downloads browsers.");
+  const server = await createServer(referenceShotsConfig(repoRoot));
+  await server.listen();
+  const origin = server.resolvedUrls?.local.find((url) => url.includes("127.0.0.1"));
+  if (!origin) throw new Error("Vite did not bind 127.0.0.1");
+  const browser = await chromium.launch({ headless: true });
+  const blocked = [];
+  const consoleLog = [];
+  const failures = [];
+  let written = 0;
+  try {
+    for (const manifest of manifests) {
+      const sizes = manifest.sizes ? manifest.sizes.map(parseSize) : [null];
+      for (const size of sizes) {
+        for (const variant of selected) {
+          try {
+            const name = await captureStory({ browser, origin, contract, shard: args.shard, manifest, variant, size, blocked, consoleLog });
+            written += 1;
+            console.log(`reference-shots: ${args.shard}/${manifest.story}/${name}`);
+          } catch (error) {
+            failures.push(error instanceof Error ? error.message : String(error));
+            console.error(`reference-shots: FAILED ${args.shard}/${manifest.story}: ${error instanceof Error ? error.message : error}`);
+          }
+        }
+      }
+    }
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+  if (consoleLog.length) console.log(`reference-shots: ${consoleLog.length} console errors (first 20):\n  ${consoleLog.slice(0, 20).join("\n  ")}`);
+  if (blocked.length) failures.push(`blocked ${blocked.length} request(s) off 127.0.0.1:\n  ${blocked.join("\n  ")}`);
+  console.log(`reference-shots: wrote ${written} story captures under rust/parity/reference/${args.shard}`);
+  if (failures.length) throw new Error(`${failures.length} capture(s) failed:\n${failures.join("\n\n")}`);
+}

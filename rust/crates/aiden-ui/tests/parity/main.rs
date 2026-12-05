@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
 mod aiden_activity_mark;
+mod appearance;
 mod button_appearance_contract;
 mod dialog_motion_contract;
 mod focus_return;

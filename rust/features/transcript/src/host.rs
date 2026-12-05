@@ -44,6 +44,22 @@ pub enum AttachmentImage {
     Failed,
 }
 
+/// Chrome the host floats over the transcript's scrollport besides the toolbar and footer slots
+/// of [`crate::view_with_chrome`] (`ScrollArea`'s `scrollContentBottomOffset`,
+/// `scrollToBottomButtonOffset` and the classic-scrollbar gutter `alignFooterToScrollContent`
+/// keeps the footer and the jump button clear of).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChromeInsets {
+    /// Chrome floating above the composer (the composer's floating row): the last row clears it
+    /// (`composerFloatingRowOffsets`' `scrollContentBottomOffset`).
+    pub content_bottom_offset: f32,
+    /// The jump button lifts over that chrome (`scrollToBottomButtonOffset`).
+    pub jump_button_offset: f32,
+    /// A classic scrollbar's width (`offsetWidth - clientWidth`): the footer and the jump
+    /// button's layer end there. Rune draws overlay scrollbars, so the desktop reports 0.
+    pub scrollbar_gutter: f32,
+}
+
 /// Everything the transcript shows, as the chat store has it.
 #[derive(Clone, Debug, Default)]
 pub struct TranscriptSnapshot {
@@ -58,9 +74,12 @@ pub struct TranscriptSnapshot {
     pub stream_complete: bool,
     /// The saved message the live reply is handing over to.
     pub persisted_handoff_message_id: Option<String>,
-    /// The live generation's timeline.
+    /// The running turn's live timeline (`chat:timeline`): its tool steps, reasoning and
+    /// compaction rows render with the same activity feed and step lines as a saved reply's.
+    /// `None` while no turn runs or before its first timeline event.
     pub timeline: Option<GenerationTimeline>,
-    /// The agent activity slot (transcript.md 2.6).
+    /// The agent activity slot (transcript.md 2.6), as `resolveAgentActivity` has it. The
+    /// transcript hides the phases its live edge already shows (`resolveVisibleAgentActivity`).
     pub agent_activity: Option<AgentActivity>,
     /// A live generation error.
     pub error: Option<String>,
@@ -128,5 +147,9 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// The window is hidden or minimized: live shimmers pause.
     fn window_hidden(&self) -> bool {
         false
+    }
+    /// Chrome floating over the scrollport (see [`ChromeInsets`]); none by default.
+    fn chrome_insets(&self) -> ChromeInsets {
+        ChromeInsets::default()
     }
 }

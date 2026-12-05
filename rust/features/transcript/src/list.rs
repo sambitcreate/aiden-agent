@@ -29,9 +29,14 @@ use aiden_transcript_core::work_details::latest_work_details_start;
 use aiden_ui::components::button::{Button, Size, Variant};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, col, row};
 
+use aiden_transcript_core::activity::{
+    AgentActivity, live_presentation_activity_visibility, resolve_visible_agent_activity,
+};
+
 use crate::activity_feed::{self, FeedModel};
 use crate::bubble::{self, ForkOffer};
 use crate::callouts;
+use crate::follow::ScrollPadding;
 use crate::host::{TranscriptHost, TranscriptSnapshot};
 use crate::reasoning::{self, ReasoningProps};
 use crate::recap;
@@ -432,11 +437,41 @@ fn live_row<H: TranscriptHost + 'static>(host: &H, plan: &RowPlan, key: &str, th
     col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0).hover_group().children(reply_view(host, reply, theme))
 }
 
+/// The chat's toolbar and footer, floating over the scrollport (`ScrollArea`'s `toolbar` and
+/// `footer`). The scrollport runs under both and keeps their measured heights clear; the footer
+/// (the composer dock) is never scrolled away.
+#[derive(Default)]
+pub struct TranscriptChrome {
+    /// The chat's top bar.
+    pub toolbar: Option<El>,
+    /// The composer dock (and anything docked above it).
+    pub footer: Option<El>,
+}
+
+/// The toolbar layer's key.
+pub const TOOLBAR_KEY: &str = "transcript-toolbar";
+/// The footer layer's key.
+pub const FOOTER_KEY: &str = "transcript-footer";
+/// The column's own block padding (`py-6`), inside the room kept for the chrome.
+pub const STACK_PADDING_Y: f32 = 24.0;
+/// The jump button's layer, which floats over the scrollport like the footer.
+pub const JUMP_LAYER_KEY: &str = "transcript-jump-layer";
+/// The chat column the jump button centres on (`.aiden-dock-inset.chat-content-column`).
+pub const JUMP_COLUMN_KEY: &str = "transcript-jump-column";
+/// The jump button sits this far above the footer (`bottom: footerHeight + 12`).
+pub const JUMP_BUTTON_GAP: f32 = 12.0;
+
 /// The transcript: rows, the activity slot, callouts, and the jump button over the scrollport.
 pub fn view<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>) -> El {
+    view_with_chrome(host, cx, TranscriptChrome::default())
+}
+
+/// [`view`] with the chat's toolbar and footer floating over the scrollport.
+pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrome: TranscriptChrome) -> El {
     let snap = host.transcript();
     let ui = host.transcript_ui();
     let theme = host.markdown_theme();
+    let insets = host.chrome_insets();
     let plan = Rc::new(plan_rows(snap, ui));
     // Rows are built by index for the mounted window only; both closures read this commit's
     // plan, so a row's key and its content always come from the same slot.
@@ -451,7 +486,17 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>) -> El {
             None => col(),
         },
     );
-    let width = cx.layout(TRANSCRIPT_KEY).map_or(1024.0, |r| r[2]);
+    let size = cx.layout_size(TRANSCRIPT_KEY);
+    let width = size.map_or(1024.0, |s| s[0]);
+    // The chrome's measured heights (`ResizeObserver` in `ScrollArea`): a layout read settles
+    // in the commit that changed it, so the room kept never lags a frame behind the chrome.
+    let measured = |present: bool, key: &str| if present { cx.layout_size(key).map_or(0.0, |s| s[1]) } else { 0.0 };
+    let toolbar_h = measured(chrome.toolbar.is_some(), TOOLBAR_KEY);
+    let footer_h = measured(chrome.footer.is_some(), FOOTER_KEY);
+    // The viewport's `padding-top`/`padding-bottom`: it scrolls with the rows, so they run
+    // under the toolbar and the composer and rest clear of both at either end.
+    let padding = ScrollPadding::new(toolbar_h, footer_h, insets.content_bottom_offset.max(0.0));
+    let gutter = insets.scrollbar_gutter.max(0.0);
     let mut stack = col()
         .key(STACK_KEY)
         .w_full()
@@ -459,7 +504,8 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>) -> El {
         // 52rem cap, so the text column is 832 - 2 * gutter wide.
         .max_w(CHAT_COLUMN_MAX_W)
         .px(column_gutter(width))
-        .py(24.0)
+        .pt(STACK_PADDING_Y + padding.top)
+        .pb(STACK_PADDING_Y + padding.bottom)
         .gap(20.0);
     if !plan.rows.is_empty() {
         stack = stack.child(rows);
@@ -469,7 +515,7 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>) -> El {
     }
     let paused = host.window_hidden() || ui.far;
     if let Some(slot) =
-        callouts::agent_activity::<H>(snap.agent_activity.as_ref(), snap.streaming_text.is_some(), paused, &theme)
+        callouts::agent_activity::<H>(visible_agent_activity(snap).as_ref(), snap.streaming_text.is_some(), paused, &theme)
     {
         stack = stack.child(slot);
     }
@@ -489,6 +535,7 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>) -> El {
         .role("log")
         // `.scroll-edge-mask`: a 14 px linear fade on each edge while content is hidden under
         // it (the mask a scroll listener toggles on in React), none at the edge it rests on.
+        // The viewport runs under the toolbar and the composer, so the fade sits under them.
         .scroll_fade(rune::ScrollFade::strength(SCROLL_EDGE_FADE).full_at(1.0).linear())
         .on_far_from_bottom(JUMP_THRESHOLD, |h: &mut H, far| {
             let now = h.now_ms();
@@ -496,35 +543,78 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>) -> El {
         })
         .child(stack);
     let mut root = col().key(TRANSCRIPT_KEY).w_full().h_full().min_h(0.0).fill(theme.pal.window_base).child(scroll);
-    if ui.jump_visible(host.now_ms()) {
-        let p = &theme.pal;
-        let reduced = theme.reduced_motion;
-        // `bg-popover/95 shadow-popover hover:bg-popover` (`ui.tsx` ScrollToBottomButton).
-        let mut jump = Button::<H>::new("transcript-jump", SCROLL_TO_BOTTOM)
-            .variant(Variant::Filled)
-            .size(Size::Medium)
-            .icon(&aiden_icons::lucide::ARROW_DOWN_TO_LINE)
-            .icon_only()
-            .reduced(reduced)
-            .on_press(move |h, tx| {
-                if reduced {
-                    tx.scroll_to_bottom_instant(SCROLL_KEY);
-                } else {
-                    tx.scroll_to_bottom(SCROLL_KEY);
-                }
-                let now = h.now_ms();
-                h.transcript_ui_mut().set_far(false, now);
-            })
-            .build(p, &theme.ty)
-            .help(SCROLL_TO_BOTTOM)
-            .fill(p.popover.alpha(0.95))
-            .hover_fill(p.popover);
-        for shadow in aiden_ui::Pal::shadows(p.elevation.popover) {
-            jump = jump.box_shadow(shadow);
+    if let Some(footer) = chrome.footer {
+        // Nothing scrolls the footer, so it never grows under the toolbar; anything too tall
+        // leaves through the top, keeping the composer's input and actions in view.
+        let mut layer = col().key(FOOTER_KEY).pin(Some(0.0), None, Some(gutter), Some(0.0)).justify_end();
+        if let Some([_, h]) = size {
+            layer = layer.max_h((h - toolbar_h).max(0.0));
         }
-        root = root.child(row().pin(Some(0.0), None, Some(0.0), Some(12.0)).justify_center().child(jump));
+        root = root.child(layer.child(footer));
+    }
+    if ui.jump_visible(host.now_ms()) {
+        root = root.child(jump_layer::<H>(&theme, width - gutter, gutter, footer_h + insets.jump_button_offset.max(0.0)));
+    }
+    if let Some(toolbar) = chrome.toolbar {
+        root = root.child(col().key(TOOLBAR_KEY).pin(Some(0.0), Some(0.0), Some(0.0), None).child(toolbar));
     }
     root
+}
+
+/// The jump button floats over the scrollport like the footer, centred on the same chat column
+/// as the composer (`.aiden-dock-inset.chat-content-column`), so a classic scrollbar's gutter
+/// moves both alike.
+fn jump_layer<H: TranscriptHost + 'static>(theme: &MarkdownTheme, layer_width: f32, gutter: f32, lift: f32) -> El {
+    let p = &theme.pal;
+    let reduced = theme.reduced_motion;
+    // `bg-popover/95 shadow-popover hover:bg-popover` (`ui.tsx` ScrollToBottomButton).
+    let mut jump = Button::<H>::new("transcript-jump", SCROLL_TO_BOTTOM)
+        .variant(Variant::Filled)
+        .size(Size::Medium)
+        .icon(&aiden_icons::lucide::ARROW_DOWN_TO_LINE)
+        .icon_only()
+        .reduced(reduced)
+        .on_press(move |h, tx| {
+            if reduced {
+                tx.scroll_to_bottom_instant(SCROLL_KEY);
+            } else {
+                tx.scroll_to_bottom(SCROLL_KEY);
+            }
+            let now = h.now_ms();
+            h.transcript_ui_mut().set_far(false, now);
+        })
+        .build(p, &theme.ty)
+        .help(SCROLL_TO_BOTTOM)
+        .fill(p.popover.alpha(0.95))
+        .hover_fill(p.popover);
+    for shadow in aiden_ui::Pal::shadows(p.elevation.popover) {
+        jump = jump.box_shadow(shadow);
+    }
+    let column = col()
+        .key(JUMP_COLUMN_KEY)
+        .w_full()
+        .max_w(CHAT_COLUMN_MAX_W)
+        .px(column_gutter(layer_width))
+        .pb(lift + JUMP_BUTTON_GAP)
+        .items_center()
+        .child(jump);
+    row().key(JUMP_LAYER_KEY).pin(Some(0.0), None, Some(gutter), Some(0.0)).justify_center().child(column)
+}
+
+/// `resolveVisibleAgentActivity` over the live presentation rows: the activity line steps aside
+/// for the phase the live edge already shows (a live reasoning row, a running tool row).
+pub fn visible_agent_activity(snap: &TranscriptSnapshot) -> Option<AgentActivity> {
+    let activity = snap.agent_activity.clone()?;
+    let rows = live_visible(snap)
+        .then(|| {
+            live_assistant_presentation_rows(
+                snap.streaming_text.as_deref().unwrap_or(""),
+                snap.timeline.as_ref(),
+                snap.streaming_reasoning.as_deref().unwrap_or(""),
+            )
+        })
+        .flatten();
+    resolve_visible_agent_activity(Some(activity), live_presentation_activity_visibility(rows.as_deref()))
 }
 
 /// Every reveal, reasoning and activity key the live row owns this frame.

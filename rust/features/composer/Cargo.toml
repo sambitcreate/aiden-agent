@@ -18,6 +18,8 @@ aiden-composer-core.workspace = true
 aiden-slash.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
+aiden-approvals.workspace = true
+aiden-json.workspace = true
 
 [dev-dependencies]
 aiden-rune-test.workspace = true

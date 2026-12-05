@@ -250,12 +250,14 @@ pub fn tabs<S: 'static>(
     list
 }
 
-/// A `RadioGroup` item: 16 circle; checked shows the 6 px foreground dot.
+/// A `RadioGroup` item: a 16 circle on `bg-tertiary` (`hover:bg-secondary`), `bg-fill-accent`
+/// when checked with the 6 px `fill-accent-foreground` dot; no border, ring or outline.
 pub fn radio_dot(checked: bool, p: &Pal) -> El {
     let mut d = el()
         .size(16.0, 16.0)
         .circle()
         .fill(if checked { p.fill_accent.rest } else { p.text3 })
+        .hover_fill(if checked { p.fill_accent.rest } else { p.text2 })
         .items_center()
         .justify_center();
     if checked {

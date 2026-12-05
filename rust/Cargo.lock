@@ -510,9 +510,11 @@ dependencies = [
 name = "aiden-feature-composer"
 version = "0.1.0"
 dependencies = [
+ "aiden-approvals",
  "aiden-composer-core",
  "aiden-core",
  "aiden-icons",
+ "aiden-json",
  "aiden-kernel",
  "aiden-protocol",
  "aiden-rune-test",
