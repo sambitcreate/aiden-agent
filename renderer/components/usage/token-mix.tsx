@@ -11,7 +11,7 @@ export function TokenMix({ tokens }: { tokens: UsageTokenBreakdown }) {
   return (
     <section aria-labelledby="token-mix-heading" className="min-w-0 py-6 usage-profile-token-mix">
       <div className="mb-4">
-        <Text id="token-mix-heading" as="h2" className="text-large-strong font-medium">
+        <Text id="token-mix-heading" as="h2" variant="large-strong">
           Token mix
         </Text>
         <Text as="p" variant="small" color="secondary" className="mt-0.5">
@@ -49,7 +49,7 @@ export function TokenMix({ tokens }: { tokens: UsageTokenBreakdown }) {
                     <span className="flex min-w-0 items-center gap-2">
                       <span
                         aria-hidden="true"
-                        className={`size-2 shrink-0 rounded-full ${MIX_COLORS[index]}`}
+                        className={`size-2 shrink-0 rounded-pill ${MIX_COLORS[index]}`}
                       />
                       <Text truncate>{item.label}</Text>
                     </span>

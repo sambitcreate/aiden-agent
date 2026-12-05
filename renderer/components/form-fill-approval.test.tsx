@@ -53,5 +53,5 @@ test("form-fill review card lists every mutation and the no-submit statement", (
   assert.match(html, /aria-label="Fields to fill"/);
   assert.match(html, /aria-label="Fields left unchanged"/);
   // every fill row is a deselectable checkbox
-  assert.equal((html.match(/type="checkbox"/g) ?? []).length, 2);
+  assert.equal((html.match(/role="checkbox"/g) ?? []).length, 2);
 });

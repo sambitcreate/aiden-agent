@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import test from "node:test";
 import { createScheduledTaskApplicationService, scheduledTaskRevision } from "./scheduled-task-application-service.js";
 import { scheduledSettingsPatch } from "./scheduled-settings-core.js";
@@ -8,6 +11,7 @@ function fixture(
   mcpServers: McpServer[] = [],
   settingsPatch: (input: Record<string, unknown>) => Partial<AppSettings> = (input) =>
     ({ ...(typeof input.enabled === "boolean" ? { scheduledTasksEnabled: input.enabled } : {}) }),
+  workspaceRoot = "/safe",
 ) {
   let clock = 10;
   let settings: AppSettings = {};
@@ -45,7 +49,10 @@ function fixture(
           id: existing?.id ?? "task-1", name: input.name, enabled: input.enabled ?? true,
           mode: input.mode, cron: input.cron, timezone: input.timezone ?? "UTC",
           workspaceId: input.workspaceId, providerId: input.providerId, model: input.model,
-          prompt: input.prompt, script: input.script, permission: input.permission ?? "read-only",
+          prompt: input.prompt, script: input.script,
+          ...(input.scriptBinding ? { scriptBinding: input.scriptBinding } : {}),
+          ...(input.trigger ? { trigger: input.trigger } : {}),
+          permission: input.permission ?? "read-only",
           mcpServerIds: input.mcpServerIds, notify: input.notify ?? true,
           createdAt: existing?.createdAt ?? clock, updatedAt: clock,
         };
@@ -86,7 +93,7 @@ function fixture(
     },
     getSettings: async () => settings,
     setSettings: async (patch) => (settings = { ...settings, ...patch }),
-    getWorkspace: async (id) => id === "workspace-1" ? ({ id, name: "One", permission: "full", folderPath: "/safe", createdAt: 1, updatedAt: 1 }) : undefined,
+    getWorkspace: async (id) => id === "workspace-1" ? ({ id, name: "One", permission: "full", folderPath: workspaceRoot, createdAt: 1, updatedAt: 1 }) : undefined,
     listMcpServers: async () => mcpServers,
     validateMcpSelection: () => undefined,
     listScripts: async () => ["safe.sh"],
@@ -102,18 +109,77 @@ function fixture(
   return { service, tasks, savedOptions, checkBackSwitches, storedSettings: () => settings };
 }
 
-test("shared scheduled-task service validates inventory and carries revisions into lifecycle commits", async () => {
-  const value = fixture();
+test("shared scheduled-task service validates inventory and carries revisions into lifecycle commits", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-schedule-application-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, ".aiden/scripts"), { recursive: true });
+  await fs.writeFile(path.join(root, ".aiden/scripts/safe.sh"), "printf safe");
+  const value = fixture([], undefined, root);
   await assert.rejects(
     value.service.save({ name: "Unsafe", mode: "script", cron: "* * * * *", timezone: "UTC", permission: "full", script: "raw.sh" }),
     /inventory/u,
   );
-  const task = await value.service.save({ name: "Safe", mode: "script", cron: "* * * * *", timezone: "UTC", permission: "full", script: "safe.sh", workspaceId: "workspace-1" });
+  const selection = await value.service.prepareScript("safe.sh", "workspace-1");
+  assert.match(selection.label, /Workspace/);
+  const task = await value.service.save({
+    scriptSelection: selection.selection,
+    name: "Safe",
+    mode: "script",
+    cron: "* * * * *",
+    timezone: "UTC",
+    permission: "full",
+    script: "safe.sh",
+    workspaceId: "workspace-1",
+  });
   const revision = scheduledTaskRevision(task);
   await assert.rejects(value.service.pause(task.id, "rev_stale"), /changed/u);
   const paused = await value.service.pause(task.id, revision);
   assert.equal(paused.enabled, false);
   assert.equal(value.savedOptions[value.savedOptions.length - 1]?.expectedUpdatedAt, task.updatedAt);
+});
+
+test("foreground script consent rejects forged receipts and file replacement for script tasks and script watches", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-script-consent-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, ".aiden/scripts/safe.sh");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "printf approved");
+  const value = fixture([], undefined, root);
+  const input: ScheduledTaskInput = {
+    name: "Safe",
+    mode: "script",
+    cron: "* * * * *",
+    permission: "full",
+    script: "safe.sh",
+    workspaceId: "workspace-1",
+  };
+  await assert.rejects(value.service.save({ ...input, scriptSelection: "forged" }), /Review and save/);
+  const selected = await value.service.prepareScript("safe.sh", "workspace-1");
+  await fs.rename(file, `${file}.old`);
+  await fs.writeFile(file, "printf replaced");
+  await assert.rejects(value.service.save({ ...input, scriptSelection: selected.selection }), /Review and save/);
+  assert.equal(value.tasks.size, 0);
+  const reviewed = await value.service.prepareScript("safe.sh", "workspace-1");
+  const saved = await value.service.save({ ...input, scriptSelection: reviewed.selection });
+  assert.equal(saved.script, "safe.sh");
+
+  const watchInput: ScheduledTaskInput = {
+    name: "Watch safe",
+    mode: "llm",
+    cron: "",
+    prompt: "Report changes",
+    permission: "full",
+    workspaceId: "workspace-1",
+    trigger: { kind: "watch", source: { type: "script", script: "safe.sh" }, everyMinutes: 15 },
+  };
+  await assert.rejects(value.service.save({ ...watchInput, scriptSelection: "forged" }), /Review and save/);
+  const watchSelected = await value.service.prepareScript("safe.sh", "workspace-1");
+  await fs.rename(file, `${file}.old2`);
+  await fs.writeFile(file, "printf swapped-watch");
+  await assert.rejects(value.service.save({ ...watchInput, scriptSelection: watchSelected.selection }), /Review and save/);
+  const watchReviewed = await value.service.prepareScript("safe.sh", "workspace-1");
+  const savedWatch = await value.service.save({ ...watchInput, scriptSelection: watchReviewed.selection });
+  assert.equal(savedWatch.scriptBinding?.location, "workspace");
 });
 
 test("shared scheduled-task service carries a caller-owned run ID, task revision, and revision-checks settings", async () => {

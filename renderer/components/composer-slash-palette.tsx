@@ -170,7 +170,7 @@ export function ComposerSlashPalette({
           else if (unavailableReason) setAnnouncement(unavailableReason);
         }}
         className={cn(
-          "flex min-h-10 cursor-default items-center gap-2 rounded-menu px-2.5 py-1.5 outline-none transition-colors duration-100",
+          "flex min-h-10 cursor-default items-center gap-2 rounded-menu px-2.5 py-1.5 outline-none transition-colors duration-(--motion-duration) ease-standard",
           selected && available && "bg-control",
           !selected && available && "hover:bg-list-hover",
           !available && "opacity-45",
@@ -178,14 +178,14 @@ export function ComposerSlashPalette({
       >
         <span
           className={cn(
-            "grid size-7 shrink-0 place-items-center text-secondary transition-colors duration-100",
+            "grid size-7 shrink-0 place-items-center text-secondary transition-colors duration-(--motion-duration) ease-standard",
             selected && available && "text-primary",
           )}
         >
-          <Icon aria-hidden="true" className="size-[18px]" />
+          <Icon aria-hidden="true" className="size-4.5" />
         </span>
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
-          <span className="truncate text-regular-strong text-primary">
+          <span className="truncate text-strong font-medium text-primary">
             <MatchText text={title} ranges={titleRanges(title, query)} />
           </span>
           {metadata ? (
@@ -256,7 +256,7 @@ export function ComposerSlashPalette({
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={onRetrySkills}
                 className={cn(
-                  "flex min-h-11 w-full cursor-default items-center gap-2.5 rounded-lg px-2.5 text-left text-small text-secondary hover:bg-list-hover",
+                  "flex min-h-11 w-full cursor-default items-center gap-2.5 rounded-menu px-2.5 text-left text-small text-secondary hover:bg-list-hover",
                   activeId === COMPOSER_SLASH_RETRY_ID && "bg-list-selection",
                 )}
               >

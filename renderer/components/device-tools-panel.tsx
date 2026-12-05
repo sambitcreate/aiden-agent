@@ -10,6 +10,7 @@
 import * as React from "react";
 import { X } from "lucide-react";
 import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Text } from "./ui";
+import { Segmented as SharedSegmented } from "./ui-primitives";
 import type { DeviceControls } from "../lib/device-controls";
 import { DeviceHostDiagnostics } from "./device-host-diagnostics";
 import {
@@ -298,22 +299,16 @@ function Segmented<V extends string>(props: {
   onChange(value: V): void;
 }) {
   return (
-    <div role="group" aria-label={props.label} className="device-tools-segmented">
-      {props.options.map((option) => (
-        <Button
-          key={option.value}
-          size="small"
-          variant={props.value === option.value ? "muted" : "transparent"}
-          aria-pressed={props.value === option.value}
-          disabled={props.disabled}
-          onClick={() => {
-            if (props.value !== option.value) props.onChange(option.value);
-          }}
-        >
-          {option.label}
-        </Button>
-      ))}
-    </div>
+    <SharedSegmented
+      aria-label={props.label}
+      value={(props.value ?? "") as V}
+      options={props.options}
+      disabled={props.disabled}
+      onValueChange={(next) => {
+        if (next && props.value !== next) props.onChange(next);
+      }}
+      className="device-tools-segmented"
+    />
   );
 }
 

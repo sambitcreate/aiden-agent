@@ -88,7 +88,7 @@ function CommandBlock({ command, className }: { command: string; className?: str
     <code
       data-hook-command=""
       className={cn(
-        "block whitespace-pre-wrap break-all rounded-control bg-control/60 px-2.5 py-1.5 font-mono text-small text-primary select-text",
+        "block whitespace-pre-wrap break-all rounded-control bg-well px-2.5 py-1.5 font-mono text-small text-primary select-text",
         className,
       )}
     >
@@ -151,8 +151,9 @@ function HookRow({
       label={
         <button
           type="button"
+          data-shape="flush"
           onClick={onOpen}
-          className="-mx-1 rounded-control px-1 text-left text-strong text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus-ring"
+          className="-mx-1 rounded-xs px-1 text-left text-strong font-medium text-primary outline-none hover:underline"
         >
           {listing.name}
         </button>
@@ -407,6 +408,7 @@ function HookDetailSheet({
 
           <div className="flex flex-wrap items-center gap-2">
             <Button
+              size="small"
               variant="filled"
               disabled={unsupported || missing || testing}
               onClick={() => (needsApproval ? setConfirmTest(true) : void runTest())}
@@ -414,7 +416,7 @@ function HookDetailSheet({
               {testing ? "Testing…" : "Test"}
             </Button>
             {repoHook && needsApproval ? null : (
-              <Button variant="destructive" disabled={deleting} onClick={() => setConfirmDelete(true)}>
+              <Button size="small" variant="destructive" disabled={deleting} onClick={() => setConfirmDelete(true)}>
                 {repoHook ? "Remove approval" : missing ? "Remove" : "Delete"}
               </Button>
             )}
@@ -593,10 +595,10 @@ function ProposalCard({
           <Text variant="small" color="tertiary" className="mr-auto">
             Expires {formatWhen(proposal.expiresAt)}
           </Text>
-          <Button variant="filled" disabled={busy} onClick={onReject}>
+          <Button size="small" variant="filled" disabled={busy} onClick={onReject}>
             Reject
           </Button>
-          <Button variant={proposal.action === "delete" ? "destructive" : "accent"} disabled={busy} onClick={onApprove}>
+          <Button size="small" variant={proposal.action === "delete" ? "destructive" : "accent"} disabled={busy} onClick={onApprove}>
             {proposal.action === "delete" ? "Approve delete" : "Approve"}
           </Button>
         </div>
@@ -690,8 +692,8 @@ function AddHookSheet({
       busy={saving}
       onConfirm={save}
     >
-      <div className="flex flex-col gap-4">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="@container flex flex-col gap-4">
+        <div className="grid grid-cols-1 gap-4 @[480px]:grid-cols-2">
           <FormRow label="Where" htmlFor={`${ids}-scope`}>
             <Select
               value={scopeKey}
@@ -771,7 +773,7 @@ function AddHookSheet({
             onChange={(change) => setCommand(change.target.value)}
           />
         </FormRow>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 @[480px]:grid-cols-2">
           <FormRow label="Name" htmlFor={`${ids}-name`} hint="Optional. Shown in chats when it runs.">
             <Input
               id={`${ids}-name`}
@@ -1127,12 +1129,12 @@ export function HooksSettingsView({
     <>
       {heading}
       {overview.disabledByEnvironment ? (
-        <Callout color="warning" role="status" className="mb-5">
+        <Callout color="warning" role="status" className="mb-7">
           AIDEN_HOOKS=0 is set for this launch, so no hook runs. Quit Aiden and open it without that variable to use hooks.
         </Callout>
       ) : null}
       {!overview.available ? (
-        <Callout role="status" className="mb-5">
+        <Callout role="status" className="mb-7">
           Hooks are still starting. This page fills in a moment.
         </Callout>
       ) : null}
@@ -1147,7 +1149,7 @@ export function HooksSettingsView({
         </Field>
         <Field label="What hooks can see" description="The data each hook gets, its environment, and what Aiden does with its output.">
           <span className="flex justify-end">
-            <Button variant="filled" onClick={onExplain}>
+            <Button size="small" variant="filled" onClick={onExplain}>
               Show
             </Button>
           </span>

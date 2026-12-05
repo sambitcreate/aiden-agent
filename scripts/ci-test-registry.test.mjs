@@ -489,7 +489,7 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     "AidenWorkspaceHTMLUITests/testAnHtmlFileOpensOnPreviewSwitchesToSourceAndAsksBeforeALink",
     "AidenWorkspaceHTMLUITests/testFileWrittenOpensTheFileInAWorkspaceChatOnly",
   ]);
-  assert.equal(validation.manualIosUiTests.length, 121);
+  assert.equal(validation.manualIosUiTests.length, 123);
   assert.ok(discoveredIos.tests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
   assert.ok(validation.manualIosUiTests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
 

@@ -108,9 +108,9 @@ export function Button({
         "dimmable inline-flex shrink-0 cursor-default items-center justify-center whitespace-nowrap border-0 text-strong outline-none transition-[background-color,color,box-shadow,opacity,transform,scale,translate] duration-(--motion-duration) ease-standard focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45 motion-reduce:transform-none [&_svg:not([class*='size-'])]:size-4",
         pressFeedback && "button-press-feedback",
         "rounded-button",
-        size === "small" && "h-7 gap-1.5 px-3",
-        size === "medium" && "h-8 gap-1.5 px-4 [&_svg:not([class*='size-'])]:size-4.5",
-        size === "large" && "h-9 gap-2 px-5 [&_svg:not([class*='size-'])]:size-5",
+        size === "small" && (iconOnly ? "h-7 w-7 gap-1.5" : "min-h-7 gap-1.5 px-3 py-0.5"),
+        size === "medium" && (iconOnly ? "h-8 w-8 gap-1.5 [&_svg:not([class*='size-'])]:size-4.5" : "min-h-8 gap-1.5 px-4 py-0.5 [&_svg:not([class*='size-'])]:size-4.5"),
+        size === "large" && (iconOnly ? "h-9 w-9 gap-2 [&_svg:not([class*='size-'])]:size-5" : "min-h-9 gap-2 px-5 py-1 [&_svg:not([class*='size-'])]:size-5"),
         iconOnly && "aspect-square px-0",
         variant === "filled" &&
           "bg-control text-primary shadow-control hover:bg-control-hover hover:shadow-control-hover active:bg-control-active active:shadow-control-pressed focus-visible:bg-control-active",
@@ -126,9 +126,7 @@ export function Button({
         // list selection fill while its surface is open (aria-pressed/expanded).
         variant === "bar" &&
           "bg-transparent text-toolbar-icon hover:bg-list-hover hover:text-primary active:bg-list-selection aria-pressed:bg-list-selection aria-pressed:text-primary aria-expanded:bg-list-selection aria-expanded:text-primary focus-visible:bg-list-hover",
-        variant === "glassAccent" &&
-          "bg-fill-accent text-fill-accent-foreground shadow-control hover:bg-fill-accent-hover hover:shadow-control-hover active:bg-fill-accent-active active:shadow-control-pressed focus-visible:bg-fill-accent-hover",
-        variant === "accent" &&
+        (variant === "accent" || variant === "glassAccent") &&
           "bg-fill-accent text-fill-accent-foreground shadow-control hover:bg-fill-accent-hover hover:shadow-control-hover active:bg-fill-accent-active active:shadow-control-pressed focus-visible:bg-fill-accent-hover",
         variant === "destructive" &&
           "bg-fill-danger text-fill-danger-foreground shadow-control hover:bg-fill-danger-hover hover:shadow-control-hover active:bg-fill-danger-active active:shadow-control-pressed focus-visible:bg-fill-danger-hover",
@@ -178,7 +176,7 @@ export function Textarea({ className, density = "default", ref, ...props }: Text
 type TextProps = React.HTMLAttributes<HTMLElement> & {
   ref?: React.Ref<HTMLElement>;
   as?: keyof React.JSX.IntrinsicElements;
-  variant?: "heading1" | "strong" | "regular" | "small" | "small-strong";
+  variant?: "heading1" | "heading2" | "large-strong" | "strong" | "regular" | "small" | "small-strong" | "mini";
   color?: "primary" | "secondary" | "tertiary" | "quaternary" | "red" | "status-red";
   truncate?: boolean;
 };
@@ -196,16 +194,18 @@ export function Text({
     <Component
       className={cn(
         variant === "heading1" && "text-heading1 font-semibold",
+        variant === "heading2" && "text-heading2 font-semibold",
+        variant === "large-strong" && "text-large-strong font-medium",
         variant === "strong" && "text-strong font-medium",
         variant === "regular" && "text-regular",
         variant === "small" && "text-small",
         variant === "small-strong" && "text-small-strong font-medium",
+        variant === "mini" && "text-mini",
         color === "primary" && "text-primary",
         color === "secondary" && "text-secondary",
         color === "tertiary" && "text-tertiary",
         color === "quaternary" && "text-quaternary",
-        color === "red" && "text-red",
-        color === "status-red" && "text-status-red",
+        (color === "red" || color === "status-red") && "text-status-red",
         truncate && "truncate",
         className,
       )}
@@ -219,21 +219,27 @@ export function InlineMetadata({ className, ...props }: React.HTMLAttributes<HTM
 }
 
 export type BadgeColor = "gray" | "green" | "red" | "blue" | "warning";
+export type BadgeSize = "default" | "compact";
 
 export function Badge({
   color = "gray",
+  size = "default",
   icon,
   className,
   children,
   ...props
 }: Omit<React.HTMLAttributes<HTMLSpanElement>, "color"> & {
   color?: BadgeColor;
+  size?: BadgeSize;
   icon?: React.ReactNode;
 }) {
   return (
     <span
       className={cn(
-        "inline-flex h-6 items-center gap-1.5 rounded-pill border-0 bg-control px-2 text-small-strong",
+        "inline-flex shrink-0 items-center whitespace-nowrap rounded-pill border-0 bg-control",
+        size === "compact"
+          ? "min-h-4.5 gap-1 px-1.5 py-0.5 text-mini font-medium"
+          : "min-h-6 gap-1.5 px-2 py-0.5 text-small-strong",
         color === "green" && "bg-status-green-surface text-status-green",
         color === "red" && "bg-status-red-surface text-status-red",
         color === "blue" && "bg-status-accent-surface text-status-accent",
@@ -242,7 +248,14 @@ export function Badge({
       )}
       {...props}
     >
-      {icon ? <span className="inline-flex shrink-0 [&_svg]:size-3.5" aria-hidden="true">{icon}</span> : null}
+      {icon ? (
+        <span
+          className={cn("inline-flex shrink-0", size === "compact" ? "[&_svg]:size-3" : "[&_svg]:size-3.5")}
+          aria-hidden="true"
+        >
+          {icon}
+        </span>
+      ) : null}
       {children}
     </span>
   );
@@ -313,8 +326,8 @@ export function Status({
   return (
     <span
       className={cn(
-        "rounded-pill bg-control px-2 py-1 text-small-strong",
-        variant === "error" && "text-red",
+        "inline-flex min-h-6 shrink-0 items-center whitespace-nowrap rounded-pill bg-control px-2 py-0.5 text-small-strong",
+        variant === "error" && "bg-status-red-surface text-status-red",
         className,
       )}
       {...props}
@@ -371,7 +384,7 @@ export function FieldSet({
   className?: string;
 }>) {
   return (
-    <section className={cn("settings-group mb-7", className)}>
+    <section className={cn("settings-group @container mb-7", className)}>
       {title ? (
         <div className="settings-group-header mb-3 flex items-center gap-1.5 px-4">
           <h2 className="settings-group-title text-large-strong text-primary">{title}</h2>
@@ -409,7 +422,7 @@ export function Field({
       className={cn(
         "settings-field relative p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
         orientation === "horizontal"
-          ? "settings-field-horizontal grid min-h-12 grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)] items-center gap-5 has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] max-[540px]:grid-cols-1 max-[540px]:items-start max-[540px]:has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] max-[540px]:has-[[role=switch]]:items-center max-[540px]:gap-2"
+          ? "settings-field-horizontal grid min-h-12 grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)] items-center gap-5 has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:grid-cols-1 @max-[540px]:items-start @max-[540px]:has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:has-[[role=switch]]:items-center @max-[540px]:gap-2"
           : "flex flex-col gap-3",
         className,
       )}
@@ -433,6 +446,60 @@ export function Field({
       ) : null}
       <div className="settings-field-control min-w-0">{children}</div>
     </div>
+  );
+}
+
+export type FieldRowButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "title"> & {
+  ref?: React.Ref<HTMLButtonElement>;
+  /** Optional leading icon or avatar. */
+  leading?: React.ReactNode;
+  /** Primary row label. */
+  title?: React.ReactNode;
+  /** Supporting copy below the title. */
+  description?: React.ReactNode;
+  /** Trailing metadata, badge, or chevron. */
+  trailing?: React.ReactNode;
+};
+
+/**
+ * Flush full-width clickable row inside a `FieldSet` card. Opts out of global
+ * button squircle rounding via `data-shape="flush"`, inherits the card radius
+ * on first/last rows, draws an inset bottom separator, and keeps keyboard focus
+ * cleanly inset (`--keyboard-focus-offset: -2px`).
+ */
+export function FieldRowButton({
+  leading,
+  title,
+  description,
+  trailing,
+  type = "button",
+  className,
+  children,
+  ref,
+  ...props
+}: FieldRowButtonProps) {
+  return (
+    <button
+      ref={ref}
+      type={type}
+      data-shape="flush"
+      className={cn(
+        "relative flex min-h-14 w-full min-w-0 cursor-default items-center gap-3 px-4 py-3 text-left text-regular text-primary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection disabled:pointer-events-none disabled:opacity-45 [--keyboard-focus-offset:-2px] first:rounded-t-[var(--settings-card-radius,var(--radius-card))]! last:rounded-b-[var(--settings-card-radius,var(--radius-card))]! after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
+        className,
+      )}
+      {...props}
+    >
+      {children ?? (
+        <>
+          {leading ? <span className="inline-flex shrink-0 items-center text-secondary">{leading}</span> : null}
+          <span className="min-w-0 flex-1">
+            {title ? <span className="block truncate text-strong font-medium text-primary">{title}</span> : null}
+            {description ? <span className="mt-0.5 block truncate text-small text-secondary">{description}</span> : null}
+          </span>
+          {trailing ? <span className="inline-flex shrink-0 items-center gap-1.5 text-small text-secondary">{trailing}</span> : null}
+        </>
+      )}
+    </button>
   );
 }
 
@@ -463,9 +530,9 @@ export function SettingsDisclosure({
   const [touched, setTouched] = React.useState(false);
   if (defaultOpen && !open && !touched) setOpen(true);
   return (
-    <details open={open} className={cn("settings-card group mb-7 overflow-hidden rounded-card bg-well", className)}>
+    <details open={open} className={cn("settings-card @container group mb-7 overflow-visible rounded-card bg-well", className)}>
       <summary
-        className="flex min-h-14 cursor-default list-none items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-list-hover [--keyboard-focus-offset:-2px] [&::-webkit-details-marker]:hidden"
+        className="flex min-h-14 cursor-default list-none items-center gap-3 rounded-[var(--settings-card-radius,var(--radius-card))] px-4 py-3 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover group-open:rounded-b-none [--keyboard-focus-offset:-2px] [&::-webkit-details-marker]:hidden"
         onClick={(event) => {
           event.preventDefault();
           setTouched(true);
@@ -481,7 +548,7 @@ export function SettingsDisclosure({
         </span>
         <ChevronDown
           aria-hidden="true"
-          className="size-4 shrink-0 text-tertiary transition-transform duration-150 group-open:rotate-180"
+          className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180"
         />
       </summary>
       <div className="border-t border-separator">{children}</div>
@@ -727,9 +794,10 @@ function SplitViewRoot({
           <button
             type="button"
             aria-label="Close sidebar"
+            data-shape="flush"
             onClick={toggle}
             tabIndex={-1}
-            className="absolute inset-0 z-20 cursor-default bg-black/10 outline-none backdrop-blur-[1px] transition-opacity"
+            className="absolute inset-0 z-20 cursor-default bg-scrim outline-none backdrop-blur-[1px] transition-opacity duration-(--motion-duration) ease-standard"
           />
         ) : null}
         <aside
@@ -2443,7 +2511,7 @@ export function SelectTrigger({
       ref={ref}
       className={cn(
         "flex w-full min-w-0 items-center justify-between gap-2 rounded-control border border-field bg-input px-3 text-regular outline-none transition-[background-color,border-color,box-shadow,opacity] duration-(--motion-duration) ease-standard hover:border-primary/30 focus:bg-control disabled:cursor-not-allowed disabled:opacity-45",
-        size === "small" ? "h-7 rounded-lg px-2" : "h-8",
+        size === "small" ? "min-h-7 rounded-menu px-2 py-0.5" : "min-h-8 py-1",
         className,
       )}
       {...props}
@@ -2514,7 +2582,8 @@ export function Switch({
       )}
       {...props}
     >
-      <SwitchPrimitive.Thumb className="pointer-events-none block size-5 shrink-0 translate-x-0.5 rounded-full bg-white shadow-control transition-[background-color,transform] duration-(--motion-duration) ease-standard data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-fill-accent-foreground" />
+      {/* check-aiden-rules: allow no-raw-color-literal the off thumb stays white in every theme, like the system switch; bg-popover vanished on the Dark track */}
+      <SwitchPrimitive.Thumb className="pointer-events-none block size-5 shrink-0 translate-x-0.5 rounded-pill bg-white shadow-control transition-[background-color,transform] duration-(--motion-duration) ease-standard data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-fill-accent-foreground" />
     </SwitchPrimitive.Root>
   );
 }
@@ -2550,6 +2619,65 @@ export function RadioGroupItem({
     >
       <RadioGroupPrimitive.Indicator className="size-1.5 rounded-full bg-fill-accent-foreground" />
     </RadioGroupPrimitive.Item>
+  );
+}
+
+export type RadioChoiceCardProps = Omit<React.LabelHTMLAttributes<HTMLLabelElement>, "title"> & {
+  ref?: React.Ref<HTMLLabelElement>;
+  value: string;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  /** Optional inline badge or status chip beside the title. */
+  badge?: React.ReactNode;
+  /** Optional trailing slot aligned to the end of the card. */
+  trailing?: React.ReactNode;
+  disabled?: boolean;
+  radioProps?: Omit<React.ComponentPropsWithRef<typeof RadioGroupPrimitive.Item>, "value" | "disabled">;
+};
+
+/**
+ * Borderless radio choice card for use inside `RadioGroup`. Communicates
+ * selection through `RadioGroupItem` and `bg-list-selection`, never decorative
+ * borders or stacked focus rings.
+ */
+export function RadioChoiceCard({
+  value,
+  title,
+  description,
+  badge,
+  trailing,
+  disabled,
+  radioProps,
+  className,
+  children,
+  ref,
+  ...props
+}: RadioChoiceCardProps) {
+  return (
+    <label
+      ref={ref}
+      className={cn(
+        "flex min-w-0 cursor-default items-start gap-3 rounded-card bg-well px-3.5 py-3 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover has-[>[data-state=checked]]:bg-list-selection has-[>[data-disabled]]:pointer-events-none has-[>[data-disabled]]:opacity-45",
+        className,
+      )}
+      {...props}
+    >
+      <RadioGroupItem
+        value={value}
+        disabled={disabled}
+        {...radioProps}
+        className={cn("mt-0.5 shrink-0", radioProps?.className)}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 text-strong font-medium text-primary">{title}</span>
+          {badge}
+        </span>
+        {description ? <span className="mt-0.5 block text-small text-secondary">{description}</span> : null}
+        {children}
+      </span>
+      {trailing ? <span className="inline-flex shrink-0 items-center">{trailing}</span> : null}
+    </label>
   );
 }
 

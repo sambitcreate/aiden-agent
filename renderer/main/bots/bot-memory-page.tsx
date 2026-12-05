@@ -88,11 +88,11 @@ function UsageMeter({ title, store }: { title: string; store: BotMemoryStoreView
         aria-valuemax={store.limitChars}
         aria-valuenow={Math.min(store.usedChars, store.limitChars)}
         aria-valuetext={text}
-        className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-control"
+        className="h-1 min-w-0 flex-1 overflow-hidden rounded-pill bg-control"
       >
         <div
-          className="h-full rounded-full bg-tertiary transition-[width] duration-(--motion-duration) ease-standard motion-reduce:transition-none"
-          style={{ width: `${percent}%` }}
+          className="h-full w-full origin-left rounded-pill bg-tertiary transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none"
+          style={{ transform: `scaleX(${Math.max(0, Math.min(100, percent)) / 100})` }}
         />
       </div>
       <Text variant="small" color="tertiary" className="shrink-0 tabular-nums" aria-hidden="true">
@@ -132,8 +132,8 @@ function MemoryGroup({
         id={titleId}
         className={
           compact
-            ? "settings-group-title mb-2 px-4 text-strong text-primary"
-            : "settings-group-title mb-3 px-4 text-large-strong text-primary"
+            ? "settings-group-title mb-2 px-4 text-strong font-medium text-primary"
+            : "settings-group-title mb-3 px-4 text-large-strong font-medium text-primary"
         }
       >
         {title}
@@ -381,12 +381,12 @@ export function BotMemoryContent({
       onView(result.view);
       if (result.ok) {
         setErasing(false);
-        toast.success("Memory erased");
+        toast.success("Memory cleared");
       } else {
-        toast.error(result.message.trim() || "Aiden couldn’t erase this memory.");
+        toast.error(result.message.trim() || "Memory wasn’t cleared. Please try again.");
       }
     } catch (caught) {
-      toast.error(userFacingErrorMessage(caught, "Aiden couldn’t erase this memory."));
+      toast.error(userFacingErrorMessage(caught, "Memory wasn’t cleared. Please try again."));
     } finally {
       setErasingBusy(false);
     }
@@ -414,12 +414,12 @@ export function BotMemoryContent({
             Memory couldn’t be read
           </Text>
           <Text as="p" variant="small" color="secondary" className="mt-0.5">
-            Its files may be damaged. Erasing starts {bot.name}’s memory fresh.
+            Its files may be damaged. Choose Forget all to start {bot.name}’s memory fresh.
           </Text>
         </div>
         <div>
           <Button size="small" variant="destructive" onClick={() => setErasing(true)}>
-            Erase memory
+            Forget all
           </Button>
         </div>
       </Callout>
@@ -443,7 +443,7 @@ export function BotMemoryContent({
         {botMemoryCount(view) > 0 ? (
           <div className="flex justify-center">
             <Button variant="destructive" onClick={() => setErasing(true)}>
-              Erase memory
+              Forget all
             </Button>
           </div>
         ) : null}
@@ -470,9 +470,9 @@ export function BotMemoryContent({
         onOpenChange={(open) => {
           if (!erasingBusy) setErasing(open);
         }}
-        title={`Erase everything ${bot.name} remembers?`}
+        title={`Forget everything ${bot.name} remembers?`}
         description="This can’t be undone."
-        confirmLabel="Erase memory"
+        confirmLabel="Forget all"
         confirmVariant="destructive"
         busy={erasingBusy}
         keepOpenOnConfirm

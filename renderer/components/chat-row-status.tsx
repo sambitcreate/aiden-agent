@@ -1,5 +1,5 @@
-import { CircleAlert, Loader2, MessageCircleQuestion, ShieldAlert } from "lucide-react";
-import { pauseWhenUnseen } from "../lib/offscreen-pause";
+import { CircleAlert, MessageCircleQuestion, ShieldAlert } from "lucide-react";
+import { AidenActivityMark } from "./aiden-activity-mark";
 import {
   CHAT_ROW_FAILED_LABEL,
   CHAT_ROW_STATE_LABELS,
@@ -32,7 +32,7 @@ export function ChatRowStatus({
           role="img"
           aria-label={CHAT_ROW_STATE_LABELS.needs_approval}
           title={CHAT_ROW_STATE_LABELS.needs_approval}
-          className="inline-flex h-5 items-center gap-1 rounded-full bg-status-warning-surface px-1.5 text-mini font-medium text-status-warning"
+          className="inline-flex h-5 items-center gap-1 rounded-pill bg-status-warning-surface px-1.5 text-mini font-medium text-status-warning"
         >
           <ShieldAlert className="size-3.5" aria-hidden="true" />
           <span aria-hidden="true">Approve</span>
@@ -42,21 +42,19 @@ export function ChatRowStatus({
           role="img"
           aria-label={CHAT_ROW_STATE_LABELS.needs_input}
           title={CHAT_ROW_STATE_LABELS.needs_input}
-          className="inline-flex h-5 items-center gap-1 rounded-full bg-status-accent-surface px-1.5 text-mini font-medium text-status-accent"
+          className="inline-flex h-5 items-center gap-1 rounded-pill bg-status-accent-surface px-1.5 text-mini font-medium text-status-accent"
         >
           <MessageCircleQuestion className="size-3.5" aria-hidden="true" />
           <span aria-hidden="true">Reply</span>
         </span>
       ) : state === "working" ? (
         <span
-          ref={pauseWhenUnseen}
           role="img"
           aria-label={CHAT_ROW_STATE_LABELS.working}
           title={CHAT_ROW_STATE_LABELS.working}
           className="inline-flex size-5 items-center justify-center text-accent-text"
         >
-          {/* Reduced-motion mode collapses this continuous rotation via the global motion contract. */}
-          <Loader2 className="size-4 animate-[spin_1.5s_linear_infinite]" aria-hidden="true" />
+          <AidenActivityMark mark="helix-twist" size={14} active />
         </span>
       ) : null}
       {unread && failed ? (
@@ -66,7 +64,7 @@ export function ChatRowStatus({
           title="The last run failed"
           data-chat-unread="true"
           data-chat-row-failed="true"
-          className="inline-flex h-5 items-center gap-1 rounded-full bg-status-red-surface px-1.5 text-mini font-medium text-status-red"
+          className="inline-flex h-5 items-center gap-1 rounded-pill bg-status-red-surface px-1.5 text-mini font-medium text-status-red"
         >
           <CircleAlert className="size-3.5" aria-hidden="true" />
           <span aria-hidden="true">{CHAT_ROW_FAILED_LABEL}</span>
@@ -79,7 +77,7 @@ export function ChatRowStatus({
           data-chat-unread="true"
           className="inline-flex size-5 items-center justify-center"
         >
-          <span className="size-2 rounded-full bg-accent" aria-hidden="true" />
+          <span className="size-2 rounded-pill bg-fill-accent" aria-hidden="true" />
         </span>
       ) : null}
     </span>

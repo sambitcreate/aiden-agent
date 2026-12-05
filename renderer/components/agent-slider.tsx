@@ -245,7 +245,7 @@ export function AgentSlider({
               key={view.id}
               aria-hidden="true"
               className={cn(
-                "pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full",
+                "pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-pill",
                 !view.available
                   ? "size-2 bg-transparent shadow-[inset_0_0_0_1.5px_var(--color-quaternary)]"
                   : lit
@@ -301,11 +301,11 @@ export function AgentSlider({
           aria-disabled={disabled || undefined}
           aria-describedby={disabled && disabledReason ? reasonId : undefined}
           className={cn(
-            "pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-full outline-none transition-[left,background-color,box-shadow] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+            "pointer-events-none absolute top-1/2 -translate-y-1/2 rounded-pill outline-none transition-[left,background-color,box-shadow] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
             STEP_MOTION,
             custom
               ? "bg-transparent shadow-[inset_0_0_0_2px_var(--color-quaternary)]"
-              : "bg-white shadow-control",
+              : "bg-fill-accent-foreground shadow-control",
           )}
           style={{
             width: THUMB,

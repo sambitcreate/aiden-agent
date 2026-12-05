@@ -112,7 +112,7 @@ function JobOutput({ chatId, jobId }: { chatId: string; jobId: string }) {
   if (!output.data) return null;
   const text = output.data.output.trimEnd();
   return (
-    <pre className="mx-2 mb-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-well px-2 py-1.5 font-mono text-mini text-secondary">
+    <pre className="mx-2 mb-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-control bg-well px-2 py-1.5 font-mono text-mini text-secondary">
       {output.data.truncated ? "…\n" : ""}
       {text || "No output yet."}
     </pre>
@@ -126,13 +126,13 @@ function JobRow({ chatId, job, now, onStop }: { chatId: string; job: BackgroundJ
   const ports = job.state === "running" ? (job.ports ?? []) : [];
   return (
     <li className="flex flex-col">
-      <div className={cn("flex min-w-0 gap-2 rounded-lg px-2 py-1.5", ports.length ? "items-start" : "items-center")}>
+      <div className={cn("flex min-w-0 gap-2 rounded-control px-2 py-1.5", ports.length ? "items-start" : "items-center")}>
         <span
           aria-hidden="true"
           className={cn(
-            "size-1.5 shrink-0 rounded-full",
+            "size-1.5 shrink-0 rounded-pill",
             ports.length && "mt-[7px]",
-            job.state === "running" ? "bg-accent" : job.state === "exited" ? "bg-status-green" : job.state === "failed" ? "bg-status-red" : "bg-quaternary",
+            job.state === "running" ? "bg-fill-accent" : job.state === "exited" ? "bg-status-green" : job.state === "failed" ? "bg-status-red" : "bg-quaternary",
           )}
         />
         <div className="min-w-0 flex-1">
@@ -169,7 +169,7 @@ function JobRow({ chatId, job, now, onStop }: { chatId: string; job: BackgroundJ
           onClick={() => setShowOutput((value) => !value)}
         >
           Output
-          <ChevronDown aria-hidden="true" className={cn("size-3.5 transition-transform duration-200 ease-standard motion-reduce:transition-none", showOutput && "rotate-180")} />
+          <ChevronDown aria-hidden="true" className={cn("size-3.5 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none", showOutput && "rotate-180")} />
         </Button>
         {job.state === "running" ? (
           <Button variant="transparent" size="small" className="shrink-0 px-2" onClick={() => onStop(job)}>
@@ -258,7 +258,7 @@ function FollowChip({ chatId, follows, onChanged }: { chatId: string; follows: P
         </div>
         <ul className="flex max-h-80 flex-col px-1.5 pb-2">
           {follows.map((follow) => (
-            <li key={`${follow.host}/${follow.repository}#${follow.number}`} className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5">
+            <li key={`${follow.host}/${follow.repository}#${follow.number}`} className="flex min-w-0 items-center gap-2 rounded-control px-2 py-1.5">
               <div className="min-w-0 flex-1">
                 <Text as="p" variant="small-strong" className="truncate">
                   #{follow.number} {follow.title ?? follow.repository}
@@ -336,7 +336,7 @@ function CheckBackChip({ chatId, checkBacks, onChanged }: { chatId: string; chec
         </div>
         <ul className="flex max-h-80 flex-col overflow-y-auto px-1.5 pb-2">
           {visible.map((checkBack) => (
-            <li key={checkBack.id} className="flex min-w-0 items-start gap-2 rounded-lg px-2 py-1.5">
+            <li key={checkBack.id} className="flex min-w-0 items-start gap-2 rounded-control px-2 py-1.5">
               <div className="min-w-0 flex-1">
                 <Text as="p" variant="small-strong" className="truncate">
                   {checkBackWhen(checkBack.fireAt, now).replace(/^./u, (first) => first.toUpperCase())}

@@ -480,8 +480,8 @@ export function SubagentDetail({
             ) : null}
 
             {run.warnings.length > 0 ? (
-              <Callout role="note" className="bg-status-warning-surface">
-                <Text variant="small-strong" className="text-support-warning">
+              <Callout color="warning" role="note">
+                <Text variant="small-strong" className="text-status-warning">
                   {run.warnings.length === 1 ? "Warning" : "Warnings"}
                 </Text>
                 <ul className="list-disc space-y-1 pl-4 text-small text-secondary">

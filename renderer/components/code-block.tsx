@@ -66,7 +66,7 @@ export const CodeBlock = React.memo(function CodeBlock({
   const showPreview = previewing && previewSrc !== null;
 
   return (
-    <div className="group/code my-2 overflow-hidden rounded-lg bg-well">
+    <div className="group/code my-2 overflow-hidden rounded-card bg-well">
       <div className="flex items-center justify-between border-b border-separator/60 px-3 py-1">
         <span className="font-mono text-mini uppercase tracking-wide text-tertiary">
           {language || "text"}

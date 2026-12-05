@@ -24,7 +24,8 @@ import {
   Sun,
   Wrench,
 } from "lucide-react";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList, keepOpenWhileComposing, toast } from "./ui";
+import { Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, keepOpenWhileComposing, toast } from "./ui";
+import { Kbd } from "./ui-primitives";
 import { ProviderIcon } from "./provider-icon";
 import { cn } from "../lib/ui-utils";
 import { paletteCommands } from "../lib/command-system-core";
@@ -136,9 +137,9 @@ function Shortcut({ commandId }: { commandId: CommandId }) {
   const value = binding(commandId);
   if (!value) return null;
   return (
-    <kbd className="ml-auto shrink-0 rounded-md bg-control/55 px-1.5 py-0.5 font-sans text-mini text-secondary">
+    <Kbd className="ml-auto shrink-0 bg-control/55">
       {prettyAccelerator(value)}
-    </kbd>
+    </Kbd>
   );
 }
 
@@ -165,8 +166,7 @@ function PaletteResultItem({
 
 function LoadingRow({ label }: { label: string }) {
   return (
-    <CommandItem disabled value={label} className="min-h-11 px-3">
-      <RefreshCw className="size-4 animate-spin text-secondary" />
+    <CommandItem disabled value={label} className="min-h-11 px-3 text-tertiary">
       <span>{label}…</span>
     </CommandItem>
   );
@@ -738,27 +738,29 @@ export function AppCommandPalette({
           >
             <div className="flex h-10 items-center px-3">
               {palette.mode === "root" ? (
-                <span className="mr-2 flex size-6 items-center justify-center rounded-md bg-control text-secondary">
-                  <Keyboard className="size-3.5" />
+                <span className="mr-2 flex size-6 items-center justify-center rounded-menu bg-control text-secondary">
+                  <Keyboard className="size-3.5" aria-hidden="true" />
                 </span>
               ) : (
-                <button
-                  type="button"
+                <Button
+                  variant="transparent"
+                  size="small"
+                  iconOnly
                   onClick={() => enterMode("root")}
-                  className="mr-1 flex size-7 items-center justify-center rounded-full text-secondary outline-none hover:bg-list-hover focus-visible:bg-list-selection"
+                  className="mr-1 text-secondary"
                   aria-label="Back to commands"
                 >
-                  <ArrowLeft className="size-4" />
-                </button>
+                  <ArrowLeft className="size-4" aria-hidden="true" />
+                </Button>
               )}
               <span className="text-small-strong text-secondary">{MODE_LABELS[palette.mode]}</span>
               <span className="mx-2 text-tertiary">/</span>
               <span className="truncate text-small text-tertiary">
                 {activeId ? "Active workspace" : "Aiden"}
               </span>
-              <kbd className="ml-auto rounded-md bg-control px-1.5 py-0.5 font-sans text-mini text-tertiary">
+              <Kbd className="ml-auto text-tertiary">
                 Esc
-              </kbd>
+              </Kbd>
             </div>
             <CommandInput
               data-command-palette-input
@@ -964,7 +966,6 @@ export function AppCommandPalette({
                   </p>
                 ) : (
                   <p role="status" className="flex items-center gap-2 px-3 py-3 text-small text-tertiary">
-                    <RefreshCw className="size-4 shrink-0 animate-spin" />
                     Checking path…
                   </p>
                 )
@@ -1123,7 +1124,7 @@ export function AppCommandPalette({
                       onSelect={() => void refreshProviders()}
                       className="mb-1"
                     >
-                      <RefreshCw className={cn("size-4 text-secondary", busy && "animate-spin")} />
+                      <RefreshCw className={cn("size-4 text-secondary", busy && "motion-safe:animate-spin motion-reduce:animate-none")} />
                       <span>
                         {busy ? (
                           "Refreshing providers…"

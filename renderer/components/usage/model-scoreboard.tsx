@@ -19,7 +19,9 @@ import type { Provider, UsageModelSummary } from "../../lib/types";
 import { ProviderIcon } from "../provider-icon";
 
 function modelScoreLabel(model: UsageModelSummary, metric: UsageScoreMetric): string {
-  if (metric === "requests") return `${model.requests.toLocaleString()} requests`;
+  if (metric === "requests") {
+    return `${model.requests.toLocaleString()} ${model.requests === 1 ? "request" : "requests"}`;
+  }
   if (metric === "tokens") {
     if (model.tokens.total > 0) return `${compactNumber(model.tokens.total)} tokens`;
     return model.unmeteredRequests > 0 ? "Unmetered" : "0 tokens";
@@ -46,7 +48,7 @@ export function ModelScoreboard({
     >
       <div className="mb-4 flex items-start justify-between gap-3">
         <div>
-          <Text id="model-scoreboard-heading" as="h2" className="text-large-strong font-medium">
+          <Text id="model-scoreboard-heading" as="h2" variant="large-strong">
             Top models
           </Text>
           <Text as="p" variant="small" color="secondary" className="mt-0.5">
@@ -54,7 +56,7 @@ export function ModelScoreboard({
           </Text>
         </div>
         <Select value={metric} onValueChange={(value) => setMetric(value as UsageScoreMetric)}>
-          <SelectTrigger size="small" aria-label="Rank models by" className="w-[108px]">
+          <SelectTrigger size="small" aria-label="Rank models by" className="w-auto min-w-[108px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
@@ -104,10 +106,16 @@ export function ModelScoreboard({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <Text as="div" truncate className="font-medium">
+                        <Text as="div" truncate className="font-medium" title={model.modelLabel}>
                           {model.modelLabel}
                         </Text>
-                        <Text as="div" variant="small" color="tertiary" truncate>
+                        <Text
+                          as="div"
+                          variant="small"
+                          color="tertiary"
+                          truncate
+                          title={`${model.providerLabel}${model.local ? " · Local" : " · Hosted"}`}
+                        >
                           {model.providerLabel}
                           {model.local ? " · Local" : " · Hosted"}
                         </Text>
@@ -125,8 +133,8 @@ export function ModelScoreboard({
                       className="mt-2 h-1 overflow-hidden rounded-pill bg-control/55"
                     >
                       <div
-                        className="h-full rounded-pill bg-accent/70"
-                        style={{ width: `${width}%` }}
+                        className="h-full w-full origin-left rounded-pill bg-accent/70"
+                        style={{ transform: `scaleX(${width / 100})` }}
                       />
                     </div>
                   </div>

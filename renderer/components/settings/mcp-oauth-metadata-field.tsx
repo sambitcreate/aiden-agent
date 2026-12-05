@@ -16,6 +16,6 @@ export function McpOAuthMetadataField({ value, onChange }: { value: string; onCh
     <Input aria-label="Authorization metadata URL" aria-invalid={Boolean(error)} aria-describedby={error ? id : undefined}
       type="url" maxLength={2048} value={value} onChange={(event) => onChange(event.target.value)}
       placeholder="Automatic discovery" />
-    {error ? <p id={id} role="alert" className="text-small text-support-red">{error}</p> : null}
+    {error ? <p id={id} role="alert" className="text-small text-status-red">{error}</p> : null}
   </Field>;
 }

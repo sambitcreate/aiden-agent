@@ -59,8 +59,8 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
       </Field>
     ) : (
       <div role="status" aria-label={`Checking ${owner}`} className="grid gap-2 p-4">
-        <span className="h-3 w-48 max-w-full rounded-full bg-control motion-safe:animate-pulse" />
-        <span className="h-2.5 w-24 rounded-full bg-control motion-safe:animate-pulse" />
+        <span className="h-3 w-48 max-w-full rounded-pill bg-control motion-safe:animate-pulse" />
+        <span className="h-2.5 w-24 rounded-pill bg-control motion-safe:animate-pulse" />
       </div>
     );
   } else if (status.setup.kind === "unsupported") {

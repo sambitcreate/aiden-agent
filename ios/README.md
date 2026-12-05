@@ -32,6 +32,8 @@ On a host that negotiates Remote revision 54's `bot:messaging`, the Bots list of
 
 Bot messages use the existing labelled transcript rows, including a saved answer returned while the sender was paused. A `message` notification opens the Bot's chat without starting or resuming a turn, and displays only the host's bounded, redacted preview.
 
+Scheduled script tasks bind the host's current Workspace or Global `.aiden/scripts` selection. If the host pauses a legacy or replaced script, refresh the script inventory, select the current entry, and review/save it before resuming; opaque script handles remain unchanged on the wire and file identities stay on the host. See [scheduled scripts](../docs/scheduled-scripts.md).
+
 The product and protocol sources of truth are:
 
 - [`PROJECT_SPEC.md`](PROJECT_SPEC.md)
