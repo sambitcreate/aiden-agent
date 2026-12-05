@@ -286,7 +286,10 @@ test("chat:start rejects renderer-controlled private generation identifiers befo
 
 test("Markdown-sensitive tokens still run full AST checks while benign single-underscore text stays intact", () => {
   assert.equal(isSafeSubagentIdentifier("s-mixed_case.1:child-2"), true);
-  assert.equal(sanitizeSubagentSnapshotText("single_underscore status"), "single_underscore status");
+  assert.equal(
+    sanitizeSubagentSnapshotText("single_underscore status"),
+    "single_underscore status",
+  );
 
   for (const emphasisSecret of ["sk-_abcdefghijklmno_", "_sk_-abcdefghijklmno"]) {
     assert.equal(isSafeSubagentIdentifier(emphasisSecret), false, emphasisSecret);

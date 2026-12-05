@@ -73,7 +73,10 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
       const registry = deps.registry();
       if (!registry?.isAppFrame(frame.frameTreeNodeId) || !deps.isAppOrigin(frame.origin)) return;
       if (failed.has(frame.frameTreeNodeId)) return;
-      const pending = frame.executeJavaScript(appBridgeInjection(nonceFor(frame.frameTreeNodeId)), false);
+      const pending = frame.executeJavaScript(
+        appBridgeInjection(nonceFor(frame.frameTreeNodeId)),
+        false,
+      );
       // Only Electron's own promise is watched, and only for its rejection.
       if (pending instanceof Promise) pending.catch(() => undefined);
     } catch {
@@ -88,10 +91,23 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
     const frame = details?.frame;
     frame?.on?.("dom-ready", () => inject(frame));
   };
-  const onFinished = (_event: unknown, isMainFrame: boolean, processId: number, routingId: number) => {
+  const onFinished = (
+    _event: unknown,
+    isMainFrame: boolean,
+    processId: number,
+    routingId: number,
+  ) => {
     if (!isMainFrame) inject(deps.fromId(processId, routingId));
   };
-  const onNavigated = (_event: unknown, _url: string, code: number, _status: string, isMainFrame: boolean, processId: number, routingId: number) => {
+  const onNavigated = (
+    _event: unknown,
+    _url: string,
+    code: number,
+    _status: string,
+    isMainFrame: boolean,
+    processId: number,
+    routingId: number,
+  ) => {
     if (isMainFrame) return;
     const frame = deps.fromId(processId, routingId);
     if (!frame) return;

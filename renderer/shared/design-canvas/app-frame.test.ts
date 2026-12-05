@@ -23,7 +23,8 @@ import { canDesignGuide, designMinSize, isDesignPrintable } from "./schema.js";
 import { parseDesignAppFrameEvent, parseDesignAppFrameMountResult } from "./app-frame-events.js";
 
 test("isAppRoute accepts paths from the app's own origin and refuses everything else", () => {
-  for (const route of ["/", "/pricing", "/blog/hello-world?x=1"]) assert.equal(isAppRoute(route), true, route);
+  for (const route of ["/", "/pricing", "/blog/hello-world?x=1"])
+    assert.equal(isAppRoute(route), true, route);
   const refused: unknown[] = [
     "",
     "pricing",
@@ -50,8 +51,14 @@ test("isAppRoot accepts the workspace folder and plain relative folders", () => 
 });
 
 test("appFrameBox is the viewport times the scale, rounded, plus the title row", () => {
-  assert.deepEqual(appFrameBox({ width: 1280, height: 800 }, 0.5), { w: 640, h: 400 + DESIGN_FRAME_HEADER_PX });
-  assert.deepEqual(appFrameBox({ width: 1333, height: 777 }, 0.3333), { w: 444, h: 259 + DESIGN_FRAME_HEADER_PX });
+  assert.deepEqual(appFrameBox({ width: 1280, height: 800 }, 0.5), {
+    w: 640,
+    h: 400 + DESIGN_FRAME_HEADER_PX,
+  });
+  assert.deepEqual(appFrameBox({ width: 1333, height: 777 }, 0.3333), {
+    w: 444,
+    h: 259 + DESIGN_FRAME_HEADER_PX,
+  });
 });
 
 test("roundAppScale keeps 4 decimals", () => {
@@ -62,7 +69,10 @@ test("roundAppScale keeps 4 decimals", () => {
 
 test("the iframe name round-trips and refuses anything else", () => {
   const token = "Zx9_a-Q2w3e4r5t6y7u8";
-  assert.deepEqual(parseAppFrameName(appFrameName("frame-1", token)), { frameId: "frame-1", mountToken: token });
+  assert.deepEqual(parseAppFrameName(appFrameName("frame-1", token)), {
+    frameId: "frame-1",
+    mountToken: token,
+  });
   assert.equal(parseAppFrameName(`aiden-design:frame-1:${token}`), null, "another prefix");
   assert.equal(parseAppFrameName(`aiden-app:frame-1:${token}:extra`), null, "an extra part");
   assert.equal(parseAppFrameName(`aiden-app:${"f".repeat(129)}:${token}`), null, "an over-long id");
@@ -92,20 +102,44 @@ test("appSourcePath gives the module path relative to the frame's origin, or nul
 
 test("isAppSourcePath accepts only bounded relative POSIX paths", () => {
   assert.equal(isAppSourcePath("src/A.tsx"), true);
-  for (const path of ["/src/A.tsx", "../x", "src/../x", "@fs/x", "node_modules/x", "src/A.tsx?x", "src/A.tsx#y", "a\\b", "x".repeat(513), ""]) {
+  for (const path of [
+    "/src/A.tsx",
+    "../x",
+    "src/../x",
+    "@fs/x",
+    "node_modules/x",
+    "src/A.tsx?x",
+    "src/A.tsx#y",
+    "a\\b",
+    "x".repeat(513),
+    "",
+  ]) {
     assert.equal(isAppSourcePath(path), false, path);
   }
 });
 
 test("isAppSourcePath refuses node_modules anywhere, hidden segments and colons", () => {
-  for (const path of ["design-app/node_modules/react/index.js", "web/node_modules/x", ".env", ".git/config", "src/.secret/x.tsx", "ws:src/App.tsx", "c:/x.tsx", "NODE_MODULES/react/index.js", "web/Node_Modules/x/a.js"]) {
+  for (const path of [
+    "design-app/node_modules/react/index.js",
+    "web/node_modules/x",
+    ".env",
+    ".git/config",
+    "src/.secret/x.tsx",
+    "ws:src/App.tsx",
+    "c:/x.tsx",
+    "NODE_MODULES/react/index.js",
+    "web/Node_Modules/x/a.js",
+  ]) {
     assert.equal(isAppSourcePath(path), false, path);
   }
   assert.equal(isAppSourcePath("app/(marketing)/page.tsx"), true);
 });
 
 test("the sandbox grants scripts, same-origin and forms, and nothing else", () => {
-  assert.deepEqual(new Set(APP_FRAME_SANDBOX.split(" ")), new Set(["allow-scripts", "allow-same-origin", "allow-forms"]));
+  assert.deepEqual(
+    new Set(APP_FRAME_SANDBOX.split(" ")),
+    new Set(["allow-scripts", "allow-same-origin", "allow-forms"]),
+  );
 });
 
 test("the allow list turns every powerful feature off", () => {
@@ -147,7 +181,10 @@ test("the allow list turns every powerful feature off", () => {
   ]) {
     assert.equal(entries.get(feature), "'none'", feature);
   }
-  assert.ok([...entries.values()].every((value) => value === "'none'"), "nothing is granted");
+  assert.ok(
+    [...entries.values()].every((value) => value === "'none'"),
+    "nothing is granted",
+  );
 });
 
 test("an app frame isn't printable, takes layout guides, and its smallest box is 10", () => {
@@ -158,28 +195,81 @@ test("an app frame isn't printable, takes layout guides, and its smallest box is
 
 test("parseDesignAppFrameEvent keeps only well-formed events from main", () => {
   const key = { frameId: "frame-1", mountToken: "abcdefghijklmnop" };
-  assert.deepEqual(parseDesignAppFrameEvent({ kind: "blocked", ...key, count: 3, hosts: ["example.com", 7, "x".repeat(254)] }), {
+  assert.deepEqual(
+    parseDesignAppFrameEvent({
+      kind: "blocked",
+      ...key,
+      count: 3,
+      hosts: ["example.com", 7, "x".repeat(254)],
+    }),
+    {
+      kind: "blocked",
+      ...key,
+      count: 3,
+      hosts: ["example.com"],
+    },
+  );
+  const many = parseDesignAppFrameEvent({
     kind: "blocked",
     ...key,
-    count: 3,
-    hosts: ["example.com"],
+    count: 40,
+    hosts: Array.from({ length: 30 }, (_, i) => `h${i}`),
   });
-  const many = parseDesignAppFrameEvent({ kind: "blocked", ...key, count: 40, hosts: Array.from({ length: 30 }, (_, i) => `h${i}`) });
   assert.equal(many?.kind === "blocked" && many.hosts.length, 20);
   assert.equal(parseDesignAppFrameEvent({ kind: "blocked", ...key, count: 0, hosts: [] }), null);
   assert.equal(parseDesignAppFrameEvent({ kind: "blocked", ...key, count: 1.5, hosts: [] }), null);
-  assert.deepEqual(parseDesignAppFrameEvent({ kind: "navigation-refused", ...key, url: "https://example.com/" }), {
-    kind: "navigation-refused",
-    ...key,
-    url: "https://example.com/",
-  });
-  assert.deepEqual(parseDesignAppFrameEvent({ kind: "navigation-restore", ...key, url: "ignored" }), { kind: "navigation-restore", ...key });
-  assert.equal(parseDesignAppFrameEvent({ kind: "navigation-restore", frameId: "frame-1", mountToken: "short" }), null);
-  assert.equal(parseDesignAppFrameEvent({ kind: "navigation-refused", ...key, url: "x".repeat(2049) }), null);
-  assert.deepEqual(parseDesignAppFrameEvent({ kind: "dialog-suppressed", ...key, dialog: "alert" }), { kind: "dialog-suppressed", ...key, dialog: "alert" });
-  assert.equal(parseDesignAppFrameEvent({ kind: "dialog-suppressed", ...key, dialog: "open" }), null);
-  assert.equal(parseDesignAppFrameEvent({ kind: "blocked", frameId: "a b", mountToken: key.mountToken, count: 1, hosts: [] }), null);
-  assert.equal(parseDesignAppFrameEvent({ kind: "blocked", frameId: "a", mountToken: "short", count: 1, hosts: [] }), null);
+  assert.deepEqual(
+    parseDesignAppFrameEvent({ kind: "navigation-refused", ...key, url: "https://example.com/" }),
+    {
+      kind: "navigation-refused",
+      ...key,
+      url: "https://example.com/",
+    },
+  );
+  assert.deepEqual(
+    parseDesignAppFrameEvent({ kind: "navigation-restore", ...key, url: "ignored" }),
+    { kind: "navigation-restore", ...key },
+  );
+  assert.equal(
+    parseDesignAppFrameEvent({
+      kind: "navigation-restore",
+      frameId: "frame-1",
+      mountToken: "short",
+    }),
+    null,
+  );
+  assert.equal(
+    parseDesignAppFrameEvent({ kind: "navigation-refused", ...key, url: "x".repeat(2049) }),
+    null,
+  );
+  assert.deepEqual(
+    parseDesignAppFrameEvent({ kind: "dialog-suppressed", ...key, dialog: "alert" }),
+    { kind: "dialog-suppressed", ...key, dialog: "alert" },
+  );
+  assert.equal(
+    parseDesignAppFrameEvent({ kind: "dialog-suppressed", ...key, dialog: "open" }),
+    null,
+  );
+  assert.equal(
+    parseDesignAppFrameEvent({
+      kind: "blocked",
+      frameId: "a b",
+      mountToken: key.mountToken,
+      count: 1,
+      hosts: [],
+    }),
+    null,
+  );
+  assert.equal(
+    parseDesignAppFrameEvent({
+      kind: "blocked",
+      frameId: "a",
+      mountToken: "short",
+      count: 1,
+      hosts: [],
+    }),
+    null,
+  );
   assert.equal(parseDesignAppFrameEvent({ kind: "other", ...key }), null);
   assert.equal(parseDesignAppFrameEvent(null), null);
 });
@@ -187,29 +277,79 @@ test("parseDesignAppFrameEvent keeps only well-formed events from main", () => {
 test("load-failed keeps a network code from -1000 to -1 except -3, and an http status from 400 to 599", () => {
   const key = { frameId: "frame-1", mountToken: "abcdefghijklmnop" };
   for (const code of [-1, -102, -7, -1000]) {
-    assert.deepEqual(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code }), { kind: "load-failed", ...key, reason: "network", code });
+    assert.deepEqual(
+      parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code }),
+      { kind: "load-failed", ...key, reason: "network", code },
+    );
   }
-  for (const code of [-3, 0, 1, -1001, -1.5]) assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code }), null, String(code));
+  for (const code of [-3, 0, 1, -1001, -1.5])
+    assert.equal(
+      parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code }),
+      null,
+      String(code),
+    );
   for (const status of [400, 404, 500, 599]) {
-    assert.deepEqual(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "http", status }), { kind: "load-failed", ...key, reason: "http", status });
+    assert.deepEqual(
+      parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "http", status }),
+      { kind: "load-failed", ...key, reason: "http", status },
+    );
   }
-  for (const status of [200, 399, 600, 404.5]) assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "http", status }), null, String(status));
+  for (const status of [200, 399, 600, 404.5])
+    assert.equal(
+      parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "http", status }),
+      null,
+      String(status),
+    );
 });
 
 test("a load-failed with both code and status, or a string code, is null", () => {
   const key = { frameId: "frame-1", mountToken: "abcdefghijklmnop" };
-  assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code: -102, status: 500 }), null);
-  assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "http", code: -102, status: 500 }), null);
-  assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code: "-102" }), null);
-  assert.equal(parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "dns", code: -102 }), null);
+  assert.equal(
+    parseDesignAppFrameEvent({
+      kind: "load-failed",
+      ...key,
+      reason: "network",
+      code: -102,
+      status: 500,
+    }),
+    null,
+  );
+  assert.equal(
+    parseDesignAppFrameEvent({
+      kind: "load-failed",
+      ...key,
+      reason: "http",
+      code: -102,
+      status: 500,
+    }),
+    null,
+  );
+  assert.equal(
+    parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "network", code: "-102" }),
+    null,
+  );
+  assert.equal(
+    parseDesignAppFrameEvent({ kind: "load-failed", ...key, reason: "dns", code: -102 }),
+    null,
+  );
 });
 
 test("parseDesignAppFrameMountResult accepts a loopback origin or a known error", () => {
-  assert.deepEqual(parseDesignAppFrameMountResult({ origin: "http://127.0.0.1:5173" }), { origin: "http://127.0.0.1:5173" });
-  assert.deepEqual(parseDesignAppFrameMountResult({ origin: "http://[::1]:5173" }), { origin: "http://[::1]:5173" });
-  assert.deepEqual(parseDesignAppFrameMountResult({ origin: "https://example.com" }), { error: "unavailable" });
-  assert.deepEqual(parseDesignAppFrameMountResult({ origin: "http://127.0.0.1:5173/x" }), { error: "unavailable" });
-  assert.deepEqual(parseDesignAppFrameMountResult({ error: "too-many-frames" }), { error: "too-many-frames" });
+  assert.deepEqual(parseDesignAppFrameMountResult({ origin: "http://127.0.0.1:5173" }), {
+    origin: "http://127.0.0.1:5173",
+  });
+  assert.deepEqual(parseDesignAppFrameMountResult({ origin: "http://[::1]:5173" }), {
+    origin: "http://[::1]:5173",
+  });
+  assert.deepEqual(parseDesignAppFrameMountResult({ origin: "https://example.com" }), {
+    error: "unavailable",
+  });
+  assert.deepEqual(parseDesignAppFrameMountResult({ origin: "http://127.0.0.1:5173/x" }), {
+    error: "unavailable",
+  });
+  assert.deepEqual(parseDesignAppFrameMountResult({ error: "too-many-frames" }), {
+    error: "too-many-frames",
+  });
   assert.deepEqual(parseDesignAppFrameMountResult({ error: "nope" }), { error: "unavailable" });
   assert.deepEqual(parseDesignAppFrameMountResult(undefined), { error: "unavailable" });
 });
@@ -253,18 +393,44 @@ test("an edge drag stops at 200 and at the box limit", () => {
 });
 
 test("edge bounds match the viewport limits", () => {
-  assert.deepEqual(appEdgeBounds(0.5, 10, 8000), { minWidth: 100, maxWidth: 2000, minHeight: 136, maxHeight: 2036 });
+  assert.deepEqual(appEdgeBounds(0.5, 10, 8000), {
+    minWidth: 100,
+    maxWidth: 2000,
+    minHeight: 136,
+    maxHeight: 2036,
+  });
   // A large scale meets the box limit before the viewport's.
-  assert.deepEqual(appEdgeBounds(2, 10, 8000), { minWidth: 400, maxWidth: 8000, minHeight: 436, maxHeight: 8000 });
+  assert.deepEqual(appEdgeBounds(2, 10, 8000), {
+    minWidth: 400,
+    maxWidth: 8000,
+    minHeight: 436,
+    maxHeight: 8000,
+  });
 });
 
 test("withAppViewport keeps the scale when the box fits and shrinks it when not", () => {
-  const kept = withAppViewport({ viewport: { width: 1280, height: 800 }, scale: 0.5 }, { width: 768, height: 1024 }, 8000);
-  assert.deepEqual(kept, { viewport: { width: 768, height: 1024 }, scale: 0.5, w: 384, h: 512 + DESIGN_FRAME_HEADER_PX });
-  const shrunk = withAppViewport({ viewport: { width: 1280, height: 800 }, scale: 2 }, { width: 4000, height: 4000 }, 8000);
+  const kept = withAppViewport(
+    { viewport: { width: 1280, height: 800 }, scale: 0.5 },
+    { width: 768, height: 1024 },
+    8000,
+  );
+  assert.deepEqual(kept, {
+    viewport: { width: 768, height: 1024 },
+    scale: 0.5,
+    w: 384,
+    h: 512 + DESIGN_FRAME_HEADER_PX,
+  });
+  const shrunk = withAppViewport(
+    { viewport: { width: 1280, height: 800 }, scale: 2 },
+    { width: 4000, height: 4000 },
+    8000,
+  );
   assert.ok(shrunk.scale < 2);
   assert.ok(shrunk.w <= 8000 && shrunk.h <= 8000);
-  assert.deepEqual({ w: shrunk.w, h: shrunk.h }, appFrameBox({ width: 4000, height: 4000 }, shrunk.scale));
+  assert.deepEqual(
+    { w: shrunk.w, h: shrunk.h },
+    appFrameBox({ width: 4000, height: 4000 }, shrunk.scale),
+  );
   // A frame with no scale yet draws at 0.5.
   assert.equal(withAppViewport({}, { width: 390, height: 844 }, 8000).scale, 0.5);
 });

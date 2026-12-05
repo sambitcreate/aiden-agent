@@ -21,7 +21,9 @@ export const applySettingsEffects = createSettingsApplicationEffects({
     void reconfigureLocalSpeechIdleUnload();
   },
   applyDictationHistory: () => {
-    void import("./dictation-history.js").then(({ applyDictationHistorySettings }) => applyDictationHistorySettings());
+    void import("./dictation-history.js").then(({ applyDictationHistorySettings }) =>
+      applyDictationHistorySettings(),
+    );
   },
   preloadLocalVoice: () => {
     void import("./local-voice-preload.js").then(({ preloadLocalVoice }) => preloadLocalVoice());

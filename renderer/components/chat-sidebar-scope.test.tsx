@@ -42,11 +42,7 @@ beforeEach(() => {
   localStorage.clear();
   clears = 0;
   workspaces = [workspace("site", "/Users/person/site"), workspace("docs", "/Users/person/docs")];
-  chats = [
-    chat("hero", "site", 30),
-    chat("pricing", "site", 20),
-    chat("guide", "docs", 25),
-  ];
+  chats = [chat("hero", "site", 30), chat("pricing", "site", 20), chat("guide", "docs", 25)];
   installBotTestIpc({
     "settings:get": () => null,
     "shortcut:get": () => null,
@@ -72,16 +68,16 @@ function ScopedSidebar({ initialScope }: { initialScope: string | null }) {
       <WorkspaceTerminalProvider>
         <EnvironmentPanelProvider>
           <NewChatActionsProvider value={NEW_CHAT_ACTIONS}>
-          <ChatSidebar
-            activeChatId="hero"
-            scopeWorkspaceId={cleared ? null : initialScope}
-            onClearScope={() => {
-              clears += 1;
-              setCleared(true);
-            }}
-            restorableScopeWorkspaceId={cleared ? initialScope : null}
-            onRestoreScope={() => setCleared(false)}
-          />
+            <ChatSidebar
+              activeChatId="hero"
+              scopeWorkspaceId={cleared ? null : initialScope}
+              onClearScope={() => {
+                clears += 1;
+                setCleared(true);
+              }}
+              restorableScopeWorkspaceId={cleared ? initialScope : null}
+              onRestoreScope={() => setCleared(false)}
+            />
           </NewChatActionsProvider>
         </EnvironmentPanelProvider>
       </WorkspaceTerminalProvider>
@@ -115,8 +111,15 @@ test("a scoped sidebar lists only the workspace's chats under its name and path,
   const heading = screen.getByRole("heading", { name: "site" });
   const group = heading.closest("[data-sidebar-scope]");
   assert.ok(group, "the heading leads the scoped group");
-  assert.ok(within(group as HTMLElement).getByTitle("/Users/person/site"), "the path shows under the name");
-  assert.equal(screen.queryByRole("button", { name: /docs/u }), null, "other workspaces are hidden");
+  assert.ok(
+    within(group as HTMLElement).getByTitle("/Users/person/site"),
+    "the path shows under the name",
+  );
+  assert.equal(
+    screen.queryByRole("button", { name: /docs/u }),
+    null,
+    "other workspaces are hidden",
+  );
 
   const list = backRow().closest("[data-sidebar-scope-list]");
   assert.ok(list);
@@ -162,9 +165,9 @@ test("arrow keys in a scoped sidebar start from ‹ All workspaces", async () =>
 
 test("a scope with no chats right now shows every workspace and comes back with its chats", async () => {
   const { queryClient } = await mountScoped("site");
-  const siteChats = queryClient.getQueryData<ChatMeta[]>(queryKeys.chatsIn(undefined))?.filter(
-    (entry) => entry.workspaceId === "site",
-  );
+  const siteChats = queryClient
+    .getQueryData<ChatMeta[]>(queryKeys.chatsIn(undefined))
+    ?.filter((entry) => entry.workspaceId === "site");
   assert.equal(siteChats?.length, 2);
 
   // The list empties for a moment (a refetch, or the last chats archived elsewhere).
@@ -174,7 +177,11 @@ test("a scope with no chats right now shows every workspace and comes back with 
     );
   });
   await waitFor(() => fullList());
-  assert.equal(screen.queryByRole("button", { name: "All workspaces" }), null, "no empty scoped list");
+  assert.equal(
+    screen.queryByRole("button", { name: "All workspaces" }),
+    null,
+    "no empty scoped list",
+  );
   assert.equal(clears, 0, "the scope is not cleared for good");
 
   await act(async () => {
@@ -250,7 +257,18 @@ test("deleting the only chat of a hidden No workspace warns and discards its ref
       ...current,
       frames: [
         ...current.frames,
-        { id: "oversized", kind: "note", title: "oversized", x: 0, y: 0, w: 200, h: 120, text: "x", pageId: "page-1", createdBy: "person" },
+        {
+          id: "oversized",
+          kind: "note",
+          title: "oversized",
+          x: 0,
+          y: 0,
+          w: 200,
+          h: 120,
+          text: "x",
+          pageId: "page-1",
+          createdBy: "person",
+        },
       ],
     }));
   });
@@ -275,13 +293,23 @@ test("deleting the only chat of a hidden No workspace warns and discards its ref
 
   const dialog = await screen.findByRole("alertdialog");
   assert.ok(
-    within(dialog).getByText(/Unsaved Design canvas edits that couldn't be saved will be discarded\./u),
+    within(dialog).getByText(
+      /Unsaved Design canvas edits that couldn't be saved will be discarded\./u,
+    ),
     "delete confirmation warns about discarding refused Design edits",
   );
   await act(async () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
   });
   await waitFor(() => assert.deepEqual(deletedChats, ["solo"]));
-  assert.equal(hasRefusedDesignCanvas("nows-solo"), false, "refused Design entry is discarded on delete");
-  assert.equal(document.documentElement.dataset.aidenDirty, "0", "Design close guard clears after delete");
+  assert.equal(
+    hasRefusedDesignCanvas("nows-solo"),
+    false,
+    "refused Design entry is discarded on delete",
+  );
+  assert.equal(
+    document.documentElement.dataset.aidenDirty,
+    "0",
+    "Design close guard clears after delete",
+  );
 });

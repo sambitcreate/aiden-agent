@@ -8,10 +8,7 @@ import {
 import { subagentPendingQuestionActivity } from "../../../renderer/shared/subagent-runs.js";
 import type { ToolApprovalPrompt } from "../tool-approval.js";
 import type { Workspace, WorkspacePermission } from "../types.js";
-import {
-  SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS,
-  SubagentRunGrantV2,
-} from "./approval-v2.js";
+import { SUBAGENT_BACKGROUND_APPROVAL_WINDOW_MS, SubagentRunGrantV2 } from "./approval-v2.js";
 import type { SubagentAuthorityV2 } from "./authority-v2.js";
 import { approvalDisplayLabel } from "./subagent-workspace-write.js";
 
@@ -130,7 +127,12 @@ export async function prepareHybridBackgroundRunGrants(
     if (permission === "full") {
       writeGranted = writeRunGrant.valid(input.authority, "full");
     } else if (input.requestApproval && !input.runSignal?.aborted) {
-      const details = buildRunGrantDetails("write", input.authority, input.workspace, input.childLabel);
+      const details = buildRunGrantDetails(
+        "write",
+        input.authority,
+        input.workspace,
+        input.childLabel,
+      );
       writeGranted = await writeRunGrant.ensure(input.authority, "ask", () =>
         input.requestApproval!(
           {
@@ -152,7 +154,12 @@ export async function prepareHybridBackgroundRunGrants(
     if (permission === "full") {
       shellGranted = shellRunGrant.valid(input.authority, "full");
     } else if (input.requestApproval && !input.runSignal?.aborted) {
-      const details = buildRunGrantDetails("shell", input.authority, input.workspace, input.childLabel);
+      const details = buildRunGrantDetails(
+        "shell",
+        input.authority,
+        input.workspace,
+        input.childLabel,
+      );
       shellGranted = await shellRunGrant.ensure(input.authority, "ask", () =>
         input.requestApproval!(
           {

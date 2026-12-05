@@ -119,7 +119,9 @@ test("a chat's queue survives remounts and keeps queued work, but an empty one i
   // A remount unsubscribes and resubscribes at once; the view must keep
   // hearing commands issued for this chat.
   queue.subscribe(() => undefined)();
-  const unsubscribe = queue.subscribe(() => { heard += 1; });
+  const unsubscribe = queue.subscribe(() => {
+    heard += 1;
+  });
   await nextTask();
   chatMessageQueue("chat-retention").pause();
   assert.equal(heard, 1);
@@ -134,7 +136,12 @@ test("a chat's queue survives remounts and keeps queued work, but an empty one i
   const leave = held.subscribe(() => undefined);
   leave();
   await nextTask();
-  assert.deepEqual(chatMessageQueue("chat-retention-held").getSnapshot().messages.map((item) => item.id), ["q1"]);
+  assert.deepEqual(
+    chatMessageQueue("chat-retention-held")
+      .getSnapshot()
+      .messages.map((item) => item.id),
+    ["q1"],
+  );
 });
 
 test("a send or compaction hold that settles after its view left releases the emptied queue", async () => {
@@ -211,15 +218,24 @@ test("queue capacity failures never consume another draft", () => {
 const ATTACHMENT_BUDGET = 32 * 1024 * 1024;
 
 /** A queued image whose serialized queue, with `others`, is exactly `total` characters long. */
-function imageFilling(id: string, others: readonly QueuedChatMessage[], total: number): QueuedChatMessage {
+function imageFilling(
+  id: string,
+  others: readonly QueuedChatMessage[],
+  total: number,
+): QueuedChatMessage {
   const shell: QueuedChatMessage = {
     id,
     text: `image ${id}`,
-    attachments: [{ id: `${id}-a`, name: "photo.png", kind: "image", mimeType: "image/png", size: 1, data: "" }],
+    attachments: [
+      { id: `${id}-a`, name: "photo.png", kind: "image", mimeType: "image/png", size: 1, data: "" },
+    ],
   };
   const padding = total - JSON.stringify([...others, shell]).length;
   assert.ok(padding >= 0);
-  const filled = { ...shell, attachments: [{ ...shell.attachments[0]!, data: "A".repeat(padding) }] };
+  const filled = {
+    ...shell,
+    attachments: [{ ...shell.attachments[0]!, data: "A".repeat(padding) }],
+  };
   assert.equal(JSON.stringify([...others, filled]).length, total);
   return filled;
 }
@@ -233,8 +249,14 @@ test("the attachment budget admits a queue at exactly 32 MB serialized and rejec
 
   const over = new ChatMessageQueue();
   over.add(first);
-  assert.throws(() => over.add(imageFilling("over", [first], ATTACHMENT_BUDGET + 1)), /Send or remove attachments/u);
-  assert.deepEqual(over.getSnapshot().messages.map((item) => item.id), ["text"]);
+  assert.throws(
+    () => over.add(imageFilling("over", [first], ATTACHMENT_BUDGET + 1)),
+    /Send or remove attachments/u,
+  );
+  assert.deepEqual(
+    over.getSnapshot().messages.map((item) => item.id),
+    ["text"],
+  );
 });
 
 test("the attachment budget counts an edit's new size, not its old one, and frees space on removal and send", async () => {
@@ -250,18 +272,27 @@ test("the attachment budget counts an edit's new size, not its old one, and free
   queue.update({ ...big, text: big.text.slice(1) });
   assert.equal(queue.getSnapshot().editingId, undefined);
   queue.edit("big");
-  assert.throws(() => queue.update({ ...big, text: `${big.text}xx` }), /Send or remove attachments/u);
+  assert.throws(
+    () => queue.update({ ...big, text: `${big.text}xx` }),
+    /Send or remove attachments/u,
+  );
   queue.update({ ...big, text: big.text });
   assert.equal(queue.getSnapshot().messages[0]!.text, big.text);
 
   queue.remove("second");
   queue.add(message("third"));
-  assert.deepEqual(queue.getSnapshot().messages.map((item) => item.id), ["big", "third"]);
+  assert.deepEqual(
+    queue.getSnapshot().messages.map((item) => item.id),
+    ["big", "third"],
+  );
 
   const input = delivery(queue);
   await deliverQueuedMessage({ ...input, waitUntilIdle: async () => true });
   queue.add(imageFilling("refill", [queue.getSnapshot().messages[0]!], ATTACHMENT_BUDGET));
-  assert.deepEqual(queue.getSnapshot().messages.map((item) => item.id), ["third", "refill"]);
+  assert.deepEqual(
+    queue.getSnapshot().messages.map((item) => item.id),
+    ["third", "refill"],
+  );
 });
 
 test("main persistence barrier and synchronous claim prevent early or duplicate sends", async () => {
@@ -452,13 +483,17 @@ test("a fork's follow-ups wait through a pending or failed summary and send in o
     ...(summary ? { summary } : {}),
   });
   const queue = new ChatMessageQueue();
-  queue.holdForForkSummary(forkSummaryHoldsSend(lineage({ state: "pending", afterMessageId: "f-a1" })));
+  queue.holdForForkSummary(
+    forkSummaryHoldsSend(lineage({ state: "pending", afterMessageId: "f-a1" })),
+  );
   ["one", "two"].forEach((id) => queue.add(message(id)));
   assert.deepEqual((await drain(queue)).sent, [], "nothing sends while the summary runs");
 
   // A failed summary still holds: main refuses the send until Retry or Continue.
   queue.holdForForkSummary(
-    forkSummaryHoldsSend(lineage({ state: "failed", afterMessageId: "f-a1", error: "Summary cancelled." })),
+    forkSummaryHoldsSend(
+      lineage({ state: "failed", afterMessageId: "f-a1", error: "Summary cancelled." }),
+    ),
   );
   // An unrelated compaction settling does not release the fork's hold.
   queue.holdForCompaction();
@@ -700,13 +735,15 @@ test("a steer into a run the person is stopping keeps the draft and sends nothin
   // Stop pressed with no stream left to steer.
   const ended = new ChatMessageQueue();
   assert.equal(
-    (await steerDraftOrQueue({
-      queue: ended,
-      message: lateSteer("late"),
-      streamId: undefined,
-      stopping: () => true,
-      admit: async () => unsavedNotActive,
-    })).kind,
+    (
+      await steerDraftOrQueue({
+        queue: ended,
+        message: lateSteer("late"),
+        streamId: undefined,
+        stopping: () => true,
+        admit: async () => unsavedNotActive,
+      })
+    ).kind,
     "rejected",
   );
   assert.deepEqual(ids(ended), []);
@@ -715,7 +752,12 @@ test("a steer into a run the person is stopping keeps the draft and sends nothin
 test("a late steer main already saved, or refused for another reason, is never queued", async () => {
   const cases = [
     {
-      receipt: { admitted: false, reason: "run_not_active" as const, committed: true, messageId: "m" },
+      receipt: {
+        admitted: false,
+        reason: "run_not_active" as const,
+        committed: true,
+        messageId: "m",
+      },
       expected: { kind: "committed", reason: "run_not_active" },
     },
     {
@@ -759,7 +801,11 @@ test("a late steer main already saved, or refused for another reason, is never q
 test("a queued row whose steer misses the run stays queued and sends once as the next turn", async () => {
   const queue = new ChatMessageQueue();
   queue.add(message("one"));
-  const outcome = await steerQueuedMessage({ queue, id: "one", admit: async () => unsavedNotActive });
+  const outcome = await steerQueuedMessage({
+    queue,
+    id: "one",
+    admit: async () => unsavedNotActive,
+  });
   assert.deepEqual(outcome, { kind: "rejected", reason: "run_not_active" });
   assert.equal(queue.getSnapshot().paused, false);
   assert.deepEqual((await drain(queue)).sent, ["one"]);
@@ -850,7 +896,11 @@ test("guidance for a run that ended, was stopped or never starts still reports i
   let attempts = 0;
   // The window's run settled: no retry.
   assert.deepEqual(
-    await admitRunInputOnceStarted({ admit: async () => (attempts++, notActive), live: () => false, delay: async () => {} }),
+    await admitRunInputOnceStarted({
+      admit: async () => (attempts++, notActive),
+      live: () => false,
+      delay: async () => {},
+    }),
     notActive,
   );
   assert.equal(attempts, 1);
@@ -873,7 +923,12 @@ test("guidance for a run that ended, was stopped or never starts still reports i
   // Waiting is bounded.
   attempts = 0;
   assert.deepEqual(
-    await admitRunInputOnceStarted({ admit: async () => (attempts++, notActive), live: () => true, delay: async () => {}, retryMs: [1, 1, 1] }),
+    await admitRunInputOnceStarted({
+      admit: async () => (attempts++, notActive),
+      live: () => true,
+      delay: async () => {},
+      retryMs: [1, 1, 1],
+    }),
     notActive,
   );
   assert.equal(attempts, 4);
@@ -887,7 +942,11 @@ test("only a run that has not started yet is waited for", async () => {
   ]) {
     let attempts = 0;
     assert.deepEqual(
-      await admitRunInputOnceStarted({ admit: async () => (attempts++, receipt), live: () => true, delay: async () => {} }),
+      await admitRunInputOnceStarted({
+        admit: async () => (attempts++, receipt),
+        live: () => true,
+        delay: async () => {},
+      }),
       receipt,
     );
     assert.equal(attempts, 1);

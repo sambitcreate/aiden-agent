@@ -17,7 +17,10 @@ import type {
   DesignTokenChip,
 } from "../shared/design-canvas/element-chips";
 import type { OffScaleGroup } from "../shared/design-canvas/consistency";
-import { MAX_ATTACHMENTS_PER_MESSAGE as MAX_ATTACHMENTS, MAX_ATTACHMENT_INLINE_BYTES as MAX_INLINE_ATTACHMENT_BYTES } from "../shared/attachment-contract";
+import {
+  MAX_ATTACHMENTS_PER_MESSAGE as MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_INLINE_BYTES as MAX_INLINE_ATTACHMENT_BYTES,
+} from "../shared/attachment-contract";
 import type { Attachment } from "../lib/types";
 import {
   addDesignConsistencyGroup,
@@ -49,13 +52,15 @@ const chip = (id: string, selector = `#${id}`): DesignElementChip => ({
   text: id,
 });
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
-const ids = (chatId: string) => peekDesignElementChips(chatId)?.chips.map((entry) => entry.id) ?? [];
+const ids = (chatId: string) =>
+  peekDesignElementChips(chatId)?.chips.map((entry) => entry.id) ?? [];
 
 test("addDesignElementChip: added, then already for the same frame and selector, then full at 9", () => {
   const chatId = freshChat();
   assert.equal(addDesignElementChip(chatId, "ws", chip("a")), "added");
   assert.equal(addDesignElementChip(chatId, "ws", { ...chip("again"), selector: "#a" }), "already");
-  for (let index = 1; index < 8; index += 1) assert.equal(addDesignElementChip(chatId, "ws", chip(`c${index}`)), "added");
+  for (let index = 1; index < 8; index += 1)
+    assert.equal(addDesignElementChip(chatId, "ws", chip(`c${index}`)), "added");
   assert.equal(addDesignElementChip(chatId, "ws", chip("ninth")), "full");
   assert.equal(ids(chatId).length, 8);
   removeDesignElementChip(chatId, "a");
@@ -68,7 +73,10 @@ test("takeDesignElementChips then undo puts them back with chips added meanwhile
   addDesignElementChip(chatId, "ws", chip("a"), PNG);
   addDesignElementChip(chatId, "ws", chip("b"));
   const taken = takeDesignElementChips(chatId, ["a", "b"])!;
-  assert.deepEqual(taken.chips.map((entry) => entry.id), ["a", "b"]);
+  assert.deepEqual(
+    taken.chips.map((entry) => entry.id),
+    ["a", "b"],
+  );
   assert.equal(peekDesignElementChips(chatId), null);
   addDesignElementChip(chatId, "ws", chip("c"));
   taken.undo();
@@ -82,7 +90,10 @@ test("takeDesignElementChips takes only the ids it is given; a chip added after 
   const peeked = peekDesignElementChips(chatId)!.chips.map((entry) => entry.id);
   addDesignElementChip(chatId, "ws", chip("late"));
   const taken = takeDesignElementChips(chatId, peeked)!;
-  assert.deepEqual(taken.chips.map((entry) => entry.id), ["a"]);
+  assert.deepEqual(
+    taken.chips.map((entry) => entry.id),
+    ["a"],
+  );
   assert.deepEqual(ids(chatId), ["late"]);
   taken.done();
   assert.deepEqual(ids(chatId), ["late"]);
@@ -104,7 +115,11 @@ test("done drops the crops; clearDesignElementChips empties the chat", () => {
   const taken = takeDesignElementChips(chatId, ["a"])!;
   taken.done();
   addDesignElementChip(chatId, "ws", chip("a"));
-  assert.equal(peekDesignElementChips(chatId)!.crops.get("a"), undefined, "a chip added again has no old crop");
+  assert.equal(
+    peekDesignElementChips(chatId)!.crops.get("a"),
+    undefined,
+    "a chip added again has no old crop",
+  );
   clearDesignElementChips(chatId);
   assert.equal(peekDesignElementChips(chatId), null);
   assert.equal(takeDesignElementChips(chatId, ["a"]), null);
@@ -115,18 +130,70 @@ test("designElementAttachments fits after the comments' attachments and returns 
   addDesignElementChip(chatId, "ws", chip("a"), PNG);
   addDesignElementChip(chatId, "ws", chip("b"), PNG);
   const { chips, crops } = peekDesignElementChips(chatId)!;
-  const roomy = designElementAttachments({ chips, crops, existing: [], supportsImages: true, id: "send" })!;
-  assert.deepEqual(roomy.map((attachment) => attachment.name), ["Design elements.txt", "Design element 1.png", "Design element 2.png"]);
+  const roomy = designElementAttachments({
+    chips,
+    crops,
+    existing: [],
+    supportsImages: true,
+    id: "send",
+  })!;
+  assert.deepEqual(
+    roomy.map((attachment) => attachment.name),
+    ["Design elements.txt", "Design element 1.png", "Design element 2.png"],
+  );
   assert.match(roomy[0]!.text!, /"picture": "Design element 1\.png"/u);
-  const noImages = designElementAttachments({ chips, crops, existing: [], supportsImages: false, id: "send" })!;
-  assert.deepEqual(noImages.map((attachment) => attachment.name), ["Design elements.txt"]);
-  const file = (index: number, size = 1): Attachment => ({ id: `f${index}`, name: `f${index}.txt`, kind: "text", mimeType: "text/plain", text: "x".repeat(size), size });
+  const noImages = designElementAttachments({
+    chips,
+    crops,
+    existing: [],
+    supportsImages: false,
+    id: "send",
+  })!;
+  assert.deepEqual(
+    noImages.map((attachment) => attachment.name),
+    ["Design elements.txt"],
+  );
+  const file = (index: number, size = 1): Attachment => ({
+    id: `f${index}`,
+    name: `f${index}.txt`,
+    kind: "text",
+    mimeType: "text/plain",
+    text: "x".repeat(size),
+    size,
+  });
   // One slot left: the text goes, the pictures don't, and the block doesn't name them.
-  const oneSlot = designElementAttachments({ chips, crops, existing: Array.from({ length: MAX_ATTACHMENTS - 1 }, (_, index) => file(index)), supportsImages: true, id: "send" })!;
-  assert.deepEqual(oneSlot.map((attachment) => attachment.name), ["Design elements.txt"]);
+  const oneSlot = designElementAttachments({
+    chips,
+    crops,
+    existing: Array.from({ length: MAX_ATTACHMENTS - 1 }, (_, index) => file(index)),
+    supportsImages: true,
+    id: "send",
+  })!;
+  assert.deepEqual(
+    oneSlot.map((attachment) => attachment.name),
+    ["Design elements.txt"],
+  );
   assert.doesNotMatch(oneSlot[0]!.text!, /picture/u);
-  assert.equal(designElementAttachments({ chips, crops, existing: Array.from({ length: MAX_ATTACHMENTS }, (_, index) => file(index)), supportsImages: true, id: "send" }), null);
-  assert.equal(designElementAttachments({ chips, crops, existing: [file(0, MAX_INLINE_ATTACHMENT_BYTES - 10)], supportsImages: true, id: "send" }), null);
+  assert.equal(
+    designElementAttachments({
+      chips,
+      crops,
+      existing: Array.from({ length: MAX_ATTACHMENTS }, (_, index) => file(index)),
+      supportsImages: true,
+      id: "send",
+    }),
+    null,
+  );
+  assert.equal(
+    designElementAttachments({
+      chips,
+      crops,
+      existing: [file(0, MAX_INLINE_ATTACHMENT_BYTES - 10)],
+      supportsImages: true,
+      id: "send",
+    }),
+    null,
+  );
 });
 
 test("a chat cleared while its send is in flight stays cleared when that send fails", () => {
@@ -164,7 +231,11 @@ test("a chip added in the chat's new workspace before the move is noted stops an
   assert.equal(addDesignElementChip(chatId, "ws-2", chip("b")), "added");
   removeDesignElementChip(chatId, "b");
   going.undo();
-  assert.equal(peekDesignElementChips(chatId), null, "the ws-1 chip doesn't come back into the ws-2 chat");
+  assert.equal(
+    peekDesignElementChips(chatId),
+    null,
+    "the ws-1 chip doesn't come back into the ws-2 chat",
+  );
 
   // A send from the same workspace still comes back after an add.
   const same = freshChat();
@@ -218,10 +289,15 @@ test("a text edit on the same element answers replaced and keeps one chip at the
   assert.equal(addDesignElementChip(chatId, "ws", textEdit("t1", "#hero"), PNG), "added");
   addDesignElementChip(chatId, "ws", chip("b"));
   assert.equal(designElementChipRoom(chatId, "ws", textEdit("t2", "#hero")), "replace");
-  assert.equal(addDesignElementChip(chatId, "ws", textEdit("t2", "#hero", "Business"), JPG), "replaced");
+  assert.equal(
+    addDesignElementChip(chatId, "ws", textEdit("t2", "#hero", "Business"), JPG),
+    "replaced",
+  );
   assert.deepEqual(ids(chatId), ["a", "t2", "b"]);
   const { chips, crops } = peekDesignElementChips(chatId)!;
-  assert.deepEqual((chips[1] as DesignTextEditChip).changes, [{ before: "Pro", after: "Business" }]);
+  assert.deepEqual((chips[1] as DesignTextEditChip).changes, [
+    { before: "Pro", after: "Business" },
+  ]);
   assert.equal(crops.get("t1"), undefined, "the old crop is gone");
   assert.equal(crops.get("t2")?.mimeType, "image/jpeg");
 });
@@ -250,7 +326,8 @@ test("an error duplicate answers already", () => {
 test("the cap of 8 counts every kind", () => {
   const chatId = freshChat();
   for (let index = 0; index < 3; index += 1) addDesignElementChip(chatId, "ws", chip(`c${index}`));
-  for (let index = 0; index < 3; index += 1) addDesignElementChip(chatId, "ws", pageError(`x${index}`, `m${index}`));
+  for (let index = 0; index < 3; index += 1)
+    addDesignElementChip(chatId, "ws", pageError(`x${index}`, `m${index}`));
   addDesignElementChip(chatId, "ws", textEdit("t0", "#t0"));
   addDesignElementChip(chatId, "ws", textEdit("t1", "#t1"));
   assert.equal(addDesignElementChip(chatId, "ws", pageError("x9", "late")), "full");
@@ -266,7 +343,10 @@ test("undo after a failed send puts back all kinds", () => {
   assert.equal(peekDesignElementChips(chatId), null);
   taken.undo();
   assert.deepEqual(ids(chatId), ["a", "x", "t"]);
-  assert.deepEqual(peekDesignElementChips(chatId)!.chips.map((entry) => entry.kind), ["element", "error", "text-edit"]);
+  assert.deepEqual(
+    peekDesignElementChips(chatId)!.chips.map((entry) => entry.kind),
+    ["element", "error", "text-edit"],
+  );
   assert.ok(peekDesignElementChips(chatId)!.crops.get("t"));
 });
 
@@ -276,13 +356,20 @@ test("a stale text edit replaces nothing", () => {
   const ticket = designElementChipTicket(chatId);
   clearDesignElementChips(chatId);
   addDesignElementChip(chatId, "ws", textEdit("t1", "#hero"));
-  assert.equal(addDesignElementChip(chatId, "ws", textEdit("t2", "#hero"), undefined, ticket), "stale");
+  assert.equal(
+    addDesignElementChip(chatId, "ws", textEdit("t2", "#hero"), undefined, ticket),
+    "stale",
+  );
   assert.deepEqual(ids(chatId), ["t1"]);
 });
 
 // ---- 5a (S226, S263): drift and consistency chips ----------------------------
 
-const drift = (id: string, direction: DesignDriftChip["direction"] = "code", token = "colors.primary"): DesignDriftChip => ({
+const drift = (
+  id: string,
+  direction: DesignDriftChip["direction"] = "code",
+  token = "colors.primary",
+): DesignDriftChip => ({
   kind: "drift",
   id,
   appRoot: "web",
@@ -299,7 +386,14 @@ const consistencyChip = (id: string, values: string[]): DesignConsistencyChip =>
   appRoot: "web",
   pageId: "page-1",
   frames: [{ frameId: "app-1", route: "/pricing", title: "Pricing" }],
-  groups: values.map((value) => ({ appRoot: "web", property: "padding", value, count: 1, source: "design-md", examples: [] })),
+  groups: values.map((value) => ({
+    appRoot: "web",
+    property: "padding",
+    value,
+    count: 1,
+    source: "design-md",
+    examples: [],
+  })),
   drifts: [],
   sources: "",
 });
@@ -309,10 +403,34 @@ const group = (value: string): OffScaleGroup => ({
   value,
   count: 1,
   source: "design-md",
-  examples: [{ selector: ".odd", tag: "div", text: "", rect: { x: 0, y: 0, w: 1, h: 1 }, frameId: "app-1", route: "/pricing" }],
+  examples: [
+    {
+      selector: ".odd",
+      tag: "div",
+      text: "",
+      rect: { x: 0, y: 0, w: 1, h: 1 },
+      frameId: "app-1",
+      route: "/pricing",
+    },
+  ],
 });
-const addGroup = (chatId: string, value: string, ticket?: ReturnType<typeof designElementChipTicket>) =>
-  addDesignConsistencyGroup(chatId, "ws", { id: `g-${value}`, pageId: "page-1", group: group(value), sources: "", titleOf: () => "Pricing" }, ticket);
+const addGroup = (
+  chatId: string,
+  value: string,
+  ticket?: ReturnType<typeof designElementChipTicket>,
+) =>
+  addDesignConsistencyGroup(
+    chatId,
+    "ws",
+    {
+      id: `g-${value}`,
+      pageId: "page-1",
+      group: group(value),
+      sources: "",
+      titleOf: () => "Pricing",
+    },
+    ticket,
+  );
 
 test("Update code twice is already; then Update DESIGN.md replaces it in place", () => {
   const chatId = freshChat();
@@ -341,8 +459,12 @@ test("Add to chat merges one group into the consistency chip, already for a repe
   assert.equal(addGroup(chatId, "13px"), "already");
   const only = peekDesignElementChips(chatId)!.chips;
   assert.equal(only.length, 1, "one consistency chip");
-  assert.deepEqual((only[0] as DesignConsistencyChip).groups.map((entry) => entry.value), ["13px", "17px"]);
-  for (let index = 3; index <= 40; index += 1) assert.equal(addGroup(chatId, `${index + 100}px`), "merged");
+  assert.deepEqual(
+    (only[0] as DesignConsistencyChip).groups.map((entry) => entry.value),
+    ["13px", "17px"],
+  );
+  for (let index = 3; index <= 40; index += 1)
+    assert.equal(addGroup(chatId, `${index + 100}px`), "merged");
   assert.equal(addGroup(chatId, "999px"), "full");
 });
 
@@ -374,17 +496,36 @@ const token = (id: string, name = "colors.primary", appRoot = "web"): DesignToke
   value: "#1A1C1E",
   designMdPath: `${appRoot}/DESIGN.md`,
 });
-const draft = (id: string, appRoot = "web"): DesignDraftChip => ({ kind: "draft", id, appRoot, target: `${appRoot}/DESIGN.md` });
+const draft = (id: string, appRoot = "web"): DesignDraftChip => ({
+  kind: "draft",
+  id,
+  appRoot,
+  target: `${appRoot}/DESIGN.md`,
+});
 
 test("a second press on the same token is already", () => {
   const chatId = freshChat();
   assert.equal(addDesignElementChip(chatId, "ws", token("t1")), "added");
-  assert.equal(designElementChipRoom(chatId, "ws", { ...token("t2"), value: "#000000" }), "already");
+  assert.equal(
+    designElementChipRoom(chatId, "ws", { ...token("t2"), value: "#000000" }),
+    "already",
+  );
   assert.equal(addDesignElementChip(chatId, "ws", { ...token("t2"), value: "#000000" }), "already");
-  assert.equal(addDesignElementChip(chatId, "ws", token("t3", "components.button-primary.backgroundColor")), "added");
-  assert.equal(addDesignElementChip(chatId, "ws", token("t4", "colors.primary", "docs")), "added", "another app's token is another chip");
+  assert.equal(
+    addDesignElementChip(chatId, "ws", token("t3", "components.button-primary.backgroundColor")),
+    "added",
+  );
+  assert.equal(
+    addDesignElementChip(chatId, "ws", token("t4", "colors.primary", "docs")),
+    "added",
+    "another app's token is another chip",
+  );
   assert.deepEqual(ids(chatId), ["t1", "t3", "t4"]);
-  assert.equal((peekDesignElementChips(chatId)!.chips[0] as DesignTokenChip).value, "#1A1C1E", "the first press stays as it was");
+  assert.equal(
+    (peekDesignElementChips(chatId)!.chips[0] as DesignTokenChip).value,
+    "#1A1C1E",
+    "the first press stays as it was",
+  );
 });
 
 test("a second Draft for one app root is already", () => {
@@ -399,11 +540,19 @@ test("a second Draft for one app root is already", () => {
 test("at 8 chips a token chip is full", () => {
   const chatId = freshChat();
   for (let index = 0; index < 7; index += 1) addDesignElementChip(chatId, "ws", chip(`e${index}`));
-  assert.equal(addDesignElementChip(chatId, "ws", draft("r1")), "added", "a draft chip counts toward the 8");
+  assert.equal(
+    addDesignElementChip(chatId, "ws", draft("r1")),
+    "added",
+    "a draft chip counts toward the 8",
+  );
   assert.equal(designElementChipRoom(chatId, "ws", token("t1")), "full");
   assert.equal(addDesignElementChip(chatId, "ws", token("t1")), "full");
   assert.equal(addDesignElementChip(chatId, "ws", draft("r2", "docs")), "full");
-  assert.equal(designElementChipRoom(chatId, "ws", draft("r3")), "already", "the same draft is already, even when full");
+  assert.equal(
+    designElementChipRoom(chatId, "ws", draft("r3")),
+    "already",
+    "the same draft is already, even when full",
+  );
   assert.equal(ids(chatId).length, 8);
 });
 
@@ -415,7 +564,11 @@ test("a token or draft chip add a clear overtook is dropped", () => {
   assert.equal(addDesignElementChip(chatId, "ws", token("t1"), undefined, ticket), "stale");
   assert.equal(addDesignElementChip(chatId, "ws", draft("r1"), undefined, ticket), "stale");
   assert.deepEqual(ids(chatId), []);
-  assert.equal(addDesignElementChip(chatId, "ws", token("t1"), undefined, designElementChipTicket(chatId)), "added", "a fresh ticket adds");
+  assert.equal(
+    addDesignElementChip(chatId, "ws", token("t1"), undefined, designElementChipTicket(chatId)),
+    "added",
+    "a fresh ticket adds",
+  );
 });
 
 test("undo after a failed send puts token and draft chips back", () => {
@@ -429,7 +582,14 @@ test("undo after a failed send puts token and draft chips back", () => {
 });
 
 // 5c (S244, S250): directions and adopt chips.
-const directions = (id: string, route = "/pricing", appRoot = "web"): DesignDirectionsChip => ({ kind: "directions", id, appRoot, frameId: "o", route, title: "Pricing" });
+const directions = (id: string, route = "/pricing", appRoot = "web"): DesignDirectionsChip => ({
+  kind: "directions",
+  id,
+  appRoot,
+  frameId: "o",
+  route,
+  title: "Pricing",
+});
 const adopt = (id: string, n: number, originalId = "o"): DesignAdoptChip => ({
   kind: "adopt",
   id,
@@ -442,16 +602,34 @@ const adopt = (id: string, n: number, originalId = "o"): DesignAdoptChip => ({
 test("a second directions chip for the page is already; a second adopt chip for the set replaces the first in place, even at 8", () => {
   const chatId = freshChat();
   assert.equal(addDesignElementChip(chatId, "ws", directions("x1")), "added");
-  assert.equal(designElementChipRoom(chatId, "ws", directions("x2", "/pricing?plan=pro")), "already");
-  assert.equal(addDesignElementChip(chatId, "ws", directions("x2", "/pricing?plan=pro")), "already");
+  assert.equal(
+    designElementChipRoom(chatId, "ws", directions("x2", "/pricing?plan=pro")),
+    "already",
+  );
+  assert.equal(
+    addDesignElementChip(chatId, "ws", directions("x2", "/pricing?plan=pro")),
+    "already",
+  );
   assert.equal(addDesignElementChip(chatId, "ws", adopt("a1", 2)), "added");
   for (let index = 0; index < 6; index += 1) addDesignElementChip(chatId, "ws", chip(`e${index}`));
   assert.equal(ids(chatId).length, 8);
 
   assert.equal(designElementChipRoom(chatId, "ws", adopt("a2", 3)), "replace");
-  assert.equal(addDesignElementChip(chatId, "ws", adopt("a2", 3)), "replaced", "another direction of the set replaces, at the cap");
-  assert.deepEqual(ids(chatId), ["x1", "a2", "e0", "e1", "e2", "e3", "e4", "e5"], "in the first one's place");
+  assert.equal(
+    addDesignElementChip(chatId, "ws", adopt("a2", 3)),
+    "replaced",
+    "another direction of the set replaces, at the cap",
+  );
+  assert.deepEqual(
+    ids(chatId),
+    ["x1", "a2", "e0", "e1", "e2", "e3", "e4", "e5"],
+    "in the first one's place",
+  );
   assert.equal((peekDesignElementChips(chatId)!.chips[1] as DesignAdoptChip).direction.n, 3);
-  assert.equal(addDesignElementChip(chatId, "ws", adopt("a3", 2, "other-original")), "full", "another set's adopt chip is a new chip");
+  assert.equal(
+    addDesignElementChip(chatId, "ws", adopt("a3", 2, "other-original")),
+    "full",
+    "another set's adopt chip is a new chip",
+  );
   assert.equal(addDesignElementChip(chatId, "ws", directions("x3", "/about")), "full");
 });

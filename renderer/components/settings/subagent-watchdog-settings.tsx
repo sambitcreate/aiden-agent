@@ -126,21 +126,11 @@ function WatchdogGuidanceRow({
       <div className="flex items-center gap-2">
         <Badge color={badge.color}>{badge.label}</Badge>
         {item.status === "approved" ? (
-          <Button
-            size="small"
-            variant="transparent"
-            disabled={busy}
-            onClick={() => onRevoke(item)}
-          >
+          <Button size="small" variant="transparent" disabled={busy} onClick={() => onRevoke(item)}>
             Revoke
           </Button>
         ) : item.status !== "invalid" && item.digest ? (
-          <Button
-            size="small"
-            variant="filled"
-            disabled={busy}
-            onClick={() => onReview(item)}
-          >
+          <Button size="small" variant="filled" disabled={busy} onClick={() => onReview(item)}>
             {item.status === "changed" ? "Review update" : "Inspect & approve"}
           </Button>
         ) : null}
@@ -172,9 +162,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
   const [busyId, setBusyId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    setToolCountDraft(
-      String(current.midRunEveryToolCalls ?? DEFAULT_MID_RUN_EVERY_TOOL_CALLS),
-    );
+    setToolCountDraft(String(current.midRunEveryToolCalls ?? DEFAULT_MID_RUN_EVERY_TOOL_CALLS));
   }, [current.midRunEveryToolCalls]);
 
   // Local connected non-ACP models ONLY — never contacts models.dev.
@@ -194,11 +182,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
   }, [providers.data]);
 
   const commit = React.useCallback(
-    async (
-      nextDraft: SubagentWatchdogSettingsConfig,
-      summary: string,
-      allowUndo = true,
-    ) => {
+    async (nextDraft: SubagentWatchdogSettingsConfig, summary: string, allowUndo = true) => {
       const previousSettings = queryClient.getQueryData<AppSettings>(queryKeys.settings);
       const previousWatchdog = previousSettings?.subagentWatchdog;
       const payload = normalizeForSave(nextDraft);
@@ -286,9 +270,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
   const commitToolCount = () => {
     const parsed = Number.parseInt(toolCountDraft.trim(), 10);
     if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 64) {
-      setToolCountDraft(
-        String(current.midRunEveryToolCalls ?? DEFAULT_MID_RUN_EVERY_TOOL_CALLS),
-      );
+      setToolCountDraft(String(current.midRunEveryToolCalls ?? DEFAULT_MID_RUN_EVERY_TOOL_CALLS));
       setSaveError("Mid-run tool-call interval must be a whole number from 1 to 64.");
       return;
     }
@@ -309,7 +291,8 @@ export function SubagentWatchdogSettings(): React.ReactElement {
       {guidanceQuery.data?.enabled === false ? (
         <Callout color="warning">
           Subagent watchdog is disabled by environment configuration
-          (AIDEN_SUBAGENT_WATCHDOG_ENABLED=0). Your preferences stay saved and apply once re-enabled.
+          (AIDEN_SUBAGENT_WATCHDOG_ENABLED=0). Your preferences stay saved and apply once
+          re-enabled.
         </Callout>
       ) : null}
 
@@ -426,7 +409,8 @@ export function SubagentWatchdogSettings(): React.ReactElement {
             Review cadence
           </Text>
           <Text as="p" variant="small" color="secondary" className="mt-0.5 mb-2.5">
-            Choose whether the watchdog reviews only when a subagent finishes or also checks periodically during long runs.
+            Choose whether the watchdog reviews only when a subagent finishes or also checks
+            periodically during long runs.
           </Text>
           <RadioGroup
             value={cadence}
@@ -457,7 +441,8 @@ export function SubagentWatchdogSettings(): React.ReactElement {
               <div className="flex flex-col">
                 <span className="text-sm font-medium text-primary">Mid-run and completion</span>
                 <span className="text-xs text-secondary">
-                  Checks periodically after committed file edits or shell commands and steers if blockers appear (halts after 2 consecutive blockers).
+                  Checks periodically after committed file edits or shell commands and steers if
+                  blockers appear (halts after 2 consecutive blockers).
                 </span>
               </div>
             </label>
@@ -551,9 +536,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
             <Text as="p" variant="small" color="secondary">
               Workspace: <strong>{reviewing.workspaceName}</strong> ({reviewing.relativePath})
             </Text>
-            <ApprovalCodeWell label="SHA-256 digest">
-              {reviewing.digest ?? ""}
-            </ApprovalCodeWell>
+            <ApprovalCodeWell label="SHA-256 digest">{reviewing.digest ?? ""}</ApprovalCodeWell>
             <ApprovalCodeWell label="WATCHDOG.md contents">
               {reviewing.preview ?? ""}
             </ApprovalCodeWell>

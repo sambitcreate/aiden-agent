@@ -1,6 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import console from "node:console";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -207,7 +215,11 @@ async function runStagedEslint(topLevel, commonRoot, present, env, stderr) {
   try {
     linkNodeModules(baseRoot, eslintDir);
     if (indexHasRegularFile(topLevel, "package.json", env)) {
-      writeFileSync(path.join(eslintDir, "package.json"), readIndexBlob(topLevel, "package.json", env), "utf8");
+      writeFileSync(
+        path.join(eslintDir, "package.json"),
+        readIndexBlob(topLevel, "package.json", env),
+        "utf8",
+      );
     }
 
     let overrideConfigFile;
@@ -285,7 +297,11 @@ async function runStagedAidenRules(topLevel, commonRoot, changes, env) {
       rulesDir = realpathSync(mkdtempSync(path.join(tmpdir(), "aiden-pre-commit-rules-")));
       linkNodeModules(baseRoot, rulesDir);
       if (indexHasRegularFile(topLevel, "package.json", env)) {
-        writeFileSync(path.join(rulesDir, "package.json"), readIndexBlob(topLevel, "package.json", env), "utf8");
+        writeFileSync(
+          path.join(rulesDir, "package.json"),
+          readIndexBlob(topLevel, "package.json", env),
+          "utf8",
+        );
       }
       const scriptPath = path.join(rulesDir, AIDEN_RULES_SCRIPT);
       mkdirSync(path.dirname(scriptPath), { recursive: true });
@@ -336,11 +352,15 @@ function runStagedCiPolicy(topLevel, commonRoot, env) {
   const snapshotDir = realpathSync(mkdtempSync(path.join(tmpdir(), "aiden-pre-commit-policy-")));
   const snapshotEnv = sanitizeSnapshotEnv(env);
   try {
-    execFileSync("git", ["checkout-index", "--all", "--force", `--prefix=${snapshotDir}${path.sep}`], {
-      cwd: topLevel,
-      env,
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    execFileSync(
+      "git",
+      ["checkout-index", "--all", "--force", `--prefix=${snapshotDir}${path.sep}`],
+      {
+        cwd: topLevel,
+        env,
+        maxBuffer: 64 * 1024 * 1024,
+      },
+    );
     const stagedIndexInfo = execFileSync("git", ["ls-files", "--stage", "-z"], {
       cwd: topLevel,
       env,

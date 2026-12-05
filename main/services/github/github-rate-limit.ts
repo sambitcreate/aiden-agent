@@ -16,9 +16,7 @@ interface ScopeState {
   strikes: number;
 }
 
-export type RateLimitCheck =
-  | { ok: true; lease: RateLimitLease }
-  | { ok: false; retryAt: number };
+export type RateLimitCheck = { ok: true; lease: RateLimitLease } | { ok: false; retryAt: number };
 
 export class GitHubRateLimitGovernor {
   private readonly now: () => number;
@@ -62,13 +60,6 @@ export class GitHubRateLimitGovernor {
   pausedUntil(scope: string): number | undefined {
     const until = this.scopes.get(scope)?.pausedUntil ?? 0;
     return until > this.now() ? until : undefined;
-  }
-
-  activePauses(): Array<{ scope: string; until: number }> {
-    const now = this.now();
-    return [...this.scopes.entries()]
-      .filter(([, state]) => state.pausedUntil > now)
-      .map(([scope, state]) => ({ scope, until: state.pausedUntil }));
   }
 
   private state(scope: string): ScopeState {

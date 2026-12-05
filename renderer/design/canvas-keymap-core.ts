@@ -59,7 +59,8 @@ export function resolveDesignCanvasKey(
   const stray = context.platform === "darwin" ? event.ctrlKey : event.metaKey;
   if (command) {
     // 4c (S194): Copy as image, with or without ⌥ (Chromium off a Mac may keep Ctrl+Shift+C).
-    if (!stray && event.shiftKey && event.code === "KeyC") return event.repeat ? null : { type: "copyImage" };
+    if (!stray && event.shiftKey && event.code === "KeyC")
+      return event.repeat ? null : { type: "copyImage" };
     if (stray || event.altKey) return null;
     if (event.code === "KeyZ") return event.shiftKey ? { type: "redo" } : { type: "undo" };
     if (event.code === "KeyD" && !event.shiftKey && !event.repeat) return { type: "duplicate" };
@@ -70,7 +71,8 @@ export function resolveDesignCanvasKey(
       return { type: "delete" };
     }
     if (!event.shiftKey && event.code === "Escape") return { type: "escape" };
-    if (!event.shiftKey && (event.code === "Enter" || event.code === "NumpadEnter")) return { type: "enter" };
+    if (!event.shiftKey && (event.code === "Enter" || event.code === "NumpadEnter"))
+      return { type: "enter" };
     if (event.shiftKey && event.code === "Digit2") return { type: "fitSelection" };
     if (!event.shiftKey && event.code === "F2") return { type: "rename" };
     if (!event.shiftKey && event.code === "KeyN") return { type: "addNote" };

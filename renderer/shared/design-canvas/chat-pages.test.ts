@@ -20,18 +20,64 @@ import {
   type DeletedPage,
 } from "./chat-pages.js";
 import { addPage, deletePage } from "./pages.js";
-import { DESIGN_CANVAS_LIMITS, emptyDesignCanvas, type DesignCanvas, type DesignComment, type DesignFrame } from "./schema.js";
+import {
+  DESIGN_CANVAS_LIMITS,
+  emptyDesignCanvas,
+  type DesignCanvas,
+  type DesignComment,
+  type DesignFrame,
+} from "./schema.js";
 
 function note(id: string, pageId: string, extra: Partial<DesignFrame> = {}): DesignFrame {
-  return { id, kind: "note", title: id, x: 0, y: 0, w: 200, h: 120, text: id, pageId, createdBy: "person", ...extra };
+  return {
+    id,
+    kind: "note",
+    title: id,
+    x: 0,
+    y: 0,
+    w: 200,
+    h: 120,
+    text: id,
+    pageId,
+    createdBy: "person",
+    ...extra,
+  };
 }
 
-function artifact(id: string, pageId: string, chatId: string, extra: Partial<DesignFrame> = {}): DesignFrame {
-  return { id, kind: "artifact", title: id, x: 300, y: 0, w: 200, h: 120, mediaId: `m-${id}`, pageId, chatId, createdBy: "aiden", ...extra };
+function artifact(
+  id: string,
+  pageId: string,
+  chatId: string,
+  extra: Partial<DesignFrame> = {},
+): DesignFrame {
+  return {
+    id,
+    kind: "artifact",
+    title: id,
+    x: 300,
+    y: 0,
+    w: 200,
+    h: 120,
+    mediaId: `m-${id}`,
+    pageId,
+    chatId,
+    createdBy: "aiden",
+    ...extra,
+  };
 }
 
 function comment(id: string, pageId: string, extra: Partial<DesignComment> = {}): DesignComment {
-  return { id, pageId, x: 0, y: 0, note: id, state: "open", anchorState: "anchored", createdAt: "2026-11-23T10:00:00.000Z", ...extra };
+  return {
+    id,
+    pageId,
+    x: 0,
+    y: 0,
+    note: id,
+    state: "open",
+    anchorState: "anchored",
+    createdAt: "2026-11-23T10:00:00.000Z",
+    ...extra,
+  };
 }
 
 /** Pages with the given ids, the first one "page-1". */
@@ -71,17 +117,23 @@ test("addChatPage adds a named page after the given page, marks it and claims it
   const base = canvas(["p2"], { chatPages: { other: "p2" } });
   const doc = addChatPage(base, "chat-b", "Sketch the pricing table", "pb", "page-1");
   assert.deepEqual(names(doc), ["Page 1", "Sketch the pricing table", "P2"]);
-  assert.deepEqual(pageOf(doc, "pb"), { id: "pb", name: "Sketch the pricing table", namedFor: "chat-b" });
+  assert.deepEqual(pageOf(doc, "pb"), {
+    id: "pb",
+    name: "Sketch the pricing table",
+    namedFor: "chat-b",
+  });
   assert.deepEqual(doc.chatPages, { other: "p2", "chat-b": "pb" });
 
   let full = emptyDesignCanvas();
-  for (let index = 2; index <= DESIGN_CANVAS_LIMITS.pages; index += 1) full = addPage(full, `p${index}`);
+  for (let index = 2; index <= DESIGN_CANVAS_LIMITS.pages; index += 1)
+    full = addPage(full, `p${index}`);
   assert.equal(addChatPage(full, "chat-b", "Title", "one-more"), full);
 });
 
 test("claimPage at the cap evicts a dead chat's entry, and refuses when every entry is a live chat's", () => {
   const chatPages: Record<string, string> = {};
-  for (let index = 0; index < DESIGN_CANVAS_LIMITS.chatPages; index += 1) chatPages[`chat-${index}`] = "page-1";
+  for (let index = 0; index < DESIGN_CANVAS_LIMITS.chatPages; index += 1)
+    chatPages[`chat-${index}`] = "page-1";
   const full = canvas(["p2"], { chatPages });
 
   // Moving a chat that already has a claim needs no room.
@@ -101,18 +153,34 @@ test("claimPage at the cap evicts a dead chat's entry, and refuses when every en
 test("chatsOnPage lists the chats whose page it is, skipping chats that are not live", () => {
   const doc = canvas(["p2"], { chatPages: { a: "p2", b: "page-1", c: "p2" } });
   assert.deepEqual(chatsOnPage(doc, "p2").sort(), ["a", "c"]);
-  assert.deepEqual(chatsOnPage(doc, "p2", (chatId) => chatId !== "c"), ["a"]);
+  assert.deepEqual(
+    chatsOnPage(doc, "p2", (chatId) => chatId !== "c"),
+    ["a"],
+  );
   assert.deepEqual(chatsOnPage(doc, "missing"), []);
 });
 
 test("followChatTitle renames only pages named for that chat, and changes nothing when none is", () => {
-  const base = addChatPage(addChatPage(canvas(), "chat-a", "New chat", "pa"), "chat-b", "Other", "pb");
+  const base = addChatPage(
+    addChatPage(canvas(), "chat-a", "New chat", "pa"),
+    "chat-b",
+    "Other",
+    "pb",
+  );
   const doc = followChatTitle(base, "chat-a", "Northwind landing");
   assert.equal(pageOf(doc, "pa")?.name, "Northwind landing");
   assert.equal(pageOf(doc, "pa")?.namedFor, "chat-a");
   assert.equal(pageOf(doc, "pb")?.name, "Other");
-  assert.equal(followChatTitle(doc, "chat-a", "Northwind landing"), doc, "the same title changes nothing");
-  assert.equal(followChatTitle(doc, "chat-z", "Anything"), doc, "a chat with no page made for it changes nothing");
+  assert.equal(
+    followChatTitle(doc, "chat-a", "Northwind landing"),
+    doc,
+    "the same title changes nothing",
+  );
+  assert.equal(
+    followChatTitle(doc, "chat-z", "Anything"),
+    doc,
+    "a chat with no page made for it changes nothing",
+  );
   // Its own name is not counted as taken, but another page's is.
   assert.equal(pageOf(followChatTitle(doc, "chat-a", "Other"), "pa")?.name, "Other 2");
 });
@@ -136,13 +204,34 @@ test("forgetChatOnCanvas drops the claim, the named-for marks and the artifact f
   const forgotten = forgetChatOnCanvas(doc, "chat-a");
   assert.deepEqual(forgotten.chatPages, { "chat-b": "pa" });
   assert.deepEqual(pageOf(forgotten, "pa"), { id: "pa", name: "Landing" });
-  assert.deepEqual(forgotten.frames.map((frame) => frame.id), ["b-art", "a-note"]);
-  assert.deepEqual(forgotten.comments.map((entry) => entry.id), ["on-b-art", "a-own"], "the chat's own comments are left to the comment pass");
-  assert.equal(forgetChatOnCanvas(forgotten, "chat-a"), forgotten, "nothing left to forget changes nothing");
+  assert.deepEqual(
+    forgotten.frames.map((frame) => frame.id),
+    ["b-art", "a-note"],
+  );
+  assert.deepEqual(
+    forgotten.comments.map((entry) => entry.id),
+    ["on-b-art", "a-own"],
+    "the chat's own comments are left to the comment pass",
+  );
+  assert.equal(
+    forgetChatOnCanvas(forgotten, "chat-a"),
+    forgotten,
+    "nothing left to forget changes nothing",
+  );
 });
 
 test("forgetChatOnCanvas lets go of an arrow joined to a removed artifact frame and refits its group", () => {
-  const group: DesignFrame = { id: "g", kind: "group", title: "Group", x: 0, y: 0, w: 1000, h: 400, pageId: "page-1", createdBy: "aiden" };
+  const group: DesignFrame = {
+    id: "g",
+    kind: "group",
+    title: "Group",
+    x: 0,
+    y: 0,
+    w: 1000,
+    h: 400,
+    pageId: "page-1",
+    createdBy: "aiden",
+  };
   const doc: DesignCanvas = {
     ...canvas(),
     frames: [
@@ -158,7 +247,10 @@ test("forgetChatOnCanvas lets go of an arrow joined to a removed artifact frame 
         y: 0,
         w: 1,
         h: 1,
-        ends: [{ x: 0, y: 0, frameId: "other" }, { x: 0, y: 0, frameId: "art" }],
+        ends: [
+          { x: 0, y: 0, frameId: "other" },
+          { x: 0, y: 0, frameId: "art" },
+        ],
         pageId: "page-1",
         createdBy: "person",
       },
@@ -175,7 +267,10 @@ test("forgetChatOnCanvas lets go of an arrow joined to a removed artifact frame 
 test("forgetChatMove deletes the empty page made for the chat, and keeps a page with frames, a comment or another chat's claim, clearing namedFor", () => {
   const empty = addChatPage(canvas(), "chat-a", "Landing", "pa");
   const gone = forgetChatMove(empty, "chat-a");
-  assert.deepEqual(gone.pages.map((page) => page.id), ["page-1"]);
+  assert.deepEqual(
+    gone.pages.map((page) => page.id),
+    ["page-1"],
+  );
   assert.deepEqual(gone.chatPages, {});
 
   const cases: [string, Partial<DesignCanvas>][] = [
@@ -191,13 +286,20 @@ test("forgetChatMove deletes the empty page made for the chat, and keeps a page 
   }
 
   // The only page is never deleted.
-  const only: DesignCanvas = { ...emptyDesignCanvas(), pages: [{ id: "pa", name: "Landing", namedFor: "chat-a" }], chatPages: { "chat-a": "pa" } };
+  const only: DesignCanvas = {
+    ...emptyDesignCanvas(),
+    pages: [{ id: "pa", name: "Landing", namedFor: "chat-a" }],
+    chatPages: { "chat-a": "pa" },
+  };
   assert.deepEqual(forgetChatMove(only, "chat-a").pages, [{ id: "pa", name: "Landing" }]);
 
   // An empty page made for the chat goes even when it is the first page; other chats keep theirs.
   const first: DesignCanvas = {
     ...emptyDesignCanvas(),
-    pages: [{ id: "pa", name: "Landing", namedFor: "chat-a" }, { id: "page-1", name: "Page 1" }],
+    pages: [
+      { id: "pa", name: "Landing", namedFor: "chat-a" },
+      { id: "page-1", name: "Page 1" },
+    ],
     chatPages: { "chat-a": "pa", "chat-b": "page-1" },
   };
   const left = forgetChatMove(first, "chat-a");
@@ -220,7 +322,11 @@ test("deletedClaims records each removed page's chats and where they went, and i
 
 test("mergeSavedChatPages keeps the stored claims when the save carries stale ones", () => {
   const current = canvas(["p2"], { revision: 4, chatPages: { a: "p2" } });
-  const saved = canvas(["p2"], { revision: 4, chatPages: { a: "page-1", b: "page-1" }, frames: [note("n", "page-1")] });
+  const saved = canvas(["p2"], {
+    revision: 4,
+    chatPages: { a: "page-1", b: "page-1" },
+    frames: [note("n", "page-1")],
+  });
   const merged = mergeSavedChatPages(current, saved, new Map());
   assert.equal(merged.changed, true);
   assert.deepEqual(merged.doc.chatPages, { a: "p2" });
@@ -236,7 +342,10 @@ test("mergeSavedChatPages restores a claim for a brought-back page only when the
   const afterDelete = deletePage(before, "p2");
   const deleted = deletedClaims(before, afterDelete);
   // Since the delete: a stayed where it was moved, b used another page, c was deleted.
-  const current: DesignCanvas = { ...addPage(afterDelete, "p3"), chatPages: { a: "page-1", b: "p3" } };
+  const current: DesignCanvas = {
+    ...addPage(afterDelete, "p3"),
+    chatPages: { a: "page-1", b: "p3" },
+  };
   // The person's undo sends the old document back.
   const saved: DesignCanvas = { ...addPage(before, "p3"), chatPages: before.chatPages };
   const merged = mergeSavedChatPages(current, saved, deleted, (chatId) => chatId !== "c");
@@ -249,7 +358,11 @@ test("mergeSavedChatPages does not let a save move a chat on the first page onto
   const saved = canvas(["p9"], { chatPages: { b: "p9" } });
   const merged = mergeSavedChatPages(current, saved, new Map());
   assert.deepEqual(merged.doc.chatPages, { b: "page-1" });
-  assert.deepEqual(merged.doc.pages.map((page) => page.id), ["page-1", "p9"], "the new page itself is kept");
+  assert.deepEqual(
+    merged.doc.pages.map((page) => page.id),
+    ["page-1", "p9"],
+    "the new page itself is kept",
+  );
   // Nor does a record for another page let it in.
   const record = new Map<string, DeletedPage>([["p8", { claims: new Map([["b", "page-1"]]) }]]);
   assert.deepEqual(mergeSavedChatPages(current, saved, record).doc.chatPages, { b: "page-1" });
@@ -268,10 +381,19 @@ test("mergeSavedChatPages reassigns claims on a page the save removed and record
 
 test("mergeSavedChatPages never adds namedFor to a stored page without it, and restores it on a brought-back page the record holds", () => {
   const current = canvas(["p2"]);
-  const marked: DesignCanvas = { ...current, pages: current.pages.map((page) => (page.id === "p2" ? { ...page, namedFor: "a" } : page)) };
-  assert.equal(pageOf(mergeSavedChatPages(current, marked, new Map()).doc, "p2")?.namedFor, undefined);
+  const marked: DesignCanvas = {
+    ...current,
+    pages: current.pages.map((page) => (page.id === "p2" ? { ...page, namedFor: "a" } : page)),
+  };
+  assert.equal(
+    pageOf(mergeSavedChatPages(current, marked, new Map()).doc, "p2")?.namedFor,
+    undefined,
+  );
   // A save may drop it, as a rename does.
-  assert.equal(pageOf(mergeSavedChatPages(marked, current, new Map()).doc, "p2")?.namedFor, undefined);
+  assert.equal(
+    pageOf(mergeSavedChatPages(marked, current, new Map()).doc, "p2")?.namedFor,
+    undefined,
+  );
   assert.equal(pageOf(mergeSavedChatPages(marked, marked, new Map()).doc, "p2")?.namedFor, "a");
 
   // Chat a now uses another page; the person undoes the delete of the page made for it.
@@ -285,9 +407,15 @@ test("mergeSavedChatPages never adds namedFor to a stored page without it, and r
   assert.equal(merged.doc.chatPages.a, "p3", "the chat stays on the page it used since");
   assert.equal(merged.restored.get("pa")?.namedFor, "a");
   // Not for a chat that is no longer live here.
-  assert.equal(pageOf(mergeSavedChatPages(now, undone, deleted, () => false).doc, "pa")?.namedFor, undefined);
+  assert.equal(
+    pageOf(mergeSavedChatPages(now, undone, deleted, () => false).doc, "pa")?.namedFor,
+    undefined,
+  );
   // Nor for a brought-back page the record does not hold.
-  assert.equal(pageOf(mergeSavedChatPages(now, undone, new Map(), () => true).doc, "pa")?.namedFor, undefined);
+  assert.equal(
+    pageOf(mergeSavedChatPages(now, undone, new Map(), () => true).doc, "pa")?.namedFor,
+    undefined,
+  );
 });
 
 test("applyStoredClaims takes the stored claims and marks, keeps newer edits, and moves a claim on a page since deleted to the first page", () => {
@@ -306,19 +434,45 @@ test("applyStoredClaims takes the stored claims and marks, keeps newer edits, an
 test("the lazy claim at a full chatPages evicts a gone chat's entry and claims, and skips only the claim when every entry is live", () => {
   const full = (prefix: string): DesignCanvas => ({
     ...emptyDesignCanvas(),
-    chatPages: Object.fromEntries(Array.from({ length: DESIGN_CANVAS_LIMITS.chatPages }, (_, index) => [`${prefix}-${index}`, "page-1"])),
+    chatPages: Object.fromEntries(
+      Array.from({ length: DESIGN_CANVAS_LIMITS.chatPages }, (_, index) => [
+        `${prefix}-${index}`,
+        "page-1",
+      ]),
+    ),
   });
-  const claimed = withLazyClaim(full("gone"), "chat-1", "page-1", (chatId) => !chatId.startsWith("gone-"));
+  const claimed = withLazyClaim(
+    full("gone"),
+    "chat-1",
+    "page-1",
+    (chatId) => !chatId.startsWith("gone-"),
+  );
   assert.equal(claimed.chatPages["chat-1"], "page-1");
   assert.ok(Object.keys(claimed.chatPages).length <= DESIGN_CANVAS_LIMITS.chatPages);
   const live = full("live");
-  assert.equal(withLazyClaim(live, "chat-1", "page-1", () => true), live);
+  assert.equal(
+    withLazyClaim(live, "chat-1", "page-1", () => true),
+    live,
+  );
 });
 
 test("a write lands on the page of the first frame it adds or changes, else on the fallback", () => {
-  const before: DesignCanvas = { ...addPage(emptyDesignCanvas(), "p2", "Pricing"), frames: [note("a", "page-1")] };
-  assert.equal(landedPageId(before, { ...before, frames: [...before.frames, note("b", "p2")] }, "page-1"), "p2");
-  assert.equal(landedPageId(before, { ...before, frames: [{ ...note("a", "page-1"), x: 50 }] }, "p2"), "page-1");
-  assert.equal(landedPageId(before, { ...before, frames: [note("a", "page-1")] }, "p2"), "p2", "an equal copy is no change");
+  const before: DesignCanvas = {
+    ...addPage(emptyDesignCanvas(), "p2", "Pricing"),
+    frames: [note("a", "page-1")],
+  };
+  assert.equal(
+    landedPageId(before, { ...before, frames: [...before.frames, note("b", "p2")] }, "page-1"),
+    "p2",
+  );
+  assert.equal(
+    landedPageId(before, { ...before, frames: [{ ...note("a", "page-1"), x: 50 }] }, "p2"),
+    "page-1",
+  );
+  assert.equal(
+    landedPageId(before, { ...before, frames: [note("a", "page-1")] }, "p2"),
+    "p2",
+    "an equal copy is no change",
+  );
   assert.equal(landedPageId(before, { ...before, frames: [] }, "p2"), "p2");
 });

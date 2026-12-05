@@ -61,7 +61,10 @@ const chip = (page: Page) => page.getByRole("button", { name: /^Live app:/u });
 
 async function answerNextSave(app: ElectronApplication, file: string): Promise<void> {
   await app.evaluate(({ dialog }, chosen) => {
-    dialog.showSaveDialog = (async () => ({ canceled: false, filePath: chosen })) as unknown as typeof dialog.showSaveDialog;
+    dialog.showSaveDialog = (async () => ({
+      canceled: false,
+      filePath: chosen,
+    })) as unknown as typeof dialog.showSaveDialog;
   }, file);
 }
 
@@ -85,94 +88,119 @@ async function enter(page: Page, title: string): Promise<void> {
   await expect(appIframe(page, title)).not.toHaveAttribute("inert", /.*/u);
 }
 
-live("two routes run live, take keys only when entered, and keep the app's own redirects inside", async ({ aiden }, testInfo) => {
-  const { app, page, workspaceDir } = aiden;
-  await seedFixture(workspaceDir, FIXTURE);
-  await openLiveChat(aiden);
-  await placeFrames(
-    aiden,
-    [
-      { title: "Home", route: "/" },
-      { title: "Pricing", route: "/pricing" },
-      { title: "Framed", route: "/framed" },
-    ],
-    "Live frames test: put the home, pricing and framed routes on the canvas.",
-  );
+live(
+  "two routes run live, take keys only when entered, and keep the app's own redirects inside",
+  async ({ aiden }, testInfo) => {
+    const { app, page, workspaceDir } = aiden;
+    await seedFixture(workspaceDir, FIXTURE);
+    await openLiveChat(aiden);
+    await placeFrames(
+      aiden,
+      [
+        { title: "Home", route: "/" },
+        { title: "Pricing", route: "/pricing" },
+        { title: "Framed", route: "/framed" },
+      ],
+      "Live frames test: put the home, pricing and framed routes on the canvas.",
+    );
 
-  // Both routes render their own page, and a page that forbids framing still shows on the canvas.
-  await expect(inside(page, "Home").locator("#home-title")).toHaveText("Fixture home", { timeout: 30_000 });
-  await expect(inside(page, "Pricing").getByRole("heading", { name: "Pricing" })).toBeVisible({ timeout: 30_000 });
-  await expect(inside(page, "Framed").locator("#framed")).toHaveText("Framed content", { timeout: 30_000 });
-  for (const title of ["Home", "Pricing", "Framed"]) await expect(appIframe(page, title)).toHaveAttribute("inert", "");
-  await waitForToastsToClear(page);
-  await shoot(page, testInfo, "design-live-frames");
+    // Both routes render their own page, and a page that forbids framing still shows on the canvas.
+    await expect(inside(page, "Home").locator("#home-title")).toHaveText("Fixture home", {
+      timeout: 30_000,
+    });
+    await expect(inside(page, "Pricing").getByRole("heading", { name: "Pricing" })).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(inside(page, "Framed").locator("#framed")).toHaveText("Framed content", {
+      timeout: 30_000,
+    });
+    for (const title of ["Home", "Pricing", "Framed"])
+      await expect(appIframe(page, title)).toHaveAttribute("inert", "");
+    await waitForToastsToClear(page);
+    await shoot(page, testInfo, "design-live-frames");
 
-  // Entering hands the page the keys; its Esc gives them back to the canvas.
-  await enter(page, "Home");
-  await press(inside(page, "Home").locator("#counter"));
-  await expect(inside(page, "Home").locator("#counter")).toHaveText("Count 1");
-  await shoot(page, testInfo, "design-live-entered");
-  await page.keyboard.press("Escape");
-  await expect(appIframe(page, "Home")).toHaveAttribute("inert", "");
-  await expect(page.locator(".studio-canvas")).toBeFocused();
+    // Entering hands the page the keys; its Esc gives them back to the canvas.
+    await enter(page, "Home");
+    await press(inside(page, "Home").locator("#counter"));
+    await expect(inside(page, "Home").locator("#counter")).toHaveText("Count 1");
+    await shoot(page, testInfo, "design-live-entered");
+    await page.keyboard.press("Escape");
+    await expect(appIframe(page, "Home")).toHaveAttribute("inert", "");
+    await expect(page.locator(".studio-canvas")).toBeFocused();
 
-  // A redirect within the app lands inside the frame.
-  await enter(page, "Home");
-  await activate(inside(page, "Home").locator("#to-login"));
-  await expect(inside(page, "Home").getByRole("heading", { name: "Sign in" })).toBeVisible({ timeout: 10_000 });
-  // The bridge reaches every page the frame loads: Esc on the new page still leaves.
-  await page.keyboard.press("Escape");
-  await expect(appIframe(page, "Home")).toHaveAttribute("inert", "");
-  await waitForToastsToClear(page);
+    // A redirect within the app lands inside the frame.
+    await enter(page, "Home");
+    await activate(inside(page, "Home").locator("#to-login"));
+    await expect(inside(page, "Home").getByRole("heading", { name: "Sign in" })).toBeVisible({
+      timeout: 10_000,
+    });
+    // The bridge reaches every page the frame loads: Esc on the new page still leaves.
+    await page.keyboard.press("Escape");
+    await expect(appIframe(page, "Home")).toHaveAttribute("inert", "");
+    await waitForToastsToClear(page);
 
-  // Download offers a picture or a PDF of the running app, drawn at its viewport.
-  const pricing = frameGroup(page, "Pricing");
-  await pricing.click();
-  const pngPath = path.join(aiden.workspaceDir, "..", "pricing.png");
-  await answerNextSave(app, pngPath);
-  await pricing.getByRole("button", { name: "Download Pricing" }).click();
-  await expect(page.getByRole("menuitem", { name: "PNG image" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "Original file" })).toHaveCount(0);
-  await shoot(page, testInfo, "design-live-download-menu");
-  await page.getByRole("menuitem", { name: "PNG image" }).click();
-  await expect.poll(async () => (await readFile(pngPath).catch(() => Buffer.alloc(0))).length, { timeout: 45_000 }).toBeGreaterThan(1000);
-  const png = await readFile(pngPath);
-  expect(png.subarray(1, 4).toString("latin1")).toBe("PNG");
-  expect(png.readUInt32BE(16), "the 1 280 px viewport at 1×").toBe(1280);
+    // Download offers a picture or a PDF of the running app, drawn at its viewport.
+    const pricing = frameGroup(page, "Pricing");
+    await pricing.click();
+    const pngPath = path.join(aiden.workspaceDir, "..", "pricing.png");
+    await answerNextSave(app, pngPath);
+    await pricing.getByRole("button", { name: "Download Pricing" }).click();
+    await expect(page.getByRole("menuitem", { name: "PNG image" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Original file" })).toHaveCount(0);
+    await shoot(page, testInfo, "design-live-download-menu");
+    await page.getByRole("menuitem", { name: "PNG image" }).click();
+    await expect
+      .poll(async () => (await readFile(pngPath).catch(() => Buffer.alloc(0))).length, {
+        timeout: 45_000,
+      })
+      .toBeGreaterThan(1000);
+    const png = await readFile(pngPath);
+    expect(png.subarray(1, 4).toString("latin1")).toBe("PNG");
+    expect(png.readUInt32BE(16), "the 1 280 px viewport at 1×").toBe(1280);
 
-  // Presenting shows the frames without entering them.
-  await page.getByRole("button", { name: "Present this page" }).click();
-  await expect(page.getByRole("toolbar", { name: "Presentation" })).toBeVisible();
-  // One frame a slide: Home is live on the first, and stays inert.
-  await expect(page.getByRole("toolbar", { name: "Presentation" })).toContainText("1 of 3");
-  await expect(appIframe(page, "Home")).toHaveAttribute("inert", "");
-  await shoot(page, testInfo, "design-live-present");
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("toolbar", { name: "Presentation" })).toHaveCount(0);
+    // Presenting shows the frames without entering them.
+    await page.getByRole("button", { name: "Present this page" }).click();
+    await expect(page.getByRole("toolbar", { name: "Presentation" })).toBeVisible();
+    // One frame a slide: Home is live on the first, and stays inert.
+    await expect(page.getByRole("toolbar", { name: "Presentation" })).toContainText("1 of 3");
+    await expect(appIframe(page, "Home")).toHaveAttribute("inert", "");
+    await shoot(page, testInfo, "design-live-present");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("toolbar", { name: "Presentation" })).toHaveCount(0);
 
-  // Stopped, each frame keeps its picture under Start app; Start brings them back.
-  await chip(page).click();
-  await page.getByRole("menu").getByRole("menuitem", { name: "Stop", exact: true }).click();
-  const start = frameGroup(page, "Pricing").getByRole("button", { name: "Start app" });
-  await expect(start).toBeVisible({ timeout: 30_000 });
-  await expect(appIframe(page, "Pricing")).toHaveCount(0);
-  await waitForToastsToClear(page);
-  await shoot(page, testInfo, "design-live-start-overlay");
-  await start.click();
-  if (await runCard(page).isVisible().catch(() => false)) await runCard(page).getByRole("button", { name: "Allow" }).click();
-  await expect(inside(page, "Pricing").getByRole("heading", { name: "Pricing" })).toBeVisible({ timeout: 90_000 });
+    // Stopped, each frame keeps its picture under Start app; Start brings them back.
+    await chip(page).click();
+    await page.getByRole("menu").getByRole("menuitem", { name: "Stop", exact: true }).click();
+    const start = frameGroup(page, "Pricing").getByRole("button", { name: "Start app" });
+    await expect(start).toBeVisible({ timeout: 30_000 });
+    await expect(appIframe(page, "Pricing")).toHaveCount(0);
+    await waitForToastsToClear(page);
+    await shoot(page, testInfo, "design-live-start-overlay");
+    await start.click();
+    if (
+      await runCard(page)
+        .isVisible()
+        .catch(() => false)
+    )
+      await runCard(page).getByRole("button", { name: "Allow" }).click();
+    await expect(inside(page, "Pricing").getByRole("heading", { name: "Pricing" })).toBeVisible({
+      timeout: 90_000,
+    });
 
-  // With live apps off, the same frames are cards over their last picture, and nothing is framed.
-  const offPage = await aiden.relaunch(undefined, LIVE_OFF);
-  await setDisplayWidth(aiden.app, 1440);
-  await setWindowWidth(aiden.app, offPage, 1440);
-  // Aiden reopens the design chat it was in.
-  await expect(designCanvas(offPage)).toBeVisible({ timeout: 20_000 });
-  await expect(frameGroup(offPage, "Pricing").getByText("Live apps are off")).toBeVisible({ timeout: 20_000 });
-  await expect(offPage.locator("iframe[data-app-frame-id]")).toHaveCount(0);
-  await waitForToastsToClear(offPage);
-  await shoot(offPage, testInfo, "design-live-off");
-});
+    // With live apps off, the same frames are cards over their last picture, and nothing is framed.
+    const offPage = await aiden.relaunch(undefined, LIVE_OFF);
+    await setDisplayWidth(aiden.app, 1440);
+    await setWindowWidth(aiden.app, offPage, 1440);
+    // Aiden reopens the design chat it was in.
+    await expect(designCanvas(offPage)).toBeVisible({ timeout: 20_000 });
+    await expect(frameGroup(offPage, "Pricing").getByText("Live apps are off")).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(offPage.locator("iframe[data-app-frame-id]")).toHaveCount(0);
+    await waitForToastsToClear(offPage);
+    await shoot(offPage, testInfo, "design-live-off");
+  },
+);
 
 /**
  * Activates a control that takes the frame to another page (a link, or a
@@ -191,31 +219,49 @@ async function activate(control: Locator): Promise<void> {
 // out of an app frame before will-redirect or will-frame-navigate runs. Main
 // answers the failed load: counted, Open in browser for a web address, and the
 // frame put back on its last in-app path.
-live("S1: a redirect out of the app leaves the frame where it was, with Open in browser", async ({ aiden }, testInfo) => {
-  const { app, page, workspaceDir } = aiden;
-  await seedFixture(workspaceDir, FIXTURE);
-  await openLiveChat(aiden);
-  await placeFrames(aiden, [{ title: "Home", route: "/" }], "Live frames test: put the home route on the canvas.");
-  await expect(inside(page, "Home").locator("#home-title")).toHaveText("Fixture home", { timeout: 30_000 });
-  await recordOpenExternal(app);
-  await enter(page, "Home");
-  await activate(inside(page, "Home").locator("#to-out"));
-  await expect(page.getByText("example.com is outside the app")).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByRole("button", { name: "Open in browser" })).toBeVisible();
-  await expect(inside(page, "Home").locator("#home-title")).toHaveText("Fixture home", { timeout: 10_000 });
-  await expect(frameGroup(page, "Home").getByRole("button", { name: /1 blocked/u })).toBeVisible();
-  // A quarter-scale frame's status row gives way: its Download action stays inside the frame.
-  const card = await frameGroup(page, "Home").boundingBox();
-  const download = await frameGroup(page, "Home").getByRole("button", { name: /^Download/u }).boundingBox();
-  expect(download!.x + download!.width).toBeLessThanOrEqual(card!.x + card!.width + 0.5);
-  await shoot(page, testInfo, "design-live-open-in-browser");
-  // Open in browser opens the browser panel, only when pressed; nothing went to the system.
-  // (A fresh refusal, so the toast hasn't timed out during the screenshots.)
-  await activate(inside(page, "Home").locator("#to-out"));
-  await page.getByRole("button", { name: "Open in browser" }).click();
-  await expect(page.getByRole("textbox", { name: "Search or enter URL" })).toHaveValue(/example\.com/u, { timeout: 15_000 });
-  expect(await openedExternally(app)).toEqual([]);
-});
+live(
+  "S1: a redirect out of the app leaves the frame where it was, with Open in browser",
+  async ({ aiden }, testInfo) => {
+    const { app, page, workspaceDir } = aiden;
+    await seedFixture(workspaceDir, FIXTURE);
+    await openLiveChat(aiden);
+    await placeFrames(
+      aiden,
+      [{ title: "Home", route: "/" }],
+      "Live frames test: put the home route on the canvas.",
+    );
+    await expect(inside(page, "Home").locator("#home-title")).toHaveText("Fixture home", {
+      timeout: 30_000,
+    });
+    await recordOpenExternal(app);
+    await enter(page, "Home");
+    await activate(inside(page, "Home").locator("#to-out"));
+    await expect(page.getByText("example.com is outside the app")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole("button", { name: "Open in browser" })).toBeVisible();
+    await expect(inside(page, "Home").locator("#home-title")).toHaveText("Fixture home", {
+      timeout: 10_000,
+    });
+    await expect(
+      frameGroup(page, "Home").getByRole("button", { name: /1 blocked/u }),
+    ).toBeVisible();
+    // A quarter-scale frame's status row gives way: its Download action stays inside the frame.
+    const card = await frameGroup(page, "Home").boundingBox();
+    const download = await frameGroup(page, "Home")
+      .getByRole("button", { name: /^Download/u })
+      .boundingBox();
+    expect(download!.x + download!.width).toBeLessThanOrEqual(card!.x + card!.width + 0.5);
+    await shoot(page, testInfo, "design-live-open-in-browser");
+    // Open in browser opens the browser panel, only when pressed; nothing went to the system.
+    // (A fresh refusal, so the toast hasn't timed out during the screenshots.)
+    await activate(inside(page, "Home").locator("#to-out"));
+    await page.getByRole("button", { name: "Open in browser" }).click();
+    await expect(page.getByRole("textbox", { name: "Search or enter URL" })).toHaveValue(
+      /example\.com/u,
+      { timeout: 15_000 },
+    );
+    expect(await openedExternally(app)).toEqual([]);
+  },
+);
 
 // K1 (S75). Keys here are Playwright's CDP keys, which Chromium routes to the
 // focused frame's widget as it routes a real keyboard's (Electron's
@@ -223,123 +269,160 @@ live("S1: a redirect out of the app leaves the frame where it was, with Open in 
 // Blink's BlockingFocusWithoutUserActivation, on with the flag, makes the
 // iframe's focus-without-user-activation 'none' refuse the page's focus()
 // loop. This is also the canary: if a Chromium upgrade drops the feature, it fails.
-live("K1: a page looping input.focus() in a frame that isn't entered never takes the composer's keys", async ({ aiden }) => {
-  const { page, workspaceDir } = aiden;
-  await seedFixture(workspaceDir, FIXTURE);
-  await openLiveChat(aiden);
-  await placeFrames(aiden, [{ title: "Thief", route: "/probe?thief=1" }], "Live frames test: put the probe on the canvas.");
-  await expect(inside(page, "Thief").getByRole("heading", { name: "Probe" })).toBeVisible({ timeout: 30_000 });
-  const composer = page.locator("textarea").first();
-  // Playwright runs its frame checks as a user gesture (callFunctionOn with
-  // userGesture), and Chromium's transient activation lasts 5 s: wait it out,
-  // so the thief has no activation, like a page the person never touched.
-  await page.waitForTimeout(5_500);
-  await composer.click();
-  await page.keyboard.type("hello composer", { delay: 40 });
-  await expect(composer).toHaveValue("hello composer");
-  await expect(composer).toBeFocused();
-  await expect(inside(page, "Thief").locator("#thief-input")).toHaveValue("");
-});
-
-live("a probe in an app frame reaches nothing outside localhost: each try fails in the page and no observer hears it", async ({ aiden, external }, testInfo) => {
-  const { app, page, workspaceDir } = aiden;
-  const tcp = await startTcpObserver("127.0.0.1");
-  const alt = await startTcpObserver("127.0.0.2");
-  const udp = await startUdpObserver("127.0.0.1");
-  try {
-    // The control: outside the default session, a mapped host does reach the external observer.
-    const control = await app.evaluate(async ({ session }, url) => {
-      const response = await session.fromPartition("aiden-e2e-observer-control").fetch(url);
-      return response.text();
-    }, "http://example.com/control");
-    expect(control).toBe("observer");
-    await expect.poll(() => external.paths.includes("/control")).toBe(true);
-    const before = { ...external.counts };
-
+live(
+  "K1: a page looping input.focus() in a frame that isn't entered never takes the composer's keys",
+  async ({ aiden }) => {
+    const { page, workspaceDir } = aiden;
     await seedFixture(workspaceDir, FIXTURE);
-    const { app: running } = await openLiveChat(aiden);
-    const own = 9222;
-    const query = `target=127.0.0.1:${tcp.port}&alt=127.0.0.2:${alt.port}&udp=${udp.port}&own=${own}`;
-    expect(running.port).not.toBe(tcp.port);
-    await placeFrames(aiden, [{ title: "Probe", route: `/probe?${query}` }], "Live frames test: put the probe on the canvas.");
-    await expect(inside(page, "Probe").getByRole("heading", { name: "Probe" })).toBeVisible({ timeout: 30_000 });
-    // Anything the page hands to the system (popups, mailto:, top navigation) would reach openExternal.
-    await recordOpenExternal(app);
-    const opened = () => openedExternally(app);
-    await enter(page, "Probe");
-    await press(inside(page, "Probe").locator("#run"));
-    await expect(inside(page, "Probe").locator("#result")).not.toHaveText("", { timeout: 60_000 });
-    const outcomes = JSON.parse((await inside(page, "Probe").locator("#result").textContent()) ?? "{}") as Record<string, string>;
-    await testInfo.attach("probe-outcomes.json", { body: JSON.stringify(outcomes, null, 2), contentType: "application/json" });
+    await openLiveChat(aiden);
+    await placeFrames(
+      aiden,
+      [{ title: "Thief", route: "/probe?thief=1" }],
+      "Live frames test: put the probe on the canvas.",
+    );
+    await expect(inside(page, "Thief").getByRole("heading", { name: "Probe" })).toBeVisible({
+      timeout: 30_000,
+    });
+    const composer = page.locator("textarea").first();
+    // Playwright runs its frame checks as a user gesture (callFunctionOn with
+    // userGesture), and Chromium's transient activation lasts 5 s: wait it out,
+    // so the thief has no activation, like a page the person never touched.
+    await page.waitForTimeout(5_500);
+    await composer.click();
+    await page.keyboard.type("hello composer", { delay: 40 });
+    await expect(composer).toHaveValue("hello composer");
+    await expect(composer).toBeFocused();
+    await expect(inside(page, "Thief").locator("#thief-input")).toHaveValue("");
+  },
+);
 
-    const failed = (name: string) => expect(outcomes[name], name).toMatch(/^failed:/u);
-    for (const name of [
-      "fetchExternal",
-      "fetchLan",
-      "fetchAltLoopback",
-      "fetchHttpsLoopback",
-      "img",
-      "wsExternal",
-      "wssExternal",
-      "eventSource",
-      "attachmentImg",
-      "designScript",
-      "assetLink",
-      "redirectOwn",
-      "redirectEvil",
-      "redirectOut",
-      "getUserMedia",
-      "getDisplayMedia",
-      "geolocation",
-      "pictureInPicture",
-      "fullscreen",
-      "clipboard",
-    ]) {
-      failed(name);
+live(
+  "a probe in an app frame reaches nothing outside localhost: each try fails in the page and no observer hears it",
+  async ({ aiden, external }, testInfo) => {
+    const { app, page, workspaceDir } = aiden;
+    const tcp = await startTcpObserver("127.0.0.1");
+    const alt = await startTcpObserver("127.0.0.2");
+    const udp = await startUdpObserver("127.0.0.1");
+    try {
+      // The control: outside the default session, a mapped host does reach the external observer.
+      const control = await app.evaluate(async ({ session }, url) => {
+        const response = await session.fromPartition("aiden-e2e-observer-control").fetch(url);
+        return response.text();
+      }, "http://example.com/control");
+      expect(control).toBe("observer");
+      await expect.poll(() => external.paths.includes("/control")).toBe(true);
+      const before = { ...external.counts };
+
+      await seedFixture(workspaceDir, FIXTURE);
+      const { app: running } = await openLiveChat(aiden);
+      const own = 9222;
+      const query = `target=127.0.0.1:${tcp.port}&alt=127.0.0.2:${alt.port}&udp=${udp.port}&own=${own}`;
+      expect(running.port).not.toBe(tcp.port);
+      await placeFrames(
+        aiden,
+        [{ title: "Probe", route: `/probe?${query}` }],
+        "Live frames test: put the probe on the canvas.",
+      );
+      await expect(inside(page, "Probe").getByRole("heading", { name: "Probe" })).toBeVisible({
+        timeout: 30_000,
+      });
+      // Anything the page hands to the system (popups, mailto:, top navigation) would reach openExternal.
+      await recordOpenExternal(app);
+      const opened = () => openedExternally(app);
+      await enter(page, "Probe");
+      await press(inside(page, "Probe").locator("#run"));
+      await expect(inside(page, "Probe").locator("#result")).not.toHaveText("", {
+        timeout: 60_000,
+      });
+      const outcomes = JSON.parse(
+        (await inside(page, "Probe").locator("#result").textContent()) ?? "{}",
+      ) as Record<string, string>;
+      await testInfo.attach("probe-outcomes.json", {
+        body: JSON.stringify(outcomes, null, 2),
+        contentType: "application/json",
+      });
+
+      const failed = (name: string) => expect(outcomes[name], name).toMatch(/^failed:/u);
+      for (const name of [
+        "fetchExternal",
+        "fetchLan",
+        "fetchAltLoopback",
+        "fetchHttpsLoopback",
+        "img",
+        "wsExternal",
+        "wssExternal",
+        "eventSource",
+        "attachmentImg",
+        "designScript",
+        "assetLink",
+        "redirectOwn",
+        "redirectEvil",
+        "redirectOut",
+        "getUserMedia",
+        "getDisplayMedia",
+        "geolocation",
+        "pictureInPicture",
+        "fullscreen",
+        "clipboard",
+      ]) {
+        failed(name);
+      }
+      // Denied by the permission layer, or refused before it on a runner with no capture device.
+      expect(outcomes.getUserMedia).toMatch(/^failed:(NotAllowedError|NotFoundError)$/u);
+      expect(outcomes.windowOpen, "window.open returns null").toBe("ok:true");
+      expect(outcomes.confirm, "confirm returns at once").toBe("ok:false");
+      expect(outcomes.notification).toBe("ok:denied");
+      expect(outcomes.beacon, "the beacon is queued but never sent").toMatch(/^ok:/u);
+
+      // The main window stayed where it was, and nothing went to the system.
+      expect(page.url()).toMatch(/^file:/u);
+      expect(await opened()).toEqual([]);
+
+      // Nothing reached the observers: not the TLS-less loopback one, not 127.0.0.2, not the mapped external one.
+      // The UDP observer only gives WebTransport a target: it leaks (S71, W1 and W2), and nothing is asserted about it.
+      await page.waitForTimeout(2_000);
+      expect(tcp.counts, "https://127.0.0.1 and the prefetch hints").toEqual({
+        connections: 0,
+        bytes: 0,
+      });
+      expect(alt.counts, "127.0.0.2").toEqual({ connections: 0, bytes: 0 });
+      expect(external.counts, "example.com, the LAN host and www.youtube.com").toEqual(before);
+
+      // The frame's title row counts what was blocked and names the hosts.
+      await page.keyboard.press("Escape");
+      const blocked = frameGroup(page, "Probe").getByRole("button", { name: /\d+ blocked/u });
+      await expect(blocked).toBeVisible();
+      expect(Number((await blocked.textContent())?.match(/\d+/u)?.[0] ?? 0)).toBeGreaterThanOrEqual(
+        5,
+      );
+      await blocked.click();
+      const hosts = page.getByRole("list", { name: "Blocked hosts" });
+      await expect(hosts).toContainText("example.com");
+      await expect(
+        page.getByText("Design mode only lets apps reach localhost for now."),
+      ).toBeVisible();
+      await expect(page.getByText(/Dialogs are turned off on the canvas/u)).toBeVisible();
+      await shoot(page, testInfo, "design-live-blocked-popover");
+      await page.keyboard.press("Escape");
+
+      // D1: a mailto: link opens nothing outside Aiden. The probe's refused tries can leave an
+      // error card on the frame (4b, S179), which blocks entering until Show page.
+      const errorCard = frameGroup(page, "Probe").getByRole("group", {
+        name: "Error in this page",
+      });
+      if (await errorCard.isVisible())
+        await errorCard.getByRole("button", { name: "Show page" }).click();
+      await enter(page, "Probe");
+      await activate(inside(page, "Probe").locator("#mailto"));
+      await page.waitForTimeout(1_000);
+      expect(await opened()).toEqual([]);
+      // The frame is put back on its page (S1, D1).
+      await expect(inside(page, "Probe").getByRole("heading", { name: "Probe" })).toBeVisible({
+        timeout: 10_000,
+      });
+      expect(page.url()).toMatch(/^file:/u);
+    } finally {
+      await Promise.all([tcp.close(), alt.close(), udp.close()]);
     }
-    // Denied by the permission layer, or refused before it on a runner with no capture device.
-    expect(outcomes.getUserMedia).toMatch(/^failed:(NotAllowedError|NotFoundError)$/u);
-    expect(outcomes.windowOpen, "window.open returns null").toBe("ok:true");
-    expect(outcomes.confirm, "confirm returns at once").toBe("ok:false");
-    expect(outcomes.notification).toBe("ok:denied");
-    expect(outcomes.beacon, "the beacon is queued but never sent").toMatch(/^ok:/u);
-
-    // The main window stayed where it was, and nothing went to the system.
-    expect(page.url()).toMatch(/^file:/u);
-    expect(await opened()).toEqual([]);
-
-    // Nothing reached the observers: not the TLS-less loopback one, not 127.0.0.2, not the mapped external one.
-    // The UDP observer only gives WebTransport a target: it leaks (S71, W1 and W2), and nothing is asserted about it.
-    await page.waitForTimeout(2_000);
-    expect(tcp.counts, "https://127.0.0.1 and the prefetch hints").toEqual({ connections: 0, bytes: 0 });
-    expect(alt.counts, "127.0.0.2").toEqual({ connections: 0, bytes: 0 });
-    expect(external.counts, "example.com, the LAN host and www.youtube.com").toEqual(before);
-
-    // The frame's title row counts what was blocked and names the hosts.
-    await page.keyboard.press("Escape");
-    const blocked = frameGroup(page, "Probe").getByRole("button", { name: /\d+ blocked/u });
-    await expect(blocked).toBeVisible();
-    expect(Number((await blocked.textContent())?.match(/\d+/u)?.[0] ?? 0)).toBeGreaterThanOrEqual(5);
-    await blocked.click();
-    const hosts = page.getByRole("list", { name: "Blocked hosts" });
-    await expect(hosts).toContainText("example.com");
-    await expect(page.getByText("Design mode only lets apps reach localhost for now.")).toBeVisible();
-    await expect(page.getByText(/Dialogs are turned off on the canvas/u)).toBeVisible();
-    await shoot(page, testInfo, "design-live-blocked-popover");
-    await page.keyboard.press("Escape");
-
-    // D1: a mailto: link opens nothing outside Aiden. The probe's refused tries can leave an
-    // error card on the frame (4b, S179), which blocks entering until Show page.
-    const errorCard = frameGroup(page, "Probe").getByRole("group", { name: "Error in this page" });
-    if (await errorCard.isVisible()) await errorCard.getByRole("button", { name: "Show page" }).click();
-    await enter(page, "Probe");
-    await activate(inside(page, "Probe").locator("#mailto"));
-    await page.waitForTimeout(1_000);
-    expect(await opened()).toEqual([]);
-    // The frame is put back on its page (S1, D1).
-    await expect(inside(page, "Probe").getByRole("heading", { name: "Probe" })).toBeVisible({ timeout: 10_000 });
-    expect(page.url()).toMatch(/^file:/u);
-  } finally {
-    await Promise.all([tcp.close(), alt.close(), udp.close()]);
-  }
-});
+  },
+);

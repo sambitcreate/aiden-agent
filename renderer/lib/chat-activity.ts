@@ -42,9 +42,7 @@ export function chatRowStateFor(
 ): ChatRowState {
   return chatRowState({
     active:
-      locallyBusy ||
-      state.activeChatIds.has(chatId) ||
-      state.backgroundSubagentChatIds.has(chatId),
+      locallyBusy || state.activeChatIds.has(chatId) || state.backgroundSubagentChatIds.has(chatId),
     needsApproval: state.approvalChatIds.has(chatId),
     needsInput: state.inputChatIds.has(chatId),
   });

@@ -29,10 +29,17 @@ export interface BroadcastReceiver {
  * never sent payloads they would only discard.
  */
 export function createBroadcastReceivers<Key>() {
-  const receivers = new Map<Key, { receiver: BroadcastReceiver; channels: ReadonlySet<string> | null }>();
+  const receivers = new Map<
+    Key,
+    { receiver: BroadcastReceiver; channels: ReadonlySet<string> | null }
+  >();
 
   return {
-    register(key: Key, receiver: BroadcastReceiver, channels: ReadonlySet<string> | null = null): void {
+    register(
+      key: Key,
+      receiver: BroadcastReceiver,
+      channels: ReadonlySet<string> | null = null,
+    ): void {
       receivers.set(key, { receiver, channels });
     },
     unregister(key: Key): void {

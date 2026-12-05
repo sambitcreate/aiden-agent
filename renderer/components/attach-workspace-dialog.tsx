@@ -50,7 +50,10 @@ export interface AttachWorkspaceDialogProps {
   /** Called after a new workspace folder is added via the native picker. */
   onWorkspaceCreated?: (workspace: Workspace) => void;
   /** Called after the chat moved in main; the target is null for No workspace. */
-  onAttached: (result: AttachToWorkspaceResult<Chat>, targetWorkspace: Workspace | null) => void | Promise<void>;
+  onAttached: (
+    result: AttachToWorkspaceResult<Chat>,
+    targetWorkspace: Workspace | null,
+  ) => void | Promise<void>;
 }
 
 export function AttachWorkspaceDialog({
@@ -89,7 +92,9 @@ export function AttachWorkspaceDialog({
 
   const trimmedQuery = query.trim().toLowerCase();
   const candidates = React.useMemo(() => {
-    const list = attachableProjectWorkspaces(workspaces).filter((workspace) => workspace.id !== sourceWorkspaceId);
+    const list = attachableProjectWorkspaces(workspaces).filter(
+      (workspace) => workspace.id !== sourceWorkspaceId,
+    );
     if (!trimmedQuery) return list;
     return list.filter(
       (workspace) =>
@@ -97,7 +102,8 @@ export function AttachWorkspaceDialog({
         (workspace.folderPath?.toLowerCase().includes(trimmedQuery) ?? false),
     );
   }, [sourceWorkspaceId, trimmedQuery, workspaces]);
-  const offerNoWorkspace = moving && (!trimmedQuery || NO_WORKSPACE_LABEL.toLowerCase().includes(trimmedQuery));
+  const offerNoWorkspace =
+    moving && (!trimmedQuery || NO_WORKSPACE_LABEL.toLowerCase().includes(trimmedQuery));
 
   const commitAttach = React.useCallback(
     async (target: Workspace | null, fileAction?: AttachFileAction) => {
@@ -106,7 +112,9 @@ export function AttachWorkspaceDialog({
       try {
         beforeAttach?.();
         if (hasRefusedDesignCanvas(sourceWorkspaceId)) {
-          throw new Error("Resolve or discard the unsaved Design canvas error before moving this chat.");
+          throw new Error(
+            "Resolve or discard the unsaved Design canvas error before moving this chat.",
+          );
         }
         const result = await chatsApi.attachToWorkspace(
           target
@@ -218,7 +226,10 @@ export function AttachWorkspaceDialog({
             ) : null}
           </div>
           {errorText ? (
-            <p role="alert" className="rounded-control bg-status-red-surface px-3 py-2 text-small text-status-red">
+            <p
+              role="alert"
+              className="rounded-control bg-status-red-surface px-3 py-2 text-small text-status-red"
+            >
               {errorText}
             </p>
           ) : null}
@@ -275,10 +286,15 @@ export function AttachWorkspaceDialog({
                     onClick={() => void commitAttach(null)}
                     className="flex w-full items-center gap-2.5 px-2.5 py-2 text-left text-regular text-primary transition-colors hover:bg-list-hover disabled:opacity-50"
                   >
-                    <MessageCircle aria-hidden="true" className="size-4 shrink-0 text-toolbar-icon" />
+                    <MessageCircle
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-toolbar-icon"
+                    />
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate font-medium">{NO_WORKSPACE_LABEL}</span>
-                      <span className="truncate text-mini text-tertiary">A new, empty folder of its own</span>
+                      <span className="truncate text-mini text-tertiary">
+                        A new, empty folder of its own
+                      </span>
                     </span>
                   </button>
                 </li>
@@ -313,7 +329,10 @@ export function AttachWorkspaceDialog({
           )}
         </div>
         {errorText ? (
-          <p role="alert" className="rounded-control bg-status-red-surface px-3 py-2 text-small text-status-red">
+          <p
+            role="alert"
+            className="rounded-control bg-status-red-surface px-3 py-2 text-small text-status-red"
+          >
             {errorText}
           </p>
         ) : null}

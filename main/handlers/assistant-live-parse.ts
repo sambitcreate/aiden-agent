@@ -10,7 +10,12 @@ import { hasExactKeys, isRecord } from "../shared/guards.js";
 export function parseAssistantLiveStartIntent(value: unknown): AssistantLiveStartIntent {
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, "screen" in value ? ["computerUseAuthorization", "microphone", "screen"] : ["computerUseAuthorization", "microphone"]) ||
+    !hasExactKeys(
+      value,
+      "screen" in value
+        ? ["computerUseAuthorization", "microphone", "screen"]
+        : ["computerUseAuthorization", "microphone"],
+    ) ||
     ("screen" in value && typeof value.screen !== "boolean") ||
     typeof value.microphone !== "boolean" ||
     !(
@@ -76,10 +81,7 @@ export function parseAssistantLiveFrameIntent(value: unknown): AssistantLiveFram
   return { sessionId: value.sessionId, frame: Uint8Array.from(value.frame) };
 }
 
-export function parseAssistantLiveEmptyIntent(
-  value: unknown,
-  name: string,
-): void {
+export function parseAssistantLiveEmptyIntent(value: unknown, name: string): void {
   if (!isRecord(value) || !hasExactKeys(value, [])) {
     throw new Error(`Invalid Assistant Live ${name} request.`);
   }
@@ -91,15 +93,17 @@ export function parseAssistantLiveEmptyIntent(
  */
 export function parseAssistantLiveDisplayBindIntent(value: unknown): { sourceId: string | null } {
   if (isRecord(value) && hasExactKeys(value, [])) return { sourceId: null };
-  if (isRecord(value) && hasExactKeys(value, ["sourceId"]) && isLiveDisplaySourceId(value.sourceId)) {
+  if (
+    isRecord(value) &&
+    hasExactKeys(value, ["sourceId"]) &&
+    isLiveDisplaySourceId(value.sourceId)
+  ) {
     return { sourceId: value.sourceId };
   }
   throw new Error("Invalid Assistant Live display-bind request.");
 }
 
-export function parseAssistantLiveDisplayReleaseIntent(
-  value: unknown,
-): { bindingId: string } {
+export function parseAssistantLiveDisplayReleaseIntent(value: unknown): { bindingId: string } {
   if (
     !isRecord(value) ||
     !hasExactKeys(value, ["bindingId"]) ||
@@ -160,7 +164,10 @@ export function parseAssistantLiveNoteIntent(value: unknown): AssistantLiveNoteI
   const awaitDelivery = isRecord(value) && "awaitDelivery" in value;
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, awaitDelivery ? ["awaitDelivery", "sessionId", "text"] : ["sessionId", "text"]) ||
+    !hasExactKeys(
+      value,
+      awaitDelivery ? ["awaitDelivery", "sessionId", "text"] : ["sessionId", "text"],
+    ) ||
     (awaitDelivery && value.awaitDelivery !== true) ||
     !validSessionId(value.sessionId) ||
     typeof value.text !== "string" ||

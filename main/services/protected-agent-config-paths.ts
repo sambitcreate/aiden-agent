@@ -91,7 +91,9 @@ function collectRootForms(roots: readonly string[]): Map<string, string[]> {
     const resolved = path.resolve(root);
     const variants = [resolved];
     try {
-      variants.push(path.join(realpathSync.native(path.dirname(resolved)), path.basename(resolved)));
+      variants.push(
+        path.join(realpathSync.native(path.dirname(resolved)), path.basename(resolved)),
+      );
     } catch {
       // A parent that does not exist yet has no other spelling.
     }
@@ -139,7 +141,8 @@ function underProtectedRoot(candidate: string): boolean {
   const scriptRoot = globalScriptRoot();
   const roots = scriptRoot.length > 0 ? [...protectedRoots, scriptRoot] : protectedRoots;
   return roots.some(
-    (root) => root.length <= segments.length && root.every((segment, index) => segments[index] === segment),
+    (root) =>
+      root.length <= segments.length && root.every((segment, index) => segments[index] === segment),
   );
 }
 

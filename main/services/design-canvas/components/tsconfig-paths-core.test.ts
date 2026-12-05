@@ -31,7 +31,10 @@ function makeRefused(workspaceReal: string): (absPath: string) => boolean {
   };
 }
 
-function applyAliases(specifier: string, aliases: Array<{ find: RegExp; replacement: string }>): string | null {
+function applyAliases(
+  specifier: string,
+  aliases: Array<{ find: RegExp; replacement: string }>,
+): string | null {
   for (const alias of aliases) {
     if (alias.find.test(specifier)) {
       return specifier.replace(alias.find, alias.replacement);
@@ -108,7 +111,10 @@ test("readConfinedTsconfigChain follows confined relative extends, detects cycle
     fs.writeFileSync(path.join(appDir, "a.json"), JSON.stringify({ extends: "./b.json" }));
     fs.writeFileSync(
       path.join(appDir, "b.json"),
-      JSON.stringify({ extends: "./a.json", compilerOptions: { paths: { "@cyc/*": ["./src/*"] } } }),
+      JSON.stringify({
+        extends: "./a.json",
+        compilerOptions: { paths: { "@cyc/*": ["./src/*"] } },
+      }),
     );
     fs.writeFileSync(path.join(appDir, "tsconfig.json"), JSON.stringify({ extends: "./a.json" }));
     const cyclic = readConfinedTsconfigChain(workspaceReal, appDir, makeRefused(workspaceReal));
@@ -179,7 +185,16 @@ test("loadConfinedTsconfigPaths confines targets, drops escapes/symlinks/credent
     );
 
     const res = loadConfinedTsconfigPaths(workspaceReal, appDir, makeRefused(workspaceReal));
-    assert.deepEqual(res.dropped.sort(), ["*", "*.ts", "@abs/*", "@cred", "@escape/*", "@sym/*", "next/*", "react"]);
+    assert.deepEqual(res.dropped.sort(), [
+      "*",
+      "*.ts",
+      "@abs/*",
+      "@cred",
+      "@escape/*",
+      "@sym/*",
+      "next/*",
+      "react",
+    ]);
     assert.equal(applyAliases("react", res.aliases), null);
     assert.equal(applyAliases("next/link", res.aliases), null);
     assert.equal(applyAliases("/@vite/client", res.aliases), null);
@@ -193,18 +208,9 @@ test("loadConfinedTsconfigPaths confines targets, drops escapes/symlinks/credent
       applyAliases("@/utils/format", res.aliases),
       path.join(appDir, "src", "utils", "format"),
     );
-    assert.equal(
-      applyAliases("@ui/Card", res.aliases),
-      path.join(uiSrc, "Card"),
-    );
-    assert.equal(
-      applyAliases("$lib/copy", res.aliases),
-      path.join(appDir, "src", "lib", "copy"),
-    );
-    assert.equal(
-      applyAliases("@config", res.aliases),
-      path.join(appDir, "src", "config.ts"),
-    );
+    assert.equal(applyAliases("@ui/Card", res.aliases), path.join(uiSrc, "Card"));
+    assert.equal(applyAliases("$lib/copy", res.aliases), path.join(appDir, "src", "lib", "copy"));
+    assert.equal(applyAliases("@config", res.aliases), path.join(appDir, "src", "config.ts"));
     assert.equal(applyAliases("@config/sub", res.aliases), null);
     assert.equal(applyAliases("@escape/secret", res.aliases), null);
     assert.equal(applyAliases("@sym/secret", res.aliases), null);

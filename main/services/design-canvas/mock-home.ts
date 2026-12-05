@@ -19,7 +19,12 @@ export interface MockHomeDeps {
   /** Whether the chat is in design mode now; asked before, during and after the write. */
   inDesignMode(chatId: string): Promise<boolean>;
   /** Shows the frames in the window that asked (`designCanvas:focus`). */
-  focus(request: { chatId: string; pageId: string; frameIds: readonly string[]; focusId?: number }): void;
+  focus(request: {
+    chatId: string;
+    pageId: string;
+    frameIds: readonly string[];
+    focusId?: number;
+  }): void;
   /** `design_app_frame_added` call site 7: only for a frame this call placed. */
   onAppFrameAdded(width: number): void;
 }
@@ -34,18 +39,32 @@ export interface MockHomeInput {
 }
 
 /** Places the design app's `/` (`placed`), focuses the one already on that page (`already`), or does nothing (`refused`). */
-export async function placeMockHome(input: MockHomeInput, deps: MockHomeDeps): Promise<"placed" | "already" | "refused"> {
-  const stillHere = async () => (await deps.store.workspaceIdOf(input.chatId)) === input.workspaceId && (await deps.inDesignMode(input.chatId));
+export async function placeMockHome(
+  input: MockHomeInput,
+  deps: MockHomeDeps,
+): Promise<"placed" | "already" | "refused"> {
+  const stillHere = async () =>
+    (await deps.store.workspaceIdOf(input.chatId)) === input.workspaceId &&
+    (await deps.inDesignMode(input.chatId));
   if (!(await stillHere())) return "refused";
   const { doc } = await deps.store.get(input.chatId, { workspaceId: input.workspaceId });
   const view = (await input.pages.resolver(input.workspaceId))(doc);
   const existing = doc.frames.find(
-    (frame) => frame.kind === "app" && frame.pageId === view.pageId && (frame.appRoot ?? ".") === input.appRoot && (frame.route ?? MOCK_HOME_ROUTE) === MOCK_HOME_ROUTE,
+    (frame) =>
+      frame.kind === "app" &&
+      frame.pageId === view.pageId &&
+      (frame.appRoot ?? ".") === input.appRoot &&
+      (frame.route ?? MOCK_HOME_ROUTE) === MOCK_HOME_ROUTE,
   );
   if (existing) {
     const focusId = await input.pages.show(input.workspaceId, view.pageId, stillHere);
     if (!(await stillHere())) return "refused";
-    deps.focus({ chatId: input.chatId, pageId: view.pageId, frameIds: [existing.id], ...(focusId !== undefined ? { focusId } : {}) });
+    deps.focus({
+      chatId: input.chatId,
+      pageId: view.pageId,
+      frameIds: [existing.id],
+      ...(focusId !== undefined ? { focusId } : {}),
+    });
     return "already";
   }
   const placed = await placeWrittenPagesOnCanvas({
@@ -62,7 +81,12 @@ export async function placeMockHome(input: MockHomeInput, deps: MockHomeDeps): P
   });
   if (placed.added.length === 0) return "refused";
   if (placed.frameIds.length > 0 && placed.pageId) {
-    deps.focus({ chatId: input.chatId, pageId: placed.pageId, frameIds: placed.frameIds, ...(placed.focusId !== undefined ? { focusId: placed.focusId } : {}) });
+    deps.focus({
+      chatId: input.chatId,
+      pageId: placed.pageId,
+      frameIds: placed.frameIds,
+      ...(placed.focusId !== undefined ? { focusId: placed.focusId } : {}),
+    });
   }
   for (const width of placed.added) {
     try {

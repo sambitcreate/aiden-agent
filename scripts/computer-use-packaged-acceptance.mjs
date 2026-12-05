@@ -72,9 +72,7 @@ function argumentValue(name, argv = process.argv) {
 function execErrorDetail(error) {
   if (!(error instanceof Error)) return String(error ?? "");
   const stderr = typeof error.stderr === "string" ? error.stderr.trim() : "";
-  return stderr && !error.message.includes(stderr)
-    ? `${error.message} (${stderr})`
-    : error.message;
+  return stderr && !error.message.includes(stderr) ? `${error.message} (${stderr})` : error.message;
 }
 
 export function isAutomationPermissionDeniedError(error) {
@@ -143,8 +141,9 @@ export async function readTextEditDocumentText(
   if (pid !== null && pid !== undefined && (!Number.isInteger(pid) || pid <= 0)) {
     throw new Error(`TextEdit PID must be a positive integer (received ${String(pid)}).`);
   }
-  const names = (Array.isArray(documentNames) ? documentNames : [documentNames])
-    .filter((name) => typeof name === "string" && name.trim().length > 0);
+  const names = (Array.isArray(documentNames) ? documentNames : [documentNames]).filter(
+    (name) => typeof name === "string" && name.trim().length > 0,
+  );
   if (names.length === 0) {
     throw new Error("At least one TextEdit document name is required.");
   }
@@ -1135,11 +1134,21 @@ export async function runAcceptance({
     const deadline = Date.now() + ACCEPTANCE_TIMEOUT_MS;
 
     log("1. In Settings → Computers & VMs → Computer Use, turn on the global beta gate.");
-    log("2. Request access if macOS reports missing Accessibility or Screen Recording permissions.");
-    log("3. Open “Computer Use acceptance (denied)”, send a message, and choose Deny on the access card.");
-    log("4. Open “Computer Use acceptance” and send: “Run the packaged Computer Use acceptance sequence.”");
-    log("5. On the Computer Use access card, choose Allow in this chat — then keep hands off the mouse until the 30-second wait starts.");
-    log("6. Both TextEdit windows stay open; only the Target window changes, the Decoy stays unchanged, and the stale click is rejected.");
+    log(
+      "2. Request access if macOS reports missing Accessibility or Screen Recording permissions.",
+    );
+    log(
+      "3. Open “Computer Use acceptance (denied)”, send a message, and choose Deny on the access card.",
+    );
+    log(
+      "4. Open “Computer Use acceptance” and send: “Run the packaged Computer Use acceptance sequence.”",
+    );
+    log(
+      "5. On the Computer Use access card, choose Allow in this chat — then keep hands off the mouse until the 30-second wait starts.",
+    );
+    log(
+      "6. Both TextEdit windows stay open; only the Target window changes, the Decoy stays unchanged, and the stale click is rejected.",
+    );
     log("7. When the 30-second wait starts, press Stop but keep Aiden open.");
     log("8. Quit Aiden normally only after this terminal confirms Stop teardown.");
     log("No model data leaves this Mac; the provider listens only on 127.0.0.1.");

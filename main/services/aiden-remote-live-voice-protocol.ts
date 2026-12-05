@@ -84,13 +84,15 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u;
 const MAX_MESSAGE = 240;
 
 function record(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${label} must be an object.`);
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error(`${label} must be an object.`);
   return value as Record<string, unknown>;
 }
 
 function onlyKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
   for (const key of Object.keys(value)) {
-    if (!keys.includes(key)) throw new Error(`${label} has an unknown field ${JSON.stringify(key)}.`);
+    if (!keys.includes(key))
+      throw new Error(`${label} has an unknown field ${JSON.stringify(key)}.`);
   }
 }
 
@@ -102,12 +104,18 @@ function boundedText(value: unknown, max: number, label: string, allowEmpty = fa
 }
 
 function positiveInteger(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) throw new Error(`${label} must be a positive integer.`);
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)
+    throw new Error(`${label} must be a positive integer.`);
   return value;
 }
 
-function member<const T extends readonly string[]>(value: unknown, values: T, label: string): T[number] {
-  if (typeof value !== "string" || !(values as readonly string[]).includes(value)) throw new Error(`${label} is not recognised.`);
+function member<const T extends readonly string[]>(
+  value: unknown,
+  values: T,
+  label: string,
+): T[number] {
+  if (typeof value !== "string" || !(values as readonly string[]).includes(value))
+    throw new Error(`${label} is not recognised.`);
   return value as T[number];
 }
 
@@ -126,44 +134,95 @@ export function parseAidenRemoteLiveVoiceStatus(value: unknown): AidenRemoteLive
   const body = record(value, "Live voice status");
   if (body.available === true) {
     onlyKeys(body, ["available", "camera", "maxDurationSeconds"], "Live voice status");
-    if (typeof body.camera !== "boolean") throw new Error("Live voice status camera must be a boolean.");
-    return { available: true, camera: body.camera, maxDurationSeconds: positiveInteger(body.maxDurationSeconds, "Live voice status maxDurationSeconds") };
+    if (typeof body.camera !== "boolean")
+      throw new Error("Live voice status camera must be a boolean.");
+    return {
+      available: true,
+      camera: body.camera,
+      maxDurationSeconds: positiveInteger(
+        body.maxDurationSeconds,
+        "Live voice status maxDurationSeconds",
+      ),
+    };
   }
   if (body.available !== false) throw new Error("Live voice status available must be a boolean.");
   onlyKeys(body, ["available", "reason", "message"], "Live voice status");
   return {
     available: false,
-    reason: member(body.reason, AIDEN_REMOTE_LIVE_VOICE_UNAVAILABLE_REASONS, "Live voice status reason"),
+    reason: member(
+      body.reason,
+      AIDEN_REMOTE_LIVE_VOICE_UNAVAILABLE_REASONS,
+      "Live voice status reason",
+    ),
     message: boundedText(body.message, MAX_MESSAGE, "Live voice status message"),
   };
 }
 
-function audioFormat(value: unknown, label: string, sampleRate: number, extra: readonly string[]): Record<string, unknown> {
+function audioFormat(
+  value: unknown,
+  label: string,
+  sampleRate: number,
+  extra: readonly string[],
+): Record<string, unknown> {
   const format = record(value, label);
   onlyKeys(format, ["encoding", "sampleRate", "channels", ...extra], label);
-  if (format.encoding !== "pcm_s16le" || format.sampleRate !== sampleRate || format.channels !== 1) {
+  if (
+    format.encoding !== "pcm_s16le" ||
+    format.sampleRate !== sampleRate ||
+    format.channels !== 1
+  ) {
     throw new Error(`${label} must be mono 16-bit PCM at ${sampleRate} Hz.`);
   }
   return format;
 }
 
-export function parseAidenRemoteLiveVoiceStartResponse(value: unknown): AidenRemoteLiveVoiceStartResponse {
+export function parseAidenRemoteLiveVoiceStartResponse(
+  value: unknown,
+): AidenRemoteLiveVoiceStartResponse {
   const body = record(value, "Live voice session");
-  onlyKeys(body, ["sessionId", "input", "output", "camera", "maxDurationSeconds"], "Live voice session");
+  onlyKeys(
+    body,
+    ["sessionId", "input", "output", "camera", "maxDurationSeconds"],
+    "Live voice session",
+  );
   const sessionId = boundedText(body.sessionId, 80, "Live voice sessionId");
-  if (!isAidenRemoteLiveVoiceSessionId(sessionId)) throw new Error("Live voice sessionId is malformed.");
-  const input = audioFormat(body.input, "Live voice input", AIDEN_REMOTE_LIVE_VOICE_INPUT_SAMPLE_RATE, ["chunkMs", "maxBytesPerPost"]);
+  if (!isAidenRemoteLiveVoiceSessionId(sessionId))
+    throw new Error("Live voice sessionId is malformed.");
+  const input = audioFormat(
+    body.input,
+    "Live voice input",
+    AIDEN_REMOTE_LIVE_VOICE_INPUT_SAMPLE_RATE,
+    ["chunkMs", "maxBytesPerPost"],
+  );
   const chunkMs = positiveInteger(input.chunkMs, "Live voice input chunkMs");
-  const maxBytesPerPost = positiveInteger(input.maxBytesPerPost, "Live voice input maxBytesPerPost");
-  if (maxBytesPerPost % (chunkMs * 32) !== 0) throw new Error("Live voice maxBytesPerPost must hold whole chunks.");
+  const maxBytesPerPost = positiveInteger(
+    input.maxBytesPerPost,
+    "Live voice input maxBytesPerPost",
+  );
+  if (maxBytesPerPost % (chunkMs * 32) !== 0)
+    throw new Error("Live voice maxBytesPerPost must hold whole chunks.");
   audioFormat(body.output, "Live voice output", AIDEN_REMOTE_LIVE_VOICE_OUTPUT_SAMPLE_RATE, []);
-  if (typeof body.camera !== "boolean") throw new Error("Live voice session camera must be a boolean.");
+  if (typeof body.camera !== "boolean")
+    throw new Error("Live voice session camera must be a boolean.");
   return {
     sessionId,
-    input: { encoding: "pcm_s16le", sampleRate: AIDEN_REMOTE_LIVE_VOICE_INPUT_SAMPLE_RATE, channels: 1, chunkMs, maxBytesPerPost },
-    output: { encoding: "pcm_s16le", sampleRate: AIDEN_REMOTE_LIVE_VOICE_OUTPUT_SAMPLE_RATE, channels: 1 },
+    input: {
+      encoding: "pcm_s16le",
+      sampleRate: AIDEN_REMOTE_LIVE_VOICE_INPUT_SAMPLE_RATE,
+      channels: 1,
+      chunkMs,
+      maxBytesPerPost,
+    },
+    output: {
+      encoding: "pcm_s16le",
+      sampleRate: AIDEN_REMOTE_LIVE_VOICE_OUTPUT_SAMPLE_RATE,
+      channels: 1,
+    },
     camera: body.camera,
-    maxDurationSeconds: positiveInteger(body.maxDurationSeconds, "Live voice session maxDurationSeconds"),
+    maxDurationSeconds: positiveInteger(
+      body.maxDurationSeconds,
+      "Live voice session maxDurationSeconds",
+    ),
   };
 }
 
@@ -177,27 +236,45 @@ export function parseAidenRemoteLiveVoiceEvent(value: unknown): AidenRemoteLiveV
       return { type: body.type };
     case "audio": {
       onlyKeys(body, ["type", "data"], "Live voice audio");
-      const data = boundedText(body.data, Math.ceil(AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_EVENT_BYTES / 3) * 4, "Live voice audio data");
-      if (!BASE64.test(data) || data.length % 4 !== 0) throw new Error("Live voice audio data must be base64.");
+      const data = boundedText(
+        body.data,
+        Math.ceil(AIDEN_REMOTE_LIVE_VOICE_MAX_AUDIO_EVENT_BYTES / 3) * 4,
+        "Live voice audio data",
+      );
+      if (!BASE64.test(data) || data.length % 4 !== 0)
+        throw new Error("Live voice audio data must be base64.");
       return { type: "audio", data };
     }
     case "caption": {
       onlyKeys(body, ["type", "line", "role", "text", "final"], "Live voice caption");
-      if (typeof body.final !== "boolean") throw new Error("Live voice caption final must be a boolean.");
+      if (typeof body.final !== "boolean")
+        throw new Error("Live voice caption final must be a boolean.");
       return {
         type: "caption",
         line: positiveInteger(body.line, "Live voice caption line"),
         role: member(body.role, ["user", "model"] as const, "Live voice caption role"),
-        text: boundedText(body.text, AIDEN_REMOTE_LIVE_VOICE_MAX_CAPTION_CHARACTERS, "Live voice caption text"),
+        text: boundedText(
+          body.text,
+          AIDEN_REMOTE_LIVE_VOICE_MAX_CAPTION_CHARACTERS,
+          "Live voice caption text",
+        ),
         final: body.final,
       };
     }
     case "ended": {
       onlyKeys(body, ["type", "reason", "message"], "Live voice ended");
-      const reason = member(body.reason, AIDEN_REMOTE_LIVE_VOICE_END_REASONS, "Live voice ended reason");
+      const reason = member(
+        body.reason,
+        AIDEN_REMOTE_LIVE_VOICE_END_REASONS,
+        "Live voice ended reason",
+      );
       return body.message === undefined
         ? { type: "ended", reason }
-        : { type: "ended", reason, message: boundedText(body.message, MAX_MESSAGE, "Live voice ended message") };
+        : {
+            type: "ended",
+            reason,
+            message: boundedText(body.message, MAX_MESSAGE, "Live voice ended message"),
+          };
     }
     default:
       throw new Error("Live voice event type is not recognised.");

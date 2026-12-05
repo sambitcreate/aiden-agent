@@ -55,7 +55,8 @@ export const STORAGE_CATEGORIES: readonly StorageCategoryDefinition[] = [
   {
     id: "browser",
     label: "Browser data",
-    description: "What the built-in browser and Bots’ browsers saved: sign-ins, site data and cached pages.",
+    description:
+      "What the built-in browser and Bots’ browsers saved: sign-ins, site data and cached pages.",
     action: { kind: "clear-browser-cache" },
   },
   {
@@ -73,7 +74,8 @@ export const STORAGE_CATEGORIES: readonly StorageCategoryDefinition[] = [
   {
     id: "snapshots",
     label: "Removed worktree snapshots",
-    description: "Local snapshots captured when removing a worktree with changes, kept on disk for manual recovery only (no in-app restore).",
+    description:
+      "Local snapshots captured when removing a worktree with changes, kept on disk for manual recovery only (no in-app restore).",
   },
   {
     id: "other",

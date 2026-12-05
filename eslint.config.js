@@ -60,8 +60,11 @@ export default [
     plugins: { "@typescript-eslint": tsPlugin },
     rules: {
       "no-unused-vars": "off",
-      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
-      "no-undef": "off"
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+      ],
+      "no-undef": "off",
     },
   },
   {
@@ -71,11 +74,13 @@ export default [
         "error",
         {
           selector: reactLegacyRefSelectors("forwardRef", { includeRuntime: true }),
-          message: "Accept `ref` directly as a prop in React 19 instead of wrapping components in `forwardRef`.",
+          message:
+            "Accept `ref` directly as a prop in React 19 instead of wrapping components in `forwardRef`.",
         },
         {
           selector: reactLegacyRefSelectors("ElementRef"),
-          message: "Use `React.ComponentPropsWithRef` or `React.ComponentRef` instead of deprecated `ElementRef`.",
+          message:
+            "Use `React.ComponentPropsWithRef` or `React.ComponentRef` instead of deprecated `ElementRef`.",
         },
         {
           selector: reactLegacyRefSelectors("MutableRefObject"),
@@ -97,15 +102,23 @@ export default [
     files: ["main/**/*.{ts,tsx,mjs}", "renderer/**/*.{ts,tsx}"],
     ignores: ["main/services/acp/**"],
     rules: {
-      "no-restricted-imports": ["error", {
-        patterns: [{
-          group: ["@modelcontextprotocol/sdk/client", "@modelcontextprotocol/sdk/client/*"],
-          message: "Use Pi's MCP client (@earendil-works/pi-mcp) for MCP client code. The SDK is only for hosting MCP servers.",
-        }, {
-          group: ["posthog-js", "posthog", "@posthog/*"],
-          message: "Do not import an analytics SDK, feature flags, or replay; main/services/analytics owns product analytics.",
-        }],
-      }],
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["@modelcontextprotocol/sdk/client", "@modelcontextprotocol/sdk/client/*"],
+              message:
+                "Use Pi's MCP client (@earendil-works/pi-mcp) for MCP client code. The SDK is only for hosting MCP servers.",
+            },
+            {
+              group: ["posthog-js", "posthog", "@posthog/*"],
+              message:
+                "Do not import an analytics SDK, feature flags, or replay; main/services/analytics owns product analytics.",
+            },
+          ],
+        },
+      ],
     },
   },
   {

@@ -16,7 +16,9 @@ export const MAX_STREAM_FEED_SAMPLES = 16_000 * 30;
 export const MAX_VOCABULARY_WORDS = 100;
 export const MAX_VOCABULARY_WORD_LENGTH = 48;
 
-export type LocalSpeechAudio = { kind: "pcm16"; pcm: Int16Array } | { kind: "ogg-opus"; bytes: Uint8Array };
+export type LocalSpeechAudio =
+  | { kind: "pcm16"; pcm: Int16Array }
+  | { kind: "ogg-opus"; bytes: Uint8Array };
 
 type V = typeof LOCAL_SPEECH_PROTOCOL_VERSION;
 
@@ -94,9 +96,22 @@ export type LocalSpeechWorkerMessage =
       committed?: string;
       tentative?: string;
     }
-  | { version: V; kind: "failure"; requestId: string; message: string; code?: LocalSpeechFailureCode };
+  | {
+      version: V;
+      kind: "failure";
+      requestId: string;
+      message: string;
+      code?: LocalSpeechFailureCode;
+    };
 
-const FAMILIES: readonly SpeechModelFamily[] = ["nemo-transducer", "nemo-canary", "whisper", "sense-voice", "moonshine-v2", "parakeet-gguf"];
+const FAMILIES: readonly SpeechModelFamily[] = [
+  "nemo-transducer",
+  "nemo-canary",
+  "whisper",
+  "sense-voice",
+  "moonshine-v2",
+  "parakeet-gguf",
+];
 const FAILURE_CODES: readonly LocalSpeechFailureCode[] = [
   "model-missing",
   "engine-unavailable",
@@ -128,7 +143,8 @@ export function normalizePcm16(value: unknown): Int16Array | null {
     return value.byteLength % 2 === 0 ? new Int16Array(value) : null;
   }
   if (!ArrayBuffer.isView(value) || value.byteLength % 2 !== 0) return null;
-  if (value.byteOffset % 2 === 0) return new Int16Array(value.buffer, value.byteOffset, value.byteLength / 2);
+  if (value.byteOffset % 2 === 0)
+    return new Int16Array(value.buffer, value.byteOffset, value.byteLength / 2);
   // Unaligned views (possible for pooled Buffers) need a copy.
   const copy = new Uint8Array(value.byteLength);
   copy.set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
@@ -140,7 +156,10 @@ function isVocabulary(value: unknown): boolean {
     value === undefined ||
     (Array.isArray(value) &&
       value.length <= MAX_VOCABULARY_WORDS &&
-      value.every((word) => typeof word === "string" && word.length > 0 && word.length <= MAX_VOCABULARY_WORD_LENGTH))
+      value.every(
+        (word) =>
+          typeof word === "string" && word.length > 0 && word.length <= MAX_VOCABULARY_WORD_LENGTH,
+      ))
   );
 }
 
@@ -161,7 +180,8 @@ function isStreamFeed(value: Record<string, unknown>): boolean {
 function normalizeBytes(value: unknown): Uint8Array | null {
   if (value instanceof Uint8Array) return value;
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
-  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (ArrayBuffer.isView(value))
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
   return null;
 }
 
@@ -200,13 +220,16 @@ export function isLocalSpeechParentMessage(value: unknown): value is LocalSpeech
       return (
         isNonEmptyString(value.modelDirectory) &&
         isSpecFor(value.spec, value.modelId) &&
-        (value.language === undefined || value.language === null || (typeof value.language === "string" && LANGUAGE.test(value.language)))
+        (value.language === undefined ||
+          value.language === null ||
+          (typeof value.language === "string" && LANGUAGE.test(value.language)))
       );
     case "transcribe":
       return (
         isNonEmptyString(value.modelDirectory) &&
         isSpecFor(value.spec, value.modelId) &&
-        (value.language === null || (typeof value.language === "string" && LANGUAGE.test(value.language))) &&
+        (value.language === null ||
+          (typeof value.language === "string" && LANGUAGE.test(value.language))) &&
         typeof value.translate === "boolean" &&
         typeof value.trimSilence === "boolean" &&
         typeof value.vadModelPath === "string" &&
@@ -218,7 +241,8 @@ export function isLocalSpeechParentMessage(value: unknown): value is LocalSpeech
         isStreamId(value.streamId) &&
         isNonEmptyString(value.modelDirectory) &&
         isSpecFor(value.spec, value.modelId) &&
-        (value.language === null || (typeof value.language === "string" && LANGUAGE.test(value.language))) &&
+        (value.language === null ||
+          (typeof value.language === "string" && LANGUAGE.test(value.language))) &&
         isVocabulary(value.vocabulary)
       );
     case "streamFeed":
@@ -242,9 +266,11 @@ export function isLocalSpeechWorkerMessage(value: unknown): value is LocalSpeech
   }
   if (value.kind !== "result") return false;
   if (value.ready !== undefined && typeof value.ready !== "boolean") return false;
-  if (value.error !== undefined && value.error !== null && typeof value.error !== "string") return false;
+  if (value.error !== undefined && value.error !== null && typeof value.error !== "string")
+    return false;
   if (value.text !== undefined && typeof value.text !== "string") return false;
-  if (value.language !== undefined && value.language !== null && typeof value.language !== "string") return false;
+  if (value.language !== undefined && value.language !== null && typeof value.language !== "string")
+    return false;
   if (value.decodeMs !== undefined && typeof value.decodeMs !== "number") return false;
   if (value.loadMs !== undefined && typeof value.loadMs !== "number") return false;
   if (value.committed !== undefined && typeof value.committed !== "string") return false;

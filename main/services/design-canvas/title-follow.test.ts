@@ -35,7 +35,8 @@ async function setup(t: TestContext, options: { seed?: (doc: DesignCanvas) => De
   return { root, store, workspaces, titles, broadcasts, errors, follow };
 }
 
-const withChatPage = (doc: DesignCanvas) => addChatPage(doc, "chat-b", "New chat", "page-b", "page-1");
+const withChatPage = (doc: DesignCanvas) =>
+  addChatPage(doc, "chat-b", "New chat", "page-b", "page-1");
 
 test("a chat's rename renames the page made for it and tells open canvases", async (t) => {
   const { store, titles, broadcasts, follow } = await setup(t, { seed: withChatPage });
@@ -122,7 +123,9 @@ test("two quick renames and an entry running at once end on the newest title", a
 });
 
 test("a follow after the workspace record was removed writes nothing and logs nothing", async (t) => {
-  const { store, workspaces, titles, broadcasts, errors, follow } = await setup(t, { seed: withChatPage });
+  const { store, workspaces, titles, broadcasts, errors, follow } = await setup(t, {
+    seed: withChatPage,
+  });
   // The record goes first; the canvas file is still there until cleanup runs.
   workspaces.delete("ws-1");
   const before = await store.get("ws-1");
@@ -150,7 +153,9 @@ test("once the canvas is known, a title change of a chat with no page made for i
   const counted = {
     get: (...args: Parameters<DesignCanvasStore["get"]>) => ((reads += 1), store.get(...args)),
     save: (...args: Parameters<DesignCanvasStore["save"]>) => store.save(...args),
-    update: (...args: Parameters<DesignCanvasStore["update"]>) => ((reads += 1), store.update(...args)),
+    update: (...args: Parameters<DesignCanvasStore["update"]>) => (
+      (reads += 1), store.update(...args)
+    ),
     namedChats: (workspaceId: string) => store.namedChats(workspaceId),
   };
   const follow = createDesignTitleFollow({
@@ -167,7 +172,10 @@ test("once the canvas is known, a title change of a chat with no page made for i
   // Any write that makes a page for the chat (entry here) is seen, so the next rename follows.
   await store.update("ws-1", (doc) => addChatPage(doc, "chat-a", "New chat", "page-a", "page-1"));
   await follow.follow("chat-a");
-  assert.equal((await store.get("ws-1")).pages.find((page) => page.id === "page-a")?.name, "Northwind landing");
+  assert.equal(
+    (await store.get("ws-1")).pages.find((page) => page.id === "page-a")?.name,
+    "Northwind landing",
+  );
 });
 
 test("title-follow against a pre-v3 store leaves legacy files untouched without migrating", async (t) => {

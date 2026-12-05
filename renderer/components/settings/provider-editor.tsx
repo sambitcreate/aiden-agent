@@ -80,9 +80,9 @@ export function ProviderEditor({
   );
   const [keyDraft, setKeyDraft] = React.useState("");
   const [models, setModels] = React.useState<string[]>(provider.models);
-  const [modelMetadata, setModelMetadata] = React.useState<
-    Record<string, ProviderModelMetadata>
-  >(provider.modelMetadata ?? {});
+  const [modelMetadata, setModelMetadata] = React.useState<Record<string, ProviderModelMetadata>>(
+    provider.modelMetadata ?? {},
+  );
   const [defaultModel, setDefaultModel] = React.useState(
     provider.defaultModel ?? provider.models[0] ?? "",
   );
@@ -101,22 +101,13 @@ export function ProviderEditor({
   const settings = useSettings();
   const visibleDefaultModels = settings.data
     ? models.filter(
-        (modelId) =>
-          !isModelHidden(
-            settings.data?.hiddenModelsByProvider,
-            provider.id,
-            modelId,
-          ),
+        (modelId) => !isModelHidden(settings.data?.hiddenModelsByProvider, provider.id, modelId),
       )
     : [];
   const defaultModelIsHidden = Boolean(
     settings.data &&
     defaultModel &&
-    isModelHidden(
-      settings.data.hiddenModelsByProvider,
-      provider.id,
-      defaultModel,
-    ),
+    isModelHidden(settings.data.hiddenModelsByProvider, provider.id, defaultModel),
   );
 
   // Reset drafts whenever a different provider is opened.
@@ -131,11 +122,7 @@ export function ProviderEditor({
       setKeyDraft("");
       setModels(provider.models);
       setMoreOptions(false);
-      setManualModels(
-        provider.models.filter(
-          (id) => provider.modelMetadata?.[id]?.manuallyAdded,
-        ),
-      );
+      setManualModels(provider.models.filter((id) => provider.modelMetadata?.[id]?.manuallyAdded));
       setModelMetadata(provider.modelMetadata ?? {});
       setDefaultModel(provider.defaultModel ?? provider.models[0] ?? "");
       setArtwork(provider.artwork);
@@ -155,7 +142,8 @@ export function ProviderEditor({
     defaultModel: defaultModel || undefined,
     needsKey,
     deployment,
-    llamaCppClassifierEnabled: kind === "openai" && deployment === "local" && llamaCppClassifierEnabled,
+    llamaCppClassifierEnabled:
+      kind === "openai" && deployment === "local" && llamaCppClassifierEnabled,
     isPreset: false,
     isBuiltin: false,
   });
@@ -180,14 +168,10 @@ export function ProviderEditor({
         reader.readAsDataURL(file);
       });
       const dataBase64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-      setArtwork(
-        await providersApi.normalizeArtwork({ name: file.name, dataBase64 }),
-      );
+      setArtwork(await providersApi.normalizeArtwork({ name: file.name, dataBase64 }));
     } catch (error) {
       toast.error(
-        error instanceof Error
-          ? error.message
-          : "Aiden could not use that provider icon.",
+        error instanceof Error ? error.message : "Aiden could not use that provider icon.",
       );
     } finally {
       artworkBusyRef.current = false;
@@ -207,10 +191,7 @@ export function ProviderEditor({
       mergeDiscoveredModelMetadata(
         {
           ...Object.fromEntries(
-            manualModels.map((id) => [
-              id,
-              current[id] ?? { source: "provider" as const },
-            ]),
+            manualModels.map((id) => [id, current[id] ?? { source: "provider" as const }]),
           ),
           ...metadata,
         },
@@ -230,8 +211,7 @@ export function ProviderEditor({
   const markDiscoveryStale = () => {
     setModelsStale(true);
     setConnectionNotice({
-      message:
-        "Connection settings changed. Discover models again before saving.",
+      message: "Connection settings changed. Discover models again before saving.",
       error: true,
     });
   };
@@ -239,15 +219,8 @@ export function ProviderEditor({
   const handleTest = async () => {
     setTesting(true);
     try {
-      const result = await providersApi.test(
-        buildDraft(),
-        keyDraft.trim() || undefined,
-      );
-      applyDiscoveredModels(
-        result.models,
-        result.modelMetadata,
-        result.recommendedModel,
-      );
+      const result = await providersApi.test(buildDraft(), keyDraft.trim() || undefined);
+      applyDiscoveredModels(result.models, result.modelMetadata, result.recommendedModel);
       if (result.models.length > 0) {
         setConnectionNotice({
           message: `${result.modelCount} model${result.modelCount === 1 ? "" : "s"} found. Save to use them.`,
@@ -273,8 +246,7 @@ export function ProviderEditor({
 
   const handleSave = async () => {
     if (modelsStale) {
-      const message =
-        "Connection settings changed. Discover models again before saving.";
+      const message = "Connection settings changed. Discover models again before saving.";
       setConnectionNotice({ message, error: true });
       toast.error(message);
       return;
@@ -287,8 +259,7 @@ export function ProviderEditor({
         defaultModelIsHidden)
     ) {
       setConnectionNotice({
-        message:
-          "Discover models and choose an available default before continuing.",
+        message: "Discover models and choose an available default before continuing.",
         error: true,
       });
       return;
@@ -299,9 +270,7 @@ export function ProviderEditor({
         parseCustomModelOptions(metadata.overrides);
       await providersApi.save(buildDraft(), keyDraft.trim() || undefined);
       if (models.length === 0) {
-        toast.info(
-          "Saved without models. Discover models before sending a chat.",
-        );
+        toast.info("Saved without models. Discover models before sending a chat.");
       }
       await onSaved();
       onOpenChange(false);
@@ -400,9 +369,7 @@ export function ProviderEditor({
                 setKeyDraft(e.target.value);
                 markDiscoveryStale();
               }}
-              placeholder={
-                provider.hasKey ? "••••••••••••" : "Paste your API key"
-              }
+              placeholder={provider.hasKey ? "••••••••••••" : "Paste your API key"}
             />
           </Field>
         ) : null}
@@ -473,9 +440,11 @@ export function ProviderEditor({
                 </SelectContent>
               </Select>
               <Text as="p" variant="small" color="tertiary">
-                {(modelMetadata[defaultModel]?.overrides?.vision ?? modelMetadata[defaultModel]?.vision) === true && modelMetadata[defaultModel]?.overrides?.maxImages !== 0
-                    ? "Images enabled for this connection"
-                    : "Text only for this connection"}
+                {(modelMetadata[defaultModel]?.overrides?.vision ??
+                  modelMetadata[defaultModel]?.vision) === true &&
+                modelMetadata[defaultModel]?.overrides?.maxImages !== 0
+                  ? "Images enabled for this connection"
+                  : "Text only for this connection"}
                 {" · Change capabilities in Model options"}
               </Text>
             </div>
@@ -487,180 +456,174 @@ export function ProviderEditor({
         )}
       </FieldSet>
       <SettingsDisclosure title="Advanced" summary="Connection settings and model options">
-          <Field label="API format">
-            <Select
-              value={kind}
-              disabled={testing}
-              onValueChange={(v) => {
-                setKind(v as ProviderKind);
-                if (v !== "openai") setLlamaCppClassifierEnabled(false);
-                markDiscoveryStale();
-              }}
-            >
-              <SelectTrigger size="small" aria-label="API format">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="openai">OpenAI-compatible</SelectItem>
-                <SelectItem value="anthropic">Anthropic-compatible</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-
-          <Field
-            label="Deployment"
-            description={
-              deployment === "local"
-                ? "Aiden shows model-loading status and treats usage as on-device when this device (or a marked private host) serves the model."
-                : "Hosted cloud APIs skip local model-loading status and may track usage cost when available."
-            }
+        <Field label="API format">
+          <Select
+            value={kind}
+            disabled={testing}
+            onValueChange={(v) => {
+              setKind(v as ProviderKind);
+              if (v !== "openai") setLlamaCppClassifierEnabled(false);
+              markDiscoveryStale();
+            }}
           >
-            <Select
-              value={deployment}
-              disabled={testing}
-              onValueChange={(value) => {
-                setDeployment(value as ProviderDeployment);
-                if (value !== "local") setLlamaCppClassifierEnabled(false);
-              }}
-            >
-              <SelectTrigger size="small" aria-label="Deployment">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="local">Local</SelectItem>
-                <SelectItem value="hosted">Hosted</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
+            <SelectTrigger size="small" aria-label="API format">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="openai">OpenAI-compatible</SelectItem>
+              <SelectItem value="anthropic">Anthropic-compatible</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
 
-          <Field
-            label="Provider icon"
-            description="Choose a PNG or SVG up to 512 KB. Aiden normalizes it locally and shares only the bounded PNG with paired iOS devices."
+        <Field
+          label="Deployment"
+          description={
+            deployment === "local"
+              ? "Aiden shows model-loading status and treats usage as on-device when this device (or a marked private host) serves the model."
+              : "Hosted cloud APIs skip local model-loading status and may track usage cost when available."
+          }
+        >
+          <Select
+            value={deployment}
+            disabled={testing}
+            onValueChange={(value) => {
+              setDeployment(value as ProviderDeployment);
+              if (value !== "local") setLlamaCppClassifierEnabled(false);
+            }}
           >
-            <div className="flex items-center gap-3">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
-                <ProviderIcon
-                  providerId={provider.id}
-                  providerLabel={label.trim() || provider.label}
-                  artwork={artwork}
-                  className="size-6"
-                />
-              </span>
-              <input
-                ref={artworkInputRef}
-                type="file"
-                accept="image/png,image/svg+xml,.png,.svg"
-                className="sr-only"
-                aria-label="Choose provider icon"
-                disabled={artworkBusy}
-                onChange={(event) => void chooseArtwork(event.target.files?.[0])}
+            <SelectTrigger size="small" aria-label="Deployment">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="local">Local</SelectItem>
+              <SelectItem value="hosted">Hosted</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+
+        <Field
+          label="Provider icon"
+          description="Choose a PNG or SVG up to 512 KB. Aiden normalizes it locally and shares only the bounded PNG with paired iOS devices."
+        >
+          <div className="flex items-center gap-3">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-control bg-control text-secondary">
+              <ProviderIcon
+                providerId={provider.id}
+                providerLabel={label.trim() || provider.label}
+                artwork={artwork}
+                className="size-6"
               />
+            </span>
+            <input
+              ref={artworkInputRef}
+              type="file"
+              accept="image/png,image/svg+xml,.png,.svg"
+              className="sr-only"
+              aria-label="Choose provider icon"
+              disabled={artworkBusy}
+              onChange={(event) => void chooseArtwork(event.target.files?.[0])}
+            />
+            <Button
+              type="button"
+              variant="muted"
+              size="small"
+              disabled={artworkBusy}
+              onClick={() => artworkInputRef.current?.click()}
+            >
+              {artworkBusy ? "Normalizing…" : artwork ? "Replace" : "Choose image"}
+            </Button>
+            {artwork ? (
               <Button
                 type="button"
-                variant="muted"
+                variant="transparent"
                 size="small"
                 disabled={artworkBusy}
-                onClick={() => artworkInputRef.current?.click()}
+                onClick={() => setArtwork(undefined)}
               >
-                {artworkBusy
-                  ? "Normalizing…"
-                  : artwork
-                    ? "Replace"
-                    : "Choose image"}
+                Use default
               </Button>
-              {artwork ? (
-                <Button
-                  type="button"
-                  variant="transparent"
-                  size="small"
-                  disabled={artworkBusy}
-                  onClick={() => setArtwork(undefined)}
-                >
-                  Use default
-                </Button>
-              ) : null}
-            </div>
-          </Field>
+            ) : null}
+          </div>
+        </Field>
 
-      <div className="px-4 py-3">
-        <Button
-          variant="transparent"
-          size="small"
-          aria-expanded={moreOptions}
-          aria-controls="custom-model-options"
-          onClick={() => setMoreOptions((value) => !value)}
-        >
-          Model options
-        </Button>
-      </div>
-      {moreOptions ? (
-        <section id="custom-model-options" className="min-w-0 px-4 pb-4">
-          <FieldSet>
-            <Field
-              label="llama.cpp classification"
-              description="Enable only for an existing llama-server. Saved models become available to the classifier tool with your approval. No models are downloaded or loaded by this option."
-            >
-              <Switch
-                aria-label="Enable llama.cpp classification"
-                checked={llamaCppClassifierEnabled}
-                onCheckedChange={setLlamaCppClassifierEnabled}
-                disabled={saving || testing || kind !== "openai" || deployment !== "local"}
-              />
-            </Field>
-          </FieldSet>
-          <CustomModelOptionsEditor
-            models={models}
-            metadata={modelMetadata}
-            info={modelInfo.data}
-            disabled={saving || testing}
-            modelsStale={modelsStale}
-            supportsEffortControl={kind === "openai"}
-            onAdd={(id) => {
-              if (modelsStale) {
-                const retained = [...new Set([...manualModels, id])];
-                setModels(retained);
-                setManualModels(retained);
-                setModelMetadata(
-                  Object.fromEntries(
-                    retained.map((modelId) => [
-                      modelId,
-                      {
-                        ...modelMetadata[modelId],
-                        source: modelMetadata[modelId]?.source ?? "provider",
-                        manuallyAdded: true,
-                      },
-                    ]),
-                  ),
-                );
-                if (!retained.includes(defaultModel)) setDefaultModel(id);
-                setModelsStale(false);
-                setConnectionNotice(null);
-                return;
+        <div className="px-4 py-3">
+          <Button
+            variant="transparent"
+            size="small"
+            aria-expanded={moreOptions}
+            aria-controls="custom-model-options"
+            onClick={() => setMoreOptions((value) => !value)}
+          >
+            Model options
+          </Button>
+        </div>
+        {moreOptions ? (
+          <section id="custom-model-options" className="min-w-0 px-4 pb-4">
+            <FieldSet>
+              <Field
+                label="llama.cpp classification"
+                description="Enable only for an existing llama-server. Saved models become available to the classifier tool with your approval. No models are downloaded or loaded by this option."
+              >
+                <Switch
+                  aria-label="Enable llama.cpp classification"
+                  checked={llamaCppClassifierEnabled}
+                  onCheckedChange={setLlamaCppClassifierEnabled}
+                  disabled={saving || testing || kind !== "openai" || deployment !== "local"}
+                />
+              </Field>
+            </FieldSet>
+            <CustomModelOptionsEditor
+              models={models}
+              metadata={modelMetadata}
+              info={modelInfo.data}
+              disabled={saving || testing}
+              modelsStale={modelsStale}
+              supportsEffortControl={kind === "openai"}
+              onAdd={(id) => {
+                if (modelsStale) {
+                  const retained = [...new Set([...manualModels, id])];
+                  setModels(retained);
+                  setManualModels(retained);
+                  setModelMetadata(
+                    Object.fromEntries(
+                      retained.map((modelId) => [
+                        modelId,
+                        {
+                          ...modelMetadata[modelId],
+                          source: modelMetadata[modelId]?.source ?? "provider",
+                          manuallyAdded: true,
+                        },
+                      ]),
+                    ),
+                  );
+                  if (!retained.includes(defaultModel)) setDefaultModel(id);
+                  setModelsStale(false);
+                  setConnectionNotice(null);
+                  return;
+                }
+                setModels((current) => [...current, id]);
+                setManualModels((current) => [...current, id]);
+                setModelMetadata((current) => ({
+                  ...current,
+                  [id]: { source: "provider", manuallyAdded: true },
+                }));
+                if (!defaultModel) setDefaultModel(id);
+              }}
+              onChange={(id, overrides) =>
+                setModelMetadata((current) => ({
+                  ...current,
+                  [id]: {
+                    ...current[id],
+                    source: current[id]?.source ?? "provider",
+                    overrides,
+                  },
+                }))
               }
-              setModels((current) => [...current, id]);
-              setManualModels((current) => [...current, id]);
-              setModelMetadata((current) => ({
-                ...current,
-                [id]: { source: "provider", manuallyAdded: true },
-              }));
-              if (!defaultModel) setDefaultModel(id);
-            }}
-            onChange={(id, overrides) =>
-              setModelMetadata((current) => ({
-                ...current,
-                [id]: {
-                  ...current[id],
-                  source: current[id]?.source ?? "provider",
-                  overrides,
-                },
-              }))
-            }
-          />
-          <ProviderModelVisibility
-            provider={{ ...provider, models, modelMetadata }}
-          />
-        </section>
-      ) : null}
+            />
+            <ProviderModelVisibility provider={{ ...provider, models, modelMetadata }} />
+          </section>
+        ) : null}
       </SettingsDisclosure>
     </Dialog>
   );

@@ -4,7 +4,10 @@
 // runs after it: it asks which of them are live and, when that makes room,
 // claims in a write of its own. Below the cap it reads and writes nothing.
 
-import { lazyClaimNeedsRoom, withLazyClaim } from "../../../renderer/shared/design-canvas/chat-pages.js";
+import {
+  lazyClaimNeedsRoom,
+  withLazyClaim,
+} from "../../../renderer/shared/design-canvas/chat-pages.js";
 import type { DesignCanvas } from "../../../renderer/shared/design-canvas/schema.js";
 import type { DesignCanvasUpdated, DesignChatCanvases } from "./store.js";
 
@@ -24,7 +27,8 @@ export async function claimWithRoom(input: {
   stillOwned?(): Promise<boolean>;
 }): Promise<void> {
   const pageId = input.pageId;
-  if (!input.isLive || pageId === undefined || !lazyClaimNeedsRoom(input.saved, input.chatId)) return;
+  if (!input.isLive || pageId === undefined || !lazyClaimNeedsRoom(input.saved, input.chatId))
+    return;
   const checked = new Set(Object.keys(input.saved.chatPages));
   const live = await input.isLive([...checked], input.workspaceId);
   // A claim made after this check is a live chat's.
@@ -48,7 +52,11 @@ export async function claimWithRoom(input: {
           : {}),
       },
     );
-    input.broadcast({ workspaceId: input.workspaceId, chatId: input.chatId, revision: doc.revision });
+    input.broadcast({
+      workspaceId: input.workspaceId,
+      chatId: input.chatId,
+      revision: doc.revision,
+    });
   } catch {
     // The write it follows has landed; the chat's next write tries again.
   }

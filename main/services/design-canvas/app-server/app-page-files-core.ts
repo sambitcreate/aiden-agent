@@ -5,7 +5,11 @@
 // disk side, and the route rules themselves are 3b's (`app-routes-core.ts`).
 
 import path from "node:path";
-import { pagePath, stripVariant, variantBase } from "../../../../renderer/shared/design-canvas/app-directions.js";
+import {
+  pagePath,
+  stripVariant,
+  variantBase,
+} from "../../../../renderer/shared/design-canvas/app-directions.js";
 import { scanTsTokens, type RouteConvention, type TsToken } from "./app-routes-core.js";
 
 /** Why a page can't be copied or trashed (S95's table). */
@@ -62,7 +66,8 @@ export function ownerOf(
   walk: { files: ReadonlyMap<string, OwnerFile[]>; layouts: ReadonlySet<string> },
 ): { owner: OwnerFile } | { refused: "dynamic" | "layout" | "no-file" | "several-files" } {
   const exact = walk.files.get(page);
-  if (exact && exact.length > 0) return exact.length === 1 ? { owner: exact[0] } : { refused: "several-files" };
+  if (exact && exact.length > 0)
+    return exact.length === 1 ? { owner: exact[0] } : { refused: "several-files" };
   if (walk.layouts.has(page)) return { refused: "layout" };
   for (const pattern of [...walk.files.keys(), ...walk.layouts]) {
     if (pattern.includes("[") && patternMatches(pattern, page)) return { refused: "dynamic" };
@@ -85,7 +90,10 @@ const FLAT_MARKERS = new Set(["index", "_index", "route", "lazy"]);
  * 3. the folder renamed (`app/pricing/page.tsx` → `app/pricing-v2/page.tsx`);
  * 4. a child `index-vN` folder (`app/page.tsx` → `app/index-v2/page.tsx`).
  */
-export function variantPathCandidates(owner: OwnerFile, n: number): { appRelPath: string; newFolder?: string }[] {
+export function variantPathCandidates(
+  owner: OwnerFile,
+  n: number,
+): { appRelPath: string; newFolder?: string }[] {
   const dir = posix.dirname(owner.appRelPath);
   const name = posix.basename(owner.appRelPath);
   const inDir = (file: string) => (dir === "." ? file : `${dir}/${file}`);
@@ -103,13 +111,18 @@ export function variantPathCandidates(owner: OwnerFile, n: number): { appRelPath
   }
   if (dir !== ".") {
     const parent = posix.dirname(dir);
-    const renamed = parent === "." ? withVariant(posix.basename(dir), n) : `${parent}/${withVariant(posix.basename(dir), n)}`;
+    const renamed =
+      parent === "."
+        ? withVariant(posix.basename(dir), n)
+        : `${parent}/${withVariant(posix.basename(dir), n)}`;
     out.push({ appRelPath: `${renamed}/${name}`, newFolder: renamed });
   }
   const child = inDir(`index-v${n}`);
   out.push({ appRelPath: `${child}/${name}`, newFolder: child });
   const seen = new Set<string>();
-  return out.filter((candidate) => !seen.has(candidate.appRelPath) && seen.add(candidate.appRelPath));
+  return out.filter(
+    (candidate) => !seen.has(candidate.appRelPath) && seen.add(candidate.appRelPath),
+  );
 }
 
 const NEXT_SPECIAL = new Set(["layout", "template", "loading", "error", "not-found"]);
@@ -121,18 +134,31 @@ const NEXT_SPECIAL_EXTENSIONS = new Set(["tsx", "jsx", "ts", "js", "mdx"]);
  * candidate 3) loses them; a child folder (candidate 4) inherits them.
  * `siblings` are the names of the files in the owner's folder.
  */
-export function specialFilesLost(owner: OwnerFile, candidate: { newFolder?: string }, siblings: readonly string[]): boolean {
+export function specialFilesLost(
+  owner: OwnerFile,
+  candidate: { newFolder?: string },
+  siblings: readonly string[],
+): boolean {
   if (owner.convention !== "next-app" || !candidate.newFolder) return false;
   if (posix.dirname(candidate.newFolder) === posix.dirname(owner.appRelPath)) return false;
   return siblings.some((sibling) => {
     const name = posix.basename(sibling);
     const dot = name.lastIndexOf(".");
-    return dot > 0 && NEXT_SPECIAL.has(name.slice(0, dot)) && NEXT_SPECIAL_EXTENSIONS.has(name.slice(dot + 1));
+    return (
+      dot > 0 &&
+      NEXT_SPECIAL.has(name.slice(0, dot)) &&
+      NEXT_SPECIAL_EXTENSIONS.has(name.slice(dot + 1))
+    );
   });
 }
 
 function isRelativeSpecifier(specifier: string): boolean {
-  return specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../");
+  return (
+    specifier === "." ||
+    specifier === ".." ||
+    specifier.startsWith("./") ||
+    specifier.startsWith("../")
+  );
 }
 
 /** An Astro file's `---` frontmatter: "" when it has none, null when it opens and never closes. */
@@ -159,24 +185,40 @@ function astroFrontmatter(source: string): string | null {
  * when the text doesn't scan, or a dynamic `import(…)`/`require(…)` names
  * something other than one string. For `.astro`, only the frontmatter is read.
  */
-export function relativeImportsMoved(source: string, fromDir: string, toDir: string, kind: "ts" | "astro"): boolean {
+export function relativeImportsMoved(
+  source: string,
+  fromDir: string,
+  toDir: string,
+  kind: "ts" | "astro",
+): boolean {
   if (posix.normalize(fromDir) === posix.normalize(toDir)) return false;
   const code = kind === "astro" ? astroFrontmatter(source) : source;
   if (code === null) return true;
   const tokens = scanTsTokens(code);
   if (!tokens) return true;
   const moves = (specifier: string) =>
-    isRelativeSpecifier(specifier) && posix.normalize(posix.join(fromDir, specifier)) !== posix.normalize(posix.join(toDir, specifier));
+    isRelativeSpecifier(specifier) &&
+    posix.normalize(posix.join(fromDir, specifier)) !==
+      posix.normalize(posix.join(toDir, specifier));
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token.kind !== "id") continue;
     const next = tokens[index + 1];
     if ((token.value === "from" || token.value === "import") && next?.kind === "str") {
       if (moves(next.value)) return true;
-    } else if ((token.value === "import" || token.value === "require") && next?.kind === "punct" && next.value === "(") {
+    } else if (
+      (token.value === "import" || token.value === "require") &&
+      next?.kind === "punct" &&
+      next.value === "("
+    ) {
       const argument = tokens[index + 2];
       const close = tokens[index + 3];
-      if (argument?.kind !== "str" || close?.kind !== "punct" || (close.value !== ")" && close.value !== ",")) return true;
+      if (
+        argument?.kind !== "str" ||
+        close?.kind !== "punct" ||
+        (close.value !== ")" && close.value !== ",")
+      )
+        return true;
       if (moves(argument.value)) return true;
     }
   }
@@ -218,7 +260,8 @@ export function tanstackRouteId(appRelPath: string): string | null {
   if (!appRelPath.startsWith(TANSTACK_ROUTES)) return null;
   const rest = appRelPath.slice(TANSTACK_ROUTES.length);
   const dot = rest.lastIndexOf(".");
-  if (dot <= rest.lastIndexOf("/") + 1 || !TANSTACK_EXTENSIONS.has(rest.slice(dot + 1))) return null;
+  if (dot <= rest.lastIndexOf("/") + 1 || !TANSTACK_EXTENSIONS.has(rest.slice(dot + 1)))
+    return null;
   const tokens: string[] = [];
   for (const part of rest.slice(0, dot).split("/")) {
     const split = splitDots(part);
@@ -251,7 +294,11 @@ function isPunct(token: TsToken | undefined, value: string): boolean {
  * call's argument isn't exactly one plain `'from'`/`"from"` string. A member
  * call (`router.createFileRoute(`) isn't a call site.
  */
-export function rewriteTanstackLiteral(bytes: Buffer, from: string, to: string): { bytes: Buffer } | { refused: "route-literal" } {
+export function rewriteTanstackLiteral(
+  bytes: Buffer,
+  from: string,
+  to: string,
+): { bytes: Buffer } | { refused: "route-literal" } {
   if (/['"\\\r\n\u2028\u2029]/u.test(to)) return REFUSED;
   let text: string;
   try {
@@ -291,12 +338,25 @@ export function rewriteTanstackLiteral(bytes: Buffer, from: string, to: string):
   }
   if (site < 0) return { bytes };
   const literal = tokens[site + 2];
-  if (literal?.kind !== "str" || !isPunct(tokens[site + 3], ")") || literal.value !== from) return REFUSED;
+  if (literal?.kind !== "str" || !isPunct(tokens[site + 3], ")") || literal.value !== from)
+    return REFUSED;
   if (literal.start === undefined || literal.end === undefined) return REFUSED;
   const raw = text.slice(literal.start, literal.end);
   const quote = raw[0];
-  if ((quote !== "'" && quote !== '"') || raw[raw.length - 1] !== quote || raw.includes("\\") || raw.slice(1, -1) !== from) return REFUSED;
+  if (
+    (quote !== "'" && quote !== '"') ||
+    raw[raw.length - 1] !== quote ||
+    raw.includes("\\") ||
+    raw.slice(1, -1) !== from
+  )
+    return REFUSED;
   const before = Buffer.byteLength(text.slice(0, literal.start), "utf8");
   const length = Buffer.byteLength(raw, "utf8");
-  return { bytes: Buffer.concat([bytes.subarray(0, before), Buffer.from(`${quote}${to}${quote}`, "utf8"), bytes.subarray(before + length)]) };
+  return {
+    bytes: Buffer.concat([
+      bytes.subarray(0, before),
+      Buffer.from(`${quote}${to}${quote}`, "utf8"),
+      bytes.subarray(before + length),
+    ]),
+  };
 }

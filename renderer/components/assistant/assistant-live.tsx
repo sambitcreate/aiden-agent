@@ -47,9 +47,7 @@ export function assistantLiveTranscriptFollowsLatest(
   return scrollHeight - scrollTop - clientHeight <= 24;
 }
 
-export function assistantLiveMarkState(
-  live: AssistantLiveController,
-): AidenLiveMarkState {
+export function assistantLiveMarkState(live: AssistantLiveController): AidenLiveMarkState {
   if (!live.available && !live.setupComplete) return "unavailable";
   if (live.error || ["failed", "disconnected"].includes(live.state)) return "error";
   if (live.state === "closing") return "ready";
@@ -100,12 +98,7 @@ function ReadinessRow({
           <Check className="size-3.5" aria-hidden="true" />
         </span>
       ) : (
-        <Button
-          size="small"
-          variant="transparent"
-          onClick={onAction}
-          disabled={busy}
-        >
+        <Button size="small" variant="transparent" onClick={onAction} disabled={busy}>
           {busy ? "Working…" : action}
           <ChevronRight className="size-3.5" aria-hidden="true" />
         </Button>
@@ -134,7 +127,9 @@ export function AssistantLiveSetupDialog({
       title="Set up Aiden Live"
       description="Give Aiden only the access it needs. Nothing is captured until you start a Live session."
       confirmLabel={live.busy ? "Starting…" : "Start Live"}
-      confirmDisabled={!live.setupComplete || live.busy || live.screenBusy || Boolean(live.startBlockedReason)}
+      confirmDisabled={
+        !live.setupComplete || live.busy || live.screenBusy || Boolean(live.startBlockedReason)
+      }
       cancelLabel={live.busy ? "Stop" : "Not now"}
       allowCancelWhileBusy
       busy={live.busy}
@@ -278,7 +273,8 @@ export function AssistantLiveSetupDialog({
               {live.computerUseReady && live.computerUseEnabled
                 ? "Starting Live enables screen actions without per-action prompts until you stop. "
                 : null}
-              Audio and captions remain in memory for this Live session and are not added to chat history.
+              Audio and captions remain in memory for this Live session and are not added to chat
+              history.
             </Text>
           </HoverCardContent>
         </HoverCard>
@@ -330,10 +326,22 @@ export function LiveScreenSourcePicker({
           >
             <span className="block aspect-[16/10] overflow-hidden rounded-control bg-control">
               {source.thumbnail ? (
-                <img src={source.thumbnail} alt="" className="size-full object-contain" draggable={false} />
+                <img
+                  src={source.thumbnail}
+                  alt=""
+                  className="size-full object-contain"
+                  draggable={false}
+                />
               ) : (
-                <span className="grid size-full place-items-center text-tertiary" aria-hidden="true">
-                  {source.kind === "screen" ? <Monitor className="size-6" /> : <AppWindow className="size-6" />}
+                <span
+                  className="grid size-full place-items-center text-tertiary"
+                  aria-hidden="true"
+                >
+                  {source.kind === "screen" ? (
+                    <Monitor className="size-6" />
+                  ) : (
+                    <AppWindow className="size-6" />
+                  )}
                 </span>
               )}
             </span>
@@ -417,7 +425,13 @@ export function AssistantLiveHud({
               </Badge>
             ) : null}
           </div>
-          <Text as="p" variant="small" color="tertiary" truncate title={live.model ?? "Google Gemini"}>
+          <Text
+            as="p"
+            variant="small"
+            color="tertiary"
+            truncate
+            title={live.model ?? "Google Gemini"}
+          >
             Google Gemini{live.model ? ` · ${live.model}` : ""}
           </Text>
         </div>

@@ -8,14 +8,16 @@ const MAX_COMPONENT_FILE_CHARS = 256;
 
 /** An app-relative POSIX `*.canvas.{tsx,jsx}` path: no hidden segments, no `node_modules`, no `:`, `?`, or `#`. */
 export function isComponentCanvasFile(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.length > MAX_COMPONENT_FILE_CHARS) return false;
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_COMPONENT_FILE_CHARS)
+    return false;
   if (!COMPONENT_CANVAS_FILE_SUFFIX.test(value)) return false;
   // eslint-disable-next-line no-control-regex -- control characters are what this refuses.
   if (/[\u0000-\u001f\u007f\\:?#]/u.test(value)) return false;
   if (value.startsWith("/") || /^[A-Za-z]:/u.test(value)) return false;
   const segments = value.split("/");
   return segments.every(
-    (segment) => segment.length > 0 && !segment.startsWith(".") && segment.toLowerCase() !== "node_modules",
+    (segment) =>
+      segment.length > 0 && !segment.startsWith(".") && segment.toLowerCase() !== "node_modules",
   );
 }
 

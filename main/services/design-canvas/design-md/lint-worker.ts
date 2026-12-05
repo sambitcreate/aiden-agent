@@ -35,7 +35,9 @@ function dimensionText(value: unknown): string | undefined {
   if (typeof value === "number") return String(value);
   if (!value || typeof value !== "object") return undefined;
   const { value: amount, unit } = value as { value?: unknown; unit?: unknown };
-  return typeof amount === "number" ? `${amount}${typeof unit === "string" ? unit : ""}` : undefined;
+  return typeof amount === "number"
+    ? `${amount}${typeof unit === "string" ? unit : ""}`
+    : undefined;
 }
 
 function symbolValue(value: ResolvedValue): DesignMdSymbolValue {
@@ -77,7 +79,11 @@ function symbolValue(value: ResolvedValue): DesignMdSymbolValue {
 function omittedSections(state: DesignSystemState): DesignMdLintResult["omitted"] {
   return (state.omitted ?? []).flatMap((entry: unknown) => {
     if (typeof entry === "string") return [{ section: entry }];
-    if (entry && typeof entry === "object" && typeof (entry as { section?: unknown }).section === "string") {
+    if (
+      entry &&
+      typeof entry === "object" &&
+      typeof (entry as { section?: unknown }).section === "string"
+    ) {
       const { section, reason } = entry as { section: string; reason?: unknown };
       return [typeof reason === "string" ? { section, reason } : { section }];
     }
@@ -85,7 +91,8 @@ function omittedSections(state: DesignSystemState): DesignMdLintResult["omitted"
   });
 }
 
-const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const cut = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 /**
  * 0.4.0 keeps components in `state.components`, never in the symbol table
@@ -93,7 +100,11 @@ const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0,
  * resolve is still its raw `"{ref}"` string there, which becomes `unresolved`.
  */
 function componentList(state: DesignSystemState): DesignMdComponent[] {
-  const { components: maxComponents, properties: maxProperties, chars } = DESIGN_MD_COMPONENT_LIMITS;
+  const {
+    components: maxComponents,
+    properties: maxProperties,
+    chars,
+  } = DESIGN_MD_COMPONENT_LIMITS;
   const components: DesignMdComponent[] = [];
   if (!(state.components instanceof Map)) return components;
   for (const [name, definition] of state.components) {
@@ -105,8 +116,16 @@ function componentList(state: DesignSystemState): DesignMdComponent[] {
         const symbol = symbolValue(value);
         properties.push(
           "unresolved" in symbol
-            ? { name: cut(String(property), chars), kind: "unresolved", value: cut(symbol.unresolved, chars) }
-            : { name: cut(String(property), chars), kind: symbol.kind, value: cut(symbol.text, chars) },
+            ? {
+                name: cut(String(property), chars),
+                kind: "unresolved",
+                value: cut(symbol.unresolved, chars),
+              }
+            : {
+                name: cut(String(property), chars),
+                kind: symbol.kind,
+                value: cut(symbol.text, chars),
+              },
         );
       }
     }
@@ -136,12 +155,17 @@ function lintResult(report: LintReport): DesignMdLintResult {
   };
 }
 
-type EmitterOutcome = { success: true; data: unknown } | { success: false; error?: { code?: string; message?: string } };
+type EmitterOutcome =
+  | { success: true; data: unknown }
+  | { success: false; error?: { code?: string; message?: string } };
 
 function emitted(outcome: EmitterOutcome, text: (data: unknown) => string): DesignMdExportResult {
   if (outcome.success) return { success: true, text: text(outcome.data) };
   const { code, message } = outcome.error ?? {};
-  return { success: false, errors: [[code, message].filter(Boolean).join(": ") || "The export failed."] };
+  return {
+    success: false,
+    errors: [[code, message].filter(Boolean).join(": ") || "The export failed."],
+  };
 }
 
 function exportResult(report: LintReport, format: string): DesignMdExportResult {
@@ -153,14 +177,18 @@ function exportResult(report: LintReport, format: string): DesignMdExportResult 
       );
     case "css-vars":
       return emitted(new CssVarsEmitterHandler().execute(state) as EmitterOutcome, (data) =>
-        serializeCssVars((data as { declarations: Parameters<typeof serializeCssVars>[0] }).declarations),
+        serializeCssVars(
+          (data as { declarations: Parameters<typeof serializeCssVars>[0] }).declarations,
+        ),
       );
     case "dtcg":
       return emitted(new DtcgEmitterHandler().execute(state) as EmitterOutcome, (data) =>
         JSON.stringify(data, null, 2),
       );
     case "json-tailwind":
-      return emitted(report.tailwindConfig as EmitterOutcome, (data) => JSON.stringify(data, null, 2));
+      return emitted(report.tailwindConfig as EmitterOutcome, (data) =>
+        JSON.stringify(data, null, 2),
+      );
     default:
       return { success: false, errors: ["Unknown export format."] };
   }
@@ -180,7 +208,10 @@ parentPort?.on("message", (request: DesignMdWorkerRequest) => {
       result: request.op === "export" ? exportResult(report, request.format) : lintResult(report),
     });
   } catch {
-    parentPort?.postMessage({ ok: false, code: request.op === "export" ? "emit-failed" : "lint-failed" });
+    parentPort?.postMessage({
+      ok: false,
+      code: request.op === "export" ? "emit-failed" : "lint-failed",
+    });
   }
 });
 parentPort?.postMessage({ ready: true });

@@ -11,8 +11,18 @@ import { Button } from "../components/ui";
 import { designAppApi } from "../lib/ipc-design";
 import { useLayer } from "../lib/layer-stack";
 import { usePresence } from "../lib/use-presence";
-import { designAppRootText, EMPTY_LOG_CARRY, logDisplayChunk, type DesignAppLogs, type LogCarry } from "../shared/design-app";
-import { designAppStatusLine, designBoardStatusLine, useDesignAppsSnapshot } from "./design-app-chip";
+import {
+  designAppRootText,
+  EMPTY_LOG_CARRY,
+  logDisplayChunk,
+  type DesignAppLogs,
+  type LogCarry,
+} from "../shared/design-app";
+import {
+  designAppStatusLine,
+  designBoardStatusLine,
+  useDesignAppsSnapshot,
+} from "./design-app-chip";
 import { useDesignBoardSnapshot } from "./design-board-client";
 import { useDesignPane } from "./design-pane";
 
@@ -24,7 +34,9 @@ const NEW_RUN = "New run";
 const SKIPPED = "Output was skipped to show the latest";
 
 /** `bytes`: the text's UTF-8 length, which the drawer's cap counts. */
-type Chunk = { id: number; kind: "text"; text: string; bytes: number } | { id: number; kind: "note"; text: string };
+type Chunk =
+  | { id: number; kind: "text"; text: string; bytes: number }
+  | { id: number; kind: "note"; text: string };
 
 /** `text`'s length in UTF-8, as `TextEncoder` would encode it (a lone surrogate as U+FFFD's three bytes), without encoding it. */
 function utf8Bytes(text: string): number {
@@ -33,7 +45,12 @@ function utf8Bytes(text: string): number {
     const unit = text.charCodeAt(index);
     if (unit < 0x80) bytes += 1;
     else if (unit < 0x800) bytes += 2;
-    else if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < text.length && (text.charCodeAt(index + 1) & 0xfc00) === 0xdc00) {
+    else if (
+      unit >= 0xd800 &&
+      unit <= 0xdbff &&
+      index + 1 < text.length &&
+      (text.charCodeAt(index + 1) & 0xfc00) === 0xdc00
+    ) {
       bytes += 4;
       index += 1;
     } else bytes += 3;
@@ -64,7 +81,11 @@ function keep(chunks: readonly Chunk[], added: readonly Chunk[]): Chunk[] {
     const chunk = next[firstText] as Extract<Chunk, { kind: "text" }>;
     const newline = chunk.text.indexOf("\n");
     const text = newline < 0 ? "" : chunk.text.slice(newline + 1);
-    next = [...next.slice(0, firstText), { ...chunk, text, bytes: utf8Bytes(text) }, ...next.slice(firstText + 1)];
+    next = [
+      ...next.slice(0, firstText),
+      { ...chunk, text, bytes: utf8Bytes(text) },
+      ...next.slice(firstText + 1),
+    ];
   }
   // One dropped line stays on top.
   while (next[0]?.kind === "note") next = next.slice(1);
@@ -105,7 +126,16 @@ function useDesignAppLog(
     const clean = (text: string): Chunk[] => {
       const cleaned = logDisplayChunk(text, carry.current);
       carry.current = cleaned.carry;
-      return cleaned.text ? [{ id: (ids.current += 1), kind: "text", text: cleaned.text, bytes: utf8Bytes(cleaned.text) }] : [];
+      return cleaned.text
+        ? [
+            {
+              id: (ids.current += 1),
+              kind: "text",
+              text: cleaned.text,
+              bytes: utf8Bytes(cleaned.text),
+            },
+          ]
+        : [];
     };
     const add = (added: Chunk[]) => {
       if (added.length > 0) setChunks((current) => keep(current, added));
@@ -143,7 +173,10 @@ function useDesignAppLog(
       }
       const newRun = answer.run !== at.run;
       if (newRun || answer.truncated) carry.current = EMPTY_LOG_CARRY;
-      add([...(newRun ? [note(NEW_RUN)] : answer.truncated ? [note(DROPPED)] : []), ...clean(answer.text)]);
+      add([
+        ...(newRun ? [note(NEW_RUN)] : answer.truncated ? [note(DROPPED)] : []),
+        ...clean(answer.text),
+      ]);
       cursor.current = { run: answer.run, next: answer.next };
       const advanced = newRun || answer.next > at.next;
       return advanced && answer.next < answer.end;
@@ -191,7 +224,8 @@ export function DesignAppLogsDrawer({
   const [shown, setShown] = React.useState<{ appRoot: string; kind: "app" | "board" } | null>(
     appRoot !== null ? { appRoot, kind } : null,
   );
-  if (appRoot !== null && (appRoot !== shown?.appRoot || kind !== shown?.kind)) setShown({ appRoot, kind });
+  if (appRoot !== null && (appRoot !== shown?.appRoot || kind !== shown?.kind))
+    setShown({ appRoot, kind });
   const target = appRoot !== null ? { appRoot, kind } : shown;
   const ref = React.useRef<HTMLDivElement>(null);
   const { rendered, exiting } = usePresence(open, ref);
@@ -210,7 +244,14 @@ export function DesignAppLogsDrawer({
       // bottom-14 keeps the canvas's zoom controls (bottom-3, one control row high) visible and usable below it (B5).
       className="design-app-logs glass-surface absolute inset-x-3 bottom-14 z-10 flex flex-col overflow-hidden rounded-button shadow-control"
     >
-      <DesignAppLogsBody chatId={chatId} appRoot={target.appRoot} kind={target.kind} open={open} onClose={close} pollMs={pollMs} />
+      <DesignAppLogsBody
+        chatId={chatId}
+        appRoot={target.appRoot}
+        kind={target.kind}
+        open={open}
+        onClose={close}
+        pollMs={pollMs}
+      />
     </div>
   );
 }
@@ -232,12 +273,21 @@ function DesignAppLogsBody({
 }) {
   const snapshot = useDesignAppsSnapshot(chatId, kind === "app");
   const boardSnapshot = useDesignBoardSnapshot(chatId, kind === "board");
-  const app = kind === "app" && snapshot ? snapshot.apps.find((candidate) => candidate.appRoot === appRoot) : undefined;
-  const board = kind === "board" && boardSnapshot ? boardSnapshot.boards.find((candidate) => candidate.appRoot === appRoot) : undefined;
+  const app =
+    kind === "app" && snapshot
+      ? snapshot.apps.find((candidate) => candidate.appRoot === appRoot)
+      : undefined;
+  const board =
+    kind === "board" && boardSnapshot
+      ? boardSnapshot.boards.find((candidate) => candidate.appRoot === appRoot)
+      : undefined;
   // Reads only while open, while the canvas is shown (never document.visibilityState, B-m1), and while the server is known.
   const { stacked, pane } = useDesignPane();
   const visible = !stacked || pane === "canvas";
-  const gone = kind === "board" ? boardSnapshot !== undefined && board === undefined : snapshot !== undefined && app === undefined;
+  const gone =
+    kind === "board"
+      ? boardSnapshot !== undefined && board === undefined
+      : snapshot !== undefined && app === undefined;
   const chunks = useDesignAppLog(chatId, appRoot, kind, open && visible && !gone, pollMs);
 
   const output = React.useRef<HTMLPreElement>(null);
@@ -270,7 +320,14 @@ function DesignAppLogsBody({
     kind === "board"
       ? `Component board · ${designAppRootText(appRoot)}`
       : `${app?.frameworkLabel ?? "App"} · ${designAppRootText(appRoot)}`;
-  const statusLine = kind === "board" ? (board ? designBoardStatusLine(board) : null) : app ? designAppStatusLine(app) : null;
+  const statusLine =
+    kind === "board"
+      ? board
+        ? designBoardStatusLine(board)
+        : null
+      : app
+        ? designAppStatusLine(app)
+        : null;
   return (
     <>
       <div className="flex items-center gap-2 px-3 pb-1 pt-2">
@@ -285,7 +342,14 @@ function DesignAppLogsBody({
             Jump to latest
           </Button>
         )}
-        <Button variant="bar" size="small" iconOnly aria-label="Close logs" title="Close logs" onClick={onClose}>
+        <Button
+          variant="bar"
+          size="small"
+          iconOnly
+          aria-label="Close logs"
+          title="Close logs"
+          onClick={onClose}
+        >
           <X aria-hidden="true" />
         </Button>
       </div>

@@ -66,7 +66,12 @@ export const DESIGN_CANVAS_BACKUP_PENDING = ".layout-v3.pending";
  * changed what was sent: they are what was stored.
  */
 export type DesignCanvasSaveResult =
-  | { ok: true; revision: number; chatPages?: Record<string, string>; namedFor?: Record<string, string> }
+  | {
+      ok: true;
+      revision: number;
+      chatPages?: Record<string, string>;
+      namedFor?: Record<string, string>;
+    }
   | { ok: false; reason: "conflict"; doc: DesignCanvas }
   | { ok: false; reason: "moved"; workspaceId: string }
   | { ok: false; reason: "invalid"; issues: string[] };
@@ -225,7 +230,9 @@ export class DesignCanvasStore {
       this.remember(workspaceId, removedPageIds(current, doc), merged.deletedNow);
       if (!merged.changed) return { ok: true, revision };
       const namedFor = Object.fromEntries(
-        doc.pages.flatMap((page) => (page.namedFor !== undefined ? [[page.id, page.namedFor]] : [])),
+        doc.pages.flatMap((page) =>
+          page.namedFor !== undefined ? [[page.id, page.namedFor]] : [],
+        ),
       );
       return { ok: true, revision, chatPages: { ...doc.chatPages }, namedFor };
     });
@@ -324,7 +331,9 @@ export class DesignCanvasStore {
    * subsequent calls return `null`. If `canDeliver` returns `false`, the notice
    * remains pending on disk for the next valid caller.
    */
-  async consumeV2BackupNotice(canDeliver?: () => Promise<boolean> | boolean): Promise<string | null> {
+  async consumeV2BackupNotice(
+    canDeliver?: () => Promise<boolean> | boolean,
+  ): Promise<string | null> {
     await this.ensureLayout();
     if (this.noticeChecked) return null;
     const run = this.noticeChain.then(async (): Promise<string | null> => {
@@ -360,11 +369,19 @@ export class DesignCanvasStore {
       }
       if (canDeliver && !(await canDeliver())) return null;
       const backupDir = parsed.backupDir;
-      await this.writeMarkerJson(marker, { backupDir, noticePending: false }, { mode: 0o600, mkdirMode: 0o700 });
+      await this.writeMarkerJson(
+        marker,
+        { backupDir, noticePending: false },
+        { mode: 0o600, mkdirMode: 0o700 },
+      );
       // Re-check validity after the awaited write: if the caller became invalid while
       // the marker write was in flight, restore `noticePending: true` so the notice is never lost.
       if (canDeliver && !(await canDeliver())) {
-        await this.writeMarkerJson(marker, { backupDir, noticePending: true }, { mode: 0o600, mkdirMode: 0o700 });
+        await this.writeMarkerJson(
+          marker,
+          { backupDir, noticePending: true },
+          { mode: 0o600, mkdirMode: 0o700 },
+        );
         return null;
       }
       this.noticeChecked = true;
@@ -428,7 +445,11 @@ export class DesignCanvasStore {
    * Records pages a write deleted. Every page it removed forgets what an older
    * delete of that id recorded, even when this delete had nothing to record.
    */
-  private remember(workspaceId: string, removed: readonly string[], deleted: ReadonlyMap<string, DeletedPage>): void {
+  private remember(
+    workspaceId: string,
+    removed: readonly string[],
+    deleted: ReadonlyMap<string, DeletedPage>,
+  ): void {
     let record = this.deletedPages.get(workspaceId);
     if (record) for (const pageId of removed) record.delete(pageId);
     if (deleted.size === 0) {
@@ -516,7 +537,10 @@ export class DesignCanvasStore {
   }
 
   private noteNamed(workspaceId: string, doc: DesignCanvas): void {
-    this.namedFor.set(workspaceId, new Set(doc.pages.flatMap((page) => (page.namedFor !== undefined ? [page.namedFor] : []))));
+    this.namedFor.set(
+      workspaceId,
+      new Set(doc.pages.flatMap((page) => (page.namedFor !== undefined ? [page.namedFor] : []))),
+    );
   }
 
   private async hasV3Layout(): Promise<boolean> {
@@ -561,7 +585,9 @@ export class DesignCanvasStore {
       if (isMissing(error)) return [] as string[];
       throw error;
     });
-    const legacy = names.filter((name) => name !== DESIGN_CANVAS_LAYOUT_MARKER && name !== DESIGN_CANVAS_BACKUP_PENDING);
+    const legacy = names.filter(
+      (name) => name !== DESIGN_CANVAS_LAYOUT_MARKER && name !== DESIGN_CANVAS_BACKUP_PENDING,
+    );
     if (resumedBackupDir !== null || legacy.length > 0) {
       let backupDir = resumedBackupDir;
       const allocatedNow = backupDir === null;
@@ -570,7 +596,8 @@ export class DesignCanvasStore {
         const base = `${path.basename(root)}-v2-backup`;
         await fs.mkdir(parent, { recursive: true, mode: 0o700 });
         for (let attempt = 0; attempt < 20; attempt += 1) {
-          const suffix = attempt === 0 ? "" : attempt === 1 ? `-${Date.now()}` : `-${Date.now()}-${attempt}`;
+          const suffix =
+            attempt === 0 ? "" : attempt === 1 ? `-${Date.now()}` : `-${Date.now()}-${attempt}`;
           const candidate = path.join(parent, `${base}${suffix}`);
           try {
             await fs.mkdir(candidate, { mode: 0o700 });
@@ -580,7 +607,8 @@ export class DesignCanvasStore {
             if ((error as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw error;
           }
         }
-        if (!backupDir) throw new Error("Could not allocate a backup folder for pre-v3 design canvases.");
+        if (!backupDir)
+          throw new Error("Could not allocate a backup folder for pre-v3 design canvases.");
         // Write the pending pointer BEFORE moving any entry so an interruption at any point
         // (including after the final move) resumes into the same backupDir and preserves the notice.
         await writeJsonAtomic(pending, { backupDir }, { mode: 0o600, mkdirMode: 0o700 });
@@ -601,7 +629,11 @@ export class DesignCanvasStore {
         throw error;
       }
       await fs.mkdir(root, { recursive: true, mode: 0o700 });
-      await writeJsonAtomic(marker, { backupDir, noticePending: true }, { mode: 0o600, mkdirMode: 0o700 });
+      await writeJsonAtomic(
+        marker,
+        { backupDir, noticePending: true },
+        { mode: 0o600, mkdirMode: 0o700 },
+      );
       await fs.rm(pending, { force: true }).catch(() => undefined);
       this.noticeChecked = false;
       return;
@@ -681,7 +713,9 @@ export class DesignChatCanvases {
   private readonly store: ChatCanvasesStore;
   private readonly resolveWorkspace: (chatId: string) => Promise<string | null>;
   private readonly workspaceExists: ((workspaceId: string) => Promise<boolean>) | undefined;
-  private readonly chatIsLive: ((chatId: string, workspaceId: string) => Promise<boolean>) | undefined;
+  private readonly chatIsLive:
+    | ((chatId: string, workspaceId: string) => Promise<boolean>)
+    | undefined;
 
   constructor(options: {
     store: ChatCanvasesStore;
@@ -720,7 +754,9 @@ export class DesignChatCanvases {
   }
 
   /** Consumes the one-time pre-v3 backup notice when legacy canvas files were moved aside. */
-  async consumeV2BackupNotice(canDeliver?: () => Promise<boolean> | boolean): Promise<string | null> {
+  async consumeV2BackupNotice(
+    canDeliver?: () => Promise<boolean> | boolean,
+  ): Promise<string | null> {
     return (await this.store.consumeV2BackupNotice?.(canDeliver)) ?? null;
   }
 
@@ -763,7 +799,11 @@ export class DesignChatCanvases {
   async update(
     chatId: string,
     mutate: (doc: DesignCanvas) => DesignCanvas,
-    options: { beforeWrite?: () => Promise<void> | void; workspaceId?: string; byPerson?: boolean } = {},
+    options: {
+      beforeWrite?: () => Promise<void> | void;
+      workspaceId?: string;
+      byPerson?: boolean;
+    } = {},
   ): Promise<DesignChatCanvasRead> {
     const workspaceId = await this.workspaceFor(chatId, options.workspaceId);
     const beforeWrite = options.beforeWrite;
@@ -781,7 +821,11 @@ export class DesignChatCanvases {
   async updateIfV3(
     chatId: string,
     mutate: (doc: DesignCanvas) => DesignCanvas,
-    options: { beforeWrite?: () => Promise<void> | void; workspaceId?: string; byPerson?: boolean } = {},
+    options: {
+      beforeWrite?: () => Promise<void> | void;
+      workspaceId?: string;
+      byPerson?: boolean;
+    } = {},
   ): Promise<DesignChatCanvasRead | null> {
     const workspaceId = await this.workspaceFor(chatId, options.workspaceId);
     const beforeWrite = options.beforeWrite;
@@ -806,7 +850,8 @@ export class DesignChatCanvases {
       workspaceId = given;
     } else {
       const resolved = await this.resolveWorkspace(chatId);
-      if (resolved === null) throw new DesignCanvasUnavailableError("This chat is no longer available.");
+      if (resolved === null)
+        throw new DesignCanvasUnavailableError("This chat is no longer available.");
       workspaceId = resolved;
     }
     // Asked again on the chain before a write; this early answer only spares the wait.

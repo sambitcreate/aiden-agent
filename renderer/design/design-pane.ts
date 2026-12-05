@@ -31,4 +31,3 @@ export function useDesignChatBodyHidden(): boolean {
   const { stacked, pane } = useDesignPane();
   return stacked && pane === "canvas";
 }
-

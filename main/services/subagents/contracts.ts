@@ -51,7 +51,12 @@ export const SUBAGENT_FORK_MODES = ["auto", "full", "pruned"] as const;
 
 export type SubagentManagementToolAction =
   | { readonly action: "status"; readonly runId?: string; readonly groupId?: string }
-  | { readonly action: "wait"; readonly runId?: string; readonly groupId?: string; readonly timeoutMs: number }
+  | {
+      readonly action: "wait";
+      readonly runId?: string;
+      readonly groupId?: string;
+      readonly timeoutMs: number;
+    }
   | { readonly action: "stop"; readonly runId: string }
   | { readonly action: "steer"; readonly runId: string; readonly instruction: string }
   | { readonly action: "retry"; readonly runId: string }
@@ -253,7 +258,8 @@ function parseRequestedCapabilities(value: unknown): SubagentRequestedCapabiliti
     (Object.prototype.hasOwnProperty.call(input, "delegate") &&
       typeof input.delegate !== "boolean") ||
     (input.web !== undefined && typeof input.web !== "boolean") ||
-    (input.mcp !== undefined && (!Array.isArray(input.mcp) || input.mcp.length > MAX_SUBAGENT_REQUESTED_MCP_SERVERS)) ||
+    (input.mcp !== undefined &&
+      (!Array.isArray(input.mcp) || input.mcp.length > MAX_SUBAGENT_REQUESTED_MCP_SERVERS)) ||
     (input.mcpMutations !== undefined &&
       (!Array.isArray(input.mcpMutations) ||
         input.mcpMutations.length > MAX_SUBAGENT_REQUESTED_MCP_SERVERS))
@@ -430,10 +436,7 @@ function inferRootCapabilities(
 
 function parseSubagentWorktreeRequest(value: unknown): SubagentWorktreeRequest {
   const input = snapshotExactPlainRecord(value, ["mode"]);
-  if (
-    !input ||
-    (input.mode !== "auto" && input.mode !== "isolated" && input.mode !== "none")
-  ) {
+  if (!input || (input.mode !== "auto" && input.mode !== "isolated" && input.mode !== "none")) {
     throw new Error('Invalid subagent worktree request. Use mode "auto", "isolated", or "none".');
   }
   return { mode: input.mode };
@@ -443,14 +446,23 @@ function boundedInstructionText(value: unknown, maxChars: number): string {
   if (typeof value !== "string" || value.length === 0 || value.length > maxChars) {
     throw new Error(`Subagent instruction must contain between 1 and ${maxChars} characters.`);
   }
-  if (value.trim().length === 0 || value.includes("\0") || value.length !== normalizeSubagentModelText(value).length) {
+  if (
+    value.trim().length === 0 ||
+    value.includes("\0") ||
+    value.length !== normalizeSubagentModelText(value).length
+  ) {
     throw new Error("Invalid subagent instruction.");
   }
   return value.trim();
 }
 
-export function isSubagentManagementToolActionName(value: unknown): value is SubagentManagementToolActionName {
-  return typeof value === "string" && (SUBAGENT_MANAGEMENT_TOOL_ACTIONS as readonly string[]).includes(value);
+export function isSubagentManagementToolActionName(
+  value: unknown,
+): value is SubagentManagementToolActionName {
+  return (
+    typeof value === "string" &&
+    (SUBAGENT_MANAGEMENT_TOOL_ACTIONS as readonly string[]).includes(value)
+  );
 }
 
 /** Validate model arguments for subagent management actions (`status|wait|stop|steer|retry|resume|detach`). */
@@ -521,7 +533,11 @@ export function parseSubagentManagementToolAction(input: unknown): SubagentManag
     case "stop":
     case "retry":
     case "detach": {
-      if (probe.groupId !== undefined || probe.timeoutMs !== undefined || probe.instruction !== undefined) {
+      if (
+        probe.groupId !== undefined ||
+        probe.timeoutMs !== undefined ||
+        probe.instruction !== undefined
+      ) {
         throw new Error(`Action "${probe.action}" accepts only runId.`);
       }
       return { action: probe.action, runId: parseRequiredId(probe.runId) };
@@ -534,7 +550,10 @@ export function parseSubagentManagementToolAction(input: unknown): SubagentManag
       return {
         action: probe.action,
         runId: parseRequiredId(probe.runId),
-        instruction: boundedInstructionText(probe.instruction, MAX_SUBAGENT_STEER_INSTRUCTION_CHARS),
+        instruction: boundedInstructionText(
+          probe.instruction,
+          MAX_SUBAGENT_STEER_INSTRUCTION_CHARS,
+        ),
       };
     }
   }
@@ -550,10 +569,8 @@ export function parseSubagentToolRequest(
     (options?.allowStructuredOutput ?? true) && subagentStructuredOutputEnabled();
   const allowAcceptanceGates =
     (options?.allowAcceptanceGates ?? true) && subagentAcceptanceGatesEnabled();
-  const allowCustomAgents =
-    (options?.allowCustomAgents ?? true) && subagentCustomAgentsEnabled();
-  const allowForkMode =
-    (options?.allowForkMode ?? true) && subagentForkModeV2Enabled();
+  const allowCustomAgents = (options?.allowCustomAgents ?? true) && subagentCustomAgentsEnabled();
+  const allowForkMode = (options?.allowForkMode ?? true) && subagentForkModeV2Enabled();
   const optionalKeys = [
     "action",
     "context",
@@ -633,7 +650,9 @@ export function parseSubagentToolRequest(
         throw new Error("Custom subagents are unavailable for this run.");
       }
       if (!isValidCustomAgentName(task.agent)) {
-        throw new Error('Invalid subagent agent name. Use an approved agent name from action "list".');
+        throw new Error(
+          'Invalid subagent agent name. Use an approved agent name from action "list".',
+        );
       }
       agent = task.agent;
     }
@@ -641,15 +660,23 @@ export function parseSubagentToolRequest(
       throw new Error('Invalid subagent model. Use a model value from action "list".');
     }
     if (task.effort !== undefined && !isGenerationThinkingLevel(task.effort)) {
-      throw new Error(`Invalid subagent effort. Use one of: ${GENERATION_THINKING_LEVELS.join(", ")}.`);
+      throw new Error(
+        `Invalid subagent effort. Use one of: ${GENERATION_THINKING_LEVELS.join(", ")}.`,
+      );
     }
-    if (task.maxTurns !== undefined &&
-      (!Number.isInteger(task.maxTurns) || (task.maxTurns as number) < 1 ||
-        (task.maxTurns as number) > MAX_SUBAGENT_REQUESTED_TURNS)) {
+    if (
+      task.maxTurns !== undefined &&
+      (!Number.isInteger(task.maxTurns) ||
+        (task.maxTurns as number) < 1 ||
+        (task.maxTurns as number) > MAX_SUBAGENT_REQUESTED_TURNS)
+    ) {
       throw new Error("Invalid subagent turn budget.");
     }
     let outputSchema: Readonly<Record<string, unknown>> | undefined;
-    if (Object.prototype.hasOwnProperty.call(task, "outputSchema") && task.outputSchema !== undefined) {
+    if (
+      Object.prototype.hasOwnProperty.call(task, "outputSchema") &&
+      task.outputSchema !== undefined
+    ) {
       if (!allowStructuredOutput) {
         throw new Error("Subagent structured output (outputSchema) is unavailable.");
       }
@@ -662,7 +689,10 @@ export function parseSubagentToolRequest(
     );
     return {
       role: task.role,
-      previousRunId: task.previousRunId === undefined ? undefined : boundedIdentifier(task.previousRunId, "previous run ID"),
+      previousRunId:
+        task.previousRunId === undefined
+          ? undefined
+          : boundedIdentifier(task.previousRunId, "previous run ID"),
       label: boundedText(task.label, "label", MAX_SUBAGENT_LABEL_CHARS),
       task: boundedText(task.task, "task", MAX_SUBAGENT_TASK_CHARS),
       maxTurns: task.maxTurns as number | undefined,
@@ -681,9 +711,14 @@ export function parseSubagentToolRequest(
   // foreground path loads and validates. A background default never applies to
   // it; an explicit background request is refused instead of silently starting
   // a fresh helper.
-  if (parsedTasks.some((task) => task.previousRunId !== undefined) && resolvedExecution === "background") {
+  if (
+    parsedTasks.some((task) => task.previousRunId !== undefined) &&
+    resolvedExecution === "background"
+  ) {
     if (explicitExecution === "background") {
-      throw new Error('A helper follow-up (previousRunId) runs in the foreground. Omit execution or use "foreground".');
+      throw new Error(
+        'A helper follow-up (previousRunId) runs in the foreground. Omit execution or use "foreground".',
+      );
     }
     resolvedExecution = "foreground";
   }
@@ -700,19 +735,26 @@ export function parseSubagentToolRequest(
       ? { capabilities: suppliedCapabilities ?? inferredCapabilities }
       : {}),
     tasks: parsedTasks.map((task) => {
-      const taskCapabilities = task.capabilities ??
+      const taskCapabilities =
+        task.capabilities ??
         (task.role !== "implementer" && inferredCapabilities
           ? narrowToRoot(roleDefaultCapabilities(task.role), rootCapabilities)
           : undefined);
       if (task.capabilities) {
         assertTaskCapabilitiesNarrowRoot(rootCapabilities, task.capabilities);
       }
-      const effective = taskCapabilities ?? (task.role === "implementer"
-        ? narrowToRoot(roleDefaultCapabilities(task.role), rootCapabilities)
-        : rootCapabilities);
-      if (task.maxTurns !== undefined &&
-        (effective.workspaceWrite || effective.shell === true || effective.delegate === true ||
-          (effective.mcpMutations?.length ?? 0) > 0)) {
+      const effective =
+        taskCapabilities ??
+        (task.role === "implementer"
+          ? narrowToRoot(roleDefaultCapabilities(task.role), rootCapabilities)
+          : rootCapabilities);
+      if (
+        task.maxTurns !== undefined &&
+        (effective.workspaceWrite ||
+          effective.shell === true ||
+          effective.delegate === true ||
+          (effective.mcpMutations?.length ?? 0) > 0)
+      ) {
         throw new Error("An explicit subagent turn budget requires read-only capabilities.");
       }
       return {
@@ -738,8 +780,9 @@ export function effectiveSubagentTaskCapabilities(
   task: Pick<SubagentTaskRequest, "role" | "capabilities">,
 ): SubagentRequestedCapabilities {
   const root = request.capabilities ?? roleDefaultCapabilities(task.role);
-  const effective = structuredClone(task.capabilities ?? (task.role === "implementer"
-    ? narrowToRoot(roleDefaultCapabilities(task.role), root)
-    : root));
+  const effective = structuredClone(
+    task.capabilities ??
+      (task.role === "implementer" ? narrowToRoot(roleDefaultCapabilities(task.role), root) : root),
+  );
   return { ...effective, delegate: effective.delegate === true };
 }

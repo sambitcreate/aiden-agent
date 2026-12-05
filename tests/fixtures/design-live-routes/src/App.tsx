@@ -13,7 +13,9 @@ const routes = Object.entries(modules).map(([file, module]) => {
   return { segments, Page: module.default };
 });
 
-function match(pathname: string): { Page: RouteModule["default"]; params: Record<string, string> } | null {
+function match(
+  pathname: string,
+): { Page: RouteModule["default"]; params: Record<string, string> } | null {
   const parts = pathname.split("/").filter(Boolean);
   for (const route of routes) {
     if (route.segments.length !== parts.length) continue;

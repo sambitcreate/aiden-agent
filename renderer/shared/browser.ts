@@ -380,16 +380,19 @@ export const BUILT_IN_BROWSER_PROFILES: BrowserProfile[] = [
 
 /** Project workspace-owned guests into the chat's tab strip and presenter. */
 export function chatBrowserState(state: BrowserState, chatId: string | null): BrowserState {
-  const tabs = state.tabs.filter((tab) => !tab.presentationChatId || tab.presentationChatId === chatId);
+  const tabs = state.tabs.filter(
+    (tab) => !tab.presentationChatId || tab.presentationChatId === chatId,
+  );
   const remembered = chatId ? state.selectedTabIdByChat?.[chatId] : undefined;
-  const rememberedTab = remembered && tabs.some((tab) => tab.id === remembered) ? remembered : undefined;
+  const rememberedTab =
+    remembered && tabs.some((tab) => tab.id === remembered) ? remembered : undefined;
   const activeTab = tabs.find((tab) => tab.id === state.activeTabId);
   const activeTabId =
     activeTab && (!rememberedTab || activeTab.presentationChatId === chatId)
       ? activeTab.id
-      : rememberedTab
-        ?? tabs.find((tab) => tab.selectedInChat)?.id
-        ?? (state.activeTabId ? tabs[0]?.id : null)
-        ?? null;
+      : (rememberedTab ??
+        tabs.find((tab) => tab.selectedInChat)?.id ??
+        (state.activeTabId ? tabs[0]?.id : null) ??
+        null);
   return { ...state, tabs, activeTabId };
 }

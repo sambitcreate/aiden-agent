@@ -99,7 +99,12 @@ async function confinedReadFile(
     const handle = await fs.readFile(target, capBytes);
     if (!handle) return { ok: false, missing: false };
     const after = await fs.lstat(target);
-    if (after.isSymbolicLink() || !after.isFile() || after.dev !== handle.dev || after.ino !== handle.ino) {
+    if (
+      after.isSymbolicLink() ||
+      !after.isFile() ||
+      after.dev !== handle.dev ||
+      after.ino !== handle.ino
+    ) {
       return { ok: false, missing: false };
     }
     const real = await fs.realpath(target);
@@ -112,7 +117,12 @@ async function confinedReadFile(
 
 async function findSetupInRoot(fs: RouteFs, rootReal: string): Promise<string | undefined> {
   for (const candidate of CANVAS_SETUP_CANDIDATES) {
-    const read = await confinedReadFile(fs, rootReal, candidate, COMPONENT_DISCOVERY_LIMITS.maxSetupBytes);
+    const read = await confinedReadFile(
+      fs,
+      rootReal,
+      candidate,
+      COMPONENT_DISCOVERY_LIMITS.maxSetupBytes,
+    );
     if (read.ok) return candidate;
   }
   return undefined;
@@ -138,7 +148,9 @@ export async function discoverComponents(
   }
 
   // BFS walk inside appReal (index cursor avoids O(n^2) queue.shift)
-  const queue: Array<{ abs: string; rel: string; depth: number }> = [{ abs: appReal, rel: "", depth: 0 }];
+  const queue: Array<{ abs: string; rel: string; depth: number }> = [
+    { abs: appReal, rel: "", depth: 0 },
+  ];
   let head = 0;
   const foundFiles: string[] = [];
   let entriesSeen = 0;
@@ -186,7 +198,10 @@ export async function discoverComponents(
       }
       if (!entry.isFile()) continue;
       if (!isComponentCanvasFile(rel)) continue;
-      const wsRel = path.relative(workspaceReal, path.join(appReal, ...rel.split("/"))).split(path.sep).join("/");
+      const wsRel = path
+        .relative(workspaceReal, path.join(appReal, ...rel.split("/")))
+        .split(path.sep)
+        .join("/");
       if (isProtectedCredentialPath(wsRel, "file")) continue;
       if (foundFiles.length >= COMPONENT_DISCOVERY_LIMITS.maxFiles) {
         truncated = true;
@@ -205,12 +220,22 @@ export async function discoverComponents(
   for (const rel of foundFiles) {
     const read = await confinedReadFile(fs, appReal, rel, COMPONENT_DISCOVERY_LIMITS.maxFileBytes);
     if (!read.ok) {
-      files.push({ file: rel, title: defaultCanvasFileTitle(rel), cards: [], problem: "unreadable" });
+      files.push({
+        file: rel,
+        title: defaultCanvasFileTitle(rel),
+        cards: [],
+        problem: "unreadable",
+      });
       continue;
     }
     const scanned = scanCanvasFile(read.text);
     if (scanned.status === "unreadable") {
-      files.push({ file: rel, title: defaultCanvasFileTitle(rel), cards: [], problem: "unreadable" });
+      files.push({
+        file: rel,
+        title: defaultCanvasFileTitle(rel),
+        cards: [],
+        problem: "unreadable",
+      });
       continue;
     }
     const room = Math.max(0, COMPONENT_DISCOVERY_LIMITS.maxTotalCards - totalCards);
@@ -254,7 +279,11 @@ export async function discoverComponents(
 }
 
 export type ComponentDiscoveryService = {
-  discover(workspaceRoot: string, appRoot: string, options?: { refresh?: boolean }): Promise<ComponentDiscoveryOutput>;
+  discover(
+    workspaceRoot: string,
+    appRoot: string,
+    options?: { refresh?: boolean },
+  ): Promise<ComponentDiscoveryOutput>;
   invalidate(workspaceRoot: string, appRoot?: string): void;
   clear(): void;
 };
@@ -276,7 +305,10 @@ export function resolveDiscoveredSetupPath(
  * Maps a workspace-relative file path to its owning detected app root using
  * longest-prefix matching (Main m9: monorepos with multiple Vite apps).
  */
-export function owningAppRootForPath(apps: readonly Pick<DetectedApp, "root">[], relativePath: string): string | undefined {
+export function owningAppRootForPath(
+  apps: readonly Pick<DetectedApp, "root">[],
+  relativePath: string,
+): string | undefined {
   const normalized = relativePath.replace(/^\/+/u, "");
   let best: string | undefined;
   let bestLen = -1;
@@ -331,18 +363,27 @@ export async function discoverWorkspaceComponentsWith(
   }
   const eligibility = await (deps.checkBoardSupport ?? resolveBoardAppSupport)(workspaceRoot, app);
   if (eligibility === "not-react") {
-    return { status: "not-react", appRoot: app.root, message: "Component cards require a React app." };
+    return {
+      status: "not-react",
+      appRoot: app.root,
+      message: "Component cards require a React app.",
+    };
   }
   if (eligibility !== "app-vite" && eligibility !== "bundled-vite") {
     return {
       status: "not-supported",
       appRoot: app.root,
-      message: "Component cards currently support Vite-family React apps (with vite.config.*) and Next.js React apps.",
+      message:
+        "Component cards currently support Vite-family React apps (with vite.config.*) and Next.js React apps.",
     };
   }
   const result = await deps.discover(workspaceRoot, app.root);
   if (!result.ok) {
-    return { status: "unavailable", appRoot: app.root, message: "Could not read component card files in this folder." };
+    return {
+      status: "unavailable",
+      appRoot: app.root,
+      message: "Could not read component card files in this folder.",
+    };
   }
   return {
     status: "ok",
@@ -366,10 +407,13 @@ export async function discoverWorkspaceComponentsWith(
 }
 
 /** 5 s cached component discovery with an injectable clock (S392, n1). */
-export function createComponentDiscovery(deps: { now?: () => number; fs?: Partial<RouteFs> } = {}): ComponentDiscoveryService {
+export function createComponentDiscovery(
+  deps: { now?: () => number; fs?: Partial<RouteFs> } = {},
+): ComponentDiscoveryService {
   const now = deps.now ?? Date.now;
   const cache = new Map<string, { at: number; result: ComponentDiscoveryOutput }>();
-  const keyOf = (workspaceRoot: string, appRoot: string) => `${path.resolve(workspaceRoot)}\u0000${appRoot}`;
+  const keyOf = (workspaceRoot: string, appRoot: string) =>
+    `${path.resolve(workspaceRoot)}\u0000${appRoot}`;
 
   return {
     async discover(workspaceRoot, appRoot, options = {}) {

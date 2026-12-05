@@ -75,7 +75,12 @@ export type BoardRuntimeReady =
 export type BoardRuntimeResult = BoardRuntimeReady | ({ ok: false } & DesignAppProblem);
 
 export type BoardRuntimeDeps = {
-  runtime?: { isPackaged: boolean; env: NodeJS.ProcessEnv; resourcesPath?: string; appPath?: string };
+  runtime?: {
+    isPackaged: boolean;
+    env: NodeJS.ProcessEnv;
+    resourcesPath?: string;
+    appPath?: string;
+  };
   userDataDir?: string;
   runnerDir?: string;
   resolveNode?: () => Promise<DesignNodeResolution>;
@@ -113,7 +118,9 @@ export async function resolveBoardAppSupport(
   let appReal: string;
   try {
     workspaceReal = await realpath(workspaceRoot);
-    appReal = await realpath(app.root === "." ? workspaceReal : path.join(workspaceReal, ...app.root.split("/")));
+    appReal = await realpath(
+      app.root === "." ? workspaceReal : path.join(workspaceReal, ...app.root.split("/")),
+    );
   } catch {
     return "not-supported";
   }
@@ -158,19 +165,28 @@ function satisfiesClause(ver: [number, number, number], clause: string): boolean
     }
     const gte = /^>=(\d+)(?:\.(\d+))?(?:\.(\d+))?$/u.exec(part);
     if (gte) {
-      const target: [number, number, number] = [Number(gte[1]), Number(gte[2] ?? 0), Number(gte[3] ?? 0)];
+      const target: [number, number, number] = [
+        Number(gte[1]),
+        Number(gte[2] ?? 0),
+        Number(gte[3] ?? 0),
+      ];
       if (compareSemver(ver, target) < 0) return false;
       continue;
     }
     const gt = /^>(\d+)(?:\.(\d+))?(?:\.(\d+))?$/u.exec(part);
     if (gt) {
-      const target: [number, number, number] = [Number(gt[1]), Number(gt[2] ?? 0), Number(gt[3] ?? 0)];
+      const target: [number, number, number] = [
+        Number(gt[1]),
+        Number(gt[2] ?? 0),
+        Number(gt[3] ?? 0),
+      ];
       if (compareSemver(ver, target) <= 0) return false;
       continue;
     }
     const exact = /^=?(\d+)\.(\d+)\.(\d+)$/u.exec(part);
     if (exact) {
-      if (compareSemver(ver, [Number(exact[1]), Number(exact[2]), Number(exact[3])]) !== 0) return false;
+      if (compareSemver(ver, [Number(exact[1]), Number(exact[2]), Number(exact[3])]) !== 0)
+        return false;
       continue;
     }
   }
@@ -178,11 +194,17 @@ function satisfiesClause(ver: [number, number, number], clause: string): boolean
 }
 
 /** Evaluates Vite's `engines.node` range (OR-separated clauses like `^20.19.0 || >=22.12.0`). */
-export function checkNodeSatisfiesViteEngines(nodeVersion: string, enginesNode: string | undefined): boolean {
+export function checkNodeSatisfiesViteEngines(
+  nodeVersion: string,
+  enginesNode: string | undefined,
+): boolean {
   if (!enginesNode || !enginesNode.trim()) return true;
   const parsed = parseSemver(nodeVersion);
   if (!parsed) return false;
-  const alternatives = enginesNode.split("||").map((part) => part.trim()).filter(Boolean);
+  const alternatives = enginesNode
+    .split("||")
+    .map((part) => part.trim())
+    .filter(Boolean);
   if (alternatives.length === 0) return true;
   return alternatives.some((clause) => satisfiesClause(parsed, clause));
 }
@@ -215,10 +237,16 @@ async function findPackageInWalk(
   return null;
 }
 
-async function resolveViteEntry(pkgDir: string, pkgJson: Record<string, unknown>): Promise<string | null> {
+async function resolveViteEntry(
+  pkgDir: string,
+  pkgJson: Record<string, unknown>,
+): Promise<string | null> {
   const candidates: string[] = [];
   const exportsField = pkgJson.exports as Record<string, unknown> | undefined;
-  const rootExp = exportsField && typeof exportsField === "object" ? (exportsField["."] as Record<string, unknown> | string | undefined) : undefined;
+  const rootExp =
+    exportsField && typeof exportsField === "object"
+      ? (exportsField["."] as Record<string, unknown> | string | undefined)
+      : undefined;
   if (typeof rootExp === "string") {
     candidates.push(rootExp);
   } else if (rootExp && typeof rootExp === "object") {
@@ -241,10 +269,7 @@ async function resolveViteEntry(pkgDir: string, pkgJson: Record<string, unknown>
   return null;
 }
 
-async function resolveDesignNpm(
-  nodePath: string,
-  env: NodeJS.ProcessEnv,
-): Promise<string | null> {
+async function resolveDesignNpm(nodePath: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   const managerDeps = defaultAppToolchainDeps(env).manager;
   const besideNode = path.join(path.dirname(nodePath), "npm");
   if (await managerDeps.isExecutable(besideNode)) {
@@ -267,13 +292,20 @@ export async function resolveBoardRuntime(
 ): Promise<BoardRuntimeResult> {
   const support = await resolveBoardAppSupport(workspaceRoot, app);
   if (support === "not-react") return { ok: false, problem: "not-react" };
-  if (support === "not-supported") return { ok: false, problem: "not-supported", ...(app.framework ? { framework: app.framework } : {}) };
+  if (support === "not-supported")
+    return {
+      ok: false,
+      problem: "not-supported",
+      ...(app.framework ? { framework: app.framework } : {}),
+    };
 
   let workspaceReal: string;
   let appReal: string;
   try {
     workspaceReal = await realpath(workspaceRoot);
-    appReal = await realpath(app.root === "." ? workspaceReal : path.join(workspaceReal, ...app.root.split("/")));
+    appReal = await realpath(
+      app.root === "." ? workspaceReal : path.join(workspaceReal, ...app.root.split("/")),
+    );
   } catch {
     return { ok: false, problem: "no-access" };
   }
@@ -294,10 +326,15 @@ export async function resolveBoardRuntime(
         : { ok: false, problem: "not-installed" };
     }
 
-    const reactVerStr = typeof reactPkg.pkgJson.version === "string" ? reactPkg.pkgJson.version : "";
+    const reactVerStr =
+      typeof reactPkg.pkgJson.version === "string" ? reactPkg.pkgJson.version : "";
     const reactSemver = parseSemver(reactVerStr);
     if (!reactSemver || reactSemver[0] < SUPPORTED_BOARD_REACT_MIN_MAJOR) {
-      return { ok: false, problem: "board-react-unsupported", ...(reactVerStr ? { found: reactVerStr } : {}) };
+      return {
+        ok: false,
+        problem: "board-react-unsupported",
+        ...(reactVerStr ? { found: reactVerStr } : {}),
+      };
     }
 
     const runtimeEnv = deps.runtime ?? { isPackaged: false, env: process.env };
@@ -320,16 +357,28 @@ export async function resolveBoardRuntime(
       : resolveDesignNode({ isPackaged: runtimeEnv.isPackaged, env: runtimeEnv.env }));
     if (!nodeRes.ok) return { ok: false, problem: "node-missing" };
     if (spec.enginesNode && !checkNodeSatisfiesViteEngines(nodeRes.version, spec.enginesNode)) {
-      return { ok: false, problem: "node-too-old", required: spec.enginesNode, found: nodeRes.version };
+      return {
+        ok: false,
+        problem: "node-too-old",
+        required: spec.enginesNode,
+        found: nodeRes.version,
+      };
     }
 
-    const e2eNodeModules = e2eDesignBoardNodeModules({ isPackaged: runtimeEnv.isPackaged, env: runtimeEnv.env });
+    const e2eNodeModules = e2eDesignBoardNodeModules({
+      isPackaged: runtimeEnv.isPackaged,
+      env: runtimeEnv.env,
+    });
     const userDataDir = deps.userDataDir;
     if (!userDataDir) {
       return { ok: false, problem: "unavailable" };
     }
-    const targetRuntimeDir = bundledRuntimeDir(userDataDir, spec.lockHash, { e2e: Boolean(e2eNodeModules) });
-    const readyCheck = await isBundledRuntimeReady(targetRuntimeDir, spec, { isPackaged: runtimeEnv.isPackaged });
+    const targetRuntimeDir = bundledRuntimeDir(userDataDir, spec.lockHash, {
+      e2e: Boolean(e2eNodeModules),
+    });
+    const readyCheck = await isBundledRuntimeReady(targetRuntimeDir, spec, {
+      isPackaged: runtimeEnv.isPackaged,
+    });
 
     let npmPath: string | undefined;
     if (!readyCheck.ready && !e2eNodeModules) {
@@ -373,7 +422,8 @@ export async function resolveBoardRuntime(
   if (!vitePkg || !reactPkg) {
     // Check if hoisted above workspaceReal so we can give the exact hint (M-B)
     const parentOfWs = path.dirname(workspaceReal);
-    const above = parentOfWs !== workspaceReal ? await findPackageInWalk(parentOfWs, null, "vite") : null;
+    const above =
+      parentOfWs !== workspaceReal ? await findPackageInWalk(parentOfWs, null, "vite") : null;
     return above
       ? { ok: false, problem: "not-installed", hint: "open-repo-root" }
       : { ok: false, problem: "not-installed" };
@@ -387,14 +437,22 @@ export async function resolveBoardRuntime(
     viteSemver[0] < SUPPORTED_BOARD_VITE_MAJORS.min ||
     viteSemver[0] > SUPPORTED_BOARD_VITE_MAJORS.max
   ) {
-    return { ok: false, problem: "board-vite-unsupported", ...(viteVerStr ? { found: viteVerStr } : {}) };
+    return {
+      ok: false,
+      problem: "board-vite-unsupported",
+      ...(viteVerStr ? { found: viteVerStr } : {}),
+    };
   }
 
   // 3. React >= 18 (M4, M9, S407)
   const reactVerStr = typeof reactPkg.pkgJson.version === "string" ? reactPkg.pkgJson.version : "";
   const reactSemver = parseSemver(reactVerStr);
   if (!reactSemver || reactSemver[0] < SUPPORTED_BOARD_REACT_MIN_MAJOR) {
-    return { ok: false, problem: "board-react-unsupported", ...(reactVerStr ? { found: reactVerStr } : {}) };
+    return {
+      ok: false,
+      problem: "board-react-unsupported",
+      ...(reactVerStr ? { found: reactVerStr } : {}),
+    };
   }
 
   // 4. Node-only toolchain resolution + Vite engines.node check (M10, m-C, S412, m1)
@@ -409,7 +467,12 @@ export async function resolveBoardRuntime(
   }
 
   const viteEntry = await resolveViteEntry(vitePkg.pkgDir, vitePkg.pkgJson);
-  if (!viteEntry) return { ok: false, problem: "board-vite-unsupported", ...(viteVerStr ? { found: viteVerStr } : {}) };
+  if (!viteEntry)
+    return {
+      ok: false,
+      problem: "board-vite-unsupported",
+      ...(viteVerStr ? { found: viteVerStr } : {}),
+    };
 
   return {
     ok: true,
@@ -423,8 +486,18 @@ export async function resolveBoardRuntime(
 }
 
 /** Resolves the bundled runner path (`app.asar.unpacked` when packaged, `build/main` when unpackaged). */
-export function resolveBoardRunnerPath(runtime: { isPackaged: boolean; resourcesPath: string; appPath: string }): string {
+export function resolveBoardRunnerPath(runtime: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appPath: string;
+}): string {
   return runtime.isPackaged
-    ? path.join(runtime.resourcesPath, "app.asar.unpacked", "build", "main", "design-board-runner.mjs")
+    ? path.join(
+        runtime.resourcesPath,
+        "app.asar.unpacked",
+        "build",
+        "main",
+        "design-board-runner.mjs",
+      )
     : path.join(runtime.appPath, "build", "main", "design-board-runner.mjs");
 }

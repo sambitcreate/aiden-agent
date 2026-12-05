@@ -5,7 +5,9 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
 
-const worktreeRoot = process.env.AIDEN_WORKTREE_ROOT ? path.resolve(process.env.AIDEN_WORKTREE_ROOT) : "";
+const worktreeRoot = process.env.AIDEN_WORKTREE_ROOT
+  ? path.resolve(process.env.AIDEN_WORKTREE_ROOT)
+  : "";
 const commonRoot = process.env.AIDEN_COMMON_ROOT ? path.resolve(process.env.AIDEN_COMMON_ROOT) : "";
 
 const realExistsSync = fs.existsSync.bind(fs);
@@ -23,7 +25,9 @@ if (
 
   const existingNodePath = process.env.NODE_PATH ? process.env.NODE_PATH.split(path.delimiter) : [];
   if (!existingNodePath.includes(commonNodeModules)) {
-    process.env.NODE_PATH = [commonNodeModules, ...existingNodePath].filter(Boolean).join(path.delimiter);
+    process.env.NODE_PATH = [commonNodeModules, ...existingNodePath]
+      .filter(Boolean)
+      .join(path.delimiter);
     Module._initPaths();
   }
 
@@ -77,7 +81,14 @@ export async function resolve(specifier, context, nextResolve) {
     return target;
   };
 
-  for (const method of ["existsSync", "statSync", "lstatSync", "readFileSync", "readdirSync", "accessSync"]) {
+  for (const method of [
+    "existsSync",
+    "statSync",
+    "lstatSync",
+    "readFileSync",
+    "readdirSync",
+    "accessSync",
+  ]) {
     const original = fs[method].bind(fs);
     fs[method] = (target, ...rest) => original(remapPath(target), ...rest);
   }
@@ -85,7 +96,8 @@ export async function resolve(specifier, context, nextResolve) {
   const originalRealpathSync = fs.realpathSync.bind(fs);
   const originalRealpathNative = fs.realpathSync.native.bind(fs.realpathSync);
   const patchedRealpathSync = (target, ...rest) => originalRealpathSync(remapPath(target), ...rest);
-  patchedRealpathSync.native = (target, ...rest) => originalRealpathNative(remapPath(target), ...rest);
+  patchedRealpathSync.native = (target, ...rest) =>
+    originalRealpathNative(remapPath(target), ...rest);
   fs.realpathSync = patchedRealpathSync;
 
   syncBuiltinESMExports();

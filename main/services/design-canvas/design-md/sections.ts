@@ -10,5 +10,7 @@ export const DESIGN_MD_SECTION_ALIASES: Readonly<Record<string, string>> = Objec
 });
 
 export function canonicalSection(name: string): string {
-  return Object.prototype.hasOwnProperty.call(DESIGN_MD_SECTION_ALIASES, name) ? DESIGN_MD_SECTION_ALIASES[name]! : name;
+  return Object.prototype.hasOwnProperty.call(DESIGN_MD_SECTION_ALIASES, name)
+    ? DESIGN_MD_SECTION_ALIASES[name]!
+    : name;
 }

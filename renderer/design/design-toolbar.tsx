@@ -38,7 +38,12 @@ import {
   DropdownMenuTrigger,
   Input,
 } from "../components/ui";
-import { designAppRootClass, designAppRootText, type DesignAppsSnapshot, type FrameworkId } from "../shared/design-app";
+import {
+  designAppRootClass,
+  designAppRootText,
+  type DesignAppsSnapshot,
+  type FrameworkId,
+} from "../shared/design-app";
 import { chatsOnPage } from "../shared/design-canvas/chat-pages";
 import { canAddPage } from "../shared/design-canvas/pages";
 import { prettyAccelerator } from "../shared/keybindings";
@@ -140,10 +145,17 @@ export function DesignToolbar({
   onAddStyles?(appRoot: string): void;
 }) {
   const { designLive } = useAppCapabilities();
-  const snapshot = useDesignAppsSnapshot(chatId, designLive && (appRoutes !== undefined || componentCards !== undefined || onAddStyles !== undefined));
+  const snapshot = useDesignAppsSnapshot(
+    chatId,
+    designLive &&
+      (appRoutes !== undefined || componentCards !== undefined || onAddStyles !== undefined),
+  );
   const stylesApps = designLive && onAddStyles ? styleableApps(snapshot) : [];
   // An attached server or a canvas.json url app counts, whatever the target says (M6.4).
-  const hasApp = !!snapshot && snapshot.target !== "unavailable" && (snapshot.apps.length > 0 || snapshot.candidates.length > 0);
+  const hasApp =
+    !!snapshot &&
+    snapshot.target !== "unavailable" &&
+    (snapshot.apps.length > 0 || snapshot.candidates.length > 0);
   const hasBoardApp = hasComponentBoardApp(snapshot);
   const [picking, setPicking] = React.useState(false);
   const [pickingComponents, setPickingComponents] = React.useState(false);
@@ -154,7 +166,13 @@ export function DesignToolbar({
       aria-label="Canvas tools"
       className="glass-surface nodrag flex max-w-full flex-wrap items-center gap-0.5 rounded-button p-1 shadow-control"
     >
-      <DesignPageMenu doc={doc} chatId={chatId} pageId={pageId} onPage={onPage} {...(onCheckConsistency ? { onCheckConsistency } : {})} />
+      <DesignPageMenu
+        doc={doc}
+        chatId={chatId}
+        pageId={pageId}
+        onPage={onPage}
+        {...(onCheckConsistency ? { onCheckConsistency } : {})}
+      />
       <div aria-hidden className="mx-1 h-4 w-px shrink-0 bg-separator" />
       {TOOLS.map(({ tool: item, label, Icon }) => {
         const shortcut = CANVAS_TOOL_SHORTCUTS[item];
@@ -238,7 +256,9 @@ export function DesignToolbar({
             <DropdownMenuItem disabled={!hasApp} onSelect={() => setPicking(true)}>
               <span className="flex flex-col">
                 <span>Page from app…</span>
-                {hasApp ? null : <span className="text-small text-tertiary">No web app in this workspace</span>}
+                {hasApp ? null : (
+                  <span className="text-small text-tertiary">No web app in this workspace</span>
+                )}
               </span>
             </DropdownMenuItem>
           ) : null}
@@ -256,13 +276,19 @@ export function DesignToolbar({
             >
               <span className="flex flex-col">
                 <span>Component cards…</span>
-                {hasBoardApp ? null : <span className="text-small text-tertiary">No Vite or Next.js React app in this workspace</span>}
+                {hasBoardApp ? null : (
+                  <span className="text-small text-tertiary">
+                    No Vite or Next.js React app in this workspace
+                  </span>
+                )}
               </span>
             </DropdownMenuItem>
           ) : null}
           {designLive && onAddStyles ? (
             stylesApps.length === 1 ? (
-              <DropdownMenuItem onSelect={() => onAddStyles(stylesApps[0]!.appRoot)}>Styles frame</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onAddStyles(stylesApps[0]!.appRoot)}>
+                Styles frame
+              </DropdownMenuItem>
             ) : stylesApps.length > 1 ? (
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>Styles frame</DropdownMenuSubTrigger>
@@ -271,7 +297,9 @@ export function DesignToolbar({
                     <DropdownMenuItem key={app.appRoot} onSelect={() => onAddStyles(app.appRoot)}>
                       <span>
                         {app.framework ? `${app.framework} · ` : null}
-                        <span className={designAppRootClass(app.appRoot)}>{designAppRootText(app.appRoot)}</span>
+                        <span className={designAppRootClass(app.appRoot)}>
+                          {designAppRootText(app.appRoot)}
+                        </span>
                       </span>
                     </DropdownMenuItem>
                   ))}
@@ -289,7 +317,12 @@ export function DesignToolbar({
         </DropdownMenuContent>
       </DropdownMenu>
       {designLive && appRoutes ? (
-        <AppRoutePicker open={picking} onOpenChange={setPicking} source={appRoutes} returnFocus={() => addRef.current} />
+        <AppRoutePicker
+          open={picking}
+          onOpenChange={setPicking}
+          source={appRoutes}
+          returnFocus={() => addRef.current}
+        />
       ) : null}
       {designLive && componentCards ? (
         <ComponentCardPicker
@@ -318,7 +351,11 @@ function hasComponentBoardApp(snapshot: DesignAppsSnapshot | null | undefined): 
     if (app.mock || (app.framework && COMPONENT_BOARD_FRAMEWORKS.has(app.framework))) return true;
   }
   for (const candidate of snapshot.candidates) {
-    if (candidate.mock || (candidate.framework && COMPONENT_BOARD_FRAMEWORKS.has(candidate.framework))) return true;
+    if (
+      candidate.mock ||
+      (candidate.framework && COMPONENT_BOARD_FRAMEWORKS.has(candidate.framework))
+    )
+      return true;
   }
   return false;
 }
@@ -328,13 +365,19 @@ function hasComponentBoardApp(snapshot: DesignAppsSnapshot | null | undefined): 
  * detected candidates, then started or attached apps, then canvas.json's
  * choices. None while the snapshot loads or the target is unavailable.
  */
-function styleableApps(snapshot: DesignAppsSnapshot | null | undefined): { appRoot: string; framework?: string }[] {
+function styleableApps(
+  snapshot: DesignAppsSnapshot | null | undefined,
+): { appRoot: string; framework?: string }[] {
   if (!snapshot || snapshot.target === "unavailable") return [];
   const apps = new Map<string, string | undefined>();
-  for (const candidate of snapshot.candidates) if (!apps.has(candidate.appRoot)) apps.set(candidate.appRoot, candidate.frameworkLabel);
-  for (const app of snapshot.apps) if (!apps.has(app.appRoot)) apps.set(app.appRoot, app.frameworkLabel);
+  for (const candidate of snapshot.candidates)
+    if (!apps.has(candidate.appRoot)) apps.set(candidate.appRoot, candidate.frameworkLabel);
+  for (const app of snapshot.apps)
+    if (!apps.has(app.appRoot)) apps.set(app.appRoot, app.frameworkLabel);
   for (const root of snapshot.chosen) if (!apps.has(root)) apps.set(root, undefined);
-  return [...apps].map(([appRoot, framework]) => (framework ? { appRoot, framework } : { appRoot }));
+  return [...apps].map(([appRoot, framework]) =>
+    framework ? { appRoot, framework } : { appRoot },
+  );
 }
 
 function DrawToolButton({
@@ -488,7 +531,10 @@ function DesignPageMenu({
           }}
         >
           <DropdownMenuLabel>Pages</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={page.id} onValueChange={(id) => onPage({ type: "show", id })}>
+          <DropdownMenuRadioGroup
+            value={page.id}
+            onValueChange={(id) => onPage({ type: "show", id })}
+          >
             {doc.pages.map((entry) => {
               const chats = pageChatsLabel(doc, entry.id, chatId);
               return (
@@ -519,10 +565,16 @@ function DesignPageMenu({
           >
             Rename page…
           </DropdownMenuItem>
-          <DropdownMenuItem disabled={!canAddPage(doc)} onSelect={() => onPage({ type: "duplicate", id: page.id })}>
+          <DropdownMenuItem
+            disabled={!canAddPage(doc)}
+            onSelect={() => onPage({ type: "duplicate", id: page.id })}
+          >
             Duplicate page
           </DropdownMenuItem>
-          <DropdownMenuItem disabled={at <= 0} onSelect={() => onPage({ type: "move", id: page.id, step: -1 })}>
+          <DropdownMenuItem
+            disabled={at <= 0}
+            onSelect={() => onPage({ type: "move", id: page.id, step: -1 })}
+          >
             Move up
           </DropdownMenuItem>
           <DropdownMenuItem
@@ -534,7 +586,9 @@ function DesignPageMenu({
           {onCheckConsistency ? (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={onCheckConsistency}>Check consistency on this page</DropdownMenuItem>
+              <DropdownMenuItem onSelect={onCheckConsistency}>
+                Check consistency on this page
+              </DropdownMenuItem>
             </>
           ) : null}
           <DropdownMenuSeparator />

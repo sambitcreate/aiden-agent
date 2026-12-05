@@ -123,7 +123,10 @@ test("returns unreadable on unclosed strings, comments, braces, or malformed exp
 });
 
 test("caps at 40 exports per file, skips ALL_CAPS constants, and handles 256 KiB adversarial unclosed `<a` and 2,000-deep JSX nesting in linear time without throwing (Main M5, m8, n6)", () => {
-  const many = Array.from({ length: 50 }, (_, i) => `export function Card${i}() { return <p>Don't</p>; }`).join("\n");
+  const many = Array.from(
+    { length: 50 },
+    (_, i) => `export function Card${i}() { return <p>Don't</p>; }`,
+  ).join("\n");
   const capped = scanCanvasFile(many);
   assert.equal(capped.status, "ok");
   assert.equal(capped.cards.length, 40);
@@ -179,6 +182,9 @@ test("caps at 40 exports per file, skips ALL_CAPS constants, and handles 256 KiB
   assert.ok(valid256k.length >= 256 * 1024);
   const validStats = scanCanvasFileWithStatsForTests(valid256k);
   assert.equal(validStats.result.status, "ok");
-  assert.deepEqual(validStats.result.cards.map((c) => c.exportName), ["A"]);
+  assert.deepEqual(
+    validStats.result.cards.map((c) => c.exportName),
+    ["A"],
+  );
   assert.ok(validStats.steps <= valid256k.length * 4);
 });

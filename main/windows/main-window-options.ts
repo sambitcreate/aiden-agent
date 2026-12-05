@@ -14,9 +14,7 @@ export function resolveMainWindowTranslucentSidebar(
   appearance: Pick<AppearanceConfig, "mode" | "light" | "dark">,
   systemPrefersDark: boolean,
 ): boolean {
-  const isDark =
-    appearance.mode === "dark" ||
-    (appearance.mode === "system" && systemPrefersDark);
+  const isDark = appearance.mode === "dark" || (appearance.mode === "system" && systemPrefersDark);
   return isDark ? appearance.dark.translucentSidebar : appearance.light.translucentSidebar;
 }
 

@@ -19,10 +19,7 @@ test("vendor sources stay inside node_modules and write into resources/generativ
     vendorSourcePath(root, GENERATIVE_UI_VENDOR_SOURCES["chart.umd.min.js"]),
     path.join(root, "node_modules", "chart.js", "dist", "chart.umd.min.js"),
   );
-  assert.equal(
-    vendorDestinationDirectory(root),
-    path.join(root, "resources", "generative-ui"),
-  );
+  assert.equal(vendorDestinationDirectory(root), path.join(root, "resources", "generative-ui"));
   for (const segments of Object.values(GENERATIVE_UI_VENDOR_SOURCES)) {
     const source = vendorSourcePath(root, segments);
     assert.ok(source.startsWith(path.join(root, "node_modules") + path.sep));
@@ -56,15 +53,14 @@ test("the vendored KaTeX stylesheet inlines only each face's woff2 font", async 
       await writeFile(path.join(fontsDirectory, name), bytes);
     }
     const css = await vendorKatexCss(
-      "@font-face{font-family:KaTeX_Main;src:url(fonts/KaTeX_Main-Regular.woff2) format(\"woff2\"),url(fonts/KaTeX_Main-Regular.woff) format(\"woff\"),url(fonts/KaTeX_Main-Regular.ttf) format(\"truetype\")}"
-        + ".katex{font:normal 1.21em KaTeX_Main}"
-        + "@font-face{font-family:KaTeX_Math;font-style:italic;src:url(fonts/KaTeX_Math-Italic.ttf) format(\"truetype\"),url(fonts/KaTeX_Math-Italic.woff2) format(\"woff2\");font-display:block}",
+      '@font-face{font-family:KaTeX_Main;src:url(fonts/KaTeX_Main-Regular.woff2) format("woff2"),url(fonts/KaTeX_Main-Regular.woff) format("woff"),url(fonts/KaTeX_Main-Regular.ttf) format("truetype")}' +
+        ".katex{font:normal 1.21em KaTeX_Main}" +
+        '@font-face{font-family:KaTeX_Math;font-style:italic;src:url(fonts/KaTeX_Math-Italic.ttf) format("truetype"),url(fonts/KaTeX_Math-Italic.woff2) format("woff2");font-display:block}',
       fontsDirectory,
     );
-    const dataUrls = [...css.matchAll(/url\("data:([^;]+);base64,([^"]*)"\)/gu)].map(([, mime, data]) => [
-      mime,
-      Buffer.from(data, "base64").toString("utf8"),
-    ]);
+    const dataUrls = [...css.matchAll(/url\("data:([^;]+);base64,([^"]*)"\)/gu)].map(
+      ([, mime, data]) => [mime, Buffer.from(data, "base64").toString("utf8")],
+    );
     assert.deepEqual(dataUrls, [
       ["font/woff2", "main-woff2"],
       ["font/woff2", "math-woff2"],
@@ -79,9 +75,10 @@ test("the vendored KaTeX stylesheet inlines only each face's woff2 font", async 
 
 test("a KaTeX font face without a woff2 source fails the vendor step", () => {
   assert.throws(
-    () => keepWoff2FontSources(
-      "@font-face{font-family:KaTeX_Size1;src:url(fonts/KaTeX_Size1-Regular.woff) format(\"woff\"),url(fonts/KaTeX_Size1-Regular.ttf) format(\"truetype\")}",
-    ),
+    () =>
+      keepWoff2FontSources(
+        '@font-face{font-family:KaTeX_Size1;src:url(fonts/KaTeX_Size1-Regular.woff) format("woff"),url(fonts/KaTeX_Size1-Regular.ttf) format("truetype")}',
+      ),
     /no woff2 source/u,
   );
 });

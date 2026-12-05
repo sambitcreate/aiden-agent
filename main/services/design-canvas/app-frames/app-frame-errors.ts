@@ -10,7 +10,10 @@
 // - A read whose frame changed route drops the entry, as does `retain` for
 //   frames no longer on the canvas, and a reported `null`.
 
-import type { DesignAppsSnapshot, DesignBoardSnapshot } from "../../../../renderer/shared/design-app.js";
+import type {
+  DesignAppsSnapshot,
+  DesignBoardSnapshot,
+} from "../../../../renderer/shared/design-app.js";
 import { APP_FRAME_ERROR_LIMITS } from "../../../../renderer/shared/design-canvas/app-frame-errors.js";
 
 export type StoredFrameError = {
@@ -44,7 +47,10 @@ export class DesignAppFrameErrors {
       return;
     }
     const { server } = entry;
-    const run = server === "board" ? this.boardRunOf(workspaceId, entry.error.appRoot) : this.runOf(workspaceId, entry.error.appRoot);
+    const run =
+      server === "board"
+        ? this.boardRunOf(workspaceId, entry.error.appRoot)
+        : this.runOf(workspaceId, entry.error.appRoot);
     if (run === null) return;
     const kept = frames ?? new Map<string, Entry>();
     kept.delete(frameId);
@@ -53,7 +59,10 @@ export class DesignAppFrameErrors {
     this.entries.set(workspaceId, kept);
   }
 
-  errorFor(workspaceId: string, frame: { id: string; route?: string }): StoredFrameError | undefined {
+  errorFor(
+    workspaceId: string,
+    frame: { id: string; route?: string },
+  ): StoredFrameError | undefined {
     const frames = this.entries.get(workspaceId);
     const entry = frames?.get(frame.id);
     if (!entry) return undefined;
@@ -73,7 +82,9 @@ export class DesignAppFrameErrors {
 
   syncStatus(snapshot: Pick<DesignAppsSnapshot, "workspaceId" | "apps">): void {
     const { workspaceId } = snapshot;
-    const runningNow = new Set(snapshot.apps.filter((app) => app.phase === "running").map((app) => app.appRoot));
+    const runningNow = new Set(
+      snapshot.apps.filter((app) => app.phase === "running").map((app) => app.appRoot),
+    );
     for (const key of [...this.runs.keys()]) {
       const [owner, appRoot] = key.split("\n") as [string, string];
       if (owner !== workspaceId || runningNow.has(appRoot)) continue;
@@ -91,7 +102,9 @@ export class DesignAppFrameErrors {
   /** 6a: tracks component board runs so component card errors clear when a board stops or restarts. */
   syncBoardStatus(snapshot: Pick<DesignBoardSnapshot, "workspaceId" | "boards">): void {
     const { workspaceId } = snapshot;
-    const runningNow = new Set(snapshot.boards.filter((board) => board.phase === "running").map((board) => board.appRoot));
+    const runningNow = new Set(
+      snapshot.boards.filter((board) => board.phase === "running").map((board) => board.appRoot),
+    );
     for (const key of [...this.boardRuns.keys()]) {
       const [owner, appRoot] = key.split("\n") as [string, string];
       if (owner !== workspaceId || runningNow.has(appRoot)) continue;
@@ -118,8 +131,10 @@ export class DesignAppFrameErrors {
 
   forgetWorkspace(workspaceId: string): void {
     this.entries.delete(workspaceId);
-    for (const key of [...this.runs.keys()]) if (key.startsWith(`${workspaceId}\n`)) this.runs.delete(key);
-    for (const key of [...this.boardRuns.keys()]) if (key.startsWith(`${workspaceId}\n`)) this.boardRuns.delete(key);
+    for (const key of [...this.runs.keys()])
+      if (key.startsWith(`${workspaceId}\n`)) this.runs.delete(key);
+    for (const key of [...this.boardRuns.keys()])
+      if (key.startsWith(`${workspaceId}\n`)) this.boardRuns.delete(key);
   }
 
   private dropRoot(workspaceId: string, appRoot: string, server?: "app" | "board"): void {

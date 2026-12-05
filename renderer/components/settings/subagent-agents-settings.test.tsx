@@ -132,8 +132,9 @@ test("review dialog displays exact frontmatter, prompt body, and SHA-256 digest 
       const payload = req as { relativePath: string };
       current = {
         ...current,
-        agents: current.agents.map((item): SubagentAgentListingItem =>
-          item.relativePath === payload.relativePath ? { ...item, status: "approved" } : item,
+        agents: current.agents.map(
+          (item): SubagentAgentListingItem =>
+            item.relativePath === payload.relativePath ? { ...item, status: "approved" } : item,
         ),
       };
       return current;
@@ -142,10 +143,11 @@ test("review dialog displays exact frontmatter, prompt body, and SHA-256 digest 
       const payload = req as { relativePath: string };
       current = {
         ...current,
-        agents: current.agents.map((item): SubagentAgentListingItem =>
-          item.relativePath === payload.relativePath
-            ? { ...item, status: "waiting-for-approval" }
-            : item,
+        agents: current.agents.map(
+          (item): SubagentAgentListingItem =>
+            item.relativePath === payload.relativePath
+              ? { ...item, status: "waiting-for-approval" }
+              : item,
         ),
       };
       return current;
