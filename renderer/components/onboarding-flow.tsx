@@ -301,7 +301,7 @@ function OnboardingThemeModePicker({
             role="radio"
             aria-checked={selected}
             tabIndex={selected ? 0 : -1}
-            className={`flex h-8 items-center justify-center gap-1.5 rounded-menu px-2.5 text-small font-medium outline-none transition-colors duration-150 ${
+            className={`flex h-8 items-center justify-center gap-1.5 rounded-menu px-2.5 text-small font-medium outline-none transition-colors duration-(--motion-duration) ease-standard ${
               selected
                 ? "bg-popover text-primary shadow-control"
                 : "text-secondary hover:text-primary"
@@ -472,7 +472,7 @@ function InlineBuiltinAuthBody({
 
       {allModelsHidden && !prompt && !starting ? (
         <details className="rounded-control bg-popover p-3">
-          <summary className="cursor-pointer text-small-strong">Model visibility</summary>
+          <summary className="text-small-strong">Model visibility</summary>
           <div className="mt-2">
             <modules.ProviderModelVisibility provider={provider} />
           </div>
@@ -552,7 +552,7 @@ function InlineBuiltinAuthBody({
               >
                 {starting ? (
                   <>
-                    <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+                    <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
                     Connecting…
                   </>
                 ) : (
@@ -616,7 +616,7 @@ function ProviderChoiceCard({
         type="button"
         disabled={disabled}
         aria-pressed={selected}
-        className={`flex min-w-0 w-full items-center gap-2.5 rounded-button px-3 py-2 text-left outline-none transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`flex min-w-0 w-full items-center gap-2.5 rounded-button px-3 py-2 text-left outline-none transition-colors duration-(--motion-duration) ease-standard disabled:cursor-not-allowed disabled:opacity-50 ${
           selected ? "bg-control" : "bg-well hover:bg-control"
         }`}
         onClick={onSelect}
@@ -649,7 +649,7 @@ function ProviderChoiceCard({
         ) : (
           <Check
             aria-hidden="true"
-            className={`size-4 shrink-0 text-accent-text transition-opacity duration-150 ${
+            className={`size-4 shrink-0 text-accent-text transition-opacity duration-(--motion-duration) ease-standard ${
               selected ? "opacity-100" : "opacity-0"
             }`}
           />
@@ -2162,7 +2162,7 @@ export function OnboardingFlow({
           >
             {checkingServer ? (
               <>
-                <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+                <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
                 Checking…
               </>
             ) : (
@@ -2217,7 +2217,7 @@ export function OnboardingFlow({
           >
             {discovering ? (
               <>
-                <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+                <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
                 Validating…
               </>
             ) : (
@@ -2280,7 +2280,7 @@ export function OnboardingFlow({
                     className="flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <span
-                      className={`grid size-5 shrink-0 place-items-center rounded-full text-mini font-semibold ${
+                      className={`grid size-5 shrink-0 place-items-center rounded-pill text-mini font-semibold tabular-nums ${
                         active
                           ? "bg-fill-accent text-fill-accent-foreground"
                           : completed
@@ -2319,7 +2319,7 @@ export function OnboardingFlow({
 
         <main className="flex min-h-0 flex-1 flex-col justify-center overflow-hidden px-5 py-4">
           <div
-            className={`mx-auto flex max-h-full min-h-0 w-full flex-col transition-[max-width] duration-300 ease-emphasized motion-reduce:transition-none ${
+            className={`mx-auto flex max-h-full min-h-0 w-full flex-col transition-[max-width] duration-(--motion-large-duration) ease-emphasized motion-reduce:transition-none ${
               step === "provider" ? "max-w-[740px]" : "max-w-[540px]"
             }`}
           >
@@ -2348,7 +2348,7 @@ export function OnboardingFlow({
               {!stateReady && !onboardingLoadError ? (
                 <div className="grid min-h-48 place-items-center" role="status" aria-live="polite">
                   <div className="flex items-center gap-2 text-secondary">
-                    <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                    <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
                     <Text variant="small" color="secondary">
                       Checking setup…
                     </Text>
@@ -2445,7 +2445,7 @@ export function OnboardingFlow({
                         Privacy &amp; billing notes
                         <ChevronDown
                           aria-hidden="true"
-                          className={`size-3.5 shrink-0 text-tertiary transition-transform duration-150 ${
+                          className={`size-3.5 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard ${
                             showPrivacyNotes ? "rotate-180" : ""
                           }`}
                         />
@@ -2621,7 +2621,7 @@ export function OnboardingFlow({
                           </div>
                           {codexProvider && !availableChatModel(codexProvider, effectiveSettings) ? (
                             <details className="rounded-control bg-popover p-2.5">
-                              <summary className="cursor-pointer text-small-strong">
+                              <summary className="text-small-strong">
                                 Advanced model visibility
                               </summary>
                               <div className="mt-2">
@@ -2840,7 +2840,7 @@ export function OnboardingFlow({
                       disabled={saving}
                       aria-controls="onboarding-more-providers"
                       aria-expanded={showMoreProviders}
-                      className="flex w-full items-center gap-2.5 rounded-button bg-well px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-control"
+                      className="flex w-full items-center gap-2.5 rounded-button bg-well px-3 py-2 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-control"
                       onClick={() => setShowMoreProviders((visible) => !visible)}
                     >
                       <span
@@ -2864,7 +2864,7 @@ export function OnboardingFlow({
                       </span>
                       <ChevronDown
                         aria-hidden="true"
-                        className={`size-4 shrink-0 text-tertiary transition-transform duration-150 ${
+                        className={`size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard ${
                           showMoreProviders ? "rotate-180" : ""
                         }`}
                       />
@@ -3166,7 +3166,7 @@ export function OnboardingFlow({
                             aria-checked={checked}
                             disabled={saving}
                             tabIndex={checked ? 0 : -1}
-                            className={`flex w-full items-start gap-3 rounded-control px-3.5 py-3 text-left outline-none transition-colors duration-150 ${
+                            className={`flex w-full items-start gap-3 rounded-control px-3.5 py-3 text-left outline-none transition-colors duration-(--motion-duration) ease-standard ${
                               checked ? "bg-control" : "bg-well hover:bg-control"
                             }`}
                             onClick={() => choose(item.value)}
@@ -3176,12 +3176,12 @@ export function OnboardingFlow({
                           >
                             <span
                               aria-hidden="true"
-                              className={`mt-0.5 grid size-4 shrink-0 place-items-center rounded-full ${
+                              className={`mt-0.5 grid size-4 shrink-0 place-items-center rounded-pill ${
                                 checked ? "bg-fill-accent" : "border border-field bg-popover"
                               }`}
                             >
                               {checked ? (
-                                <span className="size-1.5 rounded-full bg-fill-accent-foreground" />
+                                <span className="size-1.5 rounded-pill bg-fill-accent-foreground" />
                               ) : null}
                             </span>
                             <span className="min-w-0 flex-1">
